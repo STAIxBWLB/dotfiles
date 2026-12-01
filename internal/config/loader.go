@@ -158,6 +158,11 @@ func mergeModules(base, overlay ModulesConfig) ModulesConfig {
 			m.AI.Enabled = true
 		}
 	}
+	if overlay.AI.SuiteMinVersion != "" {
+		m.AI.SuiteMinVersion = overlay.AI.SuiteMinVersion
+	} else {
+		m.AI.SuiteMinVersion = base.AI.SuiteMinVersion
+	}
 	if overlay.Fonts.Enabled {
 		m.Fonts = overlay.Fonts
 	}

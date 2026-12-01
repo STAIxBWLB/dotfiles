@@ -1,0 +1,284 @@
+package aitooling
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
+)
+
+const (
+	DefaultSuiteMinimum = "0.1.1"
+	suiteReleases       = "https://github.com/STAIxBWLB/agent-suite/releases/download"
+	suiteInstallHint    = "dot ai suite install"
+	suiteBinaryRel      = ".local/share/dotfiles/asuite/bin/asuite"
+)
+
+func (e *Engine) SuiteBinary() string {
+	managed := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+	if info, err := os.Lstat(managed); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+		return managed
+	}
+	return e.find("asuite")
+}
+
+func suiteMinimum(minimum string) (string, error) {
+	if minimum == "" {
+		return DefaultSuiteMinimum, nil
+	}
+	if !stableVersion.MatchString(minimum) {
+		return "", fmt.Errorf("modules.ai.suite_min_version must be X.Y.Z")
+	}
+	return strings.TrimPrefix(minimum, "v"), nil
+}
+
+func compareSuiteVersions(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range as {
+		x, y := strings.TrimLeft(as[i], "0"), strings.TrimLeft(bs[i], "0")
+		if order := cmp.Compare(len(x), len(y)); order != 0 {
+			return order
+		}
+		if order := strings.Compare(x, y); order != 0 {
+			return order
+		}
+	}
+	return 0
+}
+
+func (e *Engine) suiteEnvironment() []string {
+	env := e.environment()
+	if e.opts.ExplicitHome {
+		for _, key := range []string{"AGENT_SUITE_HOME", "AGENTHUB_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "JCODE_HOME", "GEMINI_CLI_HOME", "ORCA_USER_DATA_PATH"} {
+			env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
+		}
+	}
+	return resourceguard.LimitedEnvironment(env)
+}
+
+func (e *Engine) suiteVersion(ctx context.Context, bin string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := osexec.CommandContext(ctx, bin, "--version")
+	cmd.Env = e.suiteEnvironment()
+	cmd.WaitDelay = 2 * time.Second
+	var out limitedBuffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("check asuite version: %w", err)
+	}
+	fields := strings.Fields(out.String())
+	if len(fields) != 2 || fields[0] != "asuite" || !stableVersion.MatchString(fields[1]) {
+		return "", errors.New("asuite did not report a stable version")
+	}
+	return strings.TrimPrefix(fields[1], "v"), nil
+}
+
+func (e *Engine) suiteSlot(ctx context.Context, purpose string) (func(), error) {
+	if !filepath.IsAbs(e.opts.HomeDir) {
+		return nil, errors.New("tooling home must be absolute")
+	}
+	if err := e.validateProviderProfiles(); err != nil {
+		return nil, err
+	}
+	// Share the host-wide maintenance admission used by dot admit --class maintenance.
+	return e.acquire(ctx, resourceguard.Options{HomeDir: e.opts.HomeDir, Purpose: purpose, ScopeKey: "tooling"})
+}
+
+// RunSuite runs one family operation after admission and a version check.
+func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out, stderr io.Writer, args ...string) error {
+	bin := e.SuiteBinary()
+	if bin == "" {
+		return fmt.Errorf("asuite binary is missing; run %s", suiteInstallHint)
+	}
+	minimum, err := suiteMinimum(minimum)
+	if err != nil {
+		return err
+	}
+	release, err := e.suiteSlot(ctx, "agent suite family operation")
+	if err != nil {
+		return err
+	}
+	defer release()
+	installed, err := e.suiteVersion(ctx, bin)
+	if err != nil {
+		// A version probe is not the requested operation and has no passthrough exit code.
+		return fmt.Errorf("%v; run %s", err, suiteInstallHint)
+	}
+	if compareSuiteVersions(installed, minimum) < 0 {
+		return fmt.Errorf("asuite %s is older than required %s; run %s", installed, minimum, suiteInstallHint)
+	}
+	cmd := osexec.CommandContext(ctx, bin, args...)
+	cmd.Env = e.suiteEnvironment()
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, stderr
+	return cmd.Run()
+}
+
+// InstallSuite installs a verified asuite release, defaulting to the configured minimum.
+func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (string, error) {
+	minimum, err := suiteMinimum(minimum)
+	if err != nil {
+		return "", err
+	}
+	if version == "" {
+		version = minimum
+	}
+	if !stableVersion.MatchString(version) {
+		return "", errors.New("asuite version must be X.Y.Z")
+	}
+	version = strings.TrimPrefix(version, "v")
+	if compareSuiteVersions(version, minimum) < 0 {
+		return "", fmt.Errorf("asuite %s is below the required version %s", version, minimum)
+	}
+	target, err := suiteTarget(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return "", err
+	}
+	if e.opts.DryRun {
+		return "would install asuite " + version, nil
+	}
+	release, err := e.suiteSlot(ctx, "install asuite")
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if bin := e.SuiteBinary(); bin != "" {
+		if current, err := e.suiteVersion(ctx, bin); err == nil && compareSuiteVersions(current, version) >= 0 {
+			return fmt.Sprintf("asuite %s is already available at %s", current, bin), nil
+		}
+	}
+	base := suiteReleases + "/v" + version
+	if err := e.installSuiteRelease(ctx, base, version, target); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("installed asuite %s at %s", version, filepath.Join(e.opts.HomeDir, suiteBinaryRel)), nil
+}
+
+func suiteTarget(goos, goarch string) (string, error) {
+	arch := map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[goarch]
+	osPart := map[string]string{"darwin": "apple-darwin", "linux": "unknown-linux-gnu"}[goos]
+	if arch == "" || osPart == "" {
+		return "", fmt.Errorf("no asuite release for %s/%s", goos, goarch)
+	}
+	return arch + "-" + osPart, nil
+}
+
+func (e *Engine) installSuiteRelease(ctx context.Context, base, version, target string) error {
+	staging, err := os.MkdirTemp("", "dot-asuite-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	stem := "asuite-v" + version + "-" + target
+	archive := stem + ".tar.gz"
+	runner := exec.NewProbeRunner()
+	checksumPath := filepath.Join(staging, stem+".sha256")
+	if _, err := fileutil.DownloadMetadataFile(ctx, runner, base+"/"+stem+".sha256", checksumPath); err != nil {
+		return err
+	}
+	checksumFile, err := os.Open(checksumPath)
+	if err != nil {
+		return err
+	}
+	body, err := io.ReadAll(io.LimitReader(checksumFile, 4097))
+	_ = checksumFile.Close()
+	if err != nil {
+		return err
+	}
+	if len(body) > 4096 {
+		return errors.New("asuite checksum asset exceeds 4096 bytes")
+	}
+	archivePath := filepath.Join(staging, archive)
+	sum, err := fileutil.DownloadFile(ctx, runner, base+"/"+archive, archivePath)
+	if err != nil {
+		return err
+	}
+	if err := verifyReleaseSHA256(body, archive, sum); err != nil {
+		return err
+	}
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	extracted := filepath.Join(staging, "extracted")
+	if err := os.Mkdir(extracted, 0o700); err != nil {
+		return err
+	}
+	if err := fileutil.ExtractTarGz(file, extracted, 0); err != nil {
+		return err
+	}
+	bin := filepath.Join(extracted, "asuite")
+	info, err := os.Lstat(bin)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return errors.New("asuite archive lacks a regular executable asuite")
+	}
+	got, err := e.suiteVersion(ctx, bin)
+	if err != nil {
+		return err
+	}
+	if got != version {
+		return fmt.Errorf("asuite archive contains version %s, want %s", got, version)
+	}
+	binary, err := os.Open(bin)
+	if err != nil {
+		return err
+	}
+	defer binary.Close()
+	return e.publishSuite(binary)
+}
+
+func (e *Engine) publishSuite(binary io.Reader) error {
+	root, err := os.OpenRoot(e.opts.HomeDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := filepath.Dir(suiteBinaryRel)
+	var checked string
+	for _, component := range strings.Split(dir, string(filepath.Separator)) {
+		checked = filepath.Join(checked, component)
+		info, err := root.Lstat(checked)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := root.Mkdir(checked, 0o755); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if !info.IsDir() {
+			return fmt.Errorf("asuite install directory %s must be a real directory", checked)
+		}
+	}
+	if info, err := root.Lstat(suiteBinaryRel); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to replace non-regular asuite at %s", filepath.Join(e.opts.HomeDir, suiteBinaryRel))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp := filepath.Join(dir, ".asuite-"+rand.Text())
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	_, err = io.Copy(f, binary)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return root.Rename(tmp, suiteBinaryRel)
+}

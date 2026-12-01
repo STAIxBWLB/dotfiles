@@ -13,7 +13,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
-func TestFamilyInstallAndSelectedSkillsPreserveSkillTrees(t *testing.T) {
+func TestSelectedSkillsPreserveSkillTrees(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
 		existing, explicitHome bool
@@ -83,17 +83,8 @@ func TestFamilyInstallAndSelectedSkillsPreserveSkillTrees(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			calls := 0
-			fakeFamilyNPM(t, e, &calls)
-			install, err := e.FamilyInstall(ctx, "askill", "", false)
-			if err != nil || install.Status != "activated" || calls != 1 {
-				t.Fatalf("family install = %+v, %v, npm calls = %d", install, err, calls)
-			}
-			assertUnchanged("family install")
-
-			// The fixture reports successful federation without making any skill
-			// writes. Any change seen by the snapshot comes from dot itself.
-			bin := e.askillBinary()
+			// The subprocess reports successful federation without making skill writes.
+			bin := fakeBinary(t, e, "askill")
 			script := `#!/bin/sh
 case "$1" in
   capabilities)

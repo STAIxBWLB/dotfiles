@@ -32,5 +32,5 @@ dot ai family status [flags]
 
 ### SEE ALSO
 
-* [dot ai family](dot_ai_family.md)	 - Install agent-hub family tools side by side
+* [dot ai family](dot_ai_family.md)	 - Manage agent family tools through asuite
 

@@ -1,13 +1,6 @@
 ## dot ai family install
 
-Install family tools and make each one current
-
-### Synopsis
-
-Install each named family tool, or every one with --all, and make it current.
-
-Tools are installed one after another; a failure on one does not stop the
-others, and the command exits non-zero naming each tool that failed.
+Install and activate family tools
 
 ```
 dot ai family install <id>... | --all [flags]
@@ -23,10 +16,10 @@ dot ai family install <id>... | --all [flags]
 ### Options
 
 ```
-      --adopt[=true|false]   repoint an existing ~/.local/bin/<bin> symlink, leaving the other install in place
-      --all[=true|false]     install every family tool
+      --adopt[=true|false]   adopt existing family PATH links
+      --all[=true|false]     install every tool in the asuite catalog
   -h, --help[=true|false]    help for install
-      --version string       exact X.Y.Z version to install, with one id (default: the registry's latest)
+      --version string       exact X.Y.Z version to install, with one id
 ```
 
 ### Options inherited from parent commands
@@ -43,5 +36,5 @@ dot ai family install <id>... | --all [flags]
 
 ### SEE ALSO
 
-* [dot ai family](dot_ai_family.md)	 - Install agent-hub family tools side by side
+* [dot ai family](dot_ai_family.md)	 - Manage agent family tools through asuite
 

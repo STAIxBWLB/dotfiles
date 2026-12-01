@@ -35,50 +35,29 @@ separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection
 that still lists the retired `claude-mem` add-on is read without it.
 
-The agent-hub family tools ahub, amem, vmem, acon, ares, arev, askill and atex
-install side by side with `dot ai family install <id>... [--version X.Y.Z]`
-(`--all` for every one),
-and `dot ai family update [id...]` moves each installed tool to the registry's
-latest version; `--dry-run` on either shows which tools are already current and
-which would move, and writes nothing. Tools run one after another, and a failure
-on one does not stop the others.
-For ahub this covers the global CLI only: `ahub upgrade` still runs each
-project's daemon from `~/.agenthub/releases`, and dot never touches that.
-Each version gets its own npm prefix in `~/.local/share/dotfiles/tools/<id>/<version>/`,
-a `current` link names the active one and `previous` the one before it, and
-`~/.local/bin/<bin>` points through `current`. Activation is one rename: new
-sessions start the new version, running processes keep their files and are
-listed, and nothing is stopped. Versions other than current and previous are
-removed once no running process uses them. An existing `~/.local/bin/<bin>`
-from another install is left alone unless `--adopt` repoints it (a regular file
-is never replaced). After amem, vmem or ares activates, dot prints the
-`<tool> setup <target> --root ...` line that registers that release with an
-agent; it does not run it. After ahub activates, dot prints the `ahub setup`
-line that moves the shared Claude plugin to the same version; it does not run
-it either. For arev, `arev setup <host>` previews registering `arev mcp` and
-installing the review skill. Run `arev setup <host> --apply` to make those
-changes. After askill activates, dot prints `askill setup console --root ...`
-to register the console plugin using the installed package path and
-`askill setup <host> --skills <csv>` to link selected skills into an agent.
-Both commands preview changes by default. Add `--apply` to write the changes.
-dot does not run either command.
-
-atex builds in a container. After activation, dot prints `atex env check` to
-check runtime and pinned image readiness. Run it separately when you want to
-check those prerequisites.
-
-For ahub, acon, ares, arev, askill and atex, dot notes when Bun is missing from
-PATH. arev and askill require Bun 1.4.4 or newer. atex requires Bun 1.4.2 or
-newer.
+`dot ai family` delegates install, update, rollback and status to asuite under
+the host-wide maintenance admission gate. asuite owns the family catalog.
+Install the manager first with `dot ai suite install`. Dot verifies the release
+archive against its SHA-256 asset before activating the binary under
+`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.1. Set
+`modules.ai.suite_min_version` to require another release, or pass
+`dot ai suite install --version X.Y.Z` to install a newer version explicitly.
 
 ```bash
-dot ai family install --all       # every family tool, latest release
-dot ai family update --dry-run    # which installed tools have a newer release
-dot ai family update              # move every installed tool to its latest
-dot ai family install amem --version 0.17.0
+dot ai suite install
+dot ai family install --all --adopt
+dot ai family update
 dot ai family status
-dot ai family rollback amem              # previous becomes current again
+dot ai family rollback amem
 ```
+
+Use `--adopt` on family install to adopt existing PATH links. The legacy
+`~/.local/share/dotfiles/tools/` family installs stay in place. Add
+`--dry-run` to preview family installs, updates or rollbacks.
+
+The asuite 0.1.1 catalog includes atex. New askill installs through
+`dot ai family` require an asuite catalog that includes askill. Existing
+askill binaries remain available for selected skill deployment.
 
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
 (`@staix/agent-mem`), which dot registers but installs only through
