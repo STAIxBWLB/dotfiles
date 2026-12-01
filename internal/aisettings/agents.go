@@ -408,14 +408,12 @@ type SuiteBlockResult struct {
 var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 var dotBlockMarker = regexp.MustCompile(`<!-- dotfiles:[^\r\n]*?:(?:start|end) -->`)
 
-// ApplySuiteBlocks updates only the returned blocks and backs up the source once
-// before replacing it. A malformed record or marker leaves the source intact.
+// ApplySuiteBlocks updates the returned blocks and removes the retired
+// claude-mem block. It backs up the source once before replacing it. A malformed
+// record or marker leaves the source intact.
 func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun bool) (SuiteBlockResult, error) {
 	if m.SelectionError != nil {
 		return SuiteBlockResult{}, fmt.Errorf("read tooling selection: %w", m.SelectionError)
-	}
-	if len(blocks) == 0 {
-		return SuiteBlockResult{}, nil
 	}
 	path := m.SSOTPath()
 	raw, err := os.ReadFile(path)
@@ -433,6 +431,18 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 		}
 		seen[block.Tool] = true
 		next, err = patchSuiteInstructionBlock(next, block)
+		if err != nil {
+			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
+		}
+	}
+	if strings.Contains(next, legacyMemoryBlockStart) || strings.Contains(next, legacyMemoryBlockEnd) {
+		start := strings.Index(next, legacyMemoryBlockStart)
+		end := strings.Index(next, legacyMemoryBlockEnd)
+		if start >= 0 && end >= start+len(legacyMemoryBlockStart) &&
+			dotBlockMarker.MatchString(next[start+len(legacyMemoryBlockStart):end]) {
+			return SuiteBlockResult{Warning: "family instruction blocks left unchanged: nested claude-mem markers; reconcile them before applying"}, nil
+		}
+		next, err = patchBlock(next, legacyMemoryBlockStart, legacyMemoryBlockEnd, "")
 		if err != nil {
 			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
 		}

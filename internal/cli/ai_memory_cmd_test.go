@@ -115,6 +115,32 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 	}
 }
 
+func TestAgentsApplyRemovesRetiredClaudeMemBlockOnce(t *testing.T) {
+	stubSuiteBlocks(t, "[]", 0)
+	home := t.TempDir()
+	ssot := ssotFor(t, home)
+	prefix := "# rules\n\n"
+	suffix := "\n\n<!-- dotfiles:amem:start -->\ncurrent memory text\n<!-- dotfiles:amem:end -->\n"
+	saved := prefix + cliLegacyBlock + suffix
+	writeCLITestFile(t, ssot, saved)
+	for i := 0; i < 2; i++ {
+		out, stderr, err := runDotForTest("--home", home, "ai", "agents", "apply", "--tool", "codex")
+		if err != nil || strings.Contains(out+stderr, "family instruction blocks left unchanged") {
+			t.Fatalf("apply %d: %q %q, %v", i, out, stderr, err)
+		}
+		if got := readFile(t, ssot); got != prefix+suffix {
+			t.Fatalf("apply %d changed more than the retired block: %q", i, got)
+		}
+		if changed := strings.Contains(out, "updated family instruction blocks"); changed != (i == 0) {
+			t.Fatalf("apply %d unexpectedly changed status: %q", i, out)
+		}
+	}
+	backups, err := filepath.Glob(filepath.Join(home, ".local", "share", "dotfiles", "backup", "agents-ssot", "*", "AGENTS.md"))
+	if err != nil || len(backups) != 1 || readFile(t, backups[0]) != saved {
+		t.Fatalf("unexpected backups %v, %v", backups, err)
+	}
+}
+
 func TestAgentsApplyDryRunWritesNeitherTheSSOTNorTargets(t *testing.T) {
 	stubSuiteBlocks(t, `[{"tool":"amem","text":"new memory instruction"}]`, 0)
 	home := t.TempDir()
