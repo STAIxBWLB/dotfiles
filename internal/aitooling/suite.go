@@ -147,47 +147,55 @@ func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out
 	return cmd.Run()
 }
 
+// SuiteInstallResult identifies the binary when a release was activated.
+type SuiteInstallResult struct {
+	Detail  string
+	Version string
+	Path    string
+}
+
 // InstallSuite installs a verified asuite release, defaulting to the configured minimum.
-func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (string, error) {
+func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (SuiteInstallResult, error) {
 	minimum, err := suiteMinimum(minimum)
 	if err != nil {
-		return "", err
+		return SuiteInstallResult{}, err
 	}
 	if version == "" {
 		version = minimum
 	}
 	if !stableVersion.MatchString(version) {
-		return "", errors.New("asuite version must be X.Y.Z")
+		return SuiteInstallResult{}, errors.New("asuite version must be X.Y.Z")
 	}
 	version = strings.TrimPrefix(version, "v")
 	if compareSuiteVersions(version, minimum) < 0 {
-		return "", fmt.Errorf("asuite %s is below the required version %s; pass --version at or above the minimum or lower modules.ai.suite_min_version", version, minimum)
+		return SuiteInstallResult{}, fmt.Errorf("asuite %s is below the required version %s; pass --version at or above the minimum or lower modules.ai.suite_min_version", version, minimum)
 	}
 	target, err := suiteTarget(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
-		return "", err
+		return SuiteInstallResult{}, err
 	}
 	if e.opts.DryRun {
-		return "would install asuite " + version, nil
+		return SuiteInstallResult{Detail: "would install asuite " + version}, nil
 	}
 	if err := e.validateSuiteHome(); err != nil {
-		return "", err
+		return SuiteInstallResult{}, err
 	}
 	release, err := e.suiteSlot(ctx, "install asuite")
 	if err != nil {
-		return "", err
+		return SuiteInstallResult{}, err
 	}
 	defer release()
 	if bin := e.managedSuiteBinary(); bin != "" {
 		if current, err := e.suiteVersion(ctx, bin); err == nil && compareSuiteVersions(current, version) >= 0 {
-			return fmt.Sprintf("asuite %s is already available at %s", current, bin), nil
+			return SuiteInstallResult{Detail: fmt.Sprintf("asuite %s is already available at %s", current, bin)}, nil
 		}
 	}
 	base := suiteReleases + "/v" + version
 	if err := e.installSuiteRelease(ctx, base, version, target); err != nil {
-		return "", fmt.Errorf("install asuite %s: %w; retry %s", version, err, suiteInstallHint)
+		return SuiteInstallResult{}, fmt.Errorf("install asuite %s: %w; retry %s", version, err, suiteInstallHint)
 	}
-	return fmt.Sprintf("installed asuite %s at %s", version, filepath.Join(e.opts.HomeDir, suiteBinaryRel)), nil
+	path := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+	return SuiteInstallResult{Detail: fmt.Sprintf("installed asuite %s at %s", version, path), Version: version, Path: path}, nil
 }
 
 func suiteTarget(goos, goarch string) (string, error) {

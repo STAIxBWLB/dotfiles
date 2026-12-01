@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	osexec "os/exec"
 	"strings"
 	"syscall"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
@@ -45,17 +47,17 @@ Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`
 		if adopt {
 			argv = append(argv, "--adopt")
 		}
-		return runFamilyMutation(cmd, argv)
+		return runFamilyMutation(cmd, args, argv)
 	}}
 	install.Flags().String("version", "", "exact X.Y.Z version to install, with one id")
 	install.Flags().Bool("all", false, "install every tool in the asuite catalog")
 	install.Flags().Bool("adopt", false, "replace existing ~/.local/bin entries for the selected tools")
 	update := &cobra.Command{Use: "update [id...]", Short: "Update selected or active family tools", RunE: func(cmd *cobra.Command, args []string) error {
-		return runFamilyMutation(cmd, append([]string{"update"}, args...))
+		return runFamilyMutation(cmd, args, append([]string{"update"}, args...))
 	}}
 	status := &cobra.Command{Use: "status", Short: "Show each family tool's current and previous versions", Args: cobra.NoArgs, RunE: runFamilyStatus}
 	rollback := &cobra.Command{Use: "rollback <id>", Short: "Activate the previous family tool version", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return runFamilyMutation(cmd, append([]string{"rollback"}, args...))
+		return runFamilyMutation(cmd, args, append([]string{"rollback"}, args...))
 	}}
 	c.AddCommand(install, update, status, rollback)
 	return c
@@ -69,11 +71,14 @@ func newAISuiteCmd() *cobra.Command {
 			return err
 		}
 		version, _ := cmd.Flags().GetString("version")
-		detail, err := familyEngine(cmd).InstallSuite(cmd.Context(), minimum, version)
+		result, err := familyEngine(cmd).InstallSuite(cmd.Context(), minimum, version)
 		if err != nil {
 			return suiteExit(err)
 		}
-		printerFrom(cmd).Line("%s", detail)
+		if result.Path != "" {
+			auditSuiteEventBestEffort(cmd, "ai.suite.install", map[string]any{"version": result.Version, "path": result.Path})
+		}
+		printerFrom(cmd).Line("%s", result.Detail)
 		return nil
 	}}
 	install.Flags().String("version", "", "release version to install (defaults to the configured minimum)")
@@ -108,11 +113,33 @@ func familyEngine(cmd *cobra.Command) *aitooling.Engine {
 	return aitooling.New(aitooling.Options{HomeDir: homeFor(cmd), ExplicitHome: homeOverrideFrom(cmd) != "", DryRun: dry, Out: cmd.ErrOrStderr()})
 }
 
-func runFamilyMutation(cmd *cobra.Command, args []string) error {
-	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+func runFamilyMutation(cmd *cobra.Command, ids, args []string) error {
+	for _, id := range ids {
+		if strings.HasPrefix(id, "-") {
+			return usageError(cmd, fmt.Errorf("tool ID %q begins with a dash; use a tool ID from dot ai family status", id))
+		}
+	}
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	if dry {
 		args = append(args, "--dry-run")
 	}
-	return runFamilySuite(cmd, cmd.OutOrStdout(), args...)
+	if err := runFamilySuite(cmd, cmd.OutOrStdout(), args...); err != nil {
+		return err
+	}
+	if !dry {
+		auditSuiteEventBestEffort(cmd, "ai.family."+args[0], map[string]any{
+			"subcommand": args[0],
+			"ids":        append([]string{}, ids...),
+			"exit_code":  0,
+		})
+	}
+	return nil
+}
+
+func auditSuiteEventBestEffort(cmd *cobra.Command, event string, payload map[string]any) {
+	if _, err := aisettings.AppendAIEvent(homeFor(cmd), event, payload); err != nil {
+		printerFrom(cmd).Warn("audit log write failed: %v", err)
+	}
 }
 
 func runFamilySuite(cmd *cobra.Command, out io.Writer, args ...string) error {

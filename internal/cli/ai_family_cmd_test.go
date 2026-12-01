@@ -152,3 +152,52 @@ func TestAIFamilyRejectsAdoptingAllTools(t *testing.T) {
 		t.Fatalf("asuite ran despite conflicting flags: %v", err)
 	}
 }
+
+func TestAIFamilyRejectsFlagsPassedAsToolIDs(t *testing.T) {
+	home, log := suiteCLIFixture(t)
+	for _, args := range [][]string{{"install", "--", "--all", "--adopt"}, {"update", "--", "--dry-run"}, {"rollback", "--", "--dry-run"}} {
+		_, _, err := runDotForTest(append([]string{"--home", home, "ai", "family"}, args...)...)
+		if ErrorExitCode(err) != 2 || !strings.Contains(err.Error(), "use a tool ID from dot ai family status") {
+			t.Fatalf("%v returned %v", args, err)
+		}
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("asuite ran with a flag passed as an ID: %v", err)
+	}
+}
+
+func TestAIFamilyAuditsOnlySuccessfulMutations(t *testing.T) {
+	home, _ := suiteCLIFixture(t)
+	for _, args := range [][]string{{"install", "askill", "--adopt"}, {"update"}, {"rollback", "askill"}} {
+		if _, _, err := runDotForTest(append([]string{"--home", home, "ai", "family"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := runDotForTest("--home", home, "--dry-run", "ai", "family", "install", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASUITE_TEST_EXIT", "17")
+	if _, _, err := runDotForTest("--home", home, "ai", "family", "update"); ErrorExitCode(err) != 17 {
+		t.Fatalf("update returned %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".local", "share", "dotfiles", "ai", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d audit events, want 3", len(lines))
+	}
+	for i, subcommand := range []string{"install", "update", "rollback"} {
+		line := lines[i]
+		ids := `"ids":["askill"]`
+		if subcommand == "update" {
+			ids = `"ids":[]`
+		}
+		for _, want := range []string{`"type":"ai.family.` + subcommand + `"`, `"subcommand":"` + subcommand + `"`, ids, `"exit_code":0`} {
+			if !strings.Contains(line, want) {
+				t.Errorf("audit event %q lacks %q", line, want)
+			}
+		}
+	}
+}

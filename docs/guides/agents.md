@@ -57,6 +57,10 @@ replaces existing `~/.local/bin/<bin>` entries, including regular files. The leg
 `~/.local/share/dotfiles/tools/` family installs stay in place. Add
 `--dry-run` to preview family installs, updates or rollbacks.
 
+Dot prefers its managed asuite under `~/.local/share/dotfiles/asuite/bin/`
+over copies on PATH, including the catalog launcher. Update dot's managed copy
+with `dot ai suite install --version X.Y.Z`.
+
 The asuite 0.1.2 catalog includes both atex and askill. Existing askill
 binaries remain available for selected skill deployment.
 

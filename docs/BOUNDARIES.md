@@ -596,7 +596,8 @@ removed keeps the claim in place, since that mirror still has a container in it.
 
 Delegated `dot ai family` mutations let asuite write its suite store
 (default `~/.agenthub/suite/`) and `~/.local/bin/<bin>` entries. With `--adopt`, asuite can replace existing
-entries at those PATH locations, including regular files.
+entries at those PATH locations, including regular files. asuite also
+refreshes its own console plugin manifests during install and rollback.
 
 Dot may scan skill directories for diagnostics. Backups and restores exclude
 skill trees. Dot calls `askill capabilities --json` before delegating selected
