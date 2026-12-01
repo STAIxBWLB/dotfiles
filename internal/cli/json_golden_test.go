@@ -357,6 +357,15 @@ func TestJSONGoldens(t *testing.T) {
 					t.Setenv(key, "")
 				}
 			}
+			if tc.surface == "ai skills status" {
+				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "JCODE_HOME"} {
+					t.Setenv(key, "")
+				}
+				// Jcode treats an empty override as an error, so it must be absent.
+				if err := os.Unsetenv("JCODE_HOME"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			home, root := tc.fixture(t)
 			// Fixture directory arguments keep runtime policy inspection out of
 			// the developer's project settings without changing the process cwd.

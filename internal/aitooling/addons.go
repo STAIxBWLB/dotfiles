@@ -31,7 +31,7 @@ func (e *Engine) addon(ctx context.Context, en Entry, s config.AIToolingConfig, 
 			r = e.openCodePonytail(ctx, s.Pins[en.ID], op)
 		default:
 			r.Status = "partial"
-			r.Detail = "no verified native adapter; select compatible portable skills through askill; session capture is not established"
+			r.Detail = "no verified native adapter or session capture; select compatible portable skills through askill with dot ai setup --skills <csv>"
 		}
 		results = append(results, r)
 	}

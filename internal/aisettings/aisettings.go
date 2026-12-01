@@ -122,10 +122,8 @@ type Engine struct {
 
 // Entries returns the static AI config manifest.
 func Entries(includeAuth bool) []Entry {
-	// Skill directories are intentionally absent. The Maru app (formerly
-	// Anchor) owns skill federation, runtime links, and source reconciliation;
-	// dotfiles only archives environment and agent settings around that
-	// boundary.
+	// Skill directories stay outside the settings archive. askill deploys new
+	// selected skill links. Existing Maru links stay Maru-owned until maru#668.
 	entries := []Entry{
 		{Tool: "claude", Path: ".config/claude/settings.json", Description: "dot-managed Claude settings"},
 		{Tool: "claude", Path: ".claude/settings.json", Description: "Claude Code settings"},
@@ -1990,8 +1988,8 @@ func isExcluded(rel string) bool {
 		switch lower {
 		case ".ds_store", ".system", ".tmp", "tmp", "cache", "caches", "logs", "log",
 			"sessions", "session-env", "projects", "file-history", "telemetry", "statsig",
-			// Skill bundles are Maru/vendor-managed (plugin packages ship
-			// their own); they never travel in the portable settings archive.
+			// The portable archive excludes skill bundles managed by askill,
+			// legacy Maru installations, or native plugin installers.
 			"skills":
 			return true
 		}

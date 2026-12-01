@@ -110,9 +110,8 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 			})
 		}
 	}
-	// modules.ai.skills is intentionally not checked: runtime skill symlinks
-	// are owned by the Maru app; dot only offers read-only diagnostics via
-	// `dot ai skills status`.
+	// modules.ai.skills configures read-only diagnostics. askill deploys new
+	// selected skill links. Existing Maru links stay Maru-owned until maru#668.
 	if mode := rc.Config.Modules.Git.CoauthorGuard; mode != "" && mode != aisettings.CoauthorGuardOff {
 		manager := aisettings.NewCoauthorGuardManager(rc.Runner, rc.HomeDir, rc.ExplicitHome)
 		status, err := manager.Status(mode)
