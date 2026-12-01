@@ -86,6 +86,9 @@ func (e *Engine) Run(ctx context.Context, s config.AIToolingConfig, op Operation
 	if len(s.Agents) == 0 && len(s.Tools) == 0 && len(s.Skills) == 0 {
 		return r, nil
 	}
+	if err := e.validateProviderProfiles(); err != nil {
+		return r, err
+	}
 	if op != Inspect && !e.opts.DryRun {
 		var release func()
 		var err error

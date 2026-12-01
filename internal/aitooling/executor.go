@@ -141,6 +141,19 @@ func setEnv(env []string, key, value string) []string {
 	return append(out, prefix+value)
 }
 
+// Refuse inherited relative profiles before environment substitutes managed roots.
+func (e *Engine) validateProviderProfiles() error {
+	if e.opts.ExplicitHome {
+		return nil
+	}
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR"} {
+		if value := os.Getenv(key); value != "" && !filepath.IsAbs(value) {
+			return fmt.Errorf("%s is relative; unset it or supply an absolute directory", key)
+		}
+	}
+	return nil
+}
+
 func (e *Engine) environment() []string {
 	env := os.Environ()
 	if e.opts.ExplicitHome {
@@ -212,5 +225,8 @@ func (e *Engine) find(name string) string {
 	return ""
 }
 func (e *Engine) run(ctx context.Context, path string, args ...string) (string, error) {
+	if err := e.validateProviderProfiles(); err != nil {
+		return "", err
+	}
 	return e.exec(ctx, command{Path: path, Args: args, Env: e.environment(), Dir: e.opts.HomeDir})
 }
