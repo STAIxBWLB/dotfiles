@@ -28,11 +28,18 @@ const (
 )
 
 func (e *Engine) SuiteBinary() string {
+	if managed := e.managedSuiteBinary(); managed != "" {
+		return managed
+	}
+	return e.find("asuite")
+}
+
+func (e *Engine) managedSuiteBinary() string {
 	managed := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
 	if info, err := os.Lstat(managed); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
 		return managed
 	}
-	return e.find("asuite")
+	return ""
 }
 
 func suiteMinimum(minimum string) (string, error) {
@@ -87,18 +94,19 @@ func (e *Engine) suiteVersion(ctx context.Context, bin string) (string, error) {
 	return strings.TrimPrefix(fields[1], "v"), nil
 }
 
-func (e *Engine) suiteSlot(ctx context.Context, purpose string) (func(), error) {
+func (e *Engine) validateSuiteHome() error {
 	if !filepath.IsAbs(e.opts.HomeDir) {
-		return nil, errors.New("tooling home must be absolute")
+		return errors.New("tooling home must be absolute; pass an absolute --home")
 	}
-	if err := e.validateProviderProfiles(); err != nil {
-		return nil, err
-	}
+	return e.validateProviderProfiles()
+}
+
+func (e *Engine) suiteSlot(ctx context.Context, purpose string) (func(), error) {
 	// Share the host-wide maintenance admission used by dot admit --class maintenance.
 	return e.acquire(ctx, resourceguard.Options{HomeDir: e.opts.HomeDir, Purpose: purpose, ScopeKey: "tooling"})
 }
 
-// RunSuite runs one family operation after admission and a version check.
+// RunSuite checks the version and admits family operations that can write.
 func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out, stderr io.Writer, args ...string) error {
 	bin := e.SuiteBinary()
 	if bin == "" {
@@ -108,11 +116,19 @@ func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out
 	if err != nil {
 		return err
 	}
-	release, err := e.suiteSlot(ctx, "agent suite family operation")
-	if err != nil {
+	if len(args) == 0 {
+		return errors.New("asuite command required")
+	}
+	if err := e.validateSuiteHome(); err != nil {
 		return err
 	}
-	defer release()
+	if args[0] != "list" && !slices.Contains(args[1:], "--dry-run") {
+		release, err := e.suiteSlot(ctx, "agent suite family operation")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	installed, err := e.suiteVersion(ctx, bin)
 	if err != nil {
 		// A version probe is not the requested operation and has no passthrough exit code.
@@ -125,6 +141,8 @@ func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out
 	cmd.Env = e.suiteEnvironment()
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, stderr
+	// Keep the native ExitError so the CLI can return asuite's code. The shared
+	// resource supervisor returns a formatted error without the exit status.
 	return cmd.Run()
 }
 
@@ -151,19 +169,22 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (str
 	if e.opts.DryRun {
 		return "would install asuite " + version, nil
 	}
+	if err := e.validateSuiteHome(); err != nil {
+		return "", err
+	}
 	release, err := e.suiteSlot(ctx, "install asuite")
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	if bin := e.SuiteBinary(); bin != "" {
+	if bin := e.managedSuiteBinary(); bin != "" {
 		if current, err := e.suiteVersion(ctx, bin); err == nil && compareSuiteVersions(current, version) >= 0 {
 			return fmt.Sprintf("asuite %s is already available at %s", current, bin), nil
 		}
 	}
 	base := suiteReleases + "/v" + version
 	if err := e.installSuiteRelease(ctx, base, version, target); err != nil {
-		return "", err
+		return "", fmt.Errorf("install asuite %s: %w; retry %s", version, err, suiteInstallHint)
 	}
 	return fmt.Sprintf("installed asuite %s at %s", version, filepath.Join(e.opts.HomeDir, suiteBinaryRel)), nil
 }
@@ -229,7 +250,7 @@ func (e *Engine) installSuiteRelease(ctx context.Context, base, version, target 
 	}
 	got, err := e.suiteVersion(ctx, bin)
 	if err != nil {
-		return err
+		return fmt.Errorf("downloaded asuite archive failed version verification: %v", err)
 	}
 	if got != version {
 		return fmt.Errorf("asuite archive contains version %s, want %s", got, version)
@@ -260,12 +281,12 @@ func (e *Engine) publishSuite(binary io.Reader) error {
 		} else if err != nil {
 			return err
 		} else if !info.IsDir() {
-			return fmt.Errorf("asuite install directory %s must be a real directory", checked)
+			return fmt.Errorf("asuite install directory %s must be a real directory; move or replace the existing entry", filepath.Join(e.opts.HomeDir, checked))
 		}
 	}
 	if info, err := root.Lstat(suiteBinaryRel); err == nil {
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("refusing to replace non-regular asuite at %s", filepath.Join(e.opts.HomeDir, suiteBinaryRel))
+			return fmt.Errorf("refusing to replace non-regular asuite at %s; move or remove the existing entry", filepath.Join(e.opts.HomeDir, suiteBinaryRel))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

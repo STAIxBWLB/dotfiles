@@ -16,9 +16,12 @@ import (
 )
 
 func newAIFamilyCmd() *cobra.Command {
-	c := &cobra.Command{Use: "family", Short: "Manage agent family tools through asuite", Long: `Delegate agent family operations to asuite under maintenance admission.
+	c := &cobra.Command{Use: "family", Short: "Manage agent family tools through asuite", Long: `Delegate agent family operations to asuite. Changes use maintenance admission.
+Status and dry runs do not acquire the maintenance slot.
 Install the suite manager first with 'dot ai suite install'.
-To adopt existing PATH links, run 'dot ai family install --all --adopt'.`}
+To adopt tools previously installed by dot, run:
+  dot ai family install <ids> --adopt
+Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`}
 	install := &cobra.Command{Use: "install <id>... | --all", Short: "Install and activate family tools", RunE: func(cmd *cobra.Command, args []string) error {
 		all, _ := cmd.Flags().GetBool("all")
 		version, _ := cmd.Flags().GetString("version")
@@ -43,7 +46,7 @@ To adopt existing PATH links, run 'dot ai family install --all --adopt'.`}
 	}}
 	install.Flags().String("version", "", "exact X.Y.Z version to install, with one id")
 	install.Flags().Bool("all", false, "install every tool in the asuite catalog")
-	install.Flags().Bool("adopt", false, "adopt existing family PATH links")
+	install.Flags().Bool("adopt", false, "replace existing ~/.local/bin entries for the selected tools")
 	update := &cobra.Command{Use: "update [id...]", Short: "Update selected or active family tools", RunE: func(cmd *cobra.Command, args []string) error {
 		return runFamilyMutation(cmd, append([]string{"update"}, args...))
 	}}

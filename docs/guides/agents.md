@@ -35,8 +35,9 @@ separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection
 that still lists the retired `claude-mem` add-on is read without it.
 
-`dot ai family` delegates install, update, rollback and status to asuite under
-the host-wide maintenance admission gate. asuite owns the family catalog.
+`dot ai family` delegates install, update, rollback and status to asuite.
+Changes use the host-wide maintenance admission gate. Status and dry runs
+leave that slot free. asuite owns the family catalog.
 Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
 `~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.1. Set
@@ -45,13 +46,14 @@ archive against its SHA-256 asset before activating the binary under
 
 ```bash
 dot ai suite install
-dot ai family install --all --adopt
+dot ai family install amem vmem --adopt
 dot ai family update
 dot ai family status
 dot ai family rollback amem
 ```
 
-Use `--adopt` on family install to adopt existing PATH links. The legacy
+Name only tools previously installed by dot when using `--adopt`. Adoption
+replaces existing `~/.local/bin/<bin>` entries, including regular files. The legacy
 `~/.local/share/dotfiles/tools/` family installs stay in place. Add
 `--dry-run` to preview family installs, updates or rollbacks.
 

@@ -114,6 +114,18 @@ func TestAIFamilyAdmissionDefersBeforeAsuiteStarts(t *testing.T) {
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatalf("asuite ran under deferral: %v", err)
 	}
+	out, _, err := runDotForTest("--home", home, "ai", "family", "status")
+	if err != nil || !strings.Contains(out, "askill: active") {
+		t.Fatalf("status under maintenance contention = %q, %v", out, err)
+	}
+	out, _, err = runDotForTest("--home", home, "--dry-run", "ai", "family", "install", "--all")
+	if err != nil || out != "suite stdout\n" {
+		t.Fatalf("dry run under maintenance contention = %q, %v", out, err)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil || string(calls) != "--version\nlist --json\n--version\ninstall --all --dry-run\n" {
+		t.Fatalf("status and dry-run calls = %q, %v", calls, err)
+	}
 }
 
 func TestAIFamilyReadsSuiteMinimumFromUserConfig(t *testing.T) {

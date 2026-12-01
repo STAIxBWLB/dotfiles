@@ -93,7 +93,7 @@ func TestRunSuiteDoesNotProbeVersionBeforeAdmission(t *testing.T) {
 		}
 		return nil, &resourceguard.DeferredError{Reason: "maintenance slot busy"}
 	}
-	err := e.RunSuite(context.Background(), "", nil, io.Discard, io.Discard, "list", "--json")
+	err := e.RunSuite(context.Background(), "", nil, io.Discard, io.Discard, "install", "--all")
 	var deferred *resourceguard.DeferredError
 	if !acquired || !errors.As(err, &deferred) {
 		t.Fatalf("expected admission deferral, got %v", err)

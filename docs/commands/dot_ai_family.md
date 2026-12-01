@@ -4,9 +4,12 @@ Manage agent family tools through asuite
 
 ### Synopsis
 
-Delegate agent family operations to asuite under maintenance admission.
+Delegate agent family operations to asuite. Changes use maintenance admission.
+Status and dry runs do not acquire the maintenance slot.
 Install the suite manager first with 'dot ai suite install'.
-To adopt existing PATH links, run 'dot ai family install --all --adopt'.
+To adopt tools previously installed by dot, run:
+  dot ai family install <ids> --adopt
+Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.
 
 ### Options
 

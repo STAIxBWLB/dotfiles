@@ -578,7 +578,8 @@ removed keeps the claim in place, since that mirror still has a container in it.
 ## dotfiles Must Not Write Directly
 
 - Legacy family-tool prefixes under `~/.local/share/dotfiles/tools/<id>/`
-  are read-only to dot. Migrate family installs with `asuite install --adopt`.
+  are read-only to dot. To migrate tools previously installed by dot, use
+  `dot ai family install <ids> --adopt` with those IDs.
   The standalone dot install tree is documented separately above.
 - `~/.agenthub/releases`, where `ahub upgrade` keeps project daemons.
 - any tool skill root outside the explicit peer filesystem transport above,
@@ -591,6 +592,10 @@ removed keeps the claim in place, since that mirror still has a container in it.
   directories under `~/.maru/skills/**`, or a configured
   `modules.ai.skills.ssot_path`
 - `~/.maru/env/**`
+
+Delegated `dot ai family` mutations let asuite write its suite store
+(default `~/.agenthub/suite/`) and `~/.local/bin/<bin>` entries. With `--adopt`, asuite can replace existing
+entries at those PATH locations, including regular files.
 
 Dot may scan skill directories for diagnostics. Backups and restores exclude
 skill trees. Dot calls `askill capabilities --json` before delegating selected

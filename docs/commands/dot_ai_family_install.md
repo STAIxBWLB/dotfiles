@@ -16,7 +16,7 @@ dot ai family install <id>... | --all [flags]
 ### Options
 
 ```
-      --adopt[=true|false]   adopt existing family PATH links
+      --adopt[=true|false]   replace existing ~/.local/bin entries for the selected tools
       --all[=true|false]     install every tool in the asuite catalog
   -h, --help[=true|false]    help for install
       --version string       exact X.Y.Z version to install, with one id
