@@ -593,6 +593,23 @@ func (e *Engine) askillBinary() string {
 	return e.find("askill")
 }
 
+// askillBunMissing is the next step when askill resolves but its bun runtime
+// does not. askill starts with #!/usr/bin/env bun, so running it would only
+// fail with exit 127 and a stderr line dot keeps private.
+const askillBunMissing = "askill runs on bun, which is not on PATH; install bun, then rerun dot ai setup"
+
+// resolveAskill returns the askill binary, or the reason it cannot run yet.
+func (e *Engine) resolveAskill() (bin, missing string) {
+	bin = e.askillBinary()
+	if bin == "" {
+		return "", "askill is required; run dot ai family install askill"
+	}
+	if e.find("bun") == "" {
+		return "", askillBunMissing
+	}
+	return bin, ""
+}
+
 func (e *Engine) runAskill(ctx context.Context, bin string, args ...string) (string, error) {
 	env := e.environment()
 	if e.opts.ExplicitHome {
@@ -631,9 +648,9 @@ func (e *Engine) askillTargets(ctx context.Context, bin string) ([]string, error
 
 // SkillChoices lists installable names from the same provider used for selected setup.
 func (e *Engine) SkillChoices(ctx context.Context) ([]string, error) {
-	bin := e.askillBinary()
-	if bin == "" {
-		return nil, errors.New("askill is required; run dot ai family install askill")
+	bin, missing := e.resolveAskill()
+	if missing != "" {
+		return nil, errors.New(missing)
 	}
 	if _, err := e.askillTargets(ctx, bin); err != nil {
 		return nil, err
@@ -660,10 +677,10 @@ func (e *Engine) SkillChoices(ctx context.Context) ([]string, error) {
 
 func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operation) ItemResult {
 	r := ItemResult{ID: "shared-skills", Kind: "skills"}
-	bin := e.askillBinary()
-	if bin == "" {
+	bin, missing := e.resolveAskill()
+	if missing != "" {
 		r.Status = "deferred-prerequisite"
-		r.Detail = "askill is required; run dot ai family install askill"
+		r.Detail = missing
 		return r
 	}
 	if len(s.Agents) == 0 {

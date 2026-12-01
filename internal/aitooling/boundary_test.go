@@ -111,6 +111,7 @@ esac
 			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			fakeBinary(t, e, "bun")
 			e.exec = execute
 			selection := config.AIToolingConfig{Agents: []string{"claude", "codex"}, Skills: []string{"demo"}}
 			if r := e.skills(ctx, selection, Inspect); r.Status != "missing" {

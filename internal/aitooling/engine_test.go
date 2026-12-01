@@ -100,6 +100,10 @@ func TestUpdateReportsLiveProcessesAndStopsNone(t *testing.T) {
 }
 func fakeBinary(t *testing.T, e *Engine, name string) string {
 	t.Helper()
+	if name == "askill" {
+		// askill runs on bun; a usable askill fixture needs its runtime too.
+		fakeBinary(t, e, "bun")
+	}
 	p := filepath.Join(e.opts.HomeDir, ".local", "bin", name)
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		t.Fatal(err)
@@ -756,6 +760,25 @@ func TestAntigravityDefersUnavailablePin(t *testing.T) {
 	}
 	if !strings.Contains(r.Items[0].Detail, "1.2.12") || !strings.Contains(r.Items[0].Detail, "1.0.0") {
 		t.Fatal(r.Items[0])
+	}
+}
+
+func TestAskillWithoutBunDefersWithoutRunning(t *testing.T) {
+	e := testEngine(t)
+	bin := fakeBinary(t, e, "askill")
+	if err := os.Remove(filepath.Join(filepath.Dir(bin), "bun")); err != nil {
+		t.Fatal(err)
+	}
+	e.exec = func(_ context.Context, c command) (string, error) {
+		t.Fatalf("askill must not run without bun: %s %v", c.Path, c.Args)
+		return "", nil
+	}
+	r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
+	if r.Status != "deferred-prerequisite" || r.Detail != askillBunMissing {
+		t.Fatalf("skills = %s %q", r.Status, r.Detail)
+	}
+	if _, err := e.SkillChoices(context.Background()); err == nil || err.Error() != askillBunMissing {
+		t.Fatalf("SkillChoices err = %v", err)
 	}
 }
 
