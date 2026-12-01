@@ -112,7 +112,7 @@ func decodeCommandDiagnostic(bin string, err error, stderr []byte) error {
 
 func (d *jsonCommandFailure) valid() bool {
 	return d.Code != "" && strings.IndexFunc(d.Code, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
 	}) < 0 && strings.TrimSpace(d.Message) != "" &&
 		strings.IndexFunc(d.Message, unicode.IsControl) < 0 && strings.IndexFunc(d.Next, unicode.IsControl) < 0
 }
