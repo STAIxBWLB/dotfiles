@@ -343,17 +343,18 @@ func (s UserContainerState) IsZero() bool {
 
 // UserAIState holds user selections for AI CLI/config helpers.
 type UserAIState struct {
-	Policy     *AIPolicyConfig  `yaml:"policy,omitempty" json:"policy,omitempty"`
-	Tooling    *AIToolingConfig `yaml:"tooling,omitempty"`
-	Enabled    bool             `yaml:"enabled,omitempty"`
-	AgentsSSOT bool             `yaml:"agents_ssot,omitempty"`
-	HUD        bool             `yaml:"hud,omitempty"`
-	Skills     AISkillsConfig   `yaml:"skills,omitempty"`
+	SuiteMinVersion string           `yaml:"suite_min_version,omitempty"`
+	Policy          *AIPolicyConfig  `yaml:"policy,omitempty" json:"policy,omitempty"`
+	Tooling         *AIToolingConfig `yaml:"tooling,omitempty"`
+	Enabled         bool             `yaml:"enabled,omitempty"`
+	AgentsSSOT      bool             `yaml:"agents_ssot,omitempty"`
+	HUD             bool             `yaml:"hud,omitempty"`
+	Skills          AISkillsConfig   `yaml:"skills,omitempty"`
 }
 
 // IsZero lets yaml.v3 omit an unset AI block from user state.
 func (a UserAIState) IsZero() bool {
-	return !a.Enabled && !a.AgentsSSOT && !a.HUD && a.Skills.IsZero() && a.Tooling == nil && a.Policy == nil
+	return !a.Enabled && !a.AgentsSSOT && !a.HUD && a.Skills.IsZero() && a.Tooling == nil && a.Policy == nil && a.SuiteMinVersion == ""
 }
 
 // UserGitState holds user selections for git helper behavior.
@@ -1033,6 +1034,9 @@ func ApplyStateToConfig(cfg *Config, state *UserState) {
 	if state.Modules.AI.Policy != nil {
 		cfg.Modules.AI.Enabled = true
 		cfg.Modules.AI.Policy = state.Modules.AI.Policy.Clone()
+	}
+	if state.Modules.AI.SuiteMinVersion != "" {
+		cfg.Modules.AI.SuiteMinVersion = state.Modules.AI.SuiteMinVersion
 	}
 	if state.Modules.AI.Tooling != nil {
 		cfg.Modules.AI.Enabled = true

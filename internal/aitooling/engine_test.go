@@ -331,14 +331,7 @@ func TestAskillSetupTargetsExactSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := testEngine(t)
 			e.opts.DryRun = tc.dry
-			fakeBinary(t, e, "askill")
-			bin := filepath.Join(e.FamilyRoot(), "askill", "current", "bin", "askill")
-			if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(bin, nil, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			bin := fakeBinary(t, e, "askill")
 			var agents []string
 			e.exec = func(_ context.Context, c command) (string, error) {
 				if c.Path != bin {
@@ -921,5 +914,23 @@ func TestExplicitHomeIgnoresRelativeProviderProfiles(t *testing.T) {
 	}
 	if out, err := e.runAskill(ctx, "askill", "capabilities", "--json"); err != nil || out != "executed" {
 		t.Fatalf("runAskill = %q, %v", out, err)
+	}
+}
+
+func TestAskillPrefersAdoptedPathEntryToLegacyInstall(t *testing.T) {
+	e := testEngine(t)
+	legacy := filepath.Join(e.FamilyRoot(), "askill", "current", "bin", "askill")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.askillBinary(); got != legacy {
+		t.Fatalf("legacy fallback = %q, want %q", got, legacy)
+	}
+	adopted := fakeBinary(t, e, "askill")
+	if got := e.askillBinary(); got != adopted {
+		t.Fatalf("adopted path = %q, want %q", got, adopted)
 	}
 }

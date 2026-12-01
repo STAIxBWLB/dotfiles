@@ -1,0 +1,119 @@
+package aitooling
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
+)
+
+func TestSuiteReleaseChecksumBeforePublish(t *testing.T) {
+	const archiveName = "asuite-v0.1.1-aarch64-apple-darwin.tar.gz"
+	const bin = "#!/bin/sh\ncase \"$0\" in */dotfiles/asuite/.staging-*/extracted/asuite) ;; *) exit 75 ;; esac\nprintf 'asuite 0.1.1\\n'\n"
+	var archive bytes.Buffer
+	gzipWriter := gzip.NewWriter(&archive)
+	tarWriter := tar.NewWriter(gzipWriter)
+	if err := tarWriter.WriteHeader(&tar.Header{Name: "asuite", Mode: 0o755, Size: int64(len(bin))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(tarWriter, bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(tarWriter.Close(), gzipWriter.Close()); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(archive.Bytes()))
+	for _, tc := range []struct{ name, digest string }{
+		{"mismatch", strings.Repeat("0", 64)},
+		{"verified", digest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/" + archiveName:
+					_, _ = w.Write(archive.Bytes())
+				case "/asuite-v0.1.1-aarch64-apple-darwin.sha256":
+					_, _ = fmt.Fprintf(w, "%s  %s\n", tc.digest, archiveName)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			err := e.installSuiteRelease(context.Background(), server.URL, "0.1.1", "aarch64-apple-darwin")
+			if paths, globErr := filepath.Glob(filepath.Join(e.opts.HomeDir, suiteRootRel, ".staging-*")); globErr != nil || len(paths) != 0 {
+				t.Fatalf("staging paths after install = %v, %v", paths, globErr)
+			}
+			if tc.name == "mismatch" {
+				if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+					t.Fatalf("wrong digest: %v", err)
+				}
+				if path := e.SuiteBinary(); path != "" {
+					t.Fatalf("published an unverified executable: %s", path)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			installed := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+			got, err := os.ReadFile(installed)
+			if string(got) != bin || err != nil || e.SuiteBinary() != installed {
+				t.Fatalf("installed binary mismatch: %v", err)
+			}
+			if _, err := os.Stat(e.FamilyRoot()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("legacy store was created: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunSuiteDoesNotProbeVersionBeforeAdmission(t *testing.T) {
+	e := testEngine(t)
+	path := fakeBinary(t, e, "asuite")
+	marker := filepath.Join(e.opts.HomeDir, "invoked")
+	t.Setenv("ASUITE_TEST_MARKER", marker)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n: > \"$ASUITE_TEST_MARKER\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var acquired bool
+	e.acquire = func(_ context.Context, opts resourceguard.Options) (func(), error) {
+		acquired = true
+		if opts.ScopeKey != "tooling" {
+			t.Fatalf("wrong admission scope: %s", opts.ScopeKey)
+		}
+		return nil, &resourceguard.DeferredError{Reason: "maintenance slot busy"}
+	}
+	err := e.RunSuite(context.Background(), "", nil, io.Discard, io.Discard, "install", "--all")
+	var deferred *resourceguard.DeferredError
+	if !acquired || !errors.As(err, &deferred) {
+		t.Fatalf("expected admission deferral, got %v", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("asuite ran under deferral: %v", err)
+	}
+}
+
+func TestRunSuiteRejectsOldVersion(t *testing.T) {
+	e := testEngine(t)
+	path := fakeBinary(t, e, "asuite")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n[ \"$1\" = --version ] || exit 42\nprintf 'asuite 0.1.1\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := e.RunSuite(context.Background(), "0.1.2", nil, io.Discard, io.Discard, "list", "--json")
+	if err == nil || !strings.Contains(err.Error(), "asuite 0.1.1 is older than required 0.1.2; run dot ai suite install") {
+		t.Fatalf("old version was not refused: %v", err)
+	}
+}

@@ -1,14 +1,6 @@
 ## dot ai family rollback
 
-Make a family tool's previous version current again
-
-### Synopsis
-
-Make the previous version of a family tool current again
-(ahub, amem, vmem, acon, ares, arev, askill, atex).
-
-Running processes are listed and keep their files; new sessions start the
-restored version. The version it leaves becomes 'previous'.
+Activate the previous family tool version
 
 ```
 dot ai family rollback <id> [flags]
@@ -40,5 +32,5 @@ dot ai family rollback <id> [flags]
 
 ### SEE ALSO
 
-* [dot ai family](dot_ai_family.md)	 - Install agent-hub family tools side by side
+* [dot ai family](dot_ai_family.md)	 - Manage agent family tools through asuite
 

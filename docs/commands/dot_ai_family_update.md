@@ -1,14 +1,6 @@
 ## dot ai family update
 
-Move installed family tools to the registry's latest version
-
-### Synopsis
-
-Move each named family tool, or with no ids every installed one, to the
-registry's latest version. A tool that is not installed is reported and
-skipped, and one already newer than the registry's latest is left as is.
-With --dry-run nothing is written: each tool is shown as already current or
-with the version it would move to.
+Update selected or active family tools
 
 ```
 dot ai family update [id...] [flags]
@@ -24,8 +16,7 @@ dot ai family update [id...] [flags]
 ### Options
 
 ```
-      --adopt[=true|false]   repoint an existing ~/.local/bin/<bin> symlink, leaving the other install in place
-  -h, --help[=true|false]    help for update
+  -h, --help[=true|false]   help for update
 ```
 
 ### Options inherited from parent commands
@@ -42,5 +33,5 @@ dot ai family update [id...] [flags]
 
 ### SEE ALSO
 
-* [dot ai family](dot_ai_family.md)	 - Install agent-hub family tools side by side
+* [dot ai family](dot_ai_family.md)	 - Manage agent family tools through asuite
 

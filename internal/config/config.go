@@ -319,12 +319,13 @@ func (c WatchdogTelegramConfig) IsZero() bool {
 
 // AIConfig configures AI helper files plus optional agents and skills SSOT deployment.
 type AIConfig struct {
-	Policy     *AIPolicyConfig  `yaml:"policy,omitempty" json:"policy,omitempty"`
-	Tooling    *AIToolingConfig `yaml:"tooling,omitempty"`
-	Enabled    bool             `yaml:"enabled"`
-	AgentsSSOT bool             `yaml:"agents_ssot,omitempty"`
-	HUD        bool             `yaml:"hud,omitempty"`
-	Skills     AISkillsConfig   `yaml:"skills,omitempty"`
+	SuiteMinVersion string           `yaml:"suite_min_version,omitempty"`
+	Policy          *AIPolicyConfig  `yaml:"policy,omitempty" json:"policy,omitempty"`
+	Tooling         *AIToolingConfig `yaml:"tooling,omitempty"`
+	Enabled         bool             `yaml:"enabled"`
+	AgentsSSOT      bool             `yaml:"agents_ssot,omitempty"`
+	HUD             bool             `yaml:"hud,omitempty"`
+	Skills          AISkillsConfig   `yaml:"skills,omitempty"`
 }
 
 // AISkillsConfig provides defaults for the read-only `dot ai skills`

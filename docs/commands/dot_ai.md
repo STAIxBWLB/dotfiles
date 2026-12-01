@@ -51,7 +51,7 @@ dot ai [flags]
 * [dot ai backup](dot_ai_backup.md)	 - Snapshot only AI settings (dot backup is the front door)
 * [dot ai coauthor-guard](dot_ai_coauthor-guard.md)	 - Warn or block AI-added Co-authored commit trailers
 * [dot ai export](dot_ai_export.md)	 - Export AI settings to a portable tar.gz archive
-* [dot ai family](dot_ai_family.md)	 - Install agent-hub family tools side by side
+* [dot ai family](dot_ai_family.md)	 - Manage agent family tools through asuite
 * [dot ai handoff](dot_ai_handoff.md)	 - Share local development notes across selected agents
 * [dot ai hud](dot_ai_hud.md)	 - Manage dot-native Claude Code and Codex HUD status lines
 * [dot ai import](dot_ai_import.md)	 - Import AI settings from a portable tar.gz archive
@@ -63,6 +63,7 @@ dot ai [flags]
 * [dot ai session](dot_ai_session.md)	 - Launch controlled agents with adaptive policy
 * [dot ai setup](dot_ai_setup.md)	 - Select agent CLIs, add-ons, instructions and skills
 * [dot ai skills](dot_ai_skills.md)	 - Diagnose AI Markdown skills (read-only)
+* [dot ai suite](dot_ai_suite.md)	 - Manage the asuite binary
 * [dot ai tools](dot_ai_tools.md)	 - Inspect or reconcile selected development tooling
 * [dot ai update](dot_ai_update.md)	 - Update explicitly selected agent CLIs and development tools
 * [dot ai vault](dot_ai_vault.md)	 - Register vmem as the agents' vault server

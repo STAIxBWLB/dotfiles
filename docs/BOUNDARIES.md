@@ -9,8 +9,8 @@ setup to it. Native, plugin, and system bundles remain owned by their installers
 The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
 OpenCode, Genspark Gencode, pi and Antigravity. The automatic add-on catalog
 is limited to ripwire, Open Code Review, GSD and ponytail. Project memory is
-amem, which dot registers and installs only through `dot ai family install`
-(see `~/.kiro/settings/mcp.json` below); claude-mem is retired, and dot neither
+amem. Dot delegates its installation to asuite and manages registration as
+described under `~/.kiro/settings/mcp.json` below. claude-mem is retired, and dot neither
 reads nor writes what is left of it.
 Selection limits managed writes; it does not hide existing globally
 discoverable skills from unselected agents. Gencode and pi install through
@@ -128,18 +128,12 @@ Dot-owned state trees:
   directory goes on PATH through the shell module's `00-exports.sh`. Setup
   also removes `~/.config/shell/45-container.sh`, only when it still matches
   the old hand-written workaround byte for byte
-- `~/.local/share/dotfiles/tools/<id>/` — versioned family-tool installs
-  (ahub's global CLI, amem, vmem, acon, ares, arev, and askill).
-  Only `dot ai family install`, `update`, and `rollback` write these family-tool
-  prefixes. Each `<version>/` is staged in `.staging-<version>-*` and renamed
-  into place. The `current` and `previous` links each move by an atomic rename.
-  A version other than current and previous is removed only when no running
-  process uses it. Dot never writes `~/.agenthub/releases`, where `ahub upgrade`
-  keeps project daemons.
-  The PATH entry `~/.local/bin/<bin>` is a symlink to
-  `tools/<id>/current/bin/<bin>`; it is written when absent, and an existing
-  symlink from another install is repointed only with `--adopt` (its target is
-  left in place). A regular file there is never replaced
+- `~/.local/share/dotfiles/asuite/bin/asuite` is written by
+  `dot ai suite install` after verifying the release archive's SHA-256 and the
+  binary's version. The installer refuses to replace a non-regular destination.
+  Release files are staged under `~/.local/share/dotfiles/asuite/.staging-*`.
+  The installer writes a sibling `.asuite-*` temporary file and atomically
+  renames it into place.
 - `~/.local/share/dotfiles/tools/dot/` is written by standalone `dot update`
   and `dot rollback`: verified release binaries in `<version>/bin/dot`, the
   previously installed binary (a `snapshot-<sha256>` directory for a development
@@ -584,6 +578,11 @@ removed keeps the claim in place, since that mirror still has a container in it.
 
 ## dotfiles Must Not Write Directly
 
+- Legacy family-tool prefixes under `~/.local/share/dotfiles/tools/<id>/`
+  are read-only to dot. To migrate tools previously installed by dot, use
+  `dot ai family install <ids> --adopt` with those IDs.
+  The standalone dot install tree is documented separately above.
+- `~/.agenthub/releases`, where `ahub upgrade` keeps project daemons.
 - any tool skill root outside the explicit peer filesystem transport above,
   including resolved alternate profiles and roots such as `~/.claude/skills/**`,
   `~/.codex/skills/**`, `~/.agents/skills/**`, `~/.gemini/skills/**`,
@@ -594,6 +593,11 @@ removed keeps the claim in place, since that mirror still has a container in it.
   directories under `~/.maru/skills/**`, or a configured
   `modules.ai.skills.ssot_path`
 - `~/.maru/env/**`
+
+Delegated `dot ai family` mutations let asuite write its suite store
+(default `~/.agenthub/suite/`) and `~/.local/bin/<bin>` entries. With `--adopt`, asuite can replace existing
+entries at those PATH locations, including regular files. asuite also
+refreshes its own console plugin manifests during install and rollback.
 
 Dot may scan skill directories for diagnostics. Backups and restores exclude
 skill trees. Dot calls `askill capabilities --json` before delegating selected

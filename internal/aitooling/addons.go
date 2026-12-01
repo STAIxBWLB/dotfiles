@@ -583,8 +583,8 @@ func (e *Engine) gsdPi(ctx context.Context, pin string, r ItemResult, op Operati
 
 func (e *Engine) askillBinary() string {
 	for _, path := range []string{
-		filepath.Join(e.FamilyRoot(), "askill", "current", "bin", "askill"),
 		filepath.Join(e.opts.HomeDir, ".local", "bin", "askill"),
+		filepath.Join(e.FamilyRoot(), "askill", "current", "bin", "askill"),
 	} {
 		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode()&0111 != 0 {
 			return path
