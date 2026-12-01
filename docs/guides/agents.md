@@ -35,8 +35,8 @@ separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection
 that still lists the retired `claude-mem` add-on is read without it.
 
-The agent-hub family tools ahub, amem, vmem, acon, ares and arev install side by side
-with `dot ai family install <id>... [--version X.Y.Z]` (`--all` for every one),
+The agent-hub family tools ahub, amem, vmem, acon, ares, arev and askill install
+side by side with `dot ai family install <id>... [--version X.Y.Z]` (`--all` for every one),
 and `dot ai family update [id...]` moves each installed tool to the registry's
 latest version; `--dry-run` on either shows which tools are already current and
 which would move, and writes nothing. Tools run one after another, and a failure
@@ -56,8 +56,14 @@ agent; it does not run it. After ahub activates, dot prints the `ahub setup`
 line that moves the shared Claude plugin to the same version; it does not run
 it either. For arev, `arev setup <host>` previews registering `arev mcp` and
 installing the review skill. Run `arev setup <host> --apply` to make those
-changes. For ahub, acon, ares and arev, dot notes when Bun is missing from
-PATH. arev requires Bun 1.4.4 or newer.
+changes. After askill activates, dot prints `askill setup console --root ...`
+to register the console plugin using the installed package path and
+`askill setup <host> --skills <csv>` to link selected skills into an agent.
+Both commands preview changes by default. Add `--apply` to write the changes.
+dot does not run either command.
+
+For ahub, acon, ares, arev and askill, dot notes when Bun is missing from PATH.
+arev and askill require Bun 1.4.4 or newer.
 
 ```bash
 dot ai family install --all       # every family tool, latest release
