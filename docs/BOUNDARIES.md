@@ -128,18 +128,11 @@ Dot-owned state trees:
   directory goes on PATH through the shell module's `00-exports.sh`. Setup
   also removes `~/.config/shell/45-container.sh`, only when it still matches
   the old hand-written workaround byte for byte
-- `~/.local/share/dotfiles/tools/<id>/` — versioned family-tool installs
-  (ahub's global CLI, amem, vmem, acon, ares, arev, and askill).
-  Only `dot ai family install`, `update`, and `rollback` write these family-tool
-  prefixes. Each `<version>/` is staged in `.staging-<version>-*` and renamed
-  into place. The `current` and `previous` links each move by an atomic rename.
-  A version other than current and previous is removed only when no running
-  process uses it. Dot never writes `~/.agenthub/releases`, where `ahub upgrade`
-  keeps project daemons.
-  The PATH entry `~/.local/bin/<bin>` is a symlink to
-  `tools/<id>/current/bin/<bin>`; it is written when absent, and an existing
-  symlink from another install is repointed only with `--adopt` (its target is
-  left in place). A regular file there is never replaced
+- `~/.local/share/dotfiles/asuite/bin/asuite` is written by
+  `dot ai suite install` after verifying the release archive's SHA-256 and the
+  binary's version. The installer refuses to replace a non-regular destination.
+  It writes a sibling `.asuite-*` temporary file and atomically renames it into
+  place.
 - `~/.local/share/dotfiles/tools/dot/` is written by standalone `dot update`
   and `dot rollback`: verified release binaries in `<version>/bin/dot`, the
   previously installed binary (a `snapshot-<sha256>` directory for a development
@@ -584,6 +577,10 @@ removed keeps the claim in place, since that mirror still has a container in it.
 
 ## dotfiles Must Not Write Directly
 
+- Legacy family-tool prefixes under `~/.local/share/dotfiles/tools/<id>/`
+  are read-only to dot. Migrate family installs with `asuite install --adopt`.
+  The standalone dot install tree is documented separately above.
+- `~/.agenthub/releases`, where `ahub upgrade` keeps project daemons.
 - any tool skill root outside the explicit peer filesystem transport above,
   including resolved alternate profiles and roots such as `~/.claude/skills/**`,
   `~/.codex/skills/**`, `~/.agents/skills/**`, `~/.gemini/skills/**`,
