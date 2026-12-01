@@ -328,12 +328,11 @@ type AIConfig struct {
 }
 
 // AISkillsConfig provides defaults for the read-only `dot ai skills`
-// diagnostics (status/path). Runtime skill symlinks are managed by the Maru
-// app; dot never writes them.
+// diagnostics (status/path). askill owns runtime skill symlinks.
 type AISkillsConfig struct {
 	Enabled  bool     `yaml:"enabled,omitempty"`   // deprecated: ignored, kept so legacy configs still load
-	Provider string   `yaml:"provider,omitempty"`  // maru or path
-	SSOTPath string   `yaml:"ssot_path,omitempty"` // optional for provider=maru
+	Provider string   `yaml:"provider,omitempty"`  // askill or path
+	SSOTPath string   `yaml:"ssot_path,omitempty"` // optional for provider=askill
 	Tools    []string `yaml:"tools,omitempty"`     // default tool targets for diagnostics
 }
 

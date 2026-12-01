@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,22 +125,25 @@ func applyLegacyKeys(state *UserState, raw []byte) {
 	}
 }
 
-// retiredSkillsTools are skills tool ids that were inventory-only and are no
-// longer managed targets (anchor -> maru rename, July 2026).
-var retiredSkillsTools = map[string]bool{"agents": true, "gemini": true, "antigravity": true}
+// retiredSkillsTools are old inventory selectors without a managed host ID.
+var retiredSkillsTools = map[string]bool{"agents": true, "antigravity": true}
 
 // retiredCaskTokens maps cask tokens renamed upstream to their current name.
 var retiredCaskTokens = map[string]string{"anchor": "maru-workspace"}
 
-// rewriteRetiredValues replaces values renamed during the anchor -> maru
-// rename with their current form, in memory, the way applyLegacyKeys does for
-// retired keys. The next save writes the current form and prints the
-// migration note. Like applyLegacyKeys it never persists anything itself.
+// rewriteRetiredValues migrates retired config values in memory. The next
+// save persists the current values and prints a migration note.
 func rewriteRetiredValues(state *UserState) {
 	skills := &state.Modules.AI.Skills
-	if strings.EqualFold(strings.TrimSpace(skills.Provider), "anchor") {
-		skills.Provider = "maru"
-		state.carriedLegacy = append(state.carriedLegacy, "modules.ai.skills.provider=anchor")
+	switch provider := strings.ToLower(strings.TrimSpace(skills.Provider)); provider {
+	case "anchor", "maru":
+		// A saved ssot_path is a flat <root>/<name>/SKILL.md tree; askill
+		// reads <root>/active, so keep that root readable as a path provider.
+		skills.Provider = "askill"
+		if strings.TrimSpace(skills.SSOTPath) != "" {
+			skills.Provider = "path"
+		}
+		state.carriedLegacy = append(state.carriedLegacy, "modules.ai.skills.provider="+provider)
 	}
 	if len(skills.Tools) > 0 {
 		kept := skills.Tools[:0:0]
@@ -488,9 +492,10 @@ type UserSSHState struct {
 // validProfiles lists the allowed profile names.
 var validProfiles = []string{"minimal", "full", "server"}
 
-var validAISkillsTools = map[string]bool{
-	"claude": true,
-	"codex":  true,
+// AISkillsTools lists configurable skill hosts. The installed provider reports
+// which of these hosts it can currently manage.
+func AISkillsTools() []string {
+	return []string{"claude", "codex", "kimi", "pi", "qwen", "jcode", "opencode", "gemini", "agy", "grok"}
 }
 
 // Validate performs lightweight sanity checks on critical fields.
@@ -633,11 +638,11 @@ func validateAISkillsConfig(skills AISkillsConfig) error {
 	}
 	provider := strings.ToLower(strings.TrimSpace(skills.Provider))
 	switch provider {
-	case "", "maru", "path": // empty falls back to CLI defaults
-	case "anchor":
-		return fmt.Errorf("modules.ai.skills.provider %q was renamed: use maru", skills.Provider)
+	case "", "askill", "path": // empty falls back to CLI defaults
+	case "anchor", "maru":
+		return fmt.Errorf("modules.ai.skills.provider %q was renamed: use askill", skills.Provider)
 	default:
-		return fmt.Errorf("modules.ai.skills.provider must be maru or path (got %q)", skills.Provider)
+		return fmt.Errorf("modules.ai.skills.provider must be askill or path (got %q)", skills.Provider)
 	}
 	if provider == "path" && strings.TrimSpace(skills.SSOTPath) == "" {
 		return fmt.Errorf("modules.ai.skills.ssot_path is required when provider is path")
@@ -648,8 +653,8 @@ func validateAISkillsConfig(skills AISkillsConfig) error {
 		if tool == "" {
 			return fmt.Errorf("modules.ai.skills.tools may not contain empty entries")
 		}
-		if !validAISkillsTools[tool] {
-			return fmt.Errorf("modules.ai.skills.tools entry %q must be one of: claude, codex", raw)
+		if !slices.Contains(AISkillsTools(), tool) {
+			return fmt.Errorf("modules.ai.skills.tools entry %q must be one of: %s", raw, strings.Join(AISkillsTools(), ", "))
 		}
 		if seen[tool] {
 			return fmt.Errorf("modules.ai.skills.tools contains duplicate entry %q", raw)

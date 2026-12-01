@@ -4,15 +4,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
 
 const (
-	SkillsProviderMaru = "maru"
-	SkillsProviderPath = "path"
+	SkillsProviderAskill = "askill"
+	SkillsProviderPath   = "path"
 
-	DefaultMaruSkillsRoot = "~/.maru/skills"
+	DefaultAskillSkillsRoot = "~/.agenthub/skills"
 
 	SkillLinkStatusInSync        = "in-sync"
 	SkillLinkStatusMissing       = "missing"
@@ -21,8 +22,8 @@ const (
 )
 
 // SkillsManager reports drift between a configured skills SSOT and per-tool
-// skill roots. It is read-only: the Maru app owns skill sources, the registry,
-// runtime symlinks, and tool federation; dotfiles only diagnoses.
+// skill roots. It is read-only: the configured provider owns skill sources
+// and runtime symlinks.
 type SkillsManager struct {
 	HomeDir       string
 	Tools         []SkillTool
@@ -73,14 +74,15 @@ type SkillsStatusReport struct {
 	Warnings []string            `json:"warnings,omitempty"`
 }
 
-// RegisteredSkillTools returns provider-managed runtime targets. Maru
-// currently federates skills to Claude Code and Codex only. Broader skill
-// inventories (agents, Gemini, Antigravity) remain available through
-// `dot ai skills list|validate`, but are not treated as managed sync targets.
+// RegisteredSkillTools returns runtime roots known to the read-only diagnostics.
 func RegisteredSkillTools() []SkillTool {
 	return []SkillTool{
 		{ID: "kimi", DisplayName: "Kimi Code", RootPath: "~/.kimi-code/skills"},
 		{ID: "qwen", DisplayName: "Qwen Code", RootPath: "~/.qwen/skills"},
+		{ID: "jcode", DisplayName: "Jcode", RootPath: "~/.jcode/skills"},
+		{ID: "agy", DisplayName: "Antigravity", RootPath: "~/.gemini/antigravity/skills"},
+		{ID: "pi", DisplayName: "Pi", RootPath: "~/.pi/agent/skills"},
+		{ID: "gemini", DisplayName: "Gemini CLI", RootPath: "~/.gemini/skills"},
 		{ID: "grok", DisplayName: "Grok", RootPath: "~/.grok/skills"},
 		{ID: "opencode", DisplayName: "OpenCode", RootPath: "~/.config/opencode/skills"},
 		{
@@ -104,11 +106,6 @@ func NewSkillsManager(homeDir string) *SkillsManager {
 	}
 }
 
-// DefaultMaruSSOTPath returns Maru's runtime skills root.
-func (m *SkillsManager) DefaultMaruSSOTPath() string {
-	return expandHome(DefaultMaruSkillsRoot, m.homeDir())
-}
-
 // DefaultTools returns registered tools whose own skills root directory (e.g.
 // ~/.claude/skills) exists on disk. Used by the read-only path/status commands
 // so they never hard-fail on a missing tool selection. Detecting the skills
@@ -127,7 +124,10 @@ func (m *SkillsManager) DefaultTools() []string {
 		if seen[tool.ID] {
 			continue
 		}
-		root := expandHome(tool.RootPath, m.homeDir())
+		root, err := m.TargetRoot(tool.ID)
+		if err != nil {
+			continue
+		}
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
 			ids = append(ids, tool.ID)
 			seen[tool.ID] = true
@@ -167,6 +167,42 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown skills tool %q", toolID)
 	}
+	if !m.ExplicitHome {
+		var key, root, suffix string
+		switch tool.ID {
+		case "claude", "codex":
+			key, suffix = "CLAUDE_CONFIG_DIR", "skills"
+			if tool.ID == "codex" {
+				key = "CODEX_HOME"
+			}
+			root = strings.TrimSpace(os.Getenv(key))
+			if filepath.IsAbs(root) && isManagedSkillProfile(m.homeDir(), root, tool.ID) {
+				return expandHome(tool.RootPath, m.homeDir()), nil
+			}
+		case "pi":
+			key, suffix = "PI_CODING_AGENT_DIR", "skills"
+			root = strings.TrimSpace(os.Getenv(key))
+		case "gemini":
+			key, suffix = "GEMINI_CLI_HOME", filepath.Join(".gemini", "skills")
+			root = os.Getenv(key)
+		case "jcode":
+			key, suffix = "JCODE_HOME", "skills"
+			var set bool
+			root, set = os.LookupEnv(key)
+			if set && root == "" {
+				return "", fmt.Errorf("JCODE_HOME is set but empty; unset it or supply an absolute directory")
+			}
+		case "qwen":
+			key, suffix = "QWEN_HOME", "skills"
+			root = expandHome(os.Getenv(key), m.homeDir())
+		}
+		if root != "" {
+			if !filepath.IsAbs(root) {
+				return "", fmt.Errorf("%s is relative; unset it or supply an absolute directory", key)
+			}
+			return filepath.Join(root, suffix), nil
+		}
+	}
 	if err := validateInstructionOverride(m.homeDir(), tool.ID, m.ExplicitHome); err != nil {
 		return "", err
 	}
@@ -175,13 +211,53 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 	return filepath.Join(filepath.Dir(instruction), "skills"), nil
 }
 
+func isManagedSkillProfile(home, root, tool string) bool {
+	orca := strings.TrimSpace(os.Getenv("ORCA_USER_DATA_PATH"))
+	if orca == "" {
+		orca = filepath.Join(home, "Library", "Application Support", "orca")
+	}
+	if abs, err := filepath.Abs(orca); err == nil {
+		orca = abs
+	}
+	rel, err := filepath.Rel(canonicalSkillRoot(orca), canonicalSkillRoot(root))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if tool == "claude" {
+		return len(parts) == 3 && parts[0] == "claude-profiles" && parts[2] == "home"
+	}
+	return len(parts) == 3 && parts[0] == "codex-accounts" && parts[2] == "home" ||
+		len(parts) == 2 && parts[0] == "codex-runtime-home" && parts[1] == "home"
+}
+
+// Resolve existing symlinks even when the final profile directory is absent.
+func canonicalSkillRoot(root string) string {
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(root)
+	if parent == root {
+		return root
+	}
+	return filepath.Join(canonicalSkillRoot(parent), filepath.Base(root))
+}
+
 // Status reports target symlink drift for all configured source skills.
 func (m *SkillsManager) Status(opts SkillsOptions) (*SkillsStatusReport, error) {
 	resolved, err := m.resolveOptions(opts)
 	if err != nil {
 		return nil, err
 	}
-	sources, warnings, err := m.listSources(resolved.SSOTPath)
+	sourceRoot := resolved.SSOTPath
+	namePattern := skillNamePattern
+	if resolved.Provider == SkillsProviderAskill {
+		// askill always deploys from <root>/active, whether the root was
+		// resolved or given with --ssot / ssot_path.
+		sourceRoot = filepath.Join(sourceRoot, "active")
+		namePattern = askillSkillNamePattern
+	}
+	sources, warnings, err := m.listSources(sourceRoot, namePattern)
 	if err != nil {
 		return nil, err
 	}
@@ -252,24 +328,30 @@ func (m *SkillsManager) applyTargetStatus(status *SkillTargetStatus) {
 func (m *SkillsManager) resolveOptions(opts SkillsOptions) (SkillsOptions, error) {
 	provider := strings.ToLower(strings.TrimSpace(opts.Provider))
 	ssot := strings.TrimSpace(opts.SSOTPath)
-	if provider == "" && ssot != "" {
-		provider = SkillsProviderPath
-	}
 	if provider == "" {
-		return SkillsOptions{}, fmt.Errorf("skills provider is required (maru or path)")
+		provider = SkillsProviderAskill
+		if ssot != "" {
+			provider = SkillsProviderPath
+		}
 	}
 	switch provider {
-	case SkillsProviderMaru:
+	case SkillsProviderAskill:
 		if ssot == "" {
-			ssot = DefaultMaruSkillsRoot
+			ssot = DefaultAskillSkillsRoot
+			if hub := strings.TrimSpace(os.Getenv("AGENTHUB_HOME")); !m.ExplicitHome && hub != "" {
+				if !filepath.IsAbs(hub) {
+					return SkillsOptions{}, fmt.Errorf("AGENTHUB_HOME is relative; unset it or supply an absolute directory")
+				}
+				ssot = filepath.Join(hub, "skills")
+			}
 		}
 	case SkillsProviderPath:
 		if ssot == "" {
 			return SkillsOptions{}, fmt.Errorf("skills ssot path is required when provider is %q", SkillsProviderPath)
 		}
 	default:
-		if provider == "anchor" {
-			return SkillsOptions{}, fmt.Errorf("skills provider %q was renamed: use %s", opts.Provider, SkillsProviderMaru)
+		if provider == "anchor" || provider == "maru" {
+			return SkillsOptions{}, fmt.Errorf("skills provider %q was renamed: use %s", opts.Provider, SkillsProviderAskill)
 		}
 		return SkillsOptions{}, fmt.Errorf("unknown skills provider %q", opts.Provider)
 	}
@@ -312,7 +394,10 @@ func (m *SkillsManager) resolveToolIDs(ids []string) ([]string, []string, error)
 	return out, warnings, nil
 }
 
-func (m *SkillsManager) listSources(root string) ([]SkillSourceItem, []string, error) {
+// askillSkillNamePattern mirrors askill's SKILL_NAME (agent-skills src/setup.ts).
+var askillSkillNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func (m *SkillsManager) listSources(root string, namePattern *regexp.Regexp) ([]SkillSourceItem, []string, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -327,7 +412,7 @@ func (m *SkillsManager) listSources(root string) ([]SkillSourceItem, []string, e
 		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 			continue
 		}
-		if !skillNamePattern.MatchString(name) {
+		if !namePattern.MatchString(name) {
 			warnings = append(warnings, fmt.Sprintf("ignored invalid skill directory name %s", name))
 			continue
 		}

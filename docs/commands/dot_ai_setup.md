@@ -19,7 +19,7 @@ dot ai setup [flags]
       --agents string                  selected agent IDs, comma separated (empty selects none)
   -h, --help[=true|false]              help for setup
       --non-interactive[=true|false]   require explicit or saved selections without prompting
-      --skills string                  selected Maru skill names or IDs, comma separated
+      --skills string                  selected askill skill names, comma separated
       --tools string                   selected add-on IDs: ripwire,ocr,gsd,ponytail
 ```
 

@@ -100,6 +100,10 @@ func TestUpdateReportsLiveProcessesAndStopsNone(t *testing.T) {
 }
 func fakeBinary(t *testing.T, e *Engine, name string) string {
 	t.Helper()
+	if name == "askill" {
+		// askill runs on bun; a usable askill fixture needs its runtime too.
+		fakeBinary(t, e, "bun")
+	}
 	p := filepath.Join(e.opts.HomeDir, ".local", "bin", name)
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		t.Fatal(err)
@@ -282,34 +286,84 @@ func TestGSDManifestRejectsLocalEditsAndTraversal(t *testing.T) {
 		}
 	}
 }
-func TestMaruCapabilitiesFailClosed(t *testing.T) {
-	e := testEngine(t)
-	fakeBinary(t, e, "maru")
-	e.exec = func(_ context.Context, c command) (string, error) {
-		if strings.Join(c.Args, " ") != "skills capabilities --json" {
-			t.Fatalf("unexpected mutation: %v", c.Args)
-		}
-		return `{}`, nil
-	}
-	r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"kimi"}, Skills: []string{"x"}}, Ensure)
-	if r.Status != "deferred-maru-capability" {
-		t.Fatal(r)
+func TestAskillCapabilitiesFailClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, status, detail string
+		installed                    bool
+	}{
+		{"missing", "", "deferred-prerequisite", "dot ai family install askill", false},
+		{"old schema", `{"schemaVersion":1,"targets":["claude"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "dot ai family update askill", true},
+		{"missing list", `{"schemaVersion":2,"targets":["claude"],"selectedSync":true}`, "deferred-askill-capability", "dot ai family update askill", true},
+		{"unsupported target", `{"schemaVersion":2,"targets":["codex"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "advertised targets: codex", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t)
+			fakeBinary(t, e, "maru")
+			if tc.installed {
+				fakeBinary(t, e, "askill")
+			}
+			e.exec = func(_ context.Context, c command) (string, error) {
+				if !tc.installed || filepath.Base(c.Path) != "askill" || !slices.Equal(c.Args, []string{"capabilities", "--json"}) {
+					t.Fatalf("unexpected command: %s %v", c.Path, c.Args)
+				}
+				return tc.output, nil
+			}
+			r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
+			if r.Status != tc.status || !strings.Contains(r.Detail, tc.detail) {
+				t.Fatal(r)
+			}
+		})
 	}
 }
-func TestMaruSyncTargetsExactSelection(t *testing.T) {
-	e := testEngine(t)
-	fakeBinary(t, e, "maru")
-	var got []string
-	e.exec = func(_ context.Context, c command) (string, error) {
-		if c.Args[1] == "capabilities" {
-			return `{"schemaVersion":1,"targets":["claude","codex","kimi","qwen","grok","opencode"],"selectedSync":true,"list":true}`, nil
-		}
-		got = c.Args
-		return `{"applied":` + fmt.Sprint(c.Args[2] == "--apply") + `,"tools":["kimi","grok"],"desiredSkills":1,"desiredInstalls":2,"actions":[]}`, nil
-	}
-	r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"kimi", "grok"}, Skills: []string{"my-skill"}}, Ensure)
-	if r.Status != "applied" || !reflect.DeepEqual(got, []string{"skills", "sync", "--check", "--tools", "kimi,grok", "--skills", "my-skill", "--json"}) {
-		t.Fatalf("%+v %v", r, got)
+
+func TestAskillSetupTargetsExactSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		op                   Operation
+		dry                  bool
+		mode, change, status string
+	}{
+		{"apply", Ensure, false, "apply", "add", "applied"},
+		{"inspect missing", Inspect, false, "preview", "add", "missing"},
+		{"inspect current", Inspect, false, "preview", "unchanged", "up-to-date"},
+		{"dry-run", Update, true, "preview", "add", "planned"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t)
+			e.opts.DryRun = tc.dry
+			fakeBinary(t, e, "askill")
+			bin := filepath.Join(e.FamilyRoot(), "askill", "current", "bin", "askill")
+			if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(bin, nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var agents []string
+			e.exec = func(_ context.Context, c command) (string, error) {
+				if c.Path != bin {
+					t.Fatalf("selected %s, want %s", c.Path, bin)
+				}
+				if slices.Equal(c.Args, []string{"capabilities", "--json"}) {
+					return `{"schemaVersion":2,"targets":["claude","codex","pi"],"selectedSync":true,"list":true}`, nil
+				}
+				agent := c.Args[1]
+				want := []string{"setup", agent, "--skills", "my-skill,other", "--json"}
+				if tc.mode == "apply" {
+					want = append(want, "--apply")
+				}
+				if !slices.Equal(c.Args, want) {
+					t.Fatalf("args = %v, want %v", c.Args, want)
+				}
+				agents = append(agents, agent)
+				return fmt.Sprintf(`{"mode":%q,"rows":[{"host":%q,"name":"my-skill","change":%q},{"host":%q,"name":"other","change":"unchanged"}]}`, tc.mode, agent, tc.change, agent), nil
+			}
+			selected := config.AIToolingConfig{Agents: []string{"codex", "pi"}, Skills: []string{"my-skill", "other"}}
+			r := e.skills(context.Background(), selected, tc.op)
+			if r.Status != tc.status || !slices.Equal(agents, selected.Agents) {
+				t.Fatalf("%+v calls=%v", r, agents)
+			}
+		})
 	}
 }
 func TestOpenCodeExistingPinPreserved(t *testing.T) {
@@ -387,18 +441,78 @@ func TestPluginDigestDetectsNativeCacheEdits(t *testing.T) {
 		t.Fatal("same-version local cache edit not detected")
 	}
 }
-func TestMaruValidJSONIsNotEnough(t *testing.T) {
+func TestAskillSetupReadsRefusalFromNonzeroExit(t *testing.T) {
 	e := testEngine(t)
-	fakeBinary(t, e, "maru")
-	e.exec = func(_ context.Context, c command) (string, error) {
-		if c.Args[1] == "capabilities" {
-			return `{"schemaVersion":1,"targets":["claude"],"selectedSync":true,"list":true}`, nil
-		}
-		return `{"applied":true,"actions":[{"action":"conflict"}]}`, nil
+	bin := fakeBinary(t, e, "askill")
+	script := `#!/bin/sh
+if [ "$1" = capabilities ]; then
+  printf '%s\n' '{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"list":true}'
+  exit 0
+fi
+printf '%s\n' 'private diagnostic' >&2
+printf '%s\n' '{"mode":"apply","rows":[{"host":"claude","name":"*","change":"refused","code":"foreign-entry","reason":"target already exists","next":"askill doctor"}]}'
+exit 1
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
+	e.exec = execute
 	r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
-	if r.Status == "applied" {
+	if r.Status != "deferred-skill-conflict" || !strings.Contains(r.Detail, "foreign-entry") ||
+		!strings.Contains(r.Detail, "target already exists") || !strings.Contains(r.Detail, "askill doctor") ||
+		strings.Contains(r.Detail, "private diagnostic") {
 		t.Fatal(r)
+	}
+}
+
+func TestAskillSetupReportsCompletedHostsBeforeLaterFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, change, output, detail string
+	}{
+		{"refusal", "add", `{"mode":"apply","rows":[{"host":"codex","name":"x","change":"refused","reason":"foreign link","next":"askill doctor"}]}`, "foreign link"},
+		{"command error", "unchanged", "", "exit status 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t)
+			fakeBinary(t, e, "askill")
+			e.exec = func(_ context.Context, c command) (string, error) {
+				switch {
+				case c.Args[0] == "capabilities":
+					return `{"schemaVersion":2,"targets":["claude","codex"],"selectedSync":true,"list":true}`, nil
+				case c.Args[1] == "claude":
+					return fmt.Sprintf(`{"mode":"apply","rows":[{"host":"claude","name":"x","change":%q}]}`, tc.change), nil
+				default:
+					return tc.output, fmt.Errorf("exit status 1")
+				}
+			}
+			r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude", "codex"}, Skills: []string{"x"}}, Ensure)
+			if r.Status != "partial" || !strings.Contains(r.Detail, "completed setup for claude") ||
+				!strings.Contains(r.Detail, "codex") || !strings.Contains(r.Detail, tc.detail) || !strings.Contains(r.Detail, "askill doctor") {
+				t.Fatalf("result = %+v", r)
+			}
+		})
+	}
+}
+
+func TestAskillSetupRejectsIncompleteReports(t *testing.T) {
+	for _, body := range []string{
+		`{"mode":"apply","rows":[]}`,
+		`{"mode":"preview","rows":[{"host":"claude","name":"x","change":"add"}]}`,
+		`{"mode":"apply","rows":[{"host":"codex","name":"x","change":"add"}]}`,
+		`{"mode":"apply","rows":[{"host":"claude","name":"y","change":"add"}]}`,
+	} {
+		e := testEngine(t)
+		fakeBinary(t, e, "askill")
+		e.exec = func(_ context.Context, c command) (string, error) {
+			if c.Args[0] == "capabilities" {
+				return `{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"list":true}`, nil
+			}
+			return body, nil
+		}
+		r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
+		if r.Status != "unknown" || !strings.Contains(r.Detail, "dot ai family update askill") {
+			t.Fatalf("%s: %+v", body, r)
+		}
 	}
 }
 
@@ -646,5 +760,112 @@ func TestAntigravityDefersUnavailablePin(t *testing.T) {
 	}
 	if !strings.Contains(r.Items[0].Detail, "1.2.12") || !strings.Contains(r.Items[0].Detail, "1.0.0") {
 		t.Fatal(r.Items[0])
+	}
+}
+
+func TestAskillWithoutBunDefersWithoutRunning(t *testing.T) {
+	e := testEngine(t)
+	bin := fakeBinary(t, e, "askill")
+	if err := os.Remove(filepath.Join(filepath.Dir(bin), "bun")); err != nil {
+		t.Fatal(err)
+	}
+	e.exec = func(_ context.Context, c command) (string, error) {
+		t.Fatalf("askill must not run without bun: %s %v", c.Path, c.Args)
+		return "", nil
+	}
+	r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
+	if r.Status != "deferred-prerequisite" || r.Detail != askillBunMissing {
+		t.Fatalf("skills = %s %q", r.Status, r.Detail)
+	}
+	if _, err := e.SkillChoices(context.Background()); err == nil || err.Error() != askillBunMissing {
+		t.Fatalf("SkillChoices err = %v", err)
+	}
+}
+
+func TestAskillStructuredCommandFailures(t *testing.T) {
+	for _, operation := range []string{"capabilities", "list", "setup"} {
+		t.Run(operation, func(t *testing.T) {
+			e := testEngine(t)
+			bin := fakeBinary(t, e, "askill")
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = %s ]; then
+  printf '%%s\n' 'private preamble' '{"code":"older","message":"discard me"}' '{"code":"source_error","message":"catalog unavailable","next":"askill source list"}' >&2
+  exit 1
+fi
+printf '%%s\n' '{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"list":true}'
+`, operation)
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e.exec = execute
+			ctx := context.Background()
+			var detail string
+			if operation == "list" {
+				_, err := e.SkillChoices(ctx)
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				detail = err.Error()
+			} else {
+				r := e.skills(ctx, config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
+				detail = r.Detail
+			}
+			for _, want := range []string{"source_error", "catalog unavailable", "askill source list"} {
+				if !strings.Contains(detail, want) {
+					t.Errorf("diagnostic %q missing %q", detail, want)
+				}
+			}
+			for _, unwanted := range []string{"private preamble", "discard me", "dot ai family update askill"} {
+				if strings.Contains(detail, unwanted) {
+					t.Errorf("diagnostic %q contains %q", detail, unwanted)
+				}
+			}
+		})
+	}
+}
+
+func TestCommandDiagnosticUsesBoundedStderrTail(t *testing.T) {
+	var stderr diagnosticTail
+	_, _ = stderr.Write([]byte("old output\n" + strings.Repeat("x", 32<<10)))
+	_, _ = stderr.Write([]byte("\nrecent failure\n"))
+	err := decodeCommandDiagnostic("askill", fmt.Errorf("exit status 1"), stderr.data)
+	if len(stderr.data) > 16<<10 || err.Error() != "askill failed: exit status 1" {
+		t.Fatalf("unexpected diagnostic %q", err)
+	}
+}
+
+func TestAskillSetupReportsSuccessfulSkillsAlongsideRefusal(t *testing.T) {
+	e := testEngine(t)
+	fakeBinary(t, e, "askill")
+	e.exec = func(_ context.Context, c command) (string, error) {
+		if c.Args[0] == "capabilities" {
+			return `{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"list":true}`, nil
+		}
+		return `{"mode":"apply","rows":[{"host":"claude","name":"first-skill","change":"add"},{"host":"claude","name":"second-skill","change":"replace"},{"host":"claude","name":"blocked-skill","change":"refused","code":"foreign-entry","reason":"target already exists","next":"askill doctor"}]}`, fmt.Errorf("exit status 1")
+	}
+	selection := config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"first-skill", "second-skill", "blocked-skill"}}
+	r := e.skills(context.Background(), selection, Ensure)
+	if r.Status != "partial" || !strings.HasPrefix(r.Detail, "askill applied skills for claude (first-skill, second-skill).") ||
+		!strings.Contains(r.Detail, "foreign-entry") || !strings.Contains(r.Detail, "target already exists") ||
+		!strings.Contains(r.Detail, "askill doctor") {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+func TestAskillExplicitHomeRemovesJcodeOverride(t *testing.T) {
+	e := testEngine(t)
+	for _, value := range []string{"", filepath.Join(t.TempDir(), "external")} {
+		t.Setenv("JCODE_HOME", value)
+		e.exec = func(_ context.Context, c command) (string, error) {
+			for _, entry := range c.Env {
+				if strings.HasPrefix(entry, "JCODE_HOME=") {
+					t.Fatal("explicit home retained JCODE_HOME")
+				}
+			}
+			return "", nil
+		}
+		if _, err := e.runAskill(context.Background(), "askill", "capabilities", "--json"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

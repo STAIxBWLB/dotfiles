@@ -3,29 +3,32 @@ package aitooling
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
 )
 
 type command struct {
-	Path    string
-	Args    []string
-	Env     []string
-	Dir     string
-	Input   []byte
-	Timeout time.Duration
+	Path       string
+	Args       []string
+	Env        []string
+	Dir        string
+	Input      []byte
+	Timeout    time.Duration
+	JSONStdout bool // Keep stdout separate and decode structured failures.
 }
 type executor func(context.Context, command) (string, error)
 
-// Keep command output private: installers can print tokens or account details.
-// Errors expose the executable and exit state only, never stdout/stderr.
+// Keep installer output private. Structured commands can return an error
+// diagnostic separately from their JSON result.
 func execute(ctx context.Context, c command) (string, error) {
 	limit := c.Timeout
 	if limit == 0 {
@@ -40,13 +43,78 @@ func execute(ctx context.Context, c command) (string, error) {
 	cmd.WaitDelay = 2 * time.Second
 	var out limitedBuffer
 	cmd.Stdout = &out
-	cmd.Stderr = &out
+	var stderr diagnosticTail
+	if c.JSONStdout {
+		cmd.Stderr = &stderr
+	} else {
+		cmd.Stderr = &out
+	}
 	err := resourceguard.RunCommand(ctx, cmd)
 	if err != nil {
+		if c.JSONStdout {
+			return out.String(), decodeCommandDiagnostic(filepath.Base(c.Path), err, stderr.data)
+		}
 		return "", fmt.Errorf("%s failed: %w", filepath.Base(c.Path), err)
 	}
 
 	return out.String(), nil
+}
+
+type diagnosticTail struct{ data []byte }
+
+func (b *diagnosticTail) Write(p []byte) (int, error) {
+	const limit = 16 << 10
+	n := len(p)
+	if n >= limit {
+		b.data = append(b.data[:0], p[n-limit:]...)
+		return n, nil
+	}
+	if overflow := len(b.data) + n - limit; overflow > 0 {
+		b.data = b.data[:copy(b.data, b.data[overflow:])]
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+
+type jsonCommandFailure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Next    string `json:"next"`
+	cause   error
+}
+
+func (d *jsonCommandFailure) Error() string {
+	detail := d.cause.Error() + ": "
+	if d.Code != "" {
+		detail += d.Code + ": "
+	}
+	detail += d.Message
+	if d.Next != "" {
+		detail += "; next: " + d.Next
+	}
+	return detail
+}
+
+func (d *jsonCommandFailure) Unwrap() error { return d.cause }
+
+func decodeCommandDiagnostic(bin string, err error, stderr []byte) error {
+	cause := fmt.Errorf("%s failed: %w", bin, err)
+	lines := bytes.Split(bytes.TrimSpace(stderr), []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		var d jsonCommandFailure
+		if json.Unmarshal(lines[i], &d) == nil && d.valid() {
+			d.cause = cause
+			return &d
+		}
+	}
+	return cause
+}
+
+func (d *jsonCommandFailure) valid() bool {
+	return d.Code != "" && strings.IndexFunc(d.Code, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_'
+	}) < 0 && strings.TrimSpace(d.Message) != "" &&
+		strings.IndexFunc(d.Message, unicode.IsControl) < 0 && strings.IndexFunc(d.Next, unicode.IsControl) < 0
 }
 
 type limitedBuffer struct{ bytes.Buffer }

@@ -15,9 +15,11 @@ func TestLoadState_RetiredValuesRewrittenOnSave(t *testing.T) {
 	for _, tc := range []struct {
 		name, yaml, gone, want string
 	}{
-		{"anchor provider", "  ai:\n    skills:\n      provider: anchor\n", "provider: anchor", "provider: maru"},
+		{"anchor provider", "  ai:\n    skills:\n      provider: anchor\n", "provider: anchor", "provider: askill"},
+		{"maru provider with ssot_path", "  ai:\n    skills:\n      provider: maru\n      ssot_path: /srv/maru-skills\n", "provider: maru", "provider: path"},
+		{"anchor provider with ssot_path", "  ai:\n    skills:\n      provider: anchor\n      ssot_path: /srv/maru-skills\n", "provider: anchor", "provider: path"},
 		{"skills tool agents", "  ai:\n    skills:\n      provider: maru\n      tools: [claude, agents]\n", "- agents", "- claude"},
-		{"skills tool gemini", "  ai:\n    skills:\n      provider: maru\n      tools: [gemini, codex]\n", "- gemini", "- codex"},
+		{"maru provider retains gemini", "  ai:\n    skills:\n      provider: maru\n      tools: [gemini, codex]\n", "provider: maru", "- gemini"},
 		{"skills tool antigravity", "  ai:\n    skills:\n      provider: maru\n      tools: [antigravity, claude]\n", "- antigravity", "- claude"},
 		{"anchor cask", "  macapps:\n    casks: [raycast, anchor]\n", "- anchor\n", "- maru-workspace"},
 		{"anchor cask dedup", "  macapps:\n    casks: [anchor, maru-workspace]\n", "- anchor\n", "- maru-workspace"},

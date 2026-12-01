@@ -161,9 +161,9 @@ func newAISkillsPathCmd() *cobra.Command {
 }
 
 func addSkillManageFlags(c *cobra.Command) {
-	c.Flags().String("provider", "", "skills SSOT provider: maru or path (defaults to maru)")
-	c.Flags().String("ssot", "", "skills SSOT root path (defaults to ~/.maru/skills for provider=maru)")
-	c.Flags().String("tool", "", "comma-separated managed targets (claude,codex); auto-detected when omitted")
+	c.Flags().String("provider", "", "skills SSOT provider: askill or path (defaults to askill)")
+	c.Flags().String("ssot", "", "skills SSOT root path (askill defaults to ~/.agenthub/skills)")
+	c.Flags().String("tool", "", "comma-separated target IDs (for example claude,codex,pi); auto-detected when omitted")
 }
 
 func skillsOptionsFromCmd(cmd *cobra.Command) (aisettings.SkillsOptions, error) {
@@ -199,18 +199,11 @@ func skillsOptionsFromCmd(cmd *cobra.Command) (aisettings.SkillsOptions, error) 
 		}
 	}
 
-	// Provider defaults to maru when neither a provider nor an ssot is given;
-	// maru auto-defaults ssot to ~/.maru/skills. Gated on both empty so a
-	// lone --ssot still infers provider=path in resolveOptions.
-	if provider == "" && ssot == "" {
-		provider = aisettings.SkillsProviderMaru
-	}
-
 	// CLI-friendly remediation. The library (internal/aisettings) keeps its
 	// validation errors caller-neutral; flag/config guidance is added here,
 	// where --provider/--ssot/--tool actually exist.
 	if provider == aisettings.SkillsProviderPath && ssot == "" {
-		return aisettings.SkillsOptions{}, fmt.Errorf("skills provider %q requires --ssot <dir>; or use --provider maru (defaults to %s)", aisettings.SkillsProviderPath, aisettings.DefaultMaruSkillsRoot)
+		return aisettings.SkillsOptions{}, fmt.Errorf("skills provider %q requires --ssot <dir>; or use --provider askill (defaults to %s)", aisettings.SkillsProviderPath, aisettings.DefaultAskillSkillsRoot)
 	}
 
 	// The read-only diagnostics default the tool set to detected tools
@@ -236,7 +229,7 @@ func newSkillsManagerFromCmd(cmd *cobra.Command) *aisettings.SkillsManager {
 
 func printSkillsStatus(p *Printer, report *aisettings.SkillsStatusReport, verbose bool) {
 	p.Header("AI Skills Status")
-	p.Line("%s", ui.StyleHint.Render("read-only diagnosis; runtime symlinks are managed by the Maru app (sync via Maru)"))
+	p.Line("%s", ui.StyleHint.Render("read-only diagnosis; the configured provider manages runtime symlinks"))
 	printSkillsStatusSummary(p, report)
 	if len(report.Items) > 0 {
 		p.Section("Targets")

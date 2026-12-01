@@ -1,13 +1,13 @@
 {
-  "provider": "maru",
-  "ssot_path": "@HOME@/.maru/skills",
+  "provider": "askill",
+  "ssot_path": "@HOME@/.agenthub/skills",
   "tools": [
     "claude"
   ],
   "sources": [
     {
       "name": "golden-skill",
-      "path": "@HOME@/.maru/skills/golden-skill"
+      "path": "@HOME@/.agenthub/skills/active/golden-skill"
     }
   ],
   "items": [
@@ -15,7 +15,7 @@
       "tool_id": "claude",
       "tool_root": "@HOME@/.claude/skills",
       "skill_name": "golden-skill",
-      "source_path": "@HOME@/.maru/skills/golden-skill",
+      "source_path": "@HOME@/.agenthub/skills/active/golden-skill",
       "target_path": "@HOME@/.claude/skills/golden-skill",
       "status": "conflict",
       "message": "target exists and is not a symlink"

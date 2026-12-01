@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -18,7 +17,7 @@ func newAISetupCmd() *cobra.Command {
 	c := &cobra.Command{Use: "setup", Short: "Select agent CLIs, add-ons, instructions and skills", Args: cobra.NoArgs, RunE: runAISetup}
 	c.Flags().String("agents", "", "selected agent IDs, comma separated (empty selects none)")
 	c.Flags().String("tools", "", "selected add-on IDs: ripwire,ocr,gsd,ponytail")
-	c.Flags().String("skills", "", "selected Maru skill names or IDs, comma separated")
+	c.Flags().String("skills", "", "selected askill skill names, comma separated")
 	c.Flags().Bool("non-interactive", false, "require explicit or saved selections without prompting")
 	return c
 }
@@ -78,7 +77,7 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 		}
 		var options []string
 		if field == "skills" {
-			options, err = maruSkillChoices(cmd)
+			options, err = askillSkillChoices(cmd)
 			if err != nil {
 				printerFrom(cmd).Warn("shared skill selection unavailable: %v; preserving current choices", err)
 				continue
@@ -145,47 +144,8 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 	return runToolingSelection(cmd, *selection, aitooling.Ensure)
 }
 
-func maruSkillChoices(cmd *cobra.Command) ([]string, error) {
+func askillSkillChoices(cmd *cobra.Command) ([]string, error) {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
 	defer cancel()
-	proc := exec.CommandContext(ctx, "maru", "skills", "list", "--json")
-	// Explicit homes must not enumerate another profile's registry.
-	home, _ := cmd.Flags().GetString("home")
-	if home != "" {
-		return nil, fmt.Errorf("interactive registry discovery is unavailable with --home; provide --skills explicitly")
-	}
-	data, err := proc.Output()
-	if err != nil {
-		return nil, err
-	}
-	var records []struct {
-		Name        string `json:"name"`
-		ID          string `json:"id"`
-		Installable bool   `json:"installable"`
-	}
-	if err := json.Unmarshal(data, &records); err != nil {
-		return nil, err
-	}
-	names := map[string]int{}
-	for _, r := range records {
-		if r.Installable {
-			names[r.Name]++
-		}
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, r := range records {
-		if !r.Installable {
-			continue
-		}
-		value := r.Name
-		if value == "" || names[value] > 1 {
-			value = r.ID
-		}
-		if value != "" && !seen[value] {
-			out = append(out, value)
-			seen[value] = true
-		}
-	}
-	return out, nil
+	return familyEngine(cmd).SkillChoices(ctx)
 }

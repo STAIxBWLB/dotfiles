@@ -258,7 +258,7 @@ func goldenAIFixture(t *testing.T) (home, root string) {
 		`{"golden-connector":{}}`)
 	skill := "---\nname: golden-skill\ndescription: A seeded skill so the scan report has one real item.\nschema_version: v1\n---\n\nBody.\n"
 	writeCLITestFile(t, filepath.Join(f.home, ".claude", "skills", "golden-skill", "SKILL.md"), skill)
-	writeCLITestFile(t, filepath.Join(f.home, ".maru", "skills", "golden-skill", "SKILL.md"), skill)
+	writeCLITestFile(t, filepath.Join(f.home, ".agenthub", "skills", "active", "golden-skill", "SKILL.md"), skill)
 	return f.home, f.root
 }
 

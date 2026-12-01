@@ -3,6 +3,7 @@ package configure
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/STAIxBWLB/dotfiles/internal/appsettings"
@@ -50,14 +51,14 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 
 	modeDefault := "none"
 	switch state.Modules.AI.Skills.Provider {
-	case "maru":
-		modeDefault = "maru"
+	case "askill":
+		modeDefault = "askill"
 	case "path":
 		modeDefault = "custom path"
 	}
-	printLine(ui.StyleHint.Render("  Skills SSOT is only used by the read-only `dot ai skills` diagnostics; the Maru app manages runtime symlinks."))
+	printLine(ui.StyleHint.Render("  Skills SSOT is only used by the read-only `dot ai skills` diagnostics; askill manages runtime symlinks."))
 	mode, err := ui.Select("Skills SSOT",
-		[]string{"none", "maru", "custom path"}, modeDefault, false)
+		[]string{"none", "askill", "custom path"}, modeDefault, false)
 	if err != nil {
 		return err
 	}
@@ -68,14 +69,14 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 
 	var skills config.AISkillsConfig
 	switch mode {
-	case "maru":
-		skills.Provider = "maru"
+	case "askill":
+		skills.Provider = "askill"
 		skills.SSOTPath = ""
 	case "custom path":
 		skills.Provider = "path"
 		defaultPath := state.Modules.AI.Skills.SSOTPath
 		if defaultPath == "" {
-			defaultPath = "~/.maru/skills"
+			defaultPath = "~/.agenthub/skills/active"
 		}
 		skills.SSOTPath, err = ui.Input("Skills SSOT path", defaultPath, false)
 		if err != nil {
@@ -85,7 +86,7 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 	toolDefault := state.Modules.AI.Skills.Tools
 	var managedDefaults []string
 	for _, tool := range toolDefault {
-		if tool == "claude" || tool == "codex" {
+		if slices.Contains(config.AISkillsTools(), tool) {
 			managedDefaults = append(managedDefaults, tool)
 		}
 	}
@@ -102,10 +103,16 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 }
 
 func skillToolSelectOptions() []ui.SelectOption {
-	return []ui.SelectOption{
-		{Label: "claude - Claude Code", Value: "claude"},
-		{Label: "codex - Codex CLI", Value: "codex"},
+	names := map[string]string{
+		"claude": "Claude Code", "codex": "Codex CLI", "kimi": "Kimi Code",
+		"pi": "Pi", "qwen": "Qwen Code", "jcode": "Jcode", "opencode": "OpenCode",
+		"gemini": "Gemini CLI", "agy": "Antigravity", "grok": "Grok",
 	}
+	var options []ui.SelectOption
+	for _, tool := range config.AISkillsTools() {
+		options = append(options, ui.SelectOption{Label: tool + " - " + names[tool], Value: tool})
+	}
+	return options
 }
 
 // ConfigureTerminal prompts for prompt style and supported GUI terminal apps.
