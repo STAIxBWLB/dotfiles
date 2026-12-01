@@ -98,6 +98,45 @@ func TestSkillsManagerAskillProviderDefaults(t *testing.T) {
 	}
 }
 
+func TestSkillsManagerAskillExplicitRootReadsActive(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agenthub", "skills")
+	for _, name := range []string{"vault-extract", "foo_bar", "foo.bar", "TeamTools"} {
+		writeSkillTestFile(t, filepath.Join(root, "active", name, "SKILL.md"), "# x\n")
+	}
+	mgr := NewSkillsManager(home)
+	mgr.ExplicitHome = true
+	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderAskill, SSOTPath: root, Tools: []string{"claude"}})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	got := map[string]bool{}
+	for _, s := range report.Sources {
+		got[s.Name] = true
+	}
+	for _, want := range []string{"vault-extract", "foo_bar", "foo.bar", "TeamTools"} {
+		if !got[want] {
+			t.Errorf("missing askill source %q in %#v (warnings %v)", want, report.Sources, report.Warnings)
+		}
+	}
+}
+
+func TestSkillsManagerPathProviderKeepsLegacyNamePattern(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "skills")
+	writeSkillTestFile(t, filepath.Join(root, "ok-skill", "SKILL.md"), "# x\n")
+	writeSkillTestFile(t, filepath.Join(root, "Bad_Name", "SKILL.md"), "# x\n")
+	mgr := NewSkillsManager(home)
+	mgr.ExplicitHome = true
+	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderPath, SSOTPath: root, Tools: []string{"claude"}})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(report.Sources) != 1 || report.Sources[0].Name != "ok-skill" {
+		t.Fatalf("sources = %#v", report.Sources)
+	}
+}
+
 func TestSkillsManagerRejectsRetiredInventoryOnlyTargets(t *testing.T) {
 	mgr := NewSkillsManager(t.TempDir())
 	for _, tool := range []string{"agents", "antigravity"} {

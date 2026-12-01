@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -249,10 +250,14 @@ func (m *SkillsManager) Status(opts SkillsOptions) (*SkillsStatusReport, error) 
 		return nil, err
 	}
 	sourceRoot := resolved.SSOTPath
-	if resolved.Provider == SkillsProviderAskill && strings.TrimSpace(opts.SSOTPath) == "" {
+	namePattern := skillNamePattern
+	if resolved.Provider == SkillsProviderAskill {
+		// askill always deploys from <root>/active, whether the root was
+		// resolved or given with --ssot / ssot_path.
 		sourceRoot = filepath.Join(sourceRoot, "active")
+		namePattern = askillSkillNamePattern
 	}
-	sources, warnings, err := m.listSources(sourceRoot)
+	sources, warnings, err := m.listSources(sourceRoot, namePattern)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +394,10 @@ func (m *SkillsManager) resolveToolIDs(ids []string) ([]string, []string, error)
 	return out, warnings, nil
 }
 
-func (m *SkillsManager) listSources(root string) ([]SkillSourceItem, []string, error) {
+// askillSkillNamePattern mirrors askill's SKILL_NAME (agent-skills src/setup.ts).
+var askillSkillNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func (m *SkillsManager) listSources(root string, namePattern *regexp.Regexp) ([]SkillSourceItem, []string, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -404,7 +412,7 @@ func (m *SkillsManager) listSources(root string) ([]SkillSourceItem, []string, e
 		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 			continue
 		}
-		if !skillNamePattern.MatchString(name) {
+		if !namePattern.MatchString(name) {
 			warnings = append(warnings, fmt.Sprintf("ignored invalid skill directory name %s", name))
 			continue
 		}

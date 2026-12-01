@@ -79,7 +79,8 @@ func TestAISkillsApplySubcommandRemoved(t *testing.T) {
 func TestAISkillsStatusUsesLegacyEnabledConfigWithoutActingOnIt(t *testing.T) {
 	home := t.TempDir()
 	ssot := filepath.Join(home, "maru-skills")
-	writeCLITestFile(t, filepath.Join(ssot, "vault-extract", "SKILL.md"), "# Vault Extract\n")
+	// The askill provider always reads <root>/active, also for a carried maru root.
+	writeCLITestFile(t, filepath.Join(ssot, "active", "vault-extract", "SKILL.md"), "# Vault Extract\n")
 	// Legacy config: modules.ai.skills.enabled is deprecated but must still load.
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"),
 		"name: Test\nprofile: full\nmodules:\n  ai:\n    enabled: true\n    skills:\n      enabled: true\n      provider: maru\n      ssot_path: "+ssot+"\n      tools: [claude]\n")
