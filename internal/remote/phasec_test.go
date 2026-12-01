@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/admission"
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
@@ -231,6 +232,110 @@ func TestPruneHandlesPerRunVerifyRefs(t *testing.T) {
 	for _, want := range []string{"'refs/verify/aaaaaaaaaaaa/abc-n'", "'refs/verify/aaaaaaaaaaaa/abc-n-base'", "name=-verify-aaaaaaaaaaaa$"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("lacks %s:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPruneScriptsUnderZshLogin(t *testing.T) {
+	zsh, err := osexec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is unavailable")
+	}
+	home := t.TempDir()
+	h := testHost()
+	records := filepath.Join(home, h.Root, ".dot-remote")
+	rel := "gone project/nested"
+	mirror := filepath.Join(home, h.Root, rel)
+	for _, dir := range []string{records, mirror, filepath.Join(home, h.GitRoot)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(records, MirrorKey(rel)), []byte(rel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(script string) string {
+		t.Helper()
+		c := osexec.Command(zsh, "-flc", "docker() { :; }; "+script)
+		c.Env = append(os.Environ(), "HOME="+home, "ZDOTDIR="+home)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("zsh prune script failed: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out := run(pruneListScriptFor(h)); !strings.Contains(out, "\tfree\t"+rel) {
+		t.Fatalf("mirror missing from listing: %s", out)
+	}
+	run(pruneMirrorScript(h, rel))
+	if _, err := os.Stat(mirror); !os.IsNotExist(err) {
+		t.Fatalf("mirror survived prune: %v", err)
+	}
+	run(pruneListScriptFor(h))
+}
+
+func TestPruneReportsAndReleasesOnlyStaleRemoteLeases(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	h := testHost()
+	f := &pruneFixture{listing: strings.Join([]string{
+		"mirror\t" + MirrorKey("gone/dead") + "\tfree\tgone/dead",
+		"mirror\t" + MirrorKey("gone/reused") + "\tfree\tgone/reused",
+		"mirror\t" + MirrorKey("gone/live") + "\tfree\tgone/live",
+		"ref\trepo-1.git\trefs/verify/" + MirrorKey("gone/reused") + "/existing",
+	}, "\n")}
+	d := f.deps(root)
+	now := time.Now()
+	d.Store.Now = func() time.Time { return now }
+	live := selfLease(t, root)
+	live.Host = h.Name
+	dead := live
+	child := osexec.Command("sh", "-c", ":")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dead.PID = child.Process.Pid
+	reused := live
+	reused.PIDStart = "Mon Jan 1 00:00:00 2001"
+	for rel, lease := range map[string]admission.Lease{"gone/dead": dead, "gone/reused": reused, "gone/live": live} {
+		if slot, holder, err := d.Store.Acquire(ctx, filepath.Join(root, rel), admission.ClassRemote, lease); err != nil || slot == nil {
+			t.Fatalf("lease %s: holder = %+v, err = %v", rel, holder, err)
+		}
+	}
+	now = now.Add(time.Hour)
+	leases, err := d.Store.ObserveLeases(ctx)
+	if err != nil || len(leases) != 3 {
+		t.Fatalf("observed leases = %+v, %v", leases, err)
+	}
+	for _, lease := range leases {
+		if lease.Stale != (filepath.Base(lease.Scope) != "live") {
+			t.Errorf("unexpected lease judgment: %+v", lease)
+		}
+	}
+	for _, yes := range []bool{false, true} {
+		report, err := d.Prune(ctx, Config{LocalRoot: root}, h, PruneOptions{Yes: yes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := map[string]int{}
+		for _, item := range report.Items {
+			counts[item.Kind]++
+			if item.Removed != yes || item.Error != "" {
+				t.Errorf("--yes=%v, unexpected item %+v", yes, item)
+			}
+		}
+		if counts["stale-lease"] != 2 || counts["mirror"] != 2 || counts["verify-ref"] != 1 ||
+			len(report.Skipped) != 1 || !strings.Contains(report.Skipped[0], "gone/live") {
+			t.Fatalf("--yes=%v report = %+v", yes, report)
+		}
+		wantCalls, wantLeases := 0, 3
+		if yes {
+			wantCalls, wantLeases = 3, 1
+		}
+		left, err := d.Store.ListLeases()
+		if len(f.calls) != wantCalls || err != nil || len(left) != wantLeases ||
+			(yes && left[0].Scope != filepath.Join(root, "gone/live")) {
+			t.Fatalf("--yes=%v calls = %d, leases = %+v, err = %v", yes, len(f.calls), left, err)
 		}
 	}
 }

@@ -494,7 +494,12 @@ deleted. A verify ref is left while its verify container still runs, and a
 container that was restarted since the listing is left too. Job directories
 kept after a failed `dot remote job` are listed but never removed: their `out/`
 may be the only copy of what the job made, so read and delete them yourself.
-The caches stay warm in their volumes; prune does not touch them.
+The caches stay warm in their volumes.
+
+`dot admit status` and `dot remote prune` mark expired remote leases as stale
+when the original local process has exited or its PID has been reused.
+`dot remote prune --yes` rechecks ownership under the reclaim lock before
+releasing a stale lease. A live or unverifiable owner keeps its lease.
 
 ## GPU Server Provisioning
 

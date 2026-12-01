@@ -74,6 +74,7 @@ type Lease struct {
 	AcquiredAt  time.Time `json:"acquired_at"`
 	HeartbeatAt time.Time `json:"heartbeat_at"`
 	Deadline    time.Time `json:"deadline"`
+	Stale       bool      `json:"stale,omitempty"` // Set by ObserveLeases only.
 	// Index is the slot within its (scope, class): 0 is the original slot,
 	// higher indexes are the configured extra capacity and an overflow slot a
 	// bypass took. It is omitted at 0 so an existing lease file is unchanged.
@@ -436,35 +437,13 @@ const reclaimStaleAfter = time.Minute
 // winner's fresh lease. busy=true means the slot is (or became) someone
 // else's; the caller reports the holder.
 func (s *Store) reclaimAndAcquire(ctx context.Context, dir string, judged *Lease, lease Lease, scope, class string) (*Slot, bool, error) {
-	lockPath := dir + ".reclaim"
-	locked := false
-	for attempt := 0; attempt < 2; attempt++ {
-		err := os.Mkdir(lockPath, 0o755)
-		if err == nil {
-			locked = true
-			break
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, false, fmt.Errorf("taking reclaim lock %s: %w", lockPath, err)
-		}
-		info, statErr := os.Lstat(lockPath)
-		if statErr != nil {
-			if errors.Is(statErr, fs.ErrNotExist) {
-				continue
-			}
-			return nil, false, statErr
-		}
-		if s.now().Sub(info.ModTime()) <= reclaimStaleAfter {
-			return nil, true, nil // another reclaimer is working; the slot is busy
-		}
-		if err := os.Remove(lockPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, false, fmt.Errorf("reclaiming stale reclaim lock %s: %w", lockPath, err)
-		}
+	release, err := s.takeReclaimLock(dir)
+	if err != nil {
+		return nil, false, err
 	}
-	if !locked {
+	if release == nil {
 		return nil, true, nil
 	}
-	release := func() { _ = os.Remove(lockPath) }
 	stillStale, err := s.reverifyStale(ctx, dir, judged)
 	if err != nil || !stillStale {
 		release()
@@ -496,6 +475,39 @@ func (s *Store) reclaimAndAcquire(ctx context.Context, dir string, judged *Lease
 	return &Slot{store: s, dir: dir, lease: lease}, false, nil
 }
 
+// takeReclaimLock serializes stale-slot removal. A nil release means busy.
+func (s *Store) takeReclaimLock(dir string) (func(), error) {
+	lockPath := dir + ".reclaim"
+	locked := false
+	for attempt := 0; attempt < 2; attempt++ {
+		err := os.Mkdir(lockPath, 0o755)
+		if err == nil {
+			locked = true
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("taking reclaim lock %s: %w", lockPath, err)
+		}
+		info, statErr := os.Lstat(lockPath)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				continue
+			}
+			return nil, statErr
+		}
+		if s.now().Sub(info.ModTime()) <= reclaimStaleAfter {
+			return nil, nil // another reclaimer is working; the slot is busy
+		}
+		if err := os.Remove(lockPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("reclaiming stale reclaim lock %s: %w", lockPath, err)
+		}
+	}
+	if !locked {
+		return nil, nil
+	}
+	return func() { _ = os.Remove(lockPath) }, nil
+}
+
 // reverifyStale re-checks, under the reclaim lock, that the slot is still
 // stale in exactly the way the caller judged: same lease identity, deadline
 // still expired, owner incarnation still verifiably gone. Any change — a
@@ -524,7 +536,9 @@ func (s *Store) reverifyStale(ctx context.Context, dir string, judged *Lease) (b
 	if judged == nil {
 		return false, nil // a corrupt lease became readable: changed hands
 	}
-	if current.PID != judged.PID || !current.AcquiredAt.Equal(judged.AcquiredAt) ||
+	if current.PID != judged.PID || current.PIDStart != judged.PIDStart ||
+		current.Scope != judged.Scope || current.Class != judged.Class || current.Index != judged.Index ||
+		!current.AcquiredAt.Equal(judged.AcquiredAt) ||
 		!current.HeartbeatAt.Equal(judged.HeartbeatAt) {
 		return false, nil // changed underneath us; no longer our judgment to act on
 	}
@@ -984,6 +998,47 @@ func (s *Store) ListLeases() ([]Lease, error) {
 		out = append(out, lease)
 	}
 	return out, nil
+}
+
+// ObserveLeases classifies expired remote leases whose local process identity
+// can be verified as gone. Fresh, live, and unverifiable leases stay held.
+func (s *Store) ObserveLeases(ctx context.Context) ([]Lease, error) {
+	leases, err := s.ListLeases()
+	if err != nil {
+		return nil, err
+	}
+	for i := range leases {
+		lease := &leases[i]
+		lease.Stale = false
+		if lease.Class != ClassRemote || lease.PID <= 0 || lease.PIDStart == "" || s.now().Before(lease.Deadline) {
+			continue
+		}
+		matches, err := watchdog.ProcessStartMatches(ctx, s.Runner, lease.PID, lease.PIDStart)
+		lease.Stale = err == nil && !matches
+	}
+	return leases, nil
+}
+
+// ReleaseStaleRemoteLease removes only the observed stale lease. A changed
+// record, live owner or busy reclaim lock leaves the slot in place.
+func (s *Store) ReleaseStaleRemoteLease(ctx context.Context, lease Lease) (bool, error) {
+	if lease.Class != ClassRemote || !lease.Stale || lease.PID <= 0 || lease.PIDStart == "" {
+		return false, nil
+	}
+	dir := s.slotDir(lease.Scope, lease.Class, lease.Index)
+	release, err := s.takeReclaimLock(dir)
+	if err != nil || release == nil {
+		return false, err
+	}
+	defer release()
+	ok, err := s.reverifyStale(ctx, dir, &lease)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return false, fmt.Errorf("releasing stale remote lease: %w", err)
+	}
+	return true, nil
 }
 
 // NestedScope reports whether env (the value of DOT_ADMISSION_SCOPE) marks

@@ -21,10 +21,9 @@ type PruneOptions struct {
 
 // PruneItem is one thing prune found to remove.
 type PruneItem struct {
-	// Kind is "mirror", "verify-ref" or "container".
+	// Kind is "mirror", "verify-ref", "container" or "stale-lease".
 	Kind string `json:"kind"`
-	// Name is the mirror's relative path, the ref (bare repo and ref name), or
-	// the container name.
+	// Name identifies the mirror, verify ref, container or lease.
 	Name string `json:"name"`
 	// Why says what makes it removable.
 	Why string `json:"why"`
@@ -68,7 +67,8 @@ func jobListScript(h Host) string {
 // pruneListTemplate lists, read-only, the mirror records with whether each is
 // claimed, the leftover verify refs, and this prefix's containers that are not
 // running.
-const pruneListTemplate = `records="$HOME"/%s/.dot-remote
+const pruneListTemplate = `if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+records="$HOME"/%s/.dot-remote
 if [ -L "$records" ]; then
   printf 'error\t%%s is a symlink, so its claims and records would live outside the mirror root: replace it with a directory, then rerun dot remote prune\n' "$records"
 elif [ -d "$records" ]; then
@@ -92,10 +92,10 @@ fi
 if ! listed=$(%s ps -a --filter %s --format '{{.Names}}\t{{.Status}}' 2>&1); then
   printf 'error\tcannot list containers (%%s): check that %%s works for this user on this host (ssh %%s %%s ps), then rerun dot remote prune\n' "$listed" %s %s %s
 else
-  printf '%%s\n' "$listed" | while IFS='	' read -r name status; do
+  printf '%%s\n' "$listed" | while IFS='	' read -r name cstate; do
     [ -n "$name" ] || continue
-    case "$status" in Up*|up*|Running*|running*) continue;; esac
-    printf 'container\t%%s\t%%s\n' "$name" "$status"
+    case "$cstate" in Up*|up*|Running*|running*) continue;; esac
+    printf 'container\t%%s\t%%s\n' "$name" "$cstate"
   done
 fi
 %s
@@ -104,7 +104,8 @@ exit 0`
 // pruneMirrorTemplate removes one mirror only while no run holds it: it takes
 // the mirror's claim itself, so a run starting now defers instead of syncing
 // into a directory being deleted.
-const pruneMirrorTemplate = `records="$HOME"/%s/.dot-remote
+const pruneMirrorTemplate = `if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+records="$HOME"/%s/.dot-remote
 lock="$records"/%s.claim
 if [ -L "$records" ]; then echo "refused: $records is a symlink, so the claim and the record would be outside the mirror root; replace it with a directory, then rerun dot remote prune" >&2; exit 4; fi
 root="$HOME"/%s
@@ -124,8 +125,8 @@ trap 'rmdir "$lock" 2>/dev/null' EXIT
 if ! running=$(%s ps --filter %s --format '{{.Names}}' 2>&1); then echo "cannot tell whether a run is using this mirror ($running); run dot remote prune again once the runtime answers" >&2; exit 3; fi
 if [ -n "$running" ]; then echo 'busy: a container is running in this mirror without a claim; run dot remote prune again after it ends' >&2; exit 3; fi
 rm -rf "$target" "$records"/%s
-status=$?
-exit $status`
+rc=$?
+exit "$rc"`
 
 // pruneRefTemplate deletes one leftover verify ref, unless the verify that
 // pushed it is still running.
@@ -244,6 +245,11 @@ func (d Deps) Prune(ctx context.Context, cfg Config, h Host, opts PruneOptions) 
 	if err != nil {
 		return report, fmt.Errorf("listing %s: %w", h.Name, err)
 	}
+	for _, line := range strings.Split(out, "\n") {
+		if detail, ok := strings.CutPrefix(line, "error\t"); ok {
+			return report, fmt.Errorf("%s: %s", h.Name, detail)
+		}
+	}
 	// The mirror paths this machine holds a lease on, as relative paths, and
 	// their keys: a verify pushes its refs before its container starts, so a
 	// ref of a held key may belong to a verify that is about to fetch it.
@@ -252,11 +258,27 @@ func (d Deps) Prune(ctx context.Context, cfg Config, h Host, opts PruneOptions) 
 	if d.Store == nil {
 		return report, fmt.Errorf("the admission store is unavailable, so prune cannot tell which mirrors this machine is using: run dot admit status to check it, then rerun dot remote prune")
 	}
-	leases, lerr := d.Store.ListLeases()
+	leases, lerr := d.Store.ObserveLeases(ctx)
 	if lerr != nil {
 		return report, fmt.Errorf("reading this machine's leases (%w), so prune cannot tell which mirrors are in use: run dot admit status to check the store, then rerun dot remote prune", lerr)
 	}
 	for _, lease := range leases {
+		if lease.Stale && (lease.Host == "" || lease.Host == h.Name) {
+			item := PruneItem{Kind: "stale-lease", Name: fmt.Sprintf("%s (pid %d)", lease.Scope, lease.PID),
+				Why: "the heartbeat expired and the original process is gone"}
+			if opts.Yes {
+				item.Removed, lerr = d.Store.ReleaseStaleRemoteLease(ctx, lease)
+				if lerr != nil {
+					item.Error = lerr.Error()
+				} else if !item.Removed {
+					item.Error = "lease changed or is busy; rerun dot remote prune"
+				}
+			}
+			report.Items = append(report.Items, item)
+			if !opts.Yes || item.Removed {
+				continue
+			}
+		}
 		if rel, rerr := cfg.Rel(lease.Scope); rerr == nil {
 			heldRels[rel] = true
 			heldKeys[MirrorKey(rel)] = true
@@ -302,10 +324,6 @@ func (d Deps) Prune(ctx context.Context, cfg Config, h Host, opts PruneOptions) 
 				continue
 			}
 			report.Kept = append(report.Kept, KeptJob{Profile: fields[1], Dir: fields[2]})
-		case "error":
-			if len(fields) > 1 {
-				return report, fmt.Errorf("%s: %s", h.Name, fields[1])
-			}
 		}
 	}
 	// A mirror is removable only when no claimed record and no held lease sits
@@ -354,6 +372,8 @@ func (d Deps) Prune(ctx context.Context, cfg Config, h Host, opts PruneOptions) 
 		item := &report.Items[i]
 		var script string
 		switch item.Kind {
+		case "stale-lease":
+			continue // Checked against current ownership before selecting remote removals.
 		case "mirror":
 			script = pruneMirrorScript(h, item.Name)
 		case "verify-ref":

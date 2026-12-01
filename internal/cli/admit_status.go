@@ -74,7 +74,7 @@ func runAdmitStatus(cmd *cobra.Command, _ []string) error {
 	// advances or resets it — only real gate runs move the streak.
 	d := admission.EvaluatePressure(snap, th, hist, now)
 	d = admission.ApplyIgnore(d, policy.Ignore, policy.IgnoreSource)
-	owners, err := store.ListLeases()
+	owners, err := store.ObserveLeases(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -160,6 +160,9 @@ func runAdmitStatus(cmd *cobra.Command, _ []string) error {
 	}
 	for _, l := range owners {
 		line := fmt.Sprintf("  %s [%s] %s pid %d since %s", l.Scope, l.Class, l.Owner, l.PID, l.AcquiredAt.Format(time.RFC3339))
+		if l.Stale {
+			line += " [stale]"
+		}
 		if l.Index > 0 {
 			line += fmt.Sprintf(" slot %d", l.Index)
 		}
