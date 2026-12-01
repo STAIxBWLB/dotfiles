@@ -103,9 +103,14 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 }
 
 func skillToolSelectOptions() []ui.SelectOption {
+	names := map[string]string{
+		"claude": "Claude Code", "codex": "Codex CLI", "kimi": "Kimi Code",
+		"pi": "Pi", "qwen": "Qwen Code", "jcode": "Jcode", "opencode": "OpenCode",
+		"gemini": "Gemini CLI", "agy": "Antigravity", "grok": "Grok",
+	}
 	var options []ui.SelectOption
 	for _, tool := range config.AISkillsTools() {
-		options = append(options, ui.SelectOption{Label: tool, Value: tool})
+		options = append(options, ui.SelectOption{Label: tool + " - " + names[tool], Value: tool})
 	}
 	return options
 }

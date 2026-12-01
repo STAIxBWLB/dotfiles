@@ -72,7 +72,6 @@ var pathBoundaryTable = []pathBoundaryEntry{
 	{"HUDManager.codexConfigPath", classHomeWrite},
 	{"InstructionPath", classHomeWrite},
 	{"PreserveForeignHooksPath", classTransform},
-	{"SkillsManager.DefaultMaruSSOTPath", classReadOnly},
 	{"VmemManager.ClaudeConfigPath", classReadOnly}, // the status read only reads it; Claude Code owns it
 	{"VmemManager.CodexConfigPath", classReadOnly},  // the status read only reads it; the person owns it
 	{"VmemManager.CopilotMCPPath", classHomeWrite},

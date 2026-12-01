@@ -18,9 +18,9 @@ dot ai skills status [flags]
 ```
   -h, --help[=true|false]   help for status
       --json[=true|false]   print JSON
-      --provider string     skills SSOT provider: askill, maru or path (defaults to maru without config)
-      --ssot string         skills SSOT root path (askill: ~/.agenthub/skills; maru: ~/.maru/skills)
-      --tool string         comma-separated managed targets (claude,codex); auto-detected when omitted
+      --provider string     skills SSOT provider: askill or path (defaults to askill)
+      --ssot string         skills SSOT root path (askill defaults to ~/.agenthub/skills)
+      --tool string         comma-separated target IDs (for example claude,codex,pi); auto-detected when omitted
 ```
 
 ### Options inherited from parent commands

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -612,7 +613,7 @@ func (e *Engine) askillTargets(ctx context.Context, bin string) ([]string, error
 	}
 	if err != nil || json.Unmarshal([]byte(out), &capabilities) != nil || capabilities.SchemaVersion != 2 ||
 		!capabilities.SelectedSync || !capabilities.List || len(capabilities.Targets) == 0 {
-		return nil, errors.New("installed askill lacks the selected skill federation contract")
+		return nil, errors.New("installed askill lacks the selected skill federation contract; run dot ai family update askill")
 	}
 	return capabilities.Targets, nil
 }
@@ -668,7 +669,7 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 	for _, agent := range s.Agents {
 		if !slices.Contains(targets, agent) {
 			r.Status = "deferred-askill-capability"
-			r.Detail = "askill does not support selected target " + agent
+			r.Detail = fmt.Sprintf("askill does not support selected target %s (advertised targets: %s); remove %s from modules.ai.tooling.agents and from modules.ai.skills.tools if listed there", agent, strings.Join(targets, ", "), agent)
 			return r
 		}
 	}
@@ -685,21 +686,33 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		out, runErr := e.runAskill(ctx, bin, args...)
 		var report skillSyncReport
 		decoded := json.Unmarshal([]byte(out), &report) == nil
-		if decoded && report.Mode == mode && slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
-			return row.Change == "refused"
-		}) {
-			r.Status = "deferred-skill-conflict"
-			r.Detail = "askill refused selected skill setup for " + agent
-			return r
+		if decoded && report.Mode == mode {
+			if i := slices.IndexFunc(report.Rows, func(row skillSyncRow) bool { return row.Change == "refused" }); i >= 0 {
+				row := report.Rows[i]
+				r.Status = "deferred-skill-conflict"
+				r.Detail = "askill refused selected skill setup for " + agent
+				if row.Code != "" {
+					r.Detail += " (" + row.Code + ")"
+				}
+				if row.Reason != "" {
+					r.Detail += ": " + row.Reason
+				}
+				next := row.Next
+				if next == "" {
+					next = "run askill doctor"
+				}
+				r.Detail += "; next: " + next
+				return r
+			}
 		}
 		if runErr != nil {
 			r.Status = "failed"
-			r.Detail = "askill selected skill setup failed for " + agent
+			r.Detail = fmt.Sprintf("askill selected skill setup failed for %s: %v; run askill doctor", agent, runErr)
 			return r
 		}
 		if !decoded || !report.valid(agent, mode, s.Skills) {
 			r.Status = "unknown"
-			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent
+			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent + "; run dot ai family update askill"
 			return r
 		}
 		changed = changed || slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
@@ -729,6 +742,9 @@ type skillSyncRow struct {
 	Host   string `json:"host"`
 	Name   string `json:"name"`
 	Change string `json:"change"`
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+	Next   string `json:"next"`
 }
 
 func (r skillSyncReport) valid(agent, mode string, skills []string) bool {

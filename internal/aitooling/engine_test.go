@@ -284,13 +284,13 @@ func TestGSDManifestRejectsLocalEditsAndTraversal(t *testing.T) {
 }
 func TestAskillCapabilitiesFailClosed(t *testing.T) {
 	for _, tc := range []struct {
-		name, output, status string
-		installed            bool
+		name, output, status, detail string
+		installed                    bool
 	}{
-		{"missing", "", "deferred-prerequisite", false},
-		{"old schema", `{"schemaVersion":1,"targets":["claude"],"selectedSync":true,"list":true}`, "deferred-askill-capability", true},
-		{"missing list", `{"schemaVersion":2,"targets":["claude"],"selectedSync":true}`, "deferred-askill-capability", true},
-		{"unsupported target", `{"schemaVersion":2,"targets":["codex"],"selectedSync":true,"list":true}`, "deferred-askill-capability", true},
+		{"missing", "", "deferred-prerequisite", "dot ai family install askill", false},
+		{"old schema", `{"schemaVersion":1,"targets":["claude"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "dot ai family update askill", true},
+		{"missing list", `{"schemaVersion":2,"targets":["claude"],"selectedSync":true}`, "deferred-askill-capability", "dot ai family update askill", true},
+		{"unsupported target", `{"schemaVersion":2,"targets":["codex"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "advertised targets: codex", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := testEngine(t)
@@ -305,7 +305,7 @@ func TestAskillCapabilitiesFailClosed(t *testing.T) {
 				return tc.output, nil
 			}
 			r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
-			if r.Status != tc.status || !tc.installed && !strings.Contains(r.Detail, "dot ai family install askill") {
+			if r.Status != tc.status || !strings.Contains(r.Detail, tc.detail) {
 				t.Fatal(r)
 			}
 		})
@@ -446,7 +446,7 @@ if [ "$1" = capabilities ]; then
   exit 0
 fi
 printf '%s\n' 'private diagnostic' >&2
-printf '%s\n' '{"mode":"apply","rows":[{"host":"claude","name":"*","change":"refused"}]}'
+printf '%s\n' '{"mode":"apply","rows":[{"host":"claude","name":"*","change":"refused","code":"foreign-entry","reason":"target already exists","next":"askill doctor"}]}'
 exit 1
 `
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
@@ -454,7 +454,9 @@ exit 1
 	}
 	e.exec = execute
 	r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
-	if r.Status != "deferred-skill-conflict" {
+	if r.Status != "deferred-skill-conflict" || !strings.Contains(r.Detail, "foreign-entry") ||
+		!strings.Contains(r.Detail, "target already exists") || !strings.Contains(r.Detail, "askill doctor") ||
+		strings.Contains(r.Detail, "private diagnostic") {
 		t.Fatal(r)
 	}
 }
@@ -475,7 +477,7 @@ func TestAskillSetupRejectsIncompleteReports(t *testing.T) {
 			return body, nil
 		}
 		r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
-		if r.Status != "unknown" {
+		if r.Status != "unknown" || !strings.Contains(r.Detail, "dot ai family update askill") {
 			t.Fatalf("%s: %+v", body, r)
 		}
 	}

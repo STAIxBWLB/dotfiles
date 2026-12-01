@@ -9,11 +9,9 @@ import (
 )
 
 const (
-	SkillsProviderMaru   = "maru"
 	SkillsProviderAskill = "askill"
 	SkillsProviderPath   = "path"
 
-	DefaultMaruSkillsRoot   = "~/.maru/skills"
 	DefaultAskillSkillsRoot = "~/.agenthub/skills"
 
 	SkillLinkStatusInSync        = "in-sync"
@@ -103,11 +101,6 @@ func NewSkillsManager(homeDir string) *SkillsManager {
 		HomeDir: homeDir,
 		Tools:   RegisteredSkillTools(),
 	}
-}
-
-// DefaultMaruSSOTPath returns Maru's runtime skills root.
-func (m *SkillsManager) DefaultMaruSSOTPath() string {
-	return expandHome(DefaultMaruSkillsRoot, m.homeDir())
 }
 
 // DefaultTools returns registered tools whose own skills root directory (e.g.
@@ -257,17 +250,13 @@ func (m *SkillsManager) applyTargetStatus(status *SkillTargetStatus) {
 func (m *SkillsManager) resolveOptions(opts SkillsOptions) (SkillsOptions, error) {
 	provider := strings.ToLower(strings.TrimSpace(opts.Provider))
 	ssot := strings.TrimSpace(opts.SSOTPath)
-	if provider == "" && ssot != "" {
-		provider = SkillsProviderPath
-	}
 	if provider == "" {
-		return SkillsOptions{}, fmt.Errorf("skills provider is required (askill, maru or path)")
+		provider = SkillsProviderAskill
+		if ssot != "" {
+			provider = SkillsProviderPath
+		}
 	}
 	switch provider {
-	case SkillsProviderMaru:
-		if ssot == "" {
-			ssot = DefaultMaruSkillsRoot
-		}
 	case SkillsProviderAskill:
 		if ssot == "" {
 			ssot = DefaultAskillSkillsRoot
@@ -283,8 +272,8 @@ func (m *SkillsManager) resolveOptions(opts SkillsOptions) (SkillsOptions, error
 			return SkillsOptions{}, fmt.Errorf("skills ssot path is required when provider is %q", SkillsProviderPath)
 		}
 	default:
-		if provider == "anchor" {
-			return SkillsOptions{}, fmt.Errorf("skills provider %q was renamed: use %s", opts.Provider, SkillsProviderMaru)
+		if provider == "anchor" || provider == "maru" {
+			return SkillsOptions{}, fmt.Errorf("skills provider %q was renamed: use %s", opts.Provider, SkillsProviderAskill)
 		}
 		return SkillsOptions{}, fmt.Errorf("unknown skills provider %q", opts.Provider)
 	}

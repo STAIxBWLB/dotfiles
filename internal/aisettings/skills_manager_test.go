@@ -8,7 +8,7 @@ import (
 
 func TestSkillsManagerStatusClassifiesTargets(t *testing.T) {
 	home := t.TempDir()
-	source := filepath.Join(home, ".maru", "skills")
+	source := filepath.Join(home, ".agenthub", "skills", "active")
 	writeSkillTestFile(t, filepath.Join(source, "in-sync-skill", "SKILL.md"), "# In Sync\n")
 	writeSkillTestFile(t, filepath.Join(source, "missing-skill", "SKILL.md"), "# Missing\n")
 	writeSkillTestFile(t, filepath.Join(source, "conflict-skill", "SKILL.md"), "# Conflict\n")
@@ -25,7 +25,8 @@ func TestSkillsManagerStatusClassifiesTargets(t *testing.T) {
 	writeSkillTestFile(t, filepath.Join(claudeRoot, "conflict-skill", "SKILL.md"), "# Hand Edit\n")
 
 	mgr := NewSkillsManager(home)
-	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderMaru, Tools: []string{"claude"}})
+	mgr.ExplicitHome = true
+	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderAskill, Tools: []string{"claude"}})
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
@@ -50,10 +51,11 @@ func TestSkillsManagerStatusClassifiesTargets(t *testing.T) {
 }
 
 func TestSkillsManagerStatusSourceMissing(t *testing.T) {
-	home := t.TempDir() // no ~/.maru/skills at all
+	home := t.TempDir() // no ~/.agenthub/skills at all
 	mgr := NewSkillsManager(home)
+	mgr.ExplicitHome = true
 
-	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderMaru, Tools: []string{"claude"}})
+	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderAskill, Tools: []string{"claude"}})
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
@@ -65,27 +67,30 @@ func TestSkillsManagerStatusSourceMissing(t *testing.T) {
 	}
 }
 
-func TestSkillsManagerRejectsRetiredAnchorProvider(t *testing.T) {
+func TestSkillsManagerRejectsRetiredProviders(t *testing.T) {
 	mgr := NewSkillsManager(t.TempDir())
-	if _, err := mgr.Status(SkillsOptions{Provider: "anchor", Tools: []string{"claude"}}); err == nil {
-		t.Fatal("retired anchor provider must be rejected")
+	for _, provider := range []string{"anchor", "maru"} {
+		if _, err := mgr.Status(SkillsOptions{Provider: provider, Tools: []string{"claude"}}); err == nil {
+			t.Errorf("retired %s provider must be rejected", provider)
+		}
 	}
 }
 
-func TestSkillsManagerMaruProviderDefaults(t *testing.T) {
+func TestSkillsManagerAskillProviderDefaults(t *testing.T) {
 	home := t.TempDir()
-	writeSkillTestFile(t, filepath.Join(home, ".maru", "skills", "vault-extract", "SKILL.md"), "# Vault Extract\n")
+	writeSkillTestFile(t, filepath.Join(home, ".agenthub", "skills", "active", "vault-extract", "SKILL.md"), "# Vault Extract\n")
 	mgr := NewSkillsManager(home)
+	mgr.ExplicitHome = true
 
-	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderMaru, Tools: []string{"claude"}})
+	report, err := mgr.Status(SkillsOptions{Provider: SkillsProviderAskill, Tools: []string{"claude"}})
 	if err != nil {
-		t.Fatalf("Status with maru provider: %v", err)
+		t.Fatalf("Status with askill provider: %v", err)
 	}
-	if report.Provider != SkillsProviderMaru {
-		t.Fatalf("provider = %q, want %q", report.Provider, SkillsProviderMaru)
+	if report.Provider != SkillsProviderAskill {
+		t.Fatalf("provider = %q, want %q", report.Provider, SkillsProviderAskill)
 	}
-	if report.SSOTPath != filepath.Join(home, ".maru", "skills") {
-		t.Fatalf("ssot = %q, want maru default", report.SSOTPath)
+	if report.SSOTPath != filepath.Join(home, ".agenthub", "skills") {
+		t.Fatalf("ssot = %q, want askill default", report.SSOTPath)
 	}
 	if len(report.Sources) != 1 || report.Sources[0].Name != "vault-extract" {
 		t.Fatalf("sources = %#v", report.Sources)
@@ -95,7 +100,7 @@ func TestSkillsManagerMaruProviderDefaults(t *testing.T) {
 func TestSkillsManagerRejectsRetiredInventoryOnlyTargets(t *testing.T) {
 	mgr := NewSkillsManager(t.TempDir())
 	for _, tool := range []string{"agents", "agy"} {
-		if _, err := mgr.Status(SkillsOptions{Provider: SkillsProviderMaru, Tools: []string{tool}}); err == nil {
+		if _, err := mgr.Status(SkillsOptions{Provider: SkillsProviderAskill, Tools: []string{tool}}); err == nil {
 			t.Errorf("retired skills tool %q must be rejected", tool)
 		}
 	}
@@ -111,6 +116,7 @@ func TestSkillsManagerDefaultToolsDetectsPresentSkillRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr := NewSkillsManager(home)
+	mgr.ExplicitHome = true
 
 	got := mgr.DefaultTools()
 	if !defaultToolsHas(got, "claude") {
@@ -127,6 +133,7 @@ func TestSkillsManagerDefaultToolsDetectsPresentSkillRoots(t *testing.T) {
 func TestSkillsManagerDefaultToolsFallsBackToAll(t *testing.T) {
 	home := t.TempDir() // no skills roots present
 	mgr := NewSkillsManager(home)
+	mgr.ExplicitHome = true
 
 	want := map[string]bool{}
 	for _, tool := range RegisteredSkillTools() {

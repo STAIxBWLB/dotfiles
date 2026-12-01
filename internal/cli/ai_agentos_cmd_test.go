@@ -69,7 +69,7 @@ func TestAISkillsApplySubcommandRemoved(t *testing.T) {
 		t.Fatalf("skills help: %v\nstderr=%s", err, errOut)
 	}
 	if strings.Contains(out, "apply") {
-		t.Fatalf("skills help still advertises apply (Maru owns symlinks):\n%s", out)
+		t.Fatalf("skills help still advertises apply:\n%s", out)
 	}
 	if !strings.Contains(out, "read-only") {
 		t.Fatalf("skills help missing read-only wording:\n%s", out)
@@ -210,17 +210,17 @@ func TestAIAgentsApplyForceWritesAndAudits(t *testing.T) {
 func TestAISkillsPathDefaultsWithNoFlags(t *testing.T) {
 	home := t.TempDir()
 	writeCLITestFile(t, filepath.Join(home, ".claude", "skills", ".keep"), "")
-	writeCLITestFile(t, filepath.Join(home, ".maru", "skills", "vault-extract", "SKILL.md"), "# Vault Extract\n")
+	writeCLITestFile(t, filepath.Join(home, ".agenthub", "skills", "active", "vault-extract", "SKILL.md"), "# Vault Extract\n")
 
 	out, errOut, err := runDotForTest("--home", home, "ai", "skills", "path")
 	if err != nil {
 		t.Fatalf("skills path with no flags should succeed: %v\nstderr=%s", err, errOut)
 	}
-	if !strings.Contains(out, "maru") {
-		t.Fatalf("path output missing provider maru:\n%s", out)
+	if !strings.Contains(out, "askill") {
+		t.Fatalf("path output missing provider askill:\n%s", out)
 	}
-	if !strings.Contains(out, filepath.Join(home, ".maru", "skills")) {
-		t.Fatalf("path output missing maru SSOT root:\n%s", out)
+	if !strings.Contains(out, filepath.Join(home, ".agenthub", "skills")) {
+		t.Fatalf("path output missing askill SSOT root:\n%s", out)
 	}
 	if !strings.Contains(out, "Target Roots") || !strings.Contains(out, filepath.Join(home, ".claude", "skills")) {
 		t.Fatalf("path output missing detected target root:\n%s", out)
@@ -230,14 +230,14 @@ func TestAISkillsPathDefaultsWithNoFlags(t *testing.T) {
 func TestAISkillsStatusDefaultsWithNoFlags(t *testing.T) {
 	home := t.TempDir()
 	writeCLITestFile(t, filepath.Join(home, ".claude", "skills", ".keep"), "")
-	writeCLITestFile(t, filepath.Join(home, ".maru", "skills", "vault-extract", "SKILL.md"), "# Vault Extract\n")
+	writeCLITestFile(t, filepath.Join(home, ".agenthub", "skills", "active", "vault-extract", "SKILL.md"), "# Vault Extract\n")
 
 	out, errOut, err := runDotForTest("--home", home, "ai", "skills", "status", "--json")
 	if err != nil {
 		t.Fatalf("skills status with no flags should succeed: %v\nstderr=%s", err, errOut)
 	}
-	if !strings.Contains(out, `"provider": "maru"`) {
-		t.Fatalf("status json missing provider maru:\n%s", out)
+	if !strings.Contains(out, `"provider": "askill"`) {
+		t.Fatalf("status json missing provider askill:\n%s", out)
 	}
 	if !strings.Contains(out, `"claude"`) {
 		t.Fatalf("status json missing detected tool:\n%s", out)
@@ -255,7 +255,7 @@ func TestAISkillsStatusRejectsRetiredAnchorProvider(t *testing.T) {
 
 func TestAISkillsPathFallsBackToAllToolsWhenNoneDetected(t *testing.T) {
 	home := t.TempDir() // no ~/.claude, ~/.codex, ~/.gemini etc.
-	writeCLITestFile(t, filepath.Join(home, ".maru", "skills", "vault-extract", "SKILL.md"), "# Vault Extract\n")
+	writeCLITestFile(t, filepath.Join(home, ".agenthub", "skills", "active", "vault-extract", "SKILL.md"), "# Vault Extract\n")
 
 	out, errOut, err := runDotForTest("--home", home, "ai", "skills", "path")
 	if err != nil {
@@ -276,14 +276,14 @@ func TestAISkillsStatusProviderPathRequiresSSOT(t *testing.T) {
 		t.Fatal("status with provider=path and no --ssot should error")
 	}
 	msg := err.Error() + errOut
-	if !strings.Contains(msg, "--ssot") || !strings.Contains(msg, "maru") {
+	if !strings.Contains(msg, "--ssot") || !strings.Contains(msg, "askill") {
 		t.Fatalf("provider=path error not actionable: %v\nstderr=%s", err, errOut)
 	}
 }
 
 func TestAISkillsStatusUnknownToolListsValid(t *testing.T) {
 	home := t.TempDir()
-	writeCLITestFile(t, filepath.Join(home, ".maru", "skills", "demo", "SKILL.md"), "# Demo\n")
+	writeCLITestFile(t, filepath.Join(home, ".agenthub", "skills", "active", "demo", "SKILL.md"), "# Demo\n")
 
 	_, errOut, err := runDotForTest("--home", home, "ai", "skills", "status", "--tool", "bogus")
 	if err == nil {
