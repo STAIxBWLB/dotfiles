@@ -66,9 +66,9 @@ func newAIVaultInstallCmd() *cobra.Command {
 		Use:   "install",
 		Short: "Register vmem's MCP server for Kiro and Copilot",
 		Long: `Add the vmem MCP server ('vmem mcp') to the Kiro and Copilot configs when
-those agents are selected, write the vault block into the agents SSOT (after a
-backup), and print the 'vmem setup' lines for the other agents. Every other
-server and key is preserved. Re-running changes nothing.
+those agents are selected and print the 'vmem setup' lines for other agents.
+Every other server and key is preserved. Use 'dot ai agents apply' to refresh
+family instructions. Re-running changes nothing.
 
 vmem must already be installed (an @staix/vault-mem release inside the range
 'dot ai mcp status vmem' names) and on PATH. With --dry-run nothing is written.`,
@@ -82,12 +82,11 @@ vmem must already be installed (an @staix/vault-mem release inside the range
 			if mgr.VmemPath == "" {
 				return fmt.Errorf("vmem is not on PATH: install %s %s (for example `bun add -g %s`), then re-run", aisettings.VmemPackage, aisettings.VmemSupportedRange, aisettings.VmemPackage)
 			}
-			agents := newAgentsManagerFromCmd(cmd)
 			install := mgr.Install
 			if dryRun {
 				install = mgr.Plan
 			}
-			result, err := install(agents)
+			result, err := install(nil)
 			if err != nil {
 				return err
 			}
@@ -98,17 +97,11 @@ vmem must already be installed (an @staix/vault-mem release inside the range
 			if dryRun {
 				verb = "would write"
 			}
-			if len(result.ConfigPaths) == 0 && !result.Instructions {
-				p.Line("Nothing to change: Kiro and Copilot already register vmem or are not selected, and the vault block is current")
+			if len(result.ConfigPaths) == 0 {
+				p.Line("Nothing to change: Kiro and Copilot already register vmem or are not selected")
 			}
 			for _, path := range result.ConfigPaths {
 				p.Line("%s %s", verb, path)
-			}
-			if result.Instructions {
-				p.Line("%s the vault block into %s", verb, agents.SSOTPath())
-				if result.Backup != "" {
-					p.Line("  backup: %s", result.Backup)
-				}
 			}
 			p.Line("No process is started.")
 			p.Section("Apply by hand (files dot does not own)")

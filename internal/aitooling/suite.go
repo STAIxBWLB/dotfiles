@@ -123,7 +123,7 @@ func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out
 	if err := e.validateSuiteHome(); err != nil {
 		return err
 	}
-	if args[0] != "list" && !slices.Contains(args[1:], "--dry-run") {
+	if args[0] != "list" && args[0] != "blocks" && !slices.Contains(args[1:], "--dry-run") {
 		release, err := e.suiteSlot(ctx, "agent suite family operation")
 		if err != nil {
 			return err

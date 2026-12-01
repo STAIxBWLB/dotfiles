@@ -59,7 +59,7 @@ func TestVaultInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %s", err, errOut)
 	}
-	for _, want := range []string{"would write " + files["kiro"], "would write " + files["copilot"], "would write the vault block into " + ssotFor(t, home), "vmem setup all --apply", "vmem setup agy --apply"} {
+	for _, want := range []string{"would write " + files["kiro"], "would write " + files["copilot"], "vmem setup all --apply", "vmem setup agy --apply"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("dry run output misses %q:\n%s", want, out)
 		}
@@ -72,6 +72,9 @@ func TestVaultInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 func TestVaultInstallRegistersKiroAndCopilotIdempotently(t *testing.T) {
 	vmem := fakeVmem(t)
 	home, files := vaultFixture(t)
+	ssotBefore := readFile(t, ssotFor(t, home))
+	existingBlock := "\n<!-- dotfiles:vmem:start -->\ntext from asuite\n<!-- dotfiles:vmem:end -->\n"
+	writeCLITestFile(t, ssotFor(t, home), ssotBefore+existingBlock)
 	claudeBefore, codexBefore := readFile(t, files["claude"]), readFile(t, files["codex"])
 	cfg := writeAgentsConfig(t, home, "kiro", "copilot")
 	for i := 0; i < 2; i++ {
@@ -92,18 +95,8 @@ func TestVaultInstallRegistersKiroAndCopilotIdempotently(t *testing.T) {
 	if !strings.Contains(readFile(t, files["copilot"]), `"tools": [`) {
 		t.Fatal("copilot entry shape")
 	}
-	ssot := readFile(t, ssotFor(t, home))
-	if strings.Count(ssot, "<!-- dotfiles:vmem:start -->") != 1 || !strings.Contains(ssot, "keep me") {
-		t.Fatalf("vault block: %s", ssot)
-	}
-	// Notes are written through vmem and found with vmem_search first; notes, root docs, ops/ and reports/ may be read from files.
-	for _, want := range []string{"Vault notes are written through the `vmem` MCP tools", "Find notes with vmem_search first", "may then be read read-only from files", "are written with `vmem report`", "Never edit vault files directly or through another MCP server"} {
-		if !strings.Contains(ssot, want) {
-			t.Fatalf("vault block misses %q:\n%s", want, ssot)
-		}
-	}
-	if strings.Contains(ssot, "read and written only through") {
-		t.Fatal("vault block still forbids read-only file reads of ops/ and reports/")
+	if got := readFile(t, ssotFor(t, home)); got != ssotBefore+existingBlock {
+		t.Fatalf("MCP registration changed family instructions:\n%s", got)
 	}
 	if readFile(t, files["claude"]) != claudeBefore || readFile(t, files["codex"]) != codexBefore {
 		t.Fatal("install touched a file dot does not own")

@@ -50,7 +50,7 @@ func TestResearchInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %s", err, errOut)
 	}
-	for _, want := range []string{"would write " + files["kiro"], "would write " + files["copilot"], "would write the research block into " + ssotFor(t, home), "ares setup all --apply", "ares setup agy --apply"} {
+	for _, want := range []string{"would write " + files["kiro"], "would write " + files["copilot"], "ares setup all --apply", "ares setup agy --apply"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("dry run output misses %q:\n%s", want, out)
 		}
@@ -60,10 +60,13 @@ func TestResearchInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	}
 }
 
-// AC1/AC2: install registers `ares mcp` for Kiro and Copilot and the research block, and a second run changes nothing.
+// AC1/AC2: install registers `ares mcp` for Kiro and Copilot, and a second run changes nothing.
 func TestResearchInstallRegistersKiroAndCopilotIdempotently(t *testing.T) {
 	ares := fakeAres(t, "0.1.0")
 	home, files := researchFixture(t)
+	ssotBefore := readFile(t, ssotFor(t, home))
+	existingBlock := "\n<!-- dotfiles:ares:start -->\ntext from asuite\n<!-- dotfiles:ares:end -->\n"
+	writeCLITestFile(t, ssotFor(t, home), ssotBefore+existingBlock)
 	claudeBefore, codexBefore := readFile(t, files["claude"]), readFile(t, files["codex"])
 	cfg := writeAgentsConfig(t, home, "kiro", "copilot")
 	for i := 0; i < 2; i++ {
@@ -84,9 +87,8 @@ func TestResearchInstallRegistersKiroAndCopilotIdempotently(t *testing.T) {
 	if copilot := readFile(t, files["copilot"]); !strings.Contains(copilot, `"ares"`) || !strings.Contains(copilot, `"tools": [`) {
 		t.Fatalf("copilot entry shape:\n%s", copilot)
 	}
-	ssot := readFile(t, ssotFor(t, home))
-	if strings.Count(ssot, "<!-- dotfiles:ares:start -->") != 1 || strings.Count(ssot, "<!-- dotfiles:ares:end -->") != 1 || !strings.Contains(ssot, "keep me") || !strings.Contains(ssot, "never auto-approved") {
-		t.Fatalf("research block:\n%s", ssot)
+	if got := readFile(t, ssotFor(t, home)); got != ssotBefore+existingBlock {
+		t.Fatalf("MCP registration changed family instructions:\n%s", got)
 	}
 	if readFile(t, files["claude"]) != claudeBefore || readFile(t, files["codex"]) != codexBefore {
 		t.Fatal("install touched a file dot does not own")

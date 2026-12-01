@@ -39,9 +39,9 @@ func newAIResearchInstallCmd() *cobra.Command {
 		Use:   "install",
 		Short: "Register ares's MCP server for Kiro and Copilot",
 		Long: `Add the ares MCP server ('ares mcp') to the Kiro and Copilot configs when
-those agents are selected, write the research block into the agents SSOT
-(after a backup), and print the 'ares setup' lines for the other agents. Every
-other server and key is preserved. Re-running changes nothing.
+those agents are selected and print the 'ares setup' lines for other agents.
+Every other server and key is preserved. Use 'dot ai agents apply' to refresh
+family instructions. Re-running changes nothing.
 
 ares must already be installed (an @staix/agent-research release inside the
 range 'dot ai mcp status ares' names) and on PATH. With --dry-run nothing is
@@ -56,12 +56,11 @@ written and every file it would change is listed.`,
 			if mgr.AresPath == "" {
 				return fmt.Errorf("ares is not on PATH: install %s %s (for example `dot ai family install ares`), then re-run", aisettings.AresPackage, aisettings.AresSupportedRange)
 			}
-			agents := newAgentsManagerFromCmd(cmd)
 			install := mgr.Install
 			if dryRun {
 				install = mgr.Plan
 			}
-			result, err := install(agents)
+			result, err := install(nil)
 			if err != nil {
 				return err
 			}
@@ -72,17 +71,11 @@ written and every file it would change is listed.`,
 			if dryRun {
 				verb = "would write"
 			}
-			if len(result.ConfigPaths) == 0 && !result.Instructions {
-				p.Line("Nothing to change: Kiro and Copilot already register ares or are not selected, and the research block is current")
+			if len(result.ConfigPaths) == 0 {
+				p.Line("Nothing to change: Kiro and Copilot already register ares or are not selected")
 			}
 			for _, path := range result.ConfigPaths {
 				p.Line("%s %s", verb, path)
-			}
-			if result.Instructions {
-				p.Line("%s the research block into %s", verb, agents.SSOTPath())
-				if result.Backup != "" {
-					p.Line("  backup: %s", result.Backup)
-				}
 			}
 			p.Line("No process is started.")
 			p.Section("Apply by hand (files dot does not own)")

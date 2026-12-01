@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,51 +30,106 @@ func readFile(t *testing.T, path string) string {
 
 const cliLegacyBlock = "<!-- dotfiles:claude-mem:start -->\n## Persistent Memory\n\n- query the `claude-mem` MCP server\n<!-- dotfiles:claude-mem:end -->"
 
-// AC1: `dot ai agents apply` writes the amem + vault block, removes the claude-mem block, and a
-// re-apply leaves exactly one.
-func TestAgentsApplyWritesAmemBlockAndRemovesClaudeMemBlockOnce(t *testing.T) {
-	fakeAmem(t) // the block is written only where amem is in use; never depend on the host having it
+func stubSuiteBlocks(t *testing.T, payload string, exit int) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  --version) printf 'asuite 0.1.2\n' ;;
+  "blocks --json")
+    cat <<'SUITE_TEST_JSON'
+%s
+SUITE_TEST_JSON
+    exit %d ;;
+  *) exit 2 ;;
+esac
+`, payload, exit)
+	if err := os.WriteFile(filepath.Join(dir, "asuite"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentsApplyWritesSuiteBlocksWithoutChangingSurroundingBytes(t *testing.T) {
+	stubSuiteBlocks(t, `[{"tool":"amem","text":"Use the memory tools from asuite.\n"},{"tool":"vmem","text":"<!-- dotfiles:vmem:start -->\nUse the vault tools from asuite.\n<!-- dotfiles:vmem:end -->\n"}]`, 0)
 	home := t.TempDir()
 	ssot := ssotFor(t, home)
-	writeCLITestFile(t, ssot, "# My rules\n\nkeep me\n\n"+cliLegacyBlock+"\n\n## Tail\n\nkeep me too\n")
-	for i := 0; i < 3; i++ {
+	prefix := "# My rules\r\n\r\nkeep me  \r\n\r\n"
+	middle := "\r\n\r\n## Custom\r\nkeep me too\r\n"
+	suffix := "\r\n\r\n<!-- dotfiles:ares:start -->\r\nexisting research block\r\n<!-- dotfiles:ares:end -->\r\n\r\n"
+	saved := prefix + "<!-- dotfiles:amem:start -->\r\nprevious\r\n<!-- dotfiles:amem:end -->" + middle +
+		"<!-- dotfiles:vmem:start -->\r\nprevious\r\n<!-- dotfiles:vmem:end -->" + suffix
+	writeCLITestFile(t, ssot, saved)
+	want := prefix + "<!-- dotfiles:amem:start -->\r\nUse the memory tools from asuite.\n<!-- dotfiles:amem:end -->" + middle +
+		"<!-- dotfiles:vmem:start -->\r\nUse the vault tools from asuite.\n<!-- dotfiles:vmem:end -->" + suffix
+	for i := 0; i < 2; i++ {
 		if _, errOut, err := runDotForTest("--home", home, "ai", "agents", "apply", "--tool", "codex"); err != nil {
 			t.Fatalf("apply %d: %v\nstderr=%s", i, err, errOut)
 		}
-		text := readFile(t, ssot)
-		if got := strings.Count(text, "<!-- dotfiles:amem:start -->"); got != 1 {
-			t.Fatalf("apply %d: %d amem blocks, want exactly 1:\n%s", i, got, text)
-		}
-		if strings.Contains(text, "claude-mem") {
-			t.Fatalf("apply %d: the claude-mem block or a mention survived:\n%s", i, text)
-		}
-		for _, keep := range []string{"# My rules", "keep me", "## Tail", "keep me too", "amem_search", "Vault-First"} {
-			if !strings.Contains(text, keep) {
-				t.Fatalf("apply %d lost %q:\n%s", i, keep, text)
-			}
+		if got := readFile(t, ssot); got != want {
+			t.Fatalf("apply %d: SSOT changed outside the selected bodies or lost imported text:\n%q", i, got)
 		}
 	}
-	// The rendered target carries the same block.
+	backups, err := filepath.Glob(filepath.Join(home, ".local", "share", "dotfiles", "backup", "agents-ssot", "*", "AGENTS.md"))
+	if err != nil || len(backups) != 1 || readFile(t, backups[0]) != saved {
+		t.Fatalf("unexpected backups %v, %v", backups, err)
+	}
 	target := readFile(t, filepath.Join(home, ".codex", "AGENTS.md"))
-	if strings.Count(target, "<!-- dotfiles:amem:start -->") != 1 || strings.Contains(target, "claude-mem") {
-		t.Fatalf("rendered target not updated exactly once:\n%s", target)
+	if !strings.Contains(target, "Use the memory tools from asuite.") || !strings.Contains(target, "Use the vault tools from asuite.") {
+		t.Fatalf("rendered target missed imported blocks:\n%s", target)
+	}
+}
+
+func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		exit          int
+	}{
+		{"missing suite", "", 0},
+		{"partial failure", `[{"tool":"amem","text":"new text"}]`, 1},
+		{"bad report", `{"blocks":[]}`, 0},
+		{"duplicate tool", `[{"tool":"amem","text":"one"},{"tool":"amem","text":"two"}]`, 0},
+		{"foreign marker", `[{"tool":"amem","text":"<!-- dotfiles:vmem:end -->"}]`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.payload == "" {
+				t.Setenv("PATH", t.TempDir())
+			} else {
+				stubSuiteBlocks(t, tc.payload, tc.exit)
+			}
+			home := t.TempDir()
+			ssot := ssotFor(t, home)
+			body := "# rules\n\n<!-- dotfiles:amem:start -->\ncurrent text\n<!-- dotfiles:amem:end -->\n" + cliLegacyBlock
+			writeCLITestFile(t, ssot, body)
+			out, stderr, err := runDotForTest("--home", home, "ai", "agents", "apply", "--tool", "codex")
+			if err != nil || !strings.Contains(out+stderr, "family instruction blocks left unchanged") {
+				t.Fatalf("apply = %q %q, %v", out, stderr, err)
+			}
+			if tc.payload == "" && !strings.Contains(out+stderr, "dot ai suite install") {
+				t.Fatalf("missing suite warning has no next step: %q %q", out, stderr)
+			}
+			if got := readFile(t, ssot); got != body {
+				t.Fatalf("apply changed the SSOT: %q", got)
+			}
+		})
 	}
 }
 
 func TestAgentsApplyDryRunWritesNeitherTheSSOTNorTargets(t *testing.T) {
-	fakeAmem(t) // without amem the apply is a no-op and this test would pass vacuously
+	stubSuiteBlocks(t, `[{"tool":"amem","text":"new memory instruction"}]`, 0)
 	home := t.TempDir()
 	ssot := ssotFor(t, home)
 	body := "# rules\n\n" + cliLegacyBlock + "\n"
 	writeCLITestFile(t, ssot, body)
-	if _, errOut, err := runDotForTest("--home", home, "--dry-run", "ai", "agents", "apply", "--tool", "codex"); err != nil {
-		t.Fatalf("%v\n%s", err, errOut)
+	out, errOut, err := runDotForTest("--home", home, "--dry-run", "ai", "agents", "apply", "--tool", "codex")
+	if err != nil || !strings.Contains(out, "would update family instruction blocks") {
+		t.Fatalf("apply = %q %q, %v", out, errOut, err)
 	}
 	if got := readFile(t, ssot); got != body {
 		t.Fatalf("dry run rewrote the SSOT:\n%s", got)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".codex", "AGENTS.md")); err == nil {
-		t.Fatal("dry run wrote a target")
+	if _, err := os.Stat(filepath.Join(home, ".codex", "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("dry run target stat = %v", err)
 	}
 }
 

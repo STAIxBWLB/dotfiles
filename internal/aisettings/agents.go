@@ -12,6 +12,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -390,6 +391,115 @@ func (m *AgentsManager) Render(toolID string) (string, error) {
 	}
 	rendered, _, err := m.renderTool(tool, ssotBytes)
 	return rendered, err
+}
+
+// SuiteInstructionBlock is one active tool's text from asuite blocks --json.
+type SuiteInstructionBlock struct {
+	Tool string `json:"tool"`
+	Text string `json:"text"`
+}
+
+type SuiteBlockResult struct {
+	Changed bool
+	Warning string
+	Backup  string
+}
+
+var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var dotBlockMarker = regexp.MustCompile(`<!-- dotfiles:[^\r\n]*?:(?:start|end) -->`)
+
+// ApplySuiteBlocks updates only the returned blocks and backs up the source once
+// before replacing it. A malformed record or marker leaves the source intact.
+func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun bool) (SuiteBlockResult, error) {
+	if m.SelectionError != nil {
+		return SuiteBlockResult{}, fmt.Errorf("read tooling selection: %w", m.SelectionError)
+	}
+	if len(blocks) == 0 {
+		return SuiteBlockResult{}, nil
+	}
+	path := m.SSOTPath()
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return SuiteBlockResult{}, nil
+	}
+	if err != nil {
+		return SuiteBlockResult{}, fmt.Errorf("read agents SSOT: %w", err)
+	}
+	seen := make(map[string]bool, len(blocks))
+	next := string(raw)
+	for _, block := range blocks {
+		if !suiteToolID.MatchString(block.Tool) || seen[block.Tool] || strings.TrimSpace(block.Text) == "" {
+			return SuiteBlockResult{Warning: "family instruction blocks left unchanged: invalid or duplicate asuite block; check asuite blocks --json"}, nil
+		}
+		seen[block.Tool] = true
+		next, err = patchSuiteInstructionBlock(next, block)
+		if err != nil {
+			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
+		}
+	}
+	if next == string(raw) {
+		return SuiteBlockResult{}, nil
+	}
+	if dryRun || m.runner().DryRun {
+		return SuiteBlockResult{Changed: true}, nil
+	}
+	backup, err := m.backupSSOT()
+	if err != nil {
+		return SuiteBlockResult{}, fmt.Errorf("back up agents SSOT before updating family blocks: %w", err)
+	}
+	if err := atomicWriteFile(path, []byte(next), fileModeOrDefault(path, 0o644)); err != nil {
+		return SuiteBlockResult{}, err
+	}
+	return SuiteBlockResult{Changed: true, Backup: backup}, nil
+}
+
+func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (string, error) {
+	markerID := "asuite:" + block.Tool
+	switch block.Tool {
+	case "amem", "vmem", "ares":
+		// Reuse the existing dot markers for the three legacy compiled blocks.
+		markerID = block.Tool
+	}
+	start := "<!-- dotfiles:" + markerID + ":start -->"
+	end := "<!-- dotfiles:" + markerID + ":end -->"
+	text := block.Text
+	trimmed := strings.TrimRight(text, "\r\n")
+	if strings.HasPrefix(trimmed, start) && strings.HasSuffix(trimmed, end) {
+		text = trimmed[len(start) : len(trimmed)-len(end)]
+		text = strings.TrimPrefix(text, "\r\n")
+		text = strings.TrimPrefix(text, "\n")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("empty asuite block for %s; check asuite blocks --json", block.Tool)
+	}
+	if dotBlockMarker.MatchString(text) {
+		return "", fmt.Errorf("unexpected managed marker in asuite block for %s", block.Tool)
+	}
+	newline := "\n"
+	if strings.Contains(content, "\r\n") {
+		newline = "\r\n"
+	}
+	replacement := start + newline + text
+	if !strings.HasSuffix(text, "\n") {
+		replacement += newline
+	}
+	replacement += end
+	if !strings.Contains(content, start) && !strings.Contains(content, end) {
+		separator := ""
+		if content != "" {
+			if !strings.HasSuffix(content, newline) {
+				separator = newline + newline
+			} else if !strings.HasSuffix(content, newline+newline) {
+				separator = newline
+			}
+		}
+		return content + separator + replacement + newline, nil
+	}
+	i, j := strings.Index(content, start), strings.Index(content, end)
+	if i >= 0 && j >= i+len(start) && dotBlockMarker.MatchString(content[i+len(start):j]) {
+		return "", fmt.Errorf("nested managed markers for %s; reconcile them before applying", block.Tool)
+	}
+	return patchBlock(content, start, end, replacement)
 }
 
 // Apply renders the SSOT to the selected tool targets. An empty Tools list

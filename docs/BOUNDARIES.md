@@ -91,16 +91,12 @@ Dot-owned state trees:
 - `~/.config/dotfiles/agents`: the shared agents instruction SSOT
   (`AGENTS.md`), written by `dot ai agents init|pull|author|edit` (edit
   scaffolds a missing SSOT), by `dot apply` (scaffolds it on a fresh
-  machine), by `dot ai restore|import`, and by the instruction blocks of `dot ai
-  coauthor-guard` and `dot ai agents apply` (the amem memory block, which also
-  removes the retired claude-mem block, and only on a machine that uses amem:
-  `amem` on PATH, an amem server in a managed MCP config, or the block already
-  present; the SSOT is copied to `backup/agents-ssot/<timestamp>/` first, and a
-  malformed marker is reported as a warning and never fails the apply), the
-  vault and research blocks of `dot ai mcp install vmem` and
-  `dot ai mcp install ares` (`<!-- dotfiles:vmem:* -->`,
-  `<!-- dotfiles:ares:* -->`, after the
-  same SSOT backup), and the selected setup continuity
+  machine), by `dot ai restore|import`, and by `dot ai coauthor-guard`.
+  `dot ai agents apply` alone updates the family instruction blocks using
+  `asuite blocks --json`. It backs up the SSOT to
+  `backup/agents-ssot/<timestamp>/` first and warns without changing the
+  blocks if asuite is missing or the report or markers are malformed.
+  Dot also maintains the selected setup continuity
   policy block (backed up before upgrading an existing SSOT). This dir is synced between
   machines, so it holds no machine state
 - `~/.local/share/dotfiles`: dot's machine-local data tree, holding the
