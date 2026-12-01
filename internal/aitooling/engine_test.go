@@ -810,3 +810,21 @@ func TestCommandDiagnosticUsesBoundedStderrTail(t *testing.T) {
 		t.Fatalf("unexpected diagnostic %q", err)
 	}
 }
+
+func TestAskillSetupReportsSuccessfulSkillsAlongsideRefusal(t *testing.T) {
+	e := testEngine(t)
+	fakeBinary(t, e, "askill")
+	e.exec = func(_ context.Context, c command) (string, error) {
+		if c.Args[0] == "capabilities" {
+			return `{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"list":true}`, nil
+		}
+		return `{"mode":"apply","rows":[{"host":"claude","name":"first-skill","change":"add"},{"host":"claude","name":"second-skill","change":"replace"},{"host":"claude","name":"blocked-skill","change":"refused","code":"foreign-entry","reason":"target already exists","next":"askill doctor"}]}`, fmt.Errorf("exit status 1")
+	}
+	selection := config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"first-skill", "second-skill", "blocked-skill"}}
+	r := e.skills(context.Background(), selection, Ensure)
+	if r.Status != "partial" || !strings.HasPrefix(r.Detail, "askill applied skills for claude (first-skill, second-skill).") ||
+		!strings.Contains(r.Detail, "foreign-entry") || !strings.Contains(r.Detail, "target already exists") ||
+		!strings.Contains(r.Detail, "askill doctor") {
+		t.Fatalf("result = %+v", r)
+	}
+}

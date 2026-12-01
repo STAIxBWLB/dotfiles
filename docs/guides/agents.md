@@ -203,8 +203,8 @@ third-party source adoption and foreign-home mutation require explicit action.
 Status explains prerequisites and deferrals. Noninteractive setup
 needs explicit or saved selections; first unattended setup requires `--agents`
 (`--agents=` selects none). An empty selection never means all tools.
-With explicit `--home`, provide `--skills` explicitly because interactive
-registry discovery is disabled for alternate homes.
+With explicit `--home`, interactive setup discovers skills using the chosen
+home and ignores inherited profile location overrides.
 
 Global instructions come from the existing AGENTS SSOT and overlays. Codex
 reconciles the standard home and active `CODEX_HOME` profile without duplicate

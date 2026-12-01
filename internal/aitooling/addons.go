@@ -646,7 +646,7 @@ func (e *Engine) SkillChoices(ctx context.Context) ([]string, error) {
 		Installable bool   `json:"installable"`
 	}
 	if err := json.Unmarshal([]byte(out), &records); err != nil || records == nil {
-		return nil, errors.New("askill returned an incompatible skill list")
+		return nil, errors.New("askill returned an incompatible skill list; run dot ai family update askill")
 	}
 	var names []string
 	for _, record := range records {
@@ -720,6 +720,19 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 					next = "run askill doctor"
 				}
 				r.Detail += "; next: " + next
+				if mode == "apply" {
+					var appliedSkills []string
+					for _, result := range report.Rows {
+						if result.Host == agent && (result.Change == "add" || result.Change == "replace") &&
+							slices.Contains(s.Skills, result.Name) && !slices.Contains(appliedSkills, result.Name) {
+							appliedSkills = append(appliedSkills, result.Name)
+						}
+					}
+					if len(appliedSkills) > 0 {
+						r.Status = "partial"
+						r.Detail = "askill applied skills for " + agent + " (" + strings.Join(appliedSkills, ", ") + "). " + r.Detail
+					}
+				}
 				return incomplete()
 			}
 		}

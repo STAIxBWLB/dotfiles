@@ -3,6 +3,7 @@ package aisettings
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -183,7 +184,7 @@ func TestSkillsManagerTargetRootHonorsProfileOverrides(t *testing.T) {
 		{"pi", "PI_CODING_AGENT_DIR", " " + profile + " ", filepath.Join(profile, "skills"), ".pi/agent/skills"},
 		{"gemini", "GEMINI_CLI_HOME", profile, filepath.Join(profile, ".gemini", "skills"), ".gemini/skills"},
 		{"qwen", "QWEN_HOME", "~/qwen-alt", filepath.Join(home, "qwen-alt", "skills"), ".qwen/skills"},
-		{"jcode", "", "", filepath.Join(home, ".jcode/skills"), ".jcode/skills"},
+		{"jcode", "JCODE_HOME", profile, filepath.Join(profile, "skills"), ".jcode/skills"},
 		{"agy", "", "", filepath.Join(home, ".gemini/antigravity/skills"), ".gemini/antigravity/skills"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
@@ -200,5 +201,13 @@ func TestSkillsManagerTargetRootHonorsProfileOverrides(t *testing.T) {
 				t.Fatalf("explicit-home TargetRoot = %q, %v, want %q", got, err, want)
 			}
 		})
+	}
+}
+
+func TestSkillsManagerRejectsRelativeJcodeHome(t *testing.T) {
+	t.Setenv("JCODE_HOME", "relative")
+	mgr := NewSkillsManager(t.TempDir())
+	if _, err := mgr.TargetRoot("jcode"); err == nil || !strings.Contains(err.Error(), "unset it or supply an absolute directory") {
+		t.Fatalf("unexpected result for relative JCODE_HOME: %v", err)
 	}
 }

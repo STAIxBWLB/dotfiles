@@ -175,6 +175,9 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 		case "gemini":
 			key, suffix = "GEMINI_CLI_HOME", filepath.Join(".gemini", "skills")
 			root = os.Getenv(key)
+		case "jcode":
+			key, suffix = "JCODE_HOME", "skills"
+			root = os.Getenv(key)
 		case "qwen":
 			key, suffix = "QWEN_HOME", "skills"
 			root = expandHome(os.Getenv(key), m.homeDir())
