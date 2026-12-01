@@ -21,7 +21,7 @@ import (
 
 func TestSuiteReleaseChecksumBeforePublish(t *testing.T) {
 	const archiveName = "asuite-v0.1.1-aarch64-apple-darwin.tar.gz"
-	const bin = "#!/bin/sh\nprintf 'asuite 0.1.1\\n'\n"
+	const bin = "#!/bin/sh\ncase \"$0\" in */dotfiles/asuite/.staging-*/extracted/asuite) ;; *) exit 75 ;; esac\nprintf 'asuite 0.1.1\\n'\n"
 	var archive bytes.Buffer
 	gzipWriter := gzip.NewWriter(&archive)
 	tarWriter := tar.NewWriter(gzipWriter)
@@ -53,6 +53,9 @@ func TestSuiteReleaseChecksumBeforePublish(t *testing.T) {
 			}))
 			defer server.Close()
 			err := e.installSuiteRelease(context.Background(), server.URL, "0.1.1", "aarch64-apple-darwin")
+			if paths, globErr := filepath.Glob(filepath.Join(e.opts.HomeDir, suiteRootRel, ".staging-*")); globErr != nil || len(paths) != 0 {
+				t.Fatalf("staging paths after install = %v, %v", paths, globErr)
+			}
 			if tc.name == "mismatch" {
 				if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 					t.Fatalf("wrong digest: %v", err)

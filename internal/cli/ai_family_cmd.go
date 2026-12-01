@@ -26,6 +26,9 @@ Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`
 		all, _ := cmd.Flags().GetBool("all")
 		version, _ := cmd.Flags().GetString("version")
 		adopt, _ := cmd.Flags().GetBool("adopt")
+		if all && adopt {
+			return usageError(cmd, errors.New("--adopt cannot be combined with --all; name the tool IDs to adopt"))
+		}
 		if all == (len(args) > 0) {
 			return usageError(cmd, errors.New("name one or more tool IDs, or pass --all"))
 		}
@@ -37,7 +40,7 @@ Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`
 			argv = append(argv, "--all")
 		}
 		if version != "" {
-			argv = append(argv, "--version", version)
+			argv = append(argv, "--version", strings.TrimPrefix(version, "v"))
 		}
 		if adopt {
 			argv = append(argv, "--adopt")

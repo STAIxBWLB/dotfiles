@@ -9,8 +9,8 @@ setup to it. Native, plugin, and system bundles remain owned by their installers
 The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
 OpenCode, Genspark Gencode, pi and Antigravity. The automatic add-on catalog
 is limited to ripwire, Open Code Review, GSD and ponytail. Project memory is
-amem, which dot registers and installs only through `dot ai family install`
-(see `~/.kiro/settings/mcp.json` below); claude-mem is retired, and dot neither
+amem. Dot delegates its installation to asuite and manages registration as
+described under `~/.kiro/settings/mcp.json` below. claude-mem is retired, and dot neither
 reads nor writes what is left of it.
 Selection limits managed writes; it does not hide existing globally
 discoverable skills from unselected agents. Gencode and pi install through
@@ -131,8 +131,9 @@ Dot-owned state trees:
 - `~/.local/share/dotfiles/asuite/bin/asuite` is written by
   `dot ai suite install` after verifying the release archive's SHA-256 and the
   binary's version. The installer refuses to replace a non-regular destination.
-  It writes a sibling `.asuite-*` temporary file and atomically renames it into
-  place.
+  Release files are staged under `~/.local/share/dotfiles/asuite/.staging-*`.
+  The installer writes a sibling `.asuite-*` temporary file and atomically
+  renames it into place.
 - `~/.local/share/dotfiles/tools/dot/` is written by standalone `dot update`
   and `dot rollback`: verified release binaries in `<version>/bin/dot`, the
   previously installed binary (a `snapshot-<sha256>` directory for a development

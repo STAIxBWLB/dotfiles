@@ -40,7 +40,7 @@ Changes use the host-wide maintenance admission gate. Status and dry runs
 leave that slot free. asuite owns the family catalog.
 Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
-`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.1. Set
+`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.2. Set
 `modules.ai.suite_min_version` to require another release, or pass
 `dot ai suite install --version X.Y.Z` to install a newer version explicitly.
 
@@ -57,9 +57,8 @@ replaces existing `~/.local/bin/<bin>` entries, including regular files. The leg
 `~/.local/share/dotfiles/tools/` family installs stay in place. Add
 `--dry-run` to preview family installs, updates or rollbacks.
 
-The asuite 0.1.1 catalog includes atex. New askill installs through
-`dot ai family` require an asuite catalog that includes askill. Existing
-askill binaries remain available for selected skill deployment.
+The asuite 0.1.2 catalog includes both atex and askill. Existing askill
+binaries remain available for selected skill deployment.
 
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
 (`@staix/agent-mem`), which dot registers but installs only through

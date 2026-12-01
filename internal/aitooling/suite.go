@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	DefaultSuiteMinimum = "0.1.1"
+	DefaultSuiteMinimum = "0.1.2"
 	suiteReleases       = "https://github.com/STAIxBWLB/agent-suite/releases/download"
 	suiteInstallHint    = "dot ai suite install"
-	suiteBinaryRel      = ".local/share/dotfiles/asuite/bin/asuite"
+	suiteRootRel        = ".local/share/dotfiles/asuite"
+	suiteBinaryRel      = suiteRootRel + "/bin/asuite"
 )
 
 func (e *Engine) SuiteBinary() string {
@@ -96,7 +97,7 @@ func (e *Engine) suiteVersion(ctx context.Context, bin string) (string, error) {
 
 func (e *Engine) validateSuiteHome() error {
 	if !filepath.IsAbs(e.opts.HomeDir) {
-		return errors.New("tooling home must be absolute; pass an absolute --home")
+		return errors.New("tooling home must be absolute; pass an absolute --home or set DOTFILES_HOME to an absolute directory")
 	}
 	return e.validateProviderProfiles()
 }
@@ -160,7 +161,7 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (str
 	}
 	version = strings.TrimPrefix(version, "v")
 	if compareSuiteVersions(version, minimum) < 0 {
-		return "", fmt.Errorf("asuite %s is below the required version %s", version, minimum)
+		return "", fmt.Errorf("asuite %s is below the required version %s; pass --version at or above the minimum or lower modules.ai.suite_min_version", version, minimum)
 	}
 	target, err := suiteTarget(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -199,11 +200,20 @@ func suiteTarget(goos, goarch string) (string, error) {
 }
 
 func (e *Engine) installSuiteRelease(ctx context.Context, base, version, target string) error {
-	staging, err := os.MkdirTemp("", "dot-asuite-")
+	root, err := os.OpenRoot(e.opts.HomeDir)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer root.Close()
+	if err := e.ensureSuiteDir(root, suiteRootRel); err != nil {
+		return err
+	}
+	stagingRel := filepath.Join(suiteRootRel, ".staging-"+rand.Text())
+	if err := root.Mkdir(stagingRel, 0o700); err != nil {
+		return err
+	}
+	defer func() { _ = root.RemoveAll(stagingRel) }()
+	staging := filepath.Join(e.opts.HomeDir, stagingRel)
 	stem := "asuite-v" + version + "-" + target
 	archive := stem + ".tar.gz"
 	runner := exec.NewProbeRunner()
@@ -260,16 +270,10 @@ func (e *Engine) installSuiteRelease(ctx context.Context, base, version, target 
 		return err
 	}
 	defer binary.Close()
-	return e.publishSuite(binary)
+	return e.publishSuite(root, binary)
 }
 
-func (e *Engine) publishSuite(binary io.Reader) error {
-	root, err := os.OpenRoot(e.opts.HomeDir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	dir := filepath.Dir(suiteBinaryRel)
+func (e *Engine) ensureSuiteDir(root *os.Root, dir string) error {
 	var checked string
 	for _, component := range strings.Split(dir, string(filepath.Separator)) {
 		checked = filepath.Join(checked, component)
@@ -283,6 +287,14 @@ func (e *Engine) publishSuite(binary io.Reader) error {
 		} else if !info.IsDir() {
 			return fmt.Errorf("asuite install directory %s must be a real directory; move or replace the existing entry", filepath.Join(e.opts.HomeDir, checked))
 		}
+	}
+	return nil
+}
+
+func (e *Engine) publishSuite(root *os.Root, binary io.Reader) error {
+	dir := filepath.Dir(suiteBinaryRel)
+	if err := e.ensureSuiteDir(root, dir); err != nil {
+		return err
 	}
 	if info, err := root.Lstat(suiteBinaryRel); err == nil {
 		if !info.Mode().IsRegular() {

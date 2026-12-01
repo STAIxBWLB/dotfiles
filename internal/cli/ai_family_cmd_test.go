@@ -25,7 +25,7 @@ func suiteCLIFixture(t *testing.T) (home, log string) {
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$ASUITE_TEST_LOG"
 if [ -n "$AGENT_SUITE_HOME" ]; then exit 42; fi
-if [ "$1" = --version ]; then printf '%s\n' 'asuite 0.1.1'; exit 0; fi
+if [ "$1" = --version ]; then printf '%s\n' 'asuite 0.1.2'; exit 0; fi
 if [ "$1" = list ]; then
   printf '%s\n' '{"tools":[{"id":"askill","current":"0.1.0","previous":"0.0.9","installed":["0.0.9","0.1.0"]},{"id":"atex","current":null,"previous":null,"installed":[]}]}'
 else
@@ -48,10 +48,11 @@ func TestAIFamilyDelegatesCommands(t *testing.T) {
 		exit string
 		code int
 	}{
-		{"install", []string{"install", "--all", "--adopt"}, "install --all --adopt", "0", 0},
+		{"install", []string{"install", "--all"}, "install --all", "0", 0},
+		{"adopt", []string{"install", "amem", "--adopt"}, "install amem --adopt", "0", 0},
 		{"update", []string{"update"}, "update", "17", 17},
 		{"rollback", []string{"rollback", "askill"}, "rollback askill", "0", 0},
-		{"dry run", []string{"--dry-run", "install", "askill", "--version", "0.1.0"}, "install askill --version 0.1.0 --dry-run", "0", 0},
+		{"dry run", []string{"--dry-run", "install", "askill", "--version", "v0.1.0"}, "install askill --version 0.1.0 --dry-run", "0", 0},
 		{"status", []string{"status"}, "list --json", "0", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,13 +131,24 @@ func TestAIFamilyAdmissionDefersBeforeAsuiteStarts(t *testing.T) {
 
 func TestAIFamilyReadsSuiteMinimumFromUserConfig(t *testing.T) {
 	home, callsPath := suiteCLIFixture(t)
-	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), "modules:\n  ai:\n    suite_min_version: 0.1.2\n")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), "modules:\n  ai:\n    suite_min_version: 0.1.3\n")
 	_, _, err := runDotForTest("--home", home, "ai", "family", "status")
-	if err == nil || !strings.Contains(err.Error(), "asuite 0.1.1 is older than required 0.1.2") {
+	if err == nil || !strings.Contains(err.Error(), "asuite 0.1.2 is older than required 0.1.3") {
 		t.Fatalf("configured minimum was not applied: %v", err)
 	}
 	calls, err := os.ReadFile(callsPath)
 	if err != nil || string(calls) != "--version\n" {
 		t.Fatalf("asuite calls = %q, %v", calls, err)
+	}
+}
+
+func TestAIFamilyRejectsAdoptingAllTools(t *testing.T) {
+	home, log := suiteCLIFixture(t)
+	_, _, err := runDotForTest("--home", home, "ai", "family", "install", "--all", "--adopt")
+	if ErrorExitCode(err) != 2 || !strings.Contains(err.Error(), "name the tool IDs to adopt") {
+		t.Fatalf("combined flags returned %v", err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("asuite ran despite conflicting flags: %v", err)
 	}
 }
