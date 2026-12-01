@@ -678,6 +678,14 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		mode = "apply"
 	}
 	changed := false
+	var applied []string
+	incomplete := func() ItemResult {
+		if len(applied) > 0 {
+			r.Status = "partial"
+			r.Detail = "askill applied skill changes for " + strings.Join(applied, ", ") + ". " + r.Detail
+		}
+		return r
+	}
 	for _, agent := range s.Agents {
 		args := []string{"setup", agent, "--skills", strings.Join(s.Skills, ","), "--json"}
 		if mode == "apply" {
@@ -686,6 +694,12 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		out, runErr := e.runAskill(ctx, bin, args...)
 		var report skillSyncReport
 		decoded := json.Unmarshal([]byte(out), &report) == nil
+		if mode == "apply" && decoded && report.Mode == mode &&
+			slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
+				return row.Host == agent && slices.Contains(s.Skills, row.Name) && (row.Change == "add" || row.Change == "replace")
+			}) {
+			applied = append(applied, agent)
+		}
 		if decoded && report.Mode == mode {
 			if i := slices.IndexFunc(report.Rows, func(row skillSyncRow) bool { return row.Change == "refused" }); i >= 0 {
 				row := report.Rows[i]
@@ -702,18 +716,18 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 					next = "run askill doctor"
 				}
 				r.Detail += "; next: " + next
-				return r
+				return incomplete()
 			}
 		}
 		if runErr != nil {
 			r.Status = "failed"
 			r.Detail = fmt.Sprintf("askill selected skill setup failed for %s: %v; run askill doctor", agent, runErr)
-			return r
+			return incomplete()
 		}
 		if !decoded || !report.valid(agent, mode, s.Skills) {
 			r.Status = "unknown"
 			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent + "; run dot ai family update askill"
-			return r
+			return incomplete()
 		}
 		changed = changed || slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
 			return row.Change != "unchanged"

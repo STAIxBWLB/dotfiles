@@ -99,7 +99,7 @@ func TestSkillsManagerAskillProviderDefaults(t *testing.T) {
 
 func TestSkillsManagerRejectsRetiredInventoryOnlyTargets(t *testing.T) {
 	mgr := NewSkillsManager(t.TempDir())
-	for _, tool := range []string{"agents", "agy"} {
+	for _, tool := range []string{"agents", "antigravity"} {
 		if _, err := mgr.Status(SkillsOptions{Provider: SkillsProviderAskill, Tools: []string{tool}}); err == nil {
 			t.Errorf("retired skills tool %q must be rejected", tool)
 		}
@@ -122,8 +122,8 @@ func TestSkillsManagerDefaultToolsDetectsPresentSkillRoots(t *testing.T) {
 	if !defaultToolsHas(got, "claude") {
 		t.Fatalf("DefaultTools = %v, want claude", got)
 	}
-	if defaultToolsHas(got, "antigravity") {
-		t.Fatalf("DefaultTools treated unsupported Antigravity as managed: %v", got)
+	if !defaultToolsHas(got, "agy") {
+		t.Fatalf("DefaultTools did not detect Antigravity: %v", got)
 	}
 	if defaultToolsHas(got, "codex") {
 		t.Fatalf("DefaultTools detected codex without ~/.codex/skills: %v", got)
@@ -170,5 +170,35 @@ func writeSkillTestFile(t *testing.T, path, body string) {
 	}
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSkillsManagerTargetRootHonorsProfileOverrides(t *testing.T) {
+	home := t.TempDir()
+	profile := t.TempDir()
+	mgr := NewSkillsManager(home)
+	for _, tc := range []struct {
+		id, key, value, overridden, fallback string
+	}{
+		{"pi", "PI_CODING_AGENT_DIR", " " + profile + " ", filepath.Join(profile, "skills"), ".pi/agent/skills"},
+		{"gemini", "GEMINI_CLI_HOME", profile, filepath.Join(profile, ".gemini", "skills"), ".gemini/skills"},
+		{"qwen", "QWEN_HOME", "~/qwen-alt", filepath.Join(home, "qwen-alt", "skills"), ".qwen/skills"},
+		{"jcode", "", "", filepath.Join(home, ".jcode/skills"), ".jcode/skills"},
+		{"agy", "", "", filepath.Join(home, ".gemini/antigravity/skills"), ".gemini/antigravity/skills"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if tc.key != "" {
+				t.Setenv(tc.key, tc.value)
+			}
+			mgr.ExplicitHome = false
+			if got, err := mgr.TargetRoot(tc.id); err != nil || got != tc.overridden {
+				t.Fatalf("TargetRoot = %q, %v, want %q", got, err, tc.overridden)
+			}
+			mgr.ExplicitHome = true
+			want := filepath.Join(home, tc.fallback)
+			if got, err := mgr.TargetRoot(tc.id); err != nil || got != want {
+				t.Fatalf("explicit-home TargetRoot = %q, %v, want %q", got, err, want)
+			}
+		})
 	}
 }

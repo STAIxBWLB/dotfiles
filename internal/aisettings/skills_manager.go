@@ -78,6 +78,8 @@ func RegisteredSkillTools() []SkillTool {
 	return []SkillTool{
 		{ID: "kimi", DisplayName: "Kimi Code", RootPath: "~/.kimi-code/skills"},
 		{ID: "qwen", DisplayName: "Qwen Code", RootPath: "~/.qwen/skills"},
+		{ID: "jcode", DisplayName: "Jcode", RootPath: "~/.jcode/skills"},
+		{ID: "agy", DisplayName: "Antigravity", RootPath: "~/.gemini/antigravity/skills"},
 		{ID: "pi", DisplayName: "Pi", RootPath: "~/.pi/agent/skills"},
 		{ID: "gemini", DisplayName: "Gemini CLI", RootPath: "~/.gemini/skills"},
 		{ID: "grok", DisplayName: "Grok", RootPath: "~/.grok/skills"},
@@ -121,7 +123,10 @@ func (m *SkillsManager) DefaultTools() []string {
 		if seen[tool.ID] {
 			continue
 		}
-		root := expandHome(tool.RootPath, m.homeDir())
+		root, err := m.TargetRoot(tool.ID)
+		if err != nil {
+			continue
+		}
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
 			ids = append(ids, tool.ID)
 			seen[tool.ID] = true
@@ -160,6 +165,26 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 	tool, ok := m.Tool(toolID)
 	if !ok {
 		return "", fmt.Errorf("unknown skills tool %q", toolID)
+	}
+	if !m.ExplicitHome {
+		var key, root, suffix string
+		switch tool.ID {
+		case "pi":
+			key, suffix = "PI_CODING_AGENT_DIR", "skills"
+			root = strings.TrimSpace(os.Getenv(key))
+		case "gemini":
+			key, suffix = "GEMINI_CLI_HOME", filepath.Join(".gemini", "skills")
+			root = os.Getenv(key)
+		case "qwen":
+			key, suffix = "QWEN_HOME", "skills"
+			root = expandHome(os.Getenv(key), m.homeDir())
+		}
+		if root != "" {
+			if !filepath.IsAbs(root) {
+				return "", fmt.Errorf("%s is relative; unset it or supply an absolute directory", key)
+			}
+			return filepath.Join(root, suffix), nil
+		}
 	}
 	if err := validateInstructionOverride(m.homeDir(), tool.ID, m.ExplicitHome); err != nil {
 		return "", err

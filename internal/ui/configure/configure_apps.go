@@ -76,7 +76,7 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 		skills.Provider = "path"
 		defaultPath := state.Modules.AI.Skills.SSOTPath
 		if defaultPath == "" {
-			defaultPath = "~/.agenthub/skills"
+			defaultPath = "~/.agenthub/skills/active"
 		}
 		skills.SSOTPath, err = ui.Input("Skills SSOT path", defaultPath, false)
 		if err != nil {

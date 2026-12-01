@@ -461,6 +461,35 @@ exit 1
 	}
 }
 
+func TestAskillSetupReportsChangesBeforeLaterFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, detail string
+	}{
+		{"refusal", `{"mode":"apply","rows":[{"host":"codex","name":"x","change":"refused","reason":"foreign link","next":"askill doctor"}]}`, "foreign link"},
+		{"command error", "", "exit status 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := testEngine(t)
+			fakeBinary(t, e, "askill")
+			e.exec = func(_ context.Context, c command) (string, error) {
+				switch {
+				case c.Args[0] == "capabilities":
+					return `{"schemaVersion":2,"targets":["claude","codex"],"selectedSync":true,"list":true}`, nil
+				case c.Args[1] == "claude":
+					return `{"mode":"apply","rows":[{"host":"claude","name":"x","change":"add"}]}`, nil
+				default:
+					return tc.output, fmt.Errorf("exit status 1")
+				}
+			}
+			r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude", "codex"}, Skills: []string{"x"}}, Ensure)
+			if r.Status != "partial" || !strings.Contains(r.Detail, "applied skill changes for claude") ||
+				!strings.Contains(r.Detail, "codex") || !strings.Contains(r.Detail, tc.detail) || !strings.Contains(r.Detail, "askill doctor") {
+				t.Fatalf("result = %+v", r)
+			}
+		})
+	}
+}
+
 func TestAskillSetupRejectsIncompleteReports(t *testing.T) {
 	for _, body := range []string{
 		`{"mode":"apply","rows":[]}`,
