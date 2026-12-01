@@ -14,20 +14,23 @@ import (
 )
 
 func TestFamilyInstallAndSelectedSkillsPreserveSkillTrees(t *testing.T) {
-	for _, existing := range []bool{false, true} {
-		name := "absent"
-		if existing {
-			name = "populated"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		existing, explicitHome bool
+	}{
+		{"absent/explicit-home", false, true},
+		{"absent/profile-overrides", false, false},
+		{"populated/explicit-home", true, true},
+		{"populated/profile-overrides", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := testEngine(t)
 			home := e.opts.HomeDir
 			hub := t.TempDir()
 			alternateCodex := t.TempDir()
 			t.Setenv("AGENTHUB_HOME", hub)
 			t.Setenv("CODEX_HOME", alternateCodex)
-			// Test the default paths and the alternate roots used without --home.
-			e.opts.ExplicitHome = !existing
+			e.opts.ExplicitHome = tc.explicitHome
 
 			roots := []string{
 				filepath.Join(home, ".agenthub", "skills"),
@@ -46,7 +49,7 @@ func TestFamilyInstallAndSelectedSkillsPreserveSkillTrees(t *testing.T) {
 				filepath.Join(home, ".maru", "skills"),
 				filepath.Join(alternateCodex, "skills"),
 			}
-			if existing {
+			if tc.existing {
 				for _, root := range roots {
 					dir := filepath.Join(root, "foreign-skill")
 					if err := os.MkdirAll(dir, 0o700); err != nil {
