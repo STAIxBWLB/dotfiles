@@ -1,10 +1,10 @@
-# Maru / dotfiles Boundary
+# Maru / agent-skills / dotfiles Boundary
 
-`dotfiles` owns selected agent/tool installation orchestration, environment
-and documented tool settings. Maru owns shared skill sources, registry,
-canonical links and target deployment. Dot delegates selected skill sharing to
-Maru's capability-checked CLI; it never copies or rewrites skill trees itself.
-Native/plugin/system bundles remain owned by their native installers.
+`dotfiles` owns environment, AGENTS fan-out, policy overlays, versioned tool
+installs, and selected agent and add-on orchestration. Maru owns its office
+workspace app state. agent-skills (`askill`) owns generic skill sources and
+deployment. Dot checks askill's capabilities before delegating selected skill
+setup to it. Native, plugin, and system bundles remain owned by their installers.
 
 The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
 OpenCode, Genspark Gencode, pi and Antigravity. The automatic add-on catalog
@@ -129,11 +129,11 @@ Dot-owned state trees:
   also removes `~/.config/shell/45-container.sh`, only when it still matches
   the old hand-written workaround byte for byte
 - `~/.local/share/dotfiles/tools/<id>/` — versioned family-tool installs
-  (ahub's global CLI, amem, vmem, acon, ares; never `~/.agenthub/releases`,
-  where `ahub upgrade` keeps project daemons), written only by `dot ai family install` and
-  `dot ai family rollback`: one npm prefix per `<version>/` (staged in
-  `.staging-<version>-*` and renamed into place), and the `current` and
-  `previous` links, each moved by an atomic rename. A version directory other
+  (ahub's global CLI, amem, vmem, acon, ares, arev, and askill).
+  `ahub upgrade` keeps project daemons under `~/.agenthub/releases`. The family
+  `install`, `update`, and `rollback` commands manage one npm prefix per
+  `<version>/` (staged in `.staging-<version>-*` and renamed into place) and
+  the `current` and `previous` links, each moved by an atomic rename. A version directory other
   than current and previous is removed only when no running process uses it.
   The PATH entry `~/.local/bin/<bin>` is a symlink to
   `tools/<id>/current/bin/<bin>`; it is written when absent, and an existing
@@ -583,31 +583,40 @@ removed keeps the claim in place, since that mirror still has a container in it.
 
 ## dotfiles Must Not Write Directly
 
-- anything under any tool skill root outside the explicit peer filesystem
-  transport above (`~/.claude/skills/**`,
+- any tool skill root outside the explicit peer filesystem transport above,
+  including resolved alternate profiles and roots such as `~/.claude/skills/**`,
   `~/.codex/skills/**`, `~/.agents/skills/**`, `~/.gemini/skills/**`,
   `~/.gemini/antigravity/skills/**`, `~/.kimi-code/skills/**`,
-  `~/.qwen/skills/**`, `~/.grok/skills/**`, `~/.config/opencode/skills/**`,
-  and resolved alternate profile skill roots)
-- skill source directories under `~/.maru/skills/**` or any configured
+  `~/.qwen/skills/**`, `~/.pi/agent/skills/**`, `~/.grok/skills/**`, and
+  `~/.config/opencode/skills/**`
+- `$AGENTHUB_HOME/skills/**` (default `~/.agenthub/skills/**`), legacy skill
+  directories under `~/.maru/skills/**`, or a configured
   `modules.ai.skills.ssot_path`
 - `~/.maru/env/**`
 
-Skill directories may be scanned for diagnostics. Backups/restores do not copy
-skills. Dot may invoke Maru for selected installable registry entries or a
-selected add-on's native installer for its own bundle; those tools retain write
-ownership. A missing Maru capability defers sharing, never triggers direct
-copies. Do not overwrite foreign skills, implicitly retarget links or enroll a
-generic skill source in automatic updates.
+Dot may scan skill directories for diagnostics. Backups and restores exclude
+skill trees. Dot calls `askill capabilities --json` before delegating selected
+deployment through `askill setup <host> --skills <csv>`. Missing support defers
+deployment. Dot keeps foreign entries intact and delegates only the selected
+skills without retargeting. An explicitly selected native installer retains
+ownership of its own bundle.
 
 ## Maru Owns
 
-- `~/.maru/**` except the two portable settings files above
-- `~/.maru/skills/registry.json`
-- `~/.maru/skills/<name>` runtime symlinks
-- owned skill symlinks for selected Claude, Codex, Kimi, Qwen, Grok and
-  OpenCode profiles; native/plugin/system entries remain excluded
-- source reconciliation, registry validation, and duplicate-tier policy
+- `~/.maru/**`, including office workspace app state, settings, and `sites.json`.
+  The explicit AI backup and restore flows above may write the two portable
+  settings files.
+- Legacy data under `~/.maru/skills/**` remains Maru app state.
 
-If this boundary changes, update the matching Maru boundary document and the
-workspace rule at `~/workspace/work/_meta/rules/skills-ssot.md`.
+## agent-skills Owns
+
+- `$AGENTHUB_HOME/skills/**` (default `~/.agenthub/skills/**`), including source
+  configuration, active links, and deployment receipts.
+- Generic skill symlinks in selected agent roots advertised by the installed
+  askill release. Native, plugin, and system entries retain their existing owners.
+
+## Conflict Rule
+
+If this boundary changes, update the matching Maru boundary document
+(`STAIxBWLB/maru/docs/BOUNDARIES.md`) and the workspace rule at
+`~/workspace/work/_meta/rules/skills-ssot.md`.
