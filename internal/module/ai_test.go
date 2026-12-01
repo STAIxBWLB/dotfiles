@@ -16,8 +16,9 @@ import (
 )
 
 // Legacy configs may still carry modules.ai.skills.enabled: true. The AI
-// module must ignore it: skill symlinks are owned by the Maru app, so neither
-// Check nor Apply may report or touch skill targets.
+// module must ignore it. askill deploys new selected skill links and Maru
+// retains its existing links until maru#668. Check and Apply leave those
+// targets to their owners.
 func TestAIModuleIgnoresLegacySkillsConfig(t *testing.T) {
 	home := t.TempDir()
 	// A configured source skill with no target symlink — the old code would
