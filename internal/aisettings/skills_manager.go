@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	SkillsProviderMaru = "maru"
-	SkillsProviderPath = "path"
+	SkillsProviderMaru   = "maru"
+	SkillsProviderAskill = "askill"
+	SkillsProviderPath   = "path"
 
-	DefaultMaruSkillsRoot = "~/.maru/skills"
+	DefaultMaruSkillsRoot   = "~/.maru/skills"
+	DefaultAskillSkillsRoot = "~/.agenthub/skills"
 
 	SkillLinkStatusInSync        = "in-sync"
 	SkillLinkStatusMissing       = "missing"
@@ -21,8 +23,8 @@ const (
 )
 
 // SkillsManager reports drift between a configured skills SSOT and per-tool
-// skill roots. It is read-only: the Maru app owns skill sources, the registry,
-// runtime symlinks, and tool federation; dotfiles only diagnoses.
+// skill roots. It is read-only: the configured provider owns skill sources
+// and runtime symlinks.
 type SkillsManager struct {
 	HomeDir       string
 	Tools         []SkillTool
@@ -73,14 +75,13 @@ type SkillsStatusReport struct {
 	Warnings []string            `json:"warnings,omitempty"`
 }
 
-// RegisteredSkillTools returns provider-managed runtime targets. Maru
-// currently federates skills to Claude Code and Codex only. Broader skill
-// inventories (agents, Gemini, Antigravity) remain available through
-// `dot ai skills list|validate`, but are not treated as managed sync targets.
+// RegisteredSkillTools returns runtime roots known to the read-only diagnostics.
 func RegisteredSkillTools() []SkillTool {
 	return []SkillTool{
 		{ID: "kimi", DisplayName: "Kimi Code", RootPath: "~/.kimi-code/skills"},
 		{ID: "qwen", DisplayName: "Qwen Code", RootPath: "~/.qwen/skills"},
+		{ID: "pi", DisplayName: "Pi", RootPath: "~/.pi/agent/skills"},
+		{ID: "gemini", DisplayName: "Gemini CLI", RootPath: "~/.gemini/skills"},
 		{ID: "grok", DisplayName: "Grok", RootPath: "~/.grok/skills"},
 		{ID: "opencode", DisplayName: "OpenCode", RootPath: "~/.config/opencode/skills"},
 		{
@@ -181,7 +182,11 @@ func (m *SkillsManager) Status(opts SkillsOptions) (*SkillsStatusReport, error) 
 	if err != nil {
 		return nil, err
 	}
-	sources, warnings, err := m.listSources(resolved.SSOTPath)
+	sourceRoot := resolved.SSOTPath
+	if resolved.Provider == SkillsProviderAskill && strings.TrimSpace(opts.SSOTPath) == "" {
+		sourceRoot = filepath.Join(sourceRoot, "active")
+	}
+	sources, warnings, err := m.listSources(sourceRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -256,12 +261,22 @@ func (m *SkillsManager) resolveOptions(opts SkillsOptions) (SkillsOptions, error
 		provider = SkillsProviderPath
 	}
 	if provider == "" {
-		return SkillsOptions{}, fmt.Errorf("skills provider is required (maru or path)")
+		return SkillsOptions{}, fmt.Errorf("skills provider is required (askill, maru or path)")
 	}
 	switch provider {
 	case SkillsProviderMaru:
 		if ssot == "" {
 			ssot = DefaultMaruSkillsRoot
+		}
+	case SkillsProviderAskill:
+		if ssot == "" {
+			ssot = DefaultAskillSkillsRoot
+			if hub := strings.TrimSpace(os.Getenv("AGENTHUB_HOME")); !m.ExplicitHome && hub != "" {
+				if !filepath.IsAbs(hub) {
+					return SkillsOptions{}, fmt.Errorf("AGENTHUB_HOME must be an absolute path")
+				}
+				ssot = filepath.Join(hub, "skills")
+			}
 		}
 	case SkillsProviderPath:
 		if ssot == "" {

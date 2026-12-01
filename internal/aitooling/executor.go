@@ -15,12 +15,13 @@ import (
 )
 
 type command struct {
-	Path    string
-	Args    []string
-	Env     []string
-	Dir     string
-	Input   []byte
-	Timeout time.Duration
+	Path       string
+	Args       []string
+	Env        []string
+	Dir        string
+	Input      []byte
+	Timeout    time.Duration
+	JSONStdout bool // Keep structured stdout on failure and exclude stderr.
 }
 type executor func(context.Context, command) (string, error)
 
@@ -40,9 +41,14 @@ func execute(ctx context.Context, c command) (string, error) {
 	cmd.WaitDelay = 2 * time.Second
 	var out limitedBuffer
 	cmd.Stdout = &out
-	cmd.Stderr = &out
+	if !c.JSONStdout {
+		cmd.Stderr = &out
+	}
 	err := resourceguard.RunCommand(ctx, cmd)
 	if err != nil {
+		if c.JSONStdout {
+			return out.String(), fmt.Errorf("%s failed: %w", filepath.Base(c.Path), err)
+		}
 		return "", fmt.Errorf("%s failed: %w", filepath.Base(c.Path), err)
 	}
 

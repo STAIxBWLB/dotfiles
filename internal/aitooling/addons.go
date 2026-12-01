@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -579,107 +580,176 @@ func (e *Engine) gsdPi(ctx context.Context, pin string, r ItemResult, op Operati
 	return r
 }
 
-func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operation) ItemResult {
-	r := ItemResult{ID: "shared-skills", Kind: "skills"}
-	bin := e.find("maru")
-	if bin == "" {
-		r.Status = "deferred-maru-capability"
-		r.Detail = "Maru with selected skill federation support is required"
-		return r
+func (e *Engine) askillBinary() string {
+	for _, path := range []string{
+		filepath.Join(e.FamilyRoot(), "askill", "current", "bin", "askill"),
+		filepath.Join(e.opts.HomeDir, ".local", "bin", "askill"),
+	} {
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Mode()&0111 != 0 {
+			return path
+		}
 	}
-	out, err := e.run(ctx, bin, "skills", "capabilities", "--json")
-	var cap struct {
+	return e.find("askill")
+}
+
+func (e *Engine) runAskill(ctx context.Context, bin string, args ...string) (string, error) {
+	env := e.environment()
+	if e.opts.ExplicitHome {
+		for _, key := range []string{"AGENTHUB_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "GEMINI_CLI_HOME"} {
+			env = setEnv(env, key, "")
+		}
+	}
+	return e.exec(ctx, command{Path: bin, Args: args, Dir: e.opts.HomeDir, Env: env, JSONStdout: true})
+}
+
+func (e *Engine) askillTargets(ctx context.Context, bin string) ([]string, error) {
+	out, err := e.runAskill(ctx, bin, "capabilities", "--json")
+	var capabilities struct {
 		SchemaVersion int      `json:"schemaVersion"`
 		Targets       []string `json:"targets"`
 		SelectedSync  bool     `json:"selectedSync"`
 		List          bool     `json:"list"`
 	}
-	if err != nil || json.Unmarshal([]byte(out), &cap) != nil || cap.SchemaVersion != 1 || !cap.SelectedSync || !cap.List {
-		r.Status = "deferred-maru-capability"
-		r.Detail = "installed Maru lacks selected federation contract"
-		return r
+	if err != nil || json.Unmarshal([]byte(out), &capabilities) != nil || capabilities.SchemaVersion != 2 ||
+		!capabilities.SelectedSync || !capabilities.List || len(capabilities.Targets) == 0 {
+		return nil, errors.New("installed askill lacks the selected skill federation contract")
 	}
-	for _, a := range s.Agents {
-		if !slices.Contains(cap.Targets, a) {
-			r.Status = "deferred-maru-capability"
-			r.Detail = "Maru does not support selected target " + a
-			return r
+	return capabilities.Targets, nil
+}
+
+// SkillChoices lists installable names from the same provider used for selected setup.
+func (e *Engine) SkillChoices(ctx context.Context) ([]string, error) {
+	bin := e.askillBinary()
+	if bin == "" {
+		return nil, errors.New("askill is required; run dot ai family install askill")
+	}
+	if _, err := e.askillTargets(ctx, bin); err != nil {
+		return nil, err
+	}
+	out, err := e.runAskill(ctx, bin, "list", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var records []struct {
+		Name        string `json:"name"`
+		Installable bool   `json:"installable"`
+	}
+	if err := json.Unmarshal([]byte(out), &records); err != nil || records == nil {
+		return nil, errors.New("askill returned an incompatible skill list")
+	}
+	var names []string
+	for _, record := range records {
+		if record.Installable && record.Name != "" && !slices.Contains(names, record.Name) {
+			names = append(names, record.Name)
 		}
+	}
+	return names, nil
+}
+
+func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operation) ItemResult {
+	r := ItemResult{ID: "shared-skills", Kind: "skills"}
+	bin := e.askillBinary()
+	if bin == "" {
+		r.Status = "deferred-prerequisite"
+		r.Detail = "askill is required; run dot ai family install askill"
+		return r
 	}
 	if len(s.Agents) == 0 {
 		r.Status = "deferred-no-agent"
 		r.Detail = "no selected agent destinations"
 		return r
 	}
-	mode := "--check"
-	if op != Inspect && !e.opts.DryRun {
-		mode = "--apply"
-	}
-	args := []string{"skills", "sync", mode, "--tools", strings.Join(s.Agents, ","), "--skills", strings.Join(s.Skills, ","), "--json"}
-	out, err = e.run(ctx, bin, args...)
+	targets, err := e.askillTargets(ctx, bin)
 	if err != nil {
-		r.Status = "failed"
-		r.Detail = "Maru selected skill federation failed; inspect maru skills sync --check"
+		r.Status = "deferred-askill-capability"
+		r.Detail = err.Error()
 		return r
 	}
-	var report skillSyncReport
-	if err = json.Unmarshal([]byte(out), &report); err != nil || !report.valid(s, mode == "--apply") {
-		r.Status = "unknown"
-		r.Detail = "Maru returned an incomplete or incompatible selected sync report"
-		return r
-	}
-	for _, action := range report.Actions {
-		if action.Action != "link-canonical" && action.Action != "link-tool" && action.Action != "record-install" {
-			r.Status = "deferred-skill-conflict"
-			r.Detail = "Maru reported a conflicting or unsupported selected skill action"
+	for _, agent := range s.Agents {
+		if !slices.Contains(targets, agent) {
+			r.Status = "deferred-askill-capability"
+			r.Detail = "askill does not support selected target " + agent
 			return r
 		}
 	}
-	if mode == "--check" {
+	mode := "preview"
+	if op != Inspect && !e.opts.DryRun {
+		mode = "apply"
+	}
+	changed := false
+	for _, agent := range s.Agents {
+		args := []string{"setup", agent, "--skills", strings.Join(s.Skills, ","), "--json"}
+		if mode == "apply" {
+			args = append(args, "--apply")
+		}
+		out, runErr := e.runAskill(ctx, bin, args...)
+		var report skillSyncReport
+		decoded := json.Unmarshal([]byte(out), &report) == nil
+		if decoded && report.Mode == mode && slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
+			return row.Change == "refused"
+		}) {
+			r.Status = "deferred-skill-conflict"
+			r.Detail = "askill refused selected skill setup for " + agent
+			return r
+		}
+		if runErr != nil {
+			r.Status = "failed"
+			r.Detail = "askill selected skill setup failed for " + agent
+			return r
+		}
+		if !decoded || !report.valid(agent, mode, s.Skills) {
+			r.Status = "unknown"
+			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent
+			return r
+		}
+		changed = changed || slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
+			return row.Change != "unchanged"
+		})
+	}
+	switch {
+	case mode == "apply":
+		r.Status = "applied"
+	case e.opts.DryRun:
+		r.Status = "planned"
+	case changed:
+		r.Status = "missing"
+	default:
 		r.Status = "up-to-date"
-		if len(report.Actions) > 0 {
-			r.Status = "missing"
-		}
-		if e.opts.DryRun {
-			r.Status = "planned"
-		}
-		r.Detail = "selected Maru skill plan verified"
-		return r
 	}
-	args[2] = "--check"
-	out, err = e.run(ctx, bin, args...)
-	var after skillSyncReport
-	if err != nil || json.Unmarshal([]byte(out), &after) != nil || !after.valid(s, false) || len(after.Actions) > 0 {
-		r.Status = "partial"
-		r.Detail = "Maru applied changes but selected skill readiness did not verify"
-		return r
-	}
-	r.Status = "applied"
-	r.Detail = "Maru selected skill sync verified with a follow-up check"
+	r.Detail = "askill reported selected skill setup in " + mode + " mode"
 	return r
 }
 
 type skillSyncReport struct {
-	Applied         *bool    `json:"applied"`
-	Tools           []string `json:"tools"`
-	DesiredSkills   *int     `json:"desiredSkills"`
-	DesiredInstalls *int     `json:"desiredInstalls"`
-	Actions         []struct {
-		Action string `json:"action"`
-	} `json:"actions"`
+	Mode string         `json:"mode"`
+	Rows []skillSyncRow `json:"rows"`
 }
 
-func (r skillSyncReport) valid(s config.AIToolingConfig, applied bool) bool {
-	if r.Applied == nil || *r.Applied != applied || r.DesiredSkills == nil || *r.DesiredSkills != len(s.Skills) || r.DesiredInstalls == nil || *r.DesiredInstalls != len(s.Skills)*len(s.Agents) || len(r.Tools) != len(s.Agents) {
+type skillSyncRow struct {
+	Host   string `json:"host"`
+	Name   string `json:"name"`
+	Change string `json:"change"`
+}
+
+func (r skillSyncReport) valid(agent, mode string, skills []string) bool {
+	if r.Mode != mode || r.Rows == nil || len(r.Rows) != len(skills) {
 		return false
 	}
-	for _, a := range s.Agents {
-		if !slices.Contains(r.Tools, a) {
+	seen := make(map[string]bool, len(skills))
+	for _, row := range r.Rows {
+		if row.Host != agent || !slices.Contains(skills, row.Name) || seen[row.Name] {
 			return false
 		}
+		switch row.Change {
+		case "add", "replace", "unchanged":
+		default:
+			return false
+		}
+		seen[row.Name] = true
 	}
 	return true
 }
+
 func (e *Engine) gsdManifest(ctx context.Context, root, agent string) (string, bool) {
 	skillsRoot := filepath.Join(root, "skills")
 	// Query the installed native layout resolver; Codex's shared skills root is

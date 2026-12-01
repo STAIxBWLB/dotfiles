@@ -213,14 +213,16 @@ physical writes. Kimi uses `KIMI_CODE_HOME`, and OpenCode uses
 isolates writes from ambient profile overrides. Qwen adds AGENTS discovery
 while preserving existing context filenames and unrelated settings.
 
-Shared skills remain **Maru-owned**. Dot checks `maru skills capabilities
---json`, reads `maru skills list --json`, then delegates selected deployment
-through `maru skills sync --check|--apply --tools <csv> --skills <csv> --json`.
-The list includes flat skill records with an `installable` flag and optional
-`reason`; setup offers only installable Maru-owned entries. Selected deployment
-is additive: no implicit retarget, foreign-skill replacement or unselected
-removal. Missing capabilities defer sharing. Generic skill source updates and
-unrelated plugins are not part of dot's automatic updater.
+Shared skill federation uses **askill**. Dot checks `askill capabilities --json`
+and reads `askill list --json` to offer installable skills during setup. It calls
+`askill setup <agent> --skills <csv> --json` once per selected agent and adds
+`--apply` for writes. The installed askill release must advertise support for
+every selected agent. A missing askill can be installed with
+`dot ai family install askill`.
+
+Dot migrates saved `modules.ai.skills.provider` values `maru` and `anchor` to
+`askill`. Selected deployment stays additive. Dot leaves retargeting, source
+updates and unrelated plugins to explicit provider commands.
 
 ## Adaptive Work Policies
 
@@ -336,7 +338,7 @@ The hook fails open if the dot binary is missing or moved. `dot guard status` re
 
 `dot ai` manages helper files and portable AI configuration, not GUI app installation; use `dot apps install` for casks. The `*-yolo` helpers forward full-access flags and belong only in trusted workspaces. HUD apply owns only the `# dot-hud` Claude statusLine. A foreign owner is a conflict unless `--force` is supplied; `--persist` records the desired HUD.
 
-Portable AI snapshots exclude skill roots, auth by default, caches, histories, databases, and machine-local plugin state; archives reject symlinks, hardlinks, devices, and link-pivot paths. `~/.codex/config.toml` is normally kept live on restore because Codex rewrites it and hashes MCP credentials into the Keychain. `dot ai skills` is diagnose-only: Maru owns runtime skill symlinks and tool federation.
+Portable AI snapshots exclude skill roots, auth by default, caches, histories, databases, and machine-local plugin state; archives reject symlinks, hardlinks, devices, and link-pivot paths. `~/.codex/config.toml` is normally kept live on restore because Codex rewrites it and hashes MCP credentials into the Keychain. `dot ai skills` reports paths and drift. askill manages selected skill links.
 
 ## amem, and claude-mem before it
 

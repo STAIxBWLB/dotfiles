@@ -391,7 +391,7 @@ func TestLoadState_AIHUDPersistEnablesAI(t *testing.T) {
 
 // Legacy configs carrying the deprecated modules.ai.skills.enabled flag and
 // the legacy anchor provider must still load without error; anchor is
-// rewritten to maru at load (#373) and nothing acts on Enabled.
+// rewritten to askill at load (#478) and nothing acts on Enabled.
 func TestLoadState_AISkillsPersistsAndEnablesAI(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -407,7 +407,7 @@ func TestLoadState_AISkillsPersistsAndEnablesAI(t *testing.T) {
 	if !cfg.Modules.AI.Enabled {
 		t.Fatalf("AI skills should enable AI module, got enabled=%v skills=%#v", cfg.Modules.AI.Enabled, cfg.Modules.AI.Skills)
 	}
-	if cfg.Modules.AI.Skills.Provider != "maru" || strings.Join(cfg.Modules.AI.Skills.Tools, ",") != "claude,codex" {
+	if cfg.Modules.AI.Skills.Provider != "askill" || strings.Join(cfg.Modules.AI.Skills.Tools, ",") != "claude,codex" {
 		t.Fatalf("skills config not applied: %#v", cfg.Modules.AI.Skills)
 	}
 }
@@ -419,14 +419,14 @@ func TestValidate_AISkillsConfig(t *testing.T) {
 		errSub string
 	}{
 		{name: "empty"},
-		{name: "maru ok", skills: AISkillsConfig{Provider: "maru", Tools: []string{"claude"}}},
-		{name: "retired anchor names maru", skills: AISkillsConfig{Provider: "anchor", Tools: []string{"claude"}}, errSub: "use maru"},
+		{name: "askill targets", skills: AISkillsConfig{Provider: "askill", Tools: AISkillsTools()}},
+		{name: "retired anchor names askill", skills: AISkillsConfig{Provider: "anchor", Tools: []string{"claude"}}, errSub: "use askill"},
 		{name: "path ok", skills: AISkillsConfig{Provider: "path", SSOTPath: "~/skills", Tools: []string{"codex"}}},
-		{name: "retired inventory-only tool", skills: AISkillsConfig{Provider: "maru", Tools: []string{"gemini"}}, errSub: "tools entry"},
-		{name: "legacy enabled without tools ok", skills: AISkillsConfig{Enabled: true, Provider: "maru"}},
+		{name: "retired inventory-only tool", skills: AISkillsConfig{Provider: "askill", Tools: []string{"antigravity"}}, errSub: "tools entry"},
+		{name: "legacy enabled without tools ok", skills: AISkillsConfig{Enabled: true, Provider: "askill"}},
 		{name: "unknown provider", skills: AISkillsConfig{Provider: "bogus", Tools: []string{"claude"}}, errSub: "provider"},
 		{name: "path missing ssot", skills: AISkillsConfig{Provider: "path", Tools: []string{"claude"}}, errSub: "ssot_path"},
-		{name: "bad tool", skills: AISkillsConfig{Provider: "maru", Tools: []string{"cursor"}}, errSub: "tools entry"},
+		{name: "bad tool", skills: AISkillsConfig{Provider: "askill", Tools: []string{"cursor"}}, errSub: "tools entry"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -88,7 +88,7 @@ func TestAISkillsStatusUsesLegacyEnabledConfigWithoutActingOnIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("skills status from legacy config: %v\nstderr=%s", err, errOut)
 	}
-	if !strings.Contains(status, `"status": "missing"`) {
+	if !strings.Contains(status, `"provider": "askill"`) || !strings.Contains(status, `"status": "missing"`) {
 		t.Fatalf("status did not diagnose configured skills:\n%s", status)
 	}
 	// Diagnose-only: the missing target must not have been created.

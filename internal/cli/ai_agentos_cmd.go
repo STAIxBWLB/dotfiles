@@ -161,8 +161,8 @@ func newAISkillsPathCmd() *cobra.Command {
 }
 
 func addSkillManageFlags(c *cobra.Command) {
-	c.Flags().String("provider", "", "skills SSOT provider: maru or path (defaults to maru)")
-	c.Flags().String("ssot", "", "skills SSOT root path (defaults to ~/.maru/skills for provider=maru)")
+	c.Flags().String("provider", "", "skills SSOT provider: askill, maru or path (defaults to maru without config)")
+	c.Flags().String("ssot", "", "skills SSOT root path (askill: ~/.agenthub/skills; maru: ~/.maru/skills)")
 	c.Flags().String("tool", "", "comma-separated managed targets (claude,codex); auto-detected when omitted")
 }
 
@@ -236,7 +236,7 @@ func newSkillsManagerFromCmd(cmd *cobra.Command) *aisettings.SkillsManager {
 
 func printSkillsStatus(p *Printer, report *aisettings.SkillsStatusReport, verbose bool) {
 	p.Header("AI Skills Status")
-	p.Line("%s", ui.StyleHint.Render("read-only diagnosis; runtime symlinks are managed by the Maru app (sync via Maru)"))
+	p.Line("%s", ui.StyleHint.Render("read-only diagnosis; the configured provider manages runtime symlinks"))
 	printSkillsStatusSummary(p, report)
 	if len(report.Items) > 0 {
 		p.Section("Targets")
