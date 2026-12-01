@@ -35,8 +35,9 @@ separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection
 that still lists the retired `claude-mem` add-on is read without it.
 
-The agent-hub family tools ahub, amem, vmem, acon, ares, arev and askill install
-side by side with `dot ai family install <id>... [--version X.Y.Z]` (`--all` for every one),
+The agent-hub family tools ahub, amem, vmem, acon, ares, arev, askill and atex
+install side by side with `dot ai family install <id>... [--version X.Y.Z]`
+(`--all` for every one),
 and `dot ai family update [id...]` moves each installed tool to the registry's
 latest version; `--dry-run` on either shows which tools are already current and
 which would move, and writes nothing. Tools run one after another, and a failure
@@ -62,8 +63,13 @@ to register the console plugin using the installed package path and
 Both commands preview changes by default. Add `--apply` to write the changes.
 dot does not run either command.
 
-For ahub, acon, ares, arev and askill, dot notes when Bun is missing from PATH.
-arev and askill require Bun 1.4.4 or newer.
+atex builds in a container. After activation, dot prints `atex env check` to
+check runtime and pinned image readiness. Run it separately when you want to
+check those prerequisites.
+
+For ahub, acon, ares, arev, askill and atex, dot notes when Bun is missing from
+PATH. arev and askill require Bun 1.4.4 or newer. atex requires Bun 1.4.2 or
+newer.
 
 ```bash
 dot ai family install --all       # every family tool, latest release

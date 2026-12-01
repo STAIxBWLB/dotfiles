@@ -3,6 +3,7 @@ package aitooling
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -411,5 +412,90 @@ func TestFamilyInstallAskill(t *testing.T) {
 	r = status[i]
 	if r.Status != "active" || r.Current != "0.1.0" || r.Previous != "2.0.0" || len(r.Notes) != 0 {
 		t.Fatalf("status = %+v", r)
+	}
+}
+
+func TestFamilyInstallAtex(t *testing.T) {
+	e := testEngine(t)
+	calls := 0
+	fakeFamilyNPM(t, e, &calls)
+	ctx := context.Background()
+	home := e.opts.HomeDir
+	hub := t.TempDir()
+	t.Setenv("AGENTHUB_HOME", hub)
+
+	var protected []string
+	for _, dir := range []string{
+		".agenthub", ".agents", ".claude", ".codex", ".config/opencode",
+		".gemini", ".gemini/antigravity", ".grok", ".jcode", ".kimi-code",
+		".maru", ".pi/agent", ".qwen",
+	} {
+		protected = append(protected, filepath.Join(home, dir, "skills"))
+	}
+	protected = append(protected, filepath.Join(hub, "skills"))
+	existing := filepath.Join(home, ".claude", "skills", "existing")
+	if err := os.MkdirAll(existing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(existing, "SKILL.md"), []byte("existing skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotSkillsBoundary(t, protected)
+
+	status := func() FamilyResult {
+		t.Helper()
+		for _, r := range e.FamilyStatus() {
+			if r.ID == "atex" {
+				return r
+			}
+		}
+		t.Fatal("atex missing from family status")
+		return FamilyResult{}
+	}
+	if r := status(); r.Status != "not-installed" || r.Current != "" {
+		t.Fatalf("initial status = %+v", r)
+	}
+	e.opts.DryRun = true
+	r, err := e.FamilyInstall(ctx, "atex", "0.2.0", false)
+	if err != nil || r.Status != "planned" || calls != 0 || !hasNote(r, "@staix/agent-tex@0.2.0") {
+		t.Fatalf("dry-run install = %+v, %v, npm calls = %d", r, err, calls)
+	}
+	if _, err := os.Stat(e.FamilyRoot()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run wrote family root, stat error = %v", err)
+	}
+
+	e.opts.DryRun = false
+	r, err = e.FamilyInstall(ctx, "atex", "0.2.0", false)
+	if err != nil || r.Status != "activated" || r.Current != "0.2.0" || calls != 1 ||
+		!hasNote(r, "atex runs on bun, which is not on PATH") ||
+		!hasNote(r, "atex builds in a container. Run atex env check to check runtime and pinned image readiness. dot did not run it") {
+		t.Fatalf("install = %+v, %v, npm calls = %d", r, err, calls)
+	}
+	if r, err = e.FamilyInstall(ctx, "atex", "0.2.0", false); err != nil || r.Status != "active" || calls != 1 {
+		t.Fatalf("same version install = %+v, %v, npm calls = %d", r, err, calls)
+	}
+	fakeBinary(t, e, "bun")
+	r, err = e.FamilyUpdate(ctx, "atex", false)
+	if err != nil || r.Status != "activated" || r.Current != "2.0.0" || r.Previous != "0.2.0" ||
+		calls != 2 || hasNote(r, "bun, which is not on PATH") {
+		t.Fatalf("update = %+v, %v, npm calls = %d", r, err, calls)
+	}
+	if r, err = e.FamilyRollback(ctx, "atex"); err != nil || r.Current != "0.2.0" || r.Previous != "2.0.0" || calls != 2 {
+		t.Fatalf("rollback = %+v, %v, npm calls = %d", r, err, calls)
+	}
+	root, err := filepath.EvalSymlinks(e.FamilyRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".local", "bin", "atex")
+	want := filepath.Join(root, "atex", "0.2.0", "lib", "node_modules", "@staix", "agent-tex", "bin", "atex.js")
+	if got, err := filepath.EvalSymlinks(link); err != nil || got != want {
+		t.Fatalf("rolled-back binary = %q, %v, want %q", got, err, want)
+	}
+	if r = status(); r.Status != "active" || r.Current != "0.2.0" || r.Previous != "2.0.0" || len(r.Notes) != 0 {
+		t.Fatalf("final status = %+v", r)
+	}
+	if after := snapshotSkillsBoundary(t, protected); !maps.Equal(before, after) {
+		t.Fatal("atex family operations changed protected skill roots")
 	}
 }

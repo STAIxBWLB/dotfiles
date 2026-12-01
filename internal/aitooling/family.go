@@ -34,6 +34,7 @@ func FamilyTools() []FamilyTool {
 		{"ares", "@staix/agent-research", "ares"},
 		{"arev", "@staix/agent-review", "arev"},
 		{"askill", "@staix/agent-skills", "askill"},
+		{"atex", "@staix/agent-tex", "atex"},
 	}
 }
 
@@ -279,7 +280,10 @@ func (e *Engine) familyActivate(ctx context.Context, t FamilyTool, version strin
 		bin := filepath.Join(toolDir, version, "bin", t.Binary)
 		r.Notes = append(r.Notes, fmt.Sprintf("to move the shared Claude plugin to %s, run: %s setup, then restart Claude sessions. dot did not run it", version, bin))
 	}
-	if (t.ID == "ahub" || t.ID == "ares" || t.ID == "acon" || t.ID == "arev" || t.ID == "askill") && e.find("bun") == "" {
+	if t.ID == "atex" {
+		r.Notes = append(r.Notes, "atex builds in a container. Run atex env check to check runtime and pinned image readiness. dot did not run it")
+	}
+	if (t.ID == "ahub" || t.ID == "ares" || t.ID == "acon" || t.ID == "arev" || t.ID == "askill" || t.ID == "atex") && e.find("bun") == "" {
 		r.Notes = append(r.Notes, t.ID+" runs on bun, which is not on PATH; install bun before starting it")
 	}
 	return r, nil
