@@ -15,7 +15,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/toolversion"
 )
 
-// Family tools (#319, #335, #318, #356, #477): ahub, amem, vmem, acon, ares and arev install side by side, one npm prefix per
+// Family tools (#319, #335, #318, #356, #477, #478) install side by side, one npm prefix per
 // version under ~/.local/share/dotfiles/tools/<id>/<version>/. The `current` link names the active
 // version and `previous` the one before it; ~/.local/bin/<bin> points through `current`. Switching
 // `current` is one rename: new sessions start the new version and running ones keep their files.
@@ -33,6 +33,7 @@ func FamilyTools() []FamilyTool {
 		{"acon", "@staix/agent-console", "acon"},
 		{"ares", "@staix/agent-research", "ares"},
 		{"arev", "@staix/agent-review", "arev"},
+		{"askill", "@staix/agent-skills", "askill"},
 	}
 }
 
@@ -254,16 +255,20 @@ func (e *Engine) familyActivate(ctx context.Context, t FamilyTool, version strin
 	r.Notes = append(r.Notes, e.familyPathEntry(t, adopt)...)
 	r.Notes = append(r.Notes, e.familyPrune(t, toolDir, r.Current, r.Previous, lines)...)
 	r.Versions = familyVersions(toolDir)
-	if t.ID == "amem" || t.ID == "vmem" || t.ID == "ares" {
+	if t.ID == "amem" || t.ID == "vmem" || t.ID == "ares" || t.ID == "askill" {
 		root := filepath.Join(toolDir, "current", "lib", "node_modules", t.Package)
 		if resolved, err := filepath.EvalSymlinks(root); err == nil {
 			root = resolved
 		}
-		note := fmt.Sprintf("to register this release with an agent, run: %s setup <target> --root '%s' (a preview; add --apply to write). dot did not run it", t.Binary, root)
-		if t.ID == "amem" {
-			note += "; --root needs an amem release that has it (agent-mem#199)"
+		if t.ID == "askill" {
+			r.Notes = append(r.Notes, fmt.Sprintf("to register the console plugin, run: askill setup console --root '%s'; to link skills into an agent, run: askill setup <host> --skills <csv> (previews; add --apply to write). dot did not run them", root))
+		} else {
+			note := fmt.Sprintf("to register this release with an agent, run: %s setup <target> --root '%s' (a preview; add --apply to write). dot did not run it", t.Binary, root)
+			if t.ID == "amem" {
+				note += "; --root needs an amem release that has it (agent-mem#199)"
+			}
+			r.Notes = append(r.Notes, note)
 		}
-		r.Notes = append(r.Notes, note)
 	}
 	if t.ID == "arev" {
 		r.Notes = append(r.Notes, "to register arev mcp and install the review skill, run: arev setup <host> (a preview; add --apply to write). dot did not run it")
@@ -274,7 +279,7 @@ func (e *Engine) familyActivate(ctx context.Context, t FamilyTool, version strin
 		bin := filepath.Join(toolDir, version, "bin", t.Binary)
 		r.Notes = append(r.Notes, fmt.Sprintf("to move the shared Claude plugin to %s, run: %s setup, then restart Claude sessions. dot did not run it", version, bin))
 	}
-	if (t.ID == "ahub" || t.ID == "ares" || t.ID == "acon" || t.ID == "arev") && e.find("bun") == "" {
+	if (t.ID == "ahub" || t.ID == "ares" || t.ID == "acon" || t.ID == "arev" || t.ID == "askill") && e.find("bun") == "" {
 		r.Notes = append(r.Notes, t.ID+" runs on bun, which is not on PATH; install bun before starting it")
 	}
 	return r, nil

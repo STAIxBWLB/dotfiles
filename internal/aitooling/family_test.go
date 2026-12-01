@@ -364,3 +364,52 @@ func TestFamilyInstallArev(t *testing.T) {
 		t.Fatalf("rolled-back binary = %q, %v", got, err)
 	}
 }
+
+func TestFamilyInstallAskill(t *testing.T) {
+	e := testEngine(t)
+	calls := 0
+	fakeFamilyNPM(t, e, &calls)
+	ctx := context.Background()
+
+	r, err := e.FamilyInstall(ctx, "askill", "0.1.0", false)
+	if err != nil || r.Status != "activated" || r.Current != "0.1.0" || calls != 1 ||
+		!hasNote(r, "askill runs on bun, which is not on PATH") {
+		t.Fatalf("install = %+v, %v", r, err)
+	}
+	root := filepath.Join(e.FamilyRoot(), "askill")
+	link := filepath.Join(e.opts.HomeDir, ".local", "bin", "askill")
+	if got := readLinkAbs(link); got != filepath.Join(root, "current", "bin", "askill") {
+		t.Fatalf("PATH entry = %q", got)
+	}
+	pkg, err := filepath.EvalSymlinks(filepath.Join(root, "0.1.0", "lib", "node_modules", "@staix", "agent-skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasNote(r, "askill setup console --root '"+pkg+"'; to link skills into an agent, run: askill setup <host> --skills <csv> (previews; add --apply to write). dot did not run them") {
+		t.Fatalf("setup guidance = %q", r.Notes)
+	}
+
+	fakeBinary(t, e, "bun")
+	r, err = e.FamilyUpdate(ctx, "askill", false) // testEngine mocks registry latest as 2.0.0.
+	if err != nil || r.Status != "activated" || r.Current != "2.0.0" || r.Previous != "0.1.0" ||
+		calls != 2 || hasNote(r, "bun, which is not on PATH") {
+		t.Fatalf("update = %+v, %v", r, err)
+	}
+	r, err = e.FamilyRollback(ctx, "askill")
+	if err != nil || r.Current != "0.1.0" || r.Previous != "2.0.0" || calls != 2 {
+		t.Fatalf("rollback = %+v, %v", r, err)
+	}
+	if got, err := filepath.EvalSymlinks(link); err != nil || got != filepath.Join(pkg, "bin", "askill.js") {
+		t.Fatalf("rolled-back binary = %q, %v", got, err)
+	}
+
+	status := e.FamilyStatus()
+	i := slices.IndexFunc(status, func(r FamilyResult) bool { return r.ID == "askill" })
+	if i < 0 {
+		t.Fatal("askill missing from family status")
+	}
+	r = status[i]
+	if r.Status != "active" || r.Current != "0.1.0" || r.Previous != "2.0.0" || len(r.Notes) != 0 {
+		t.Fatalf("status = %+v", r)
+	}
+}
