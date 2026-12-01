@@ -137,7 +137,12 @@ func rewriteRetiredValues(state *UserState) {
 	skills := &state.Modules.AI.Skills
 	switch provider := strings.ToLower(strings.TrimSpace(skills.Provider)); provider {
 	case "anchor", "maru":
+		// A saved ssot_path is a flat <root>/<name>/SKILL.md tree; askill
+		// reads <root>/active, so keep that root readable as a path provider.
 		skills.Provider = "askill"
+		if strings.TrimSpace(skills.SSOTPath) != "" {
+			skills.Provider = "path"
+		}
 		state.carriedLegacy = append(state.carriedLegacy, "modules.ai.skills.provider="+provider)
 	}
 	if len(skills.Tools) > 0 {

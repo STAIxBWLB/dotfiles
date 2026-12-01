@@ -221,7 +221,8 @@ every selected agent. A missing askill can be installed with
 `dot ai family install askill`.
 
 Dot migrates saved `modules.ai.skills.provider` values `maru` and `anchor` to
-`askill`. The read-only `dot ai skills status` and `path` commands default to
+`askill`, or to `path` when the config also saves `ssot_path`, so that the saved
+flat skill tree still reads. The read-only `dot ai skills status` and `path` commands default to
 askill and inspect its active skills under `~/.agenthub/skills`. Selected
 deployment stays additive. Dot leaves retargeting, source updates and
 unrelated plugins to explicit provider commands.

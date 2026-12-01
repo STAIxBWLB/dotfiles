@@ -79,8 +79,8 @@ func TestAISkillsApplySubcommandRemoved(t *testing.T) {
 func TestAISkillsStatusUsesLegacyEnabledConfigWithoutActingOnIt(t *testing.T) {
 	home := t.TempDir()
 	ssot := filepath.Join(home, "maru-skills")
-	// The askill provider always reads <root>/active, also for a carried maru root.
-	writeCLITestFile(t, filepath.Join(ssot, "active", "vault-extract", "SKILL.md"), "# Vault Extract\n")
+	// A carried maru root with ssot_path migrates to provider path, so its flat tree stays readable.
+	writeCLITestFile(t, filepath.Join(ssot, "vault-extract", "SKILL.md"), "# Vault Extract\n")
 	// Legacy config: modules.ai.skills.enabled is deprecated but must still load.
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"),
 		"name: Test\nprofile: full\nmodules:\n  ai:\n    enabled: true\n    skills:\n      enabled: true\n      provider: maru\n      ssot_path: "+ssot+"\n      tools: [claude]\n")
@@ -89,7 +89,7 @@ func TestAISkillsStatusUsesLegacyEnabledConfigWithoutActingOnIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("skills status from legacy config: %v\nstderr=%s", err, errOut)
 	}
-	if !strings.Contains(status, `"provider": "askill"`) || !strings.Contains(status, `"status": "missing"`) {
+	if !strings.Contains(status, `"provider": "path"`) || !strings.Contains(status, `"status": "missing"`) {
 		t.Fatalf("status did not diagnose configured skills:\n%s", status)
 	}
 	// Diagnose-only: the missing target must not have been created.
