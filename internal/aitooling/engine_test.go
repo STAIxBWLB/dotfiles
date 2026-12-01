@@ -806,7 +806,7 @@ func TestCommandDiagnosticUsesBoundedStderrTail(t *testing.T) {
 	_, _ = stderr.Write([]byte("old output\n" + strings.Repeat("x", 32<<10)))
 	_, _ = stderr.Write([]byte("\nrecent failure\n"))
 	err := decodeCommandDiagnostic("askill", fmt.Errorf("exit status 1"), stderr.data)
-	if !strings.HasSuffix(err.Error(), "recent failure") || strings.Contains(err.Error(), "old output") || len(err.Error()) > 300 {
+	if len(stderr.data) > 16<<10 || err.Error() != "askill failed: exit status 1" {
 		t.Fatalf("unexpected diagnostic %q", err)
 	}
 }
@@ -826,5 +826,23 @@ func TestAskillSetupReportsSuccessfulSkillsAlongsideRefusal(t *testing.T) {
 		!strings.Contains(r.Detail, "foreign-entry") || !strings.Contains(r.Detail, "target already exists") ||
 		!strings.Contains(r.Detail, "askill doctor") {
 		t.Fatalf("result = %+v", r)
+	}
+}
+
+func TestAskillExplicitHomeRemovesJcodeOverride(t *testing.T) {
+	e := testEngine(t)
+	for _, value := range []string{"", filepath.Join(t.TempDir(), "external")} {
+		t.Setenv("JCODE_HOME", value)
+		e.exec = func(_ context.Context, c command) (string, error) {
+			for _, entry := range c.Env {
+				if strings.HasPrefix(entry, "JCODE_HOME=") {
+					t.Fatal("explicit home retained JCODE_HOME")
+				}
+			}
+			return "", nil
+		}
+		if _, err := e.runAskill(context.Background(), "askill", "capabilities", "--json"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

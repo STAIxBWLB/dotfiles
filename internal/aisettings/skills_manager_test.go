@@ -211,3 +211,44 @@ func TestSkillsManagerRejectsRelativeJcodeHome(t *testing.T) {
 		t.Fatalf("unexpected result for relative JCODE_HOME: %v", err)
 	}
 }
+
+func TestSkillsManagerRejectsEmptyJcodeHomeUnlessExplicit(t *testing.T) {
+	t.Setenv("JCODE_HOME", "")
+	mgr := NewSkillsManager(t.TempDir())
+	if _, err := mgr.TargetRoot("jcode"); err == nil || err.Error() != "JCODE_HOME is set but empty; unset it or supply an absolute directory" {
+		t.Fatalf("unexpected result for empty JCODE_HOME: %v", err)
+	}
+	mgr.ExplicitHome = true
+	want := filepath.Join(mgr.HomeDir, ".jcode", "skills")
+	if got, err := mgr.TargetRoot("jcode"); err != nil || got != want {
+		t.Fatalf("explicit-home TargetRoot = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestSkillsManagerRedirectsOrcaSkillProfiles(t *testing.T) {
+	home := t.TempDir()
+	orca := filepath.Join(home, "Library", "Application Support", "orca")
+	if err := os.MkdirAll(orca, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(home, "orca-alias")
+	if err := os.Symlink(orca, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, key, orcaEnv, profile, want string
+	}{
+		{"claude", "CLAUDE_CONFIG_DIR", "", filepath.Join(alias, "claude-profiles", "testing", "home"), filepath.Join(home, ".claude", "skills")},
+		{"codex", "CODEX_HOME", " " + alias + " ", filepath.Join(orca, "codex-accounts", "testing", "home"), filepath.Join(home, ".codex", "skills")},
+		{"codex", "CODEX_HOME", "", filepath.Join(orca, "codex-runtime-home", "home"), filepath.Join(home, ".codex", "skills")},
+		{"codex", "CODEX_HOME", "", filepath.Join(home, "regular-profile"), filepath.Join(home, "regular-profile", "skills")},
+	} {
+		t.Run(tc.id+"/"+filepath.Base(filepath.Dir(tc.profile)), func(t *testing.T) {
+			t.Setenv("ORCA_USER_DATA_PATH", tc.orcaEnv)
+			t.Setenv(tc.key, tc.profile)
+			if got, err := NewSkillsManager(home).TargetRoot(tc.id); err != nil || got != tc.want {
+				t.Fatalf("TargetRoot = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}

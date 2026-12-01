@@ -596,6 +596,7 @@ func (e *Engine) askillBinary() string {
 func (e *Engine) runAskill(ctx context.Context, bin string, args ...string) (string, error) {
 	env := e.environment()
 	if e.opts.ExplicitHome {
+		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "JCODE_HOME=") })
 		for _, key := range []string{"AGENTHUB_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "GEMINI_CLI_HOME"} {
 			env = setEnv(env, key, "")
 		}

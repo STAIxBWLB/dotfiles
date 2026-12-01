@@ -169,6 +169,15 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 	if !m.ExplicitHome {
 		var key, root, suffix string
 		switch tool.ID {
+		case "claude", "codex":
+			key, suffix = "CLAUDE_CONFIG_DIR", "skills"
+			if tool.ID == "codex" {
+				key = "CODEX_HOME"
+			}
+			root = strings.TrimSpace(os.Getenv(key))
+			if filepath.IsAbs(root) && isManagedSkillProfile(m.homeDir(), root, tool.ID) {
+				return expandHome(tool.RootPath, m.homeDir()), nil
+			}
 		case "pi":
 			key, suffix = "PI_CODING_AGENT_DIR", "skills"
 			root = strings.TrimSpace(os.Getenv(key))
@@ -177,7 +186,11 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 			root = os.Getenv(key)
 		case "jcode":
 			key, suffix = "JCODE_HOME", "skills"
-			root = os.Getenv(key)
+			var set bool
+			root, set = os.LookupEnv(key)
+			if set && root == "" {
+				return "", fmt.Errorf("JCODE_HOME is set but empty; unset it or supply an absolute directory")
+			}
 		case "qwen":
 			key, suffix = "QWEN_HOME", "skills"
 			root = expandHome(os.Getenv(key), m.homeDir())
@@ -195,6 +208,38 @@ func (m *SkillsManager) TargetRoot(toolID string) (string, error) {
 	fallback := expandHome(tool.RootPath, m.homeDir())
 	instruction := InstructionPath(m.homeDir(), tool.ID, m.ExplicitHome, filepath.Join(filepath.Dir(fallback), "AGENTS.md"))
 	return filepath.Join(filepath.Dir(instruction), "skills"), nil
+}
+
+func isManagedSkillProfile(home, root, tool string) bool {
+	orca := strings.TrimSpace(os.Getenv("ORCA_USER_DATA_PATH"))
+	if orca == "" {
+		orca = filepath.Join(home, "Library", "Application Support", "orca")
+	}
+	if abs, err := filepath.Abs(orca); err == nil {
+		orca = abs
+	}
+	rel, err := filepath.Rel(canonicalSkillRoot(orca), canonicalSkillRoot(root))
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if tool == "claude" {
+		return len(parts) == 3 && parts[0] == "claude-profiles" && parts[2] == "home"
+	}
+	return len(parts) == 3 && parts[0] == "codex-accounts" && parts[2] == "home" ||
+		len(parts) == 2 && parts[0] == "codex-runtime-home" && parts[1] == "home"
+}
+
+// Resolve existing symlinks even when the final profile directory is absent.
+func canonicalSkillRoot(root string) string {
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(root)
+	if parent == root {
+		return root
+	}
+	return filepath.Join(canonicalSkillRoot(parent), filepath.Base(root))
 }
 
 // Status reports target symlink drift for all configured source skills.
@@ -290,7 +335,7 @@ func (m *SkillsManager) resolveOptions(opts SkillsOptions) (SkillsOptions, error
 			ssot = DefaultAskillSkillsRoot
 			if hub := strings.TrimSpace(os.Getenv("AGENTHUB_HOME")); !m.ExplicitHome && hub != "" {
 				if !filepath.IsAbs(hub) {
-					return SkillsOptions{}, fmt.Errorf("AGENTHUB_HOME must be an absolute path")
+					return SkillsOptions{}, fmt.Errorf("AGENTHUB_HOME is relative; unset it or supply an absolute directory")
 				}
 				ssot = filepath.Join(hub, "skills")
 			}

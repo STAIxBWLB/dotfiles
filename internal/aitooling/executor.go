@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
@@ -101,20 +102,19 @@ func decodeCommandDiagnostic(bin string, err error, stderr []byte) error {
 	lines := bytes.Split(bytes.TrimSpace(stderr), []byte{'\n'})
 	for i := len(lines) - 1; i >= 0; i-- {
 		var d jsonCommandFailure
-		if json.Unmarshal(lines[i], &d) == nil && strings.TrimSpace(d.Message) != "" {
+		if json.Unmarshal(lines[i], &d) == nil && d.valid() {
 			d.cause = cause
 			return &d
 		}
 	}
-	tail := []rune(strings.Join(strings.Fields(string(stderr)), " "))
-	const maxRunes = 240
-	if len(tail) > maxRunes {
-		tail = tail[len(tail)-maxRunes:]
-	}
-	if len(tail) == 0 {
-		return cause
-	}
-	return fmt.Errorf("%w: %s", cause, string(tail))
+	return cause
+}
+
+func (d *jsonCommandFailure) valid() bool {
+	return d.Code != "" && strings.IndexFunc(d.Code, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	}) < 0 && strings.TrimSpace(d.Message) != "" &&
+		strings.IndexFunc(d.Message, unicode.IsControl) < 0 && strings.IndexFunc(d.Next, unicode.IsControl) < 0
 }
 
 type limitedBuffer struct{ bytes.Buffer }
