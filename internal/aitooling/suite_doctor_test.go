@@ -1,0 +1,111 @@
+package aitooling
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeDoctorFile(t *testing.T, path, data string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeDoctorSuite(t *testing.T, e *Engine, version string) {
+	t.Helper()
+	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, suiteBinaryRel), "#!/bin/sh\necho asuite "+version+"\n", 0o700)
+}
+
+// #483 AC5: the doctor flags host entries naming a path inside the legacy store.
+func TestSuiteDoctorFlagsLegacyStoreLeftovers(t *testing.T) {
+	e := testEngine(t)
+	home := e.opts.HomeDir
+	writeDoctorSuite(t, e, "0.1.2")
+
+	// amem is still served from the legacy store; dot's own tree never counts.
+	amem := filepath.Join(e.FamilyRoot(), "amem", "current", "bin", "amem")
+	writeDoctorFile(t, amem, "x", 0o700)
+	dot := filepath.Join(e.FamilyRoot(), "dot", "current", "bin", "dot")
+	writeDoctorFile(t, dot, "x", 0o700)
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"amem": amem, "dot": dot} {
+		if err := os.Symlink(target, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kiro := filepath.Join(home, ".kiro", "settings", "mcp.json")
+	writeDoctorFile(t, kiro, "{\n  \"mcpServers\": {\n    \"vmem\": {\"command\": \""+filepath.Join(e.FamilyRoot(), "vmem", "current", "bin", "vmem")+"\"}\n  }\n}\n", 0o600)
+	codex := filepath.Join(home, ".codex", "config.toml")
+	writeDoctorFile(t, codex, "[mcp_servers.ares]\ncommand = \"~/.local/share/dotfiles/tools/ares/current/bin/ares\"\n[x]\nd = \"~/.local/share/dotfiles/tools/dot/current/bin/dot\"\n", 0o600)
+	before, _ := os.ReadFile(kiro)
+
+	report := e.SuiteDoctor(context.Background(), "")
+	if report.Failed() || report.Version != "0.1.2" || report.Minimum != DefaultSuiteMinimum {
+		t.Fatalf("report = %+v", report)
+	}
+	var served, hosts []SuiteFinding
+	for _, f := range report.Findings {
+		switch f.Check {
+		case "legacy-store-served":
+			served = append(served, f)
+		case "legacy-host-entry":
+			hosts = append(hosts, f)
+		}
+	}
+	if len(served) != 1 || !strings.Contains(served[0].Detail, "amem") || served[0].Next != "dot ai family install amem --adopt" {
+		t.Fatalf("served = %+v", served)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("host findings = %+v", hosts)
+	}
+	got := map[string]int{}
+	for _, f := range hosts {
+		got[f.Path] = f.Line
+		if f.State != SuiteFindingWarn {
+			t.Errorf("host finding state = %s", f.State)
+		}
+	}
+	if got[kiro] != 3 || got[codex] != 2 {
+		t.Fatalf("host finding lines = %v", got)
+	}
+	if after, _ := os.ReadFile(kiro); string(after) != string(before) {
+		t.Fatal("doctor modified a host config")
+	}
+}
+
+func TestSuiteDoctorAsuiteState(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		e := testEngine(t)
+		r := e.SuiteDoctor(context.Background(), "")
+		if !r.Failed() || r.Findings[0].Next != suiteInstallHint {
+			t.Fatalf("report = %+v", r)
+		}
+	})
+	t.Run("too old", func(t *testing.T) {
+		e := testEngine(t)
+		writeDoctorSuite(t, e, "0.1.1")
+		r := e.SuiteDoctor(context.Background(), "0.1.2")
+		if !r.Failed() || !strings.Contains(r.Findings[0].Detail, "older than required 0.1.2") {
+			t.Fatalf("report = %+v", r)
+		}
+	})
+	t.Run("clean", func(t *testing.T) {
+		e := testEngine(t)
+		writeDoctorSuite(t, e, "0.2.0")
+		r := e.SuiteDoctor(context.Background(), "0.1.2")
+		if r.Failed() || len(r.Findings) != 1 || r.Findings[0].State != SuiteFindingOK {
+			t.Fatalf("report = %+v", r)
+		}
+	})
+}

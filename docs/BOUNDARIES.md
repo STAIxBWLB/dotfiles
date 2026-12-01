@@ -607,6 +607,25 @@ skills without retargeting. Automatic updates never enroll generic skill
 sources. An explicitly selected native installer retains
 ownership of its own bundle.
 
+## asuite Owns
+
+asuite owns the agent tool family (#483). Dot writes none of these paths; it
+only runs asuite through `dot ai family` and reads them for diagnostics.
+
+- The family store: asuite's suite store (default `~/.agenthub/suite`) and the
+  legacy prefixes `~/.local/share/dotfiles/tools/<id>/` that asuite adopts.
+  `~/.local/share/dotfiles/tools/dot/` stays dot's own install tree.
+- `~/.local/bin/<bin>` entries for family tools.
+- Host MCP entries for family tools in host configs, except the Kiro and
+  Copilot entries `dot ai mcp install` still writes until asuite syncs those
+  hosts.
+- Console plugin manifests for family tools.
+
+The agents source (`~/.config/dotfiles/agents`) and its fan-out files stay
+dot's. `dot ai suite doctor` reads host configs and `~/.local/bin` to report
+asuite's version, family tools still served from the legacy store and host
+entries that still name a path inside it; it writes nothing.
+
 ## Maru Owns
 
 - `~/.maru/**`, including office workspace app state, settings, and `sites.json`.

@@ -431,3 +431,52 @@ func TestWithinRejectsSiblingPrefixRoot(t *testing.T) {
 		t.Errorf("withinBoundary(%q, %q) = true, want false: a sibling whose name extends the root must be rejected", claudeMem, claude)
 	}
 }
+
+// asuiteOwnedRoots are the family paths docs/BOUNDARIES.md assigns to asuite
+// (#483 AC6). They are not in dot's write set: no home-write resolver may land
+// under one, and each must be listed verbatim in the asuite section.
+var asuiteOwnedRoots = []string{
+	"~/.agenthub/suite",
+	"~/.local/share/dotfiles/tools/<id>/",
+}
+
+// TestFamilyPathsAreNotInDotWriteSet keeps the family store out of dot's
+// write set. The standalone dot install tree (tools/dot) stays dot's own.
+func TestFamilyPathsAreNotInDotWriteSet(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "BOUNDARIES.md"))
+	if err != nil {
+		t.Fatalf("read docs/BOUNDARIES.md: %v", err)
+	}
+	doc := string(data)
+	start := strings.Index(doc, "## asuite Owns")
+	if start < 0 {
+		t.Fatal("docs/BOUNDARIES.md has no asuite Owns section")
+	}
+	section := doc[start:]
+	if next := strings.Index(section[2:], "\n## "); next >= 0 {
+		section = section[:next+2]
+	}
+	for _, root := range asuiteOwnedRoots {
+		if !strings.Contains(section, root) {
+			t.Errorf("asuite-owned root %q not listed in the asuite Owns section", root)
+		}
+	}
+
+	home := t.TempDir()
+	familyStore := filepath.Join(home, ".local", "share", "dotfiles", "tools")
+	suiteStore := filepath.Join(home, ".agenthub", "suite")
+	entries := append([]pathBoundaryEntry{}, pathBoundaryTable...)
+	entries = append(entries, extraPathProducers...)
+	for _, entry := range entries {
+		if entry.class != classHomeWrite {
+			continue
+		}
+		got := resolveHomeWrite(t, entry.name, home)
+		if withinBoundary(got, suiteStore) {
+			t.Errorf("%s = %q writes into the asuite store", entry.name, got)
+		}
+		if withinBoundary(got, familyStore) && !withinBoundary(got, filepath.Join(familyStore, "dot")) {
+			t.Errorf("%s = %q writes into the legacy family store", entry.name, got)
+		}
+	}
+}
