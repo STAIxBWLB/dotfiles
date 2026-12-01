@@ -275,7 +275,7 @@ func (e *Engine) publishSuite(binary io.Reader) error {
 	if err != nil {
 		return err
 	}
-	defer root.Remove(tmp)
+	defer func() { _ = root.Remove(tmp) }()
 	_, err = io.Copy(f, binary)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
