@@ -3,6 +3,7 @@ package aitooling
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,12 +22,12 @@ type command struct {
 	Dir        string
 	Input      []byte
 	Timeout    time.Duration
-	JSONStdout bool // Keep structured stdout on failure and exclude stderr.
+	JSONStdout bool // Keep stdout separate and decode structured failures.
 }
 type executor func(context.Context, command) (string, error)
 
-// Keep command output private: installers can print tokens or account details.
-// Errors expose the executable and exit state only, never stdout/stderr.
+// Keep installer output private. Structured commands can return an error
+// diagnostic separately from their JSON result.
 func execute(ctx context.Context, c command) (string, error) {
 	limit := c.Timeout
 	if limit == 0 {
@@ -41,18 +42,79 @@ func execute(ctx context.Context, c command) (string, error) {
 	cmd.WaitDelay = 2 * time.Second
 	var out limitedBuffer
 	cmd.Stdout = &out
-	if !c.JSONStdout {
+	var stderr diagnosticTail
+	if c.JSONStdout {
+		cmd.Stderr = &stderr
+	} else {
 		cmd.Stderr = &out
 	}
 	err := resourceguard.RunCommand(ctx, cmd)
 	if err != nil {
 		if c.JSONStdout {
-			return out.String(), fmt.Errorf("%s failed: %w", filepath.Base(c.Path), err)
+			return out.String(), decodeCommandDiagnostic(filepath.Base(c.Path), err, stderr.data)
 		}
 		return "", fmt.Errorf("%s failed: %w", filepath.Base(c.Path), err)
 	}
 
 	return out.String(), nil
+}
+
+type diagnosticTail struct{ data []byte }
+
+func (b *diagnosticTail) Write(p []byte) (int, error) {
+	const limit = 16 << 10
+	n := len(p)
+	if n >= limit {
+		b.data = append(b.data[:0], p[n-limit:]...)
+		return n, nil
+	}
+	if overflow := len(b.data) + n - limit; overflow > 0 {
+		b.data = b.data[:copy(b.data, b.data[overflow:])]
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+
+type jsonCommandFailure struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Next    string `json:"next"`
+	cause   error
+}
+
+func (d *jsonCommandFailure) Error() string {
+	detail := d.cause.Error() + ": "
+	if d.Code != "" {
+		detail += d.Code + ": "
+	}
+	detail += d.Message
+	if d.Next != "" {
+		detail += "; next: " + d.Next
+	}
+	return detail
+}
+
+func (d *jsonCommandFailure) Unwrap() error { return d.cause }
+
+func decodeCommandDiagnostic(bin string, err error, stderr []byte) error {
+	cause := fmt.Errorf("%s failed: %w", bin, err)
+	lines := bytes.Split(bytes.TrimSpace(stderr), []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		var d jsonCommandFailure
+		if json.Unmarshal(lines[i], &d) == nil && strings.TrimSpace(d.Message) != "" {
+			d.cause = cause
+			return &d
+		}
+	}
+	tail := []rune(strings.Join(strings.Fields(string(stderr)), " "))
+	const maxRunes = 240
+	if len(tail) > maxRunes {
+		tail = tail[len(tail)-maxRunes:]
+	}
+	if len(tail) == 0 {
+		return cause
+	}
+	return fmt.Errorf("%w: %s", cause, string(tail))
 }
 
 type limitedBuffer struct{ bytes.Buffer }

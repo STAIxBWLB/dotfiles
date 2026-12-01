@@ -461,12 +461,12 @@ exit 1
 	}
 }
 
-func TestAskillSetupReportsChangesBeforeLaterFailure(t *testing.T) {
+func TestAskillSetupReportsCompletedHostsBeforeLaterFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name, output, detail string
+		name, change, output, detail string
 	}{
-		{"refusal", `{"mode":"apply","rows":[{"host":"codex","name":"x","change":"refused","reason":"foreign link","next":"askill doctor"}]}`, "foreign link"},
-		{"command error", "", "exit status 1"},
+		{"refusal", "add", `{"mode":"apply","rows":[{"host":"codex","name":"x","change":"refused","reason":"foreign link","next":"askill doctor"}]}`, "foreign link"},
+		{"command error", "unchanged", "", "exit status 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := testEngine(t)
@@ -476,13 +476,13 @@ func TestAskillSetupReportsChangesBeforeLaterFailure(t *testing.T) {
 				case c.Args[0] == "capabilities":
 					return `{"schemaVersion":2,"targets":["claude","codex"],"selectedSync":true,"list":true}`, nil
 				case c.Args[1] == "claude":
-					return `{"mode":"apply","rows":[{"host":"claude","name":"x","change":"add"}]}`, nil
+					return fmt.Sprintf(`{"mode":"apply","rows":[{"host":"claude","name":"x","change":%q}]}`, tc.change), nil
 				default:
 					return tc.output, fmt.Errorf("exit status 1")
 				}
 			}
 			r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude", "codex"}, Skills: []string{"x"}}, Ensure)
-			if r.Status != "partial" || !strings.Contains(r.Detail, "applied skill changes for claude") ||
+			if r.Status != "partial" || !strings.Contains(r.Detail, "completed setup for claude") ||
 				!strings.Contains(r.Detail, "codex") || !strings.Contains(r.Detail, tc.detail) || !strings.Contains(r.Detail, "askill doctor") {
 				t.Fatalf("result = %+v", r)
 			}
@@ -756,5 +756,57 @@ func TestAntigravityDefersUnavailablePin(t *testing.T) {
 	}
 	if !strings.Contains(r.Items[0].Detail, "1.2.12") || !strings.Contains(r.Items[0].Detail, "1.0.0") {
 		t.Fatal(r.Items[0])
+	}
+}
+
+func TestAskillStructuredCommandFailures(t *testing.T) {
+	for _, operation := range []string{"capabilities", "list", "setup"} {
+		t.Run(operation, func(t *testing.T) {
+			e := testEngine(t)
+			bin := fakeBinary(t, e, "askill")
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = %s ]; then
+  printf '%%s\n' 'private preamble' '{"code":"older","message":"discard me"}' '{"code":"source_error","message":"catalog unavailable","next":"askill source list"}' >&2
+  exit 1
+fi
+printf '%%s\n' '{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"list":true}'
+`, operation)
+			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e.exec = execute
+			ctx := context.Background()
+			var detail string
+			if operation == "list" {
+				_, err := e.SkillChoices(ctx)
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				detail = err.Error()
+			} else {
+				r := e.skills(ctx, config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
+				detail = r.Detail
+			}
+			for _, want := range []string{"source_error", "catalog unavailable", "askill source list"} {
+				if !strings.Contains(detail, want) {
+					t.Errorf("diagnostic %q missing %q", detail, want)
+				}
+			}
+			for _, unwanted := range []string{"private preamble", "discard me", "dot ai family update askill"} {
+				if strings.Contains(detail, unwanted) {
+					t.Errorf("diagnostic %q contains %q", detail, unwanted)
+				}
+			}
+		})
+	}
+}
+
+func TestCommandDiagnosticUsesBoundedStderrTail(t *testing.T) {
+	var stderr diagnosticTail
+	_, _ = stderr.Write([]byte("old output\n" + strings.Repeat("x", 32<<10)))
+	_, _ = stderr.Write([]byte("\nrecent failure\n"))
+	err := decodeCommandDiagnostic("askill", fmt.Errorf("exit status 1"), stderr.data)
+	if !strings.HasSuffix(err.Error(), "recent failure") || strings.Contains(err.Error(), "old output") || len(err.Error()) > 300 {
+		t.Fatalf("unexpected diagnostic %q", err)
 	}
 }

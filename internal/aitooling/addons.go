@@ -600,18 +600,28 @@ func (e *Engine) runAskill(ctx context.Context, bin string, args ...string) (str
 			env = setEnv(env, key, "")
 		}
 	}
-	return e.exec(ctx, command{Path: bin, Args: args, Dir: e.opts.HomeDir, Env: env, JSONStdout: true})
+	out, err := e.exec(ctx, command{Path: bin, Args: args, Dir: e.opts.HomeDir, Env: env, JSONStdout: true})
+	if err != nil {
+		var diagnostic *jsonCommandFailure
+		if !errors.As(err, &diagnostic) || diagnostic.Next == "" {
+			err = fmt.Errorf("%w; run askill doctor", err)
+		}
+	}
+	return out, err
 }
 
 func (e *Engine) askillTargets(ctx context.Context, bin string) ([]string, error) {
 	out, err := e.runAskill(ctx, bin, "capabilities", "--json")
+	if err != nil {
+		return nil, fmt.Errorf("read askill capabilities: %w", err)
+	}
 	var capabilities struct {
 		SchemaVersion int      `json:"schemaVersion"`
 		Targets       []string `json:"targets"`
 		SelectedSync  bool     `json:"selectedSync"`
 		List          bool     `json:"list"`
 	}
-	if err != nil || json.Unmarshal([]byte(out), &capabilities) != nil || capabilities.SchemaVersion != 2 ||
+	if json.Unmarshal([]byte(out), &capabilities) != nil || capabilities.SchemaVersion != 2 ||
 		!capabilities.SelectedSync || !capabilities.List || len(capabilities.Targets) == 0 {
 		return nil, errors.New("installed askill lacks the selected skill federation contract; run dot ai family update askill")
 	}
@@ -678,11 +688,11 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		mode = "apply"
 	}
 	changed := false
-	var applied []string
+	var completed []string
 	incomplete := func() ItemResult {
-		if len(applied) > 0 {
+		if len(completed) > 0 {
 			r.Status = "partial"
-			r.Detail = "askill applied skill changes for " + strings.Join(applied, ", ") + ". " + r.Detail
+			r.Detail = "askill completed setup for " + strings.Join(completed, ", ") + ". " + r.Detail
 		}
 		return r
 	}
@@ -694,12 +704,6 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		out, runErr := e.runAskill(ctx, bin, args...)
 		var report skillSyncReport
 		decoded := json.Unmarshal([]byte(out), &report) == nil
-		if mode == "apply" && decoded && report.Mode == mode &&
-			slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
-				return row.Host == agent && slices.Contains(s.Skills, row.Name) && (row.Change == "add" || row.Change == "replace")
-			}) {
-			applied = append(applied, agent)
-		}
 		if decoded && report.Mode == mode {
 			if i := slices.IndexFunc(report.Rows, func(row skillSyncRow) bool { return row.Change == "refused" }); i >= 0 {
 				row := report.Rows[i]
@@ -721,13 +725,16 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		}
 		if runErr != nil {
 			r.Status = "failed"
-			r.Detail = fmt.Sprintf("askill selected skill setup failed for %s: %v; run askill doctor", agent, runErr)
+			r.Detail = fmt.Sprintf("askill selected skill setup failed for %s: %v", agent, runErr)
 			return incomplete()
 		}
 		if !decoded || !report.valid(agent, mode, s.Skills) {
 			r.Status = "unknown"
 			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent + "; run dot ai family update askill"
 			return incomplete()
+		}
+		if mode == "apply" {
+			completed = append(completed, agent)
 		}
 		changed = changed || slices.ContainsFunc(report.Rows, func(row skillSyncRow) bool {
 			return row.Change != "unchanged"
