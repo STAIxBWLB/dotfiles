@@ -130,11 +130,12 @@ Dot-owned state trees:
   the old hand-written workaround byte for byte
 - `~/.local/share/dotfiles/tools/<id>/` — versioned family-tool installs
   (ahub's global CLI, amem, vmem, acon, ares, arev, and askill).
-  `ahub upgrade` keeps project daemons under `~/.agenthub/releases`. The family
-  `install`, `update`, and `rollback` commands manage one npm prefix per
-  `<version>/` (staged in `.staging-<version>-*` and renamed into place) and
-  the `current` and `previous` links, each moved by an atomic rename. A version directory other
-  than current and previous is removed only when no running process uses it.
+  Only `dot ai family install`, `update`, and `rollback` write these family-tool
+  prefixes. Each `<version>/` is staged in `.staging-<version>-*` and renamed
+  into place. The `current` and `previous` links each move by an atomic rename.
+  A version other than current and previous is removed only when no running
+  process uses it. Dot never writes `~/.agenthub/releases`, where `ahub upgrade`
+  keeps project daemons.
   The PATH entry `~/.local/bin/<bin>` is a symlink to
   `tools/<id>/current/bin/<bin>`; it is written when absent, and an existing
   symlink from another install is repointed only with `--adopt` (its target is
@@ -598,7 +599,8 @@ Dot may scan skill directories for diagnostics. Backups and restores exclude
 skill trees. Dot calls `askill capabilities --json` before delegating selected
 deployment through `askill setup <host> --skills <csv>`. Missing support defers
 deployment. Dot keeps foreign entries intact and delegates only the selected
-skills without retargeting. An explicitly selected native installer retains
+skills without retargeting. Automatic updates never enroll generic skill
+sources. An explicitly selected native installer retains
 ownership of its own bundle.
 
 ## Maru Owns
@@ -606,7 +608,9 @@ ownership of its own bundle.
 - `~/.maru/**`, including office workspace app state, settings, and `sites.json`.
   The explicit AI backup and restore flows above may write the two portable
   settings files.
-- Legacy data under `~/.maru/skills/**` remains Maru app state.
+- Legacy data under `~/.maru/skills/**` remains Maru app state. Existing
+  Maru-created links into `~/.maru/skills` in Claude, Codex, Kimi, Qwen, Grok,
+  and OpenCode profiles stay Maru-owned until `STAIxBWLB/maru#668` lands.
 
 ## agent-skills Owns
 
