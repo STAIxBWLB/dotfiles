@@ -47,20 +47,41 @@ func (r SuiteDoctorReport) Failed() bool {
 }
 
 // suiteHostConfigs are host config files that can hold MCP entries for family
-// tools. The doctor only reads them.
-var suiteHostConfigs = []string{
-	".claude.json",
-	".claude/settings.json",
-	".codex/config.toml",
-	".kiro/settings/mcp.json",
-	".copilot/mcp-config.json",
-	".kimi-code/mcp.json",
-	".qwen/settings.json",
-	".gemini/settings.json",
-	".gemini/config/mcp_config.json",
-	".config/opencode/opencode.json",
-	".pi/agent/settings.json",
-	".grok/settings.json",
+// tools. Profile-aware hosts resolve through e.profile, so an active
+// CLAUDE_CONFIG_DIR, CODEX_HOME, KIMI_CODE_HOME or OPENCODE_CONFIG_DIR is read
+// instead of the default; an explicit --home keeps the home-relative defaults.
+// The doctor only reads them.
+func (e *Engine) suiteHostConfigs() []string {
+	home := e.opts.HomeDir
+	claudeJSON := filepath.Join(home, ".claude.json")
+	if claude := e.profile("claude"); claude != filepath.Join(home, ".claude") {
+		// Claude keeps .claude.json inside a non-default config dir.
+		claudeJSON = filepath.Join(claude, ".claude.json")
+	}
+	paths := []string{
+		claudeJSON,
+		filepath.Join(e.profile("claude"), "settings.json"),
+		filepath.Join(e.profile("codex"), "config.toml"),
+		filepath.Join(home, ".kiro", "settings", "mcp.json"),
+		filepath.Join(home, ".copilot", "mcp-config.json"),
+		filepath.Join(e.profile("kimi"), "mcp.json"),
+		filepath.Join(e.profile("qwen"), "settings.json"),
+		filepath.Join(home, ".gemini", "settings.json"),
+		filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+		filepath.Join(e.profile("opencode"), "opencode.json"),
+		filepath.Join(e.profile("opencode"), "opencode.jsonc"),
+		filepath.Join(home, ".pi", "agent", "settings.json"),
+		filepath.Join(e.profile("grok"), "settings.json"),
+	}
+	seen := map[string]bool{}
+	out := paths[:0]
+	for _, p := range paths {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // maxSuiteHostConfig bounds each host config read.
@@ -169,8 +190,7 @@ func (e *Engine) legacyStoreNeedles() []string {
 func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	needles := e.legacyStoreNeedles()
 	var out []SuiteFinding
-	for _, rel := range suiteHostConfigs {
-		path := filepath.Join(e.opts.HomeDir, rel)
+	for _, path := range e.suiteHostConfigs() {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSuiteHostConfig {
 			continue
@@ -199,7 +219,7 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 					Detail: fmt.Sprintf("host entry names the legacy store path for %s", id),
 					Path:   path,
 					Line:   line,
-					Next:   "dot ai family install " + id + " --adopt, then asuite sync",
+					Next:   "dot ai family install " + id + " --adopt, then asuite sync --tools " + id + " (preview), then asuite sync --tools " + id + " --apply",
 				})
 				break
 			}

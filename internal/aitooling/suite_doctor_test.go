@@ -109,3 +109,32 @@ func TestSuiteDoctorAsuiteState(t *testing.T) {
 		}
 	})
 }
+
+// Review #90: an active CODEX_HOME profile is inspected instead of ~/.codex.
+func TestSuiteDoctorReadsActiveProfile(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = false
+	writeDoctorSuite(t, e, "0.1.2")
+	profile := t.TempDir()
+	t.Setenv("CODEX_HOME", profile)
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(key, "")
+	}
+	stale := filepath.Join(profile, "config.toml")
+	writeDoctorFile(t, stale, "[mcp_servers.amem]\ncommand = \""+filepath.Join(e.FamilyRoot(), "amem", "current", "bin", "amem")+"\"\n", 0o600)
+	// The default root holds nothing; only the profile file may be reported.
+	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, ".codex", "config.toml"), "", 0o600)
+
+	var hosts []SuiteFinding
+	for _, f := range e.SuiteDoctor(context.Background(), "").Findings {
+		if f.Check == "legacy-host-entry" {
+			hosts = append(hosts, f)
+		}
+	}
+	if len(hosts) != 1 || hosts[0].Path != stale || hosts[0].Line != 2 {
+		t.Fatalf("host findings = %+v", hosts)
+	}
+	if !strings.Contains(hosts[0].Next, "asuite sync --tools amem --apply") {
+		t.Fatalf("next = %q", hosts[0].Next)
+	}
+}
