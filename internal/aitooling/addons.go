@@ -611,6 +611,9 @@ func (e *Engine) resolveAskill() (bin, missing string) {
 }
 
 func (e *Engine) runAskill(ctx context.Context, bin string, args ...string) (string, error) {
+	if err := e.validateProviderProfiles(); err != nil {
+		return "", err
+	}
 	env := e.environment()
 	if e.opts.ExplicitHome {
 		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "JCODE_HOME=") })

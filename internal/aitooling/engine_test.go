@@ -869,3 +869,57 @@ func TestAskillExplicitHomeRemovesJcodeOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestRelativeProviderProfilesRefuseBeforeExecution(t *testing.T) {
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR"} {
+		t.Run(key, func(t *testing.T) {
+			e := testEngine(t)
+			e.opts.ExplicitHome = false
+			t.Setenv(key, "relative/profile")
+			e.exec = func(_ context.Context, c command) (string, error) {
+				t.Fatalf("executed %s %v with a relative profile", c.Path, c.Args)
+				return "", nil
+			}
+			ctx := context.Background()
+			want := key + " is relative; unset it or supply an absolute directory"
+
+			if _, err := e.Run(ctx, config.AIToolingConfig{Agents: []string{"claude"}}, Inspect); err == nil || err.Error() != want {
+				t.Errorf("Run returned %v, want %q", err, want)
+			}
+			if _, err := e.run(ctx, "claude", "plugin", "list"); err == nil || err.Error() != want {
+				t.Errorf("run returned %v, want %q", err, want)
+			}
+			for _, args := range [][]string{{"capabilities", "--json"}, {"list", "--json"}, {"setup", "codex", "--json", "--apply"}} {
+				if _, err := e.runAskill(ctx, "askill", args...); err == nil || err.Error() != want {
+					t.Errorf("runAskill %v returned %v, want %q", args, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestExplicitHomeIgnoresRelativeProviderProfiles(t *testing.T) {
+	e := testEngine(t)
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(key, "relative/profile")
+	}
+	e.exec = func(_ context.Context, c command) (string, error) {
+		for _, entry := range []string{
+			"CLAUDE_CONFIG_DIR=" + filepath.Join(e.opts.HomeDir, ".claude"),
+			"CODEX_HOME=" + filepath.Join(e.opts.HomeDir, ".codex"),
+			"OPENCODE_CONFIG_DIR=" + filepath.Join(e.opts.HomeDir, ".config", "opencode"),
+		} {
+			if !slices.Contains(c.Env, entry) {
+				t.Errorf("provider environment missing %s", entry)
+			}
+		}
+		return "executed", nil
+	}
+	ctx := context.Background()
+	if out, err := e.run(ctx, "claude", "plugin", "list"); err != nil || out != "executed" {
+		t.Fatalf("run = %q, %v", out, err)
+	}
+	if out, err := e.runAskill(ctx, "askill", "capabilities", "--json"); err != nil || out != "executed" {
+		t.Fatalf("runAskill = %q, %v", out, err)
+	}
+}
