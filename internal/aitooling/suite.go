@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	DefaultSuiteMinimum = "0.1.2"
+	DefaultSuiteMinimum = "0.1.3"
 	suiteReleases       = "https://github.com/STAIxBWLB/agent-suite/releases/download"
 	suiteInstallHint    = "dot ai suite install"
 	suiteRootRel        = ".local/share/dotfiles/asuite"

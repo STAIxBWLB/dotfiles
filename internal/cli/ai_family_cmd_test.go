@@ -25,7 +25,7 @@ func suiteCLIFixture(t *testing.T) (home, log string) {
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$ASUITE_TEST_LOG"
 if [ -n "$AGENT_SUITE_HOME" ]; then exit 42; fi
-if [ "$1" = --version ]; then printf '%s\n' 'asuite 0.1.2'; exit 0; fi
+if [ "$1" = --version ]; then printf '%s\n' 'asuite 0.1.3'; exit 0; fi
 if [ "$1" = list ]; then
   printf '%s\n' '{"tools":[{"id":"askill","current":"0.1.0","previous":"0.0.9","installed":["0.0.9","0.1.0"]},{"id":"atex","current":null,"previous":null,"installed":[]}]}'
 else
@@ -131,9 +131,9 @@ func TestAIFamilyAdmissionDefersBeforeAsuiteStarts(t *testing.T) {
 
 func TestAIFamilyReadsSuiteMinimumFromUserConfig(t *testing.T) {
 	home, callsPath := suiteCLIFixture(t)
-	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), "modules:\n  ai:\n    suite_min_version: 0.1.3\n")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), "modules:\n  ai:\n    suite_min_version: 0.1.4\n")
 	_, _, err := runDotForTest("--home", home, "ai", "family", "status")
-	if err == nil || !strings.Contains(err.Error(), "asuite 0.1.2 is older than required 0.1.3") {
+	if err == nil || !strings.Contains(err.Error(), "asuite 0.1.3 is older than required 0.1.4") {
 		t.Fatalf("configured minimum was not applied: %v", err)
 	}
 	calls, err := os.ReadFile(callsPath)
@@ -218,7 +218,7 @@ func TestAISuiteDoctorFlagsLegacyHostEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("doctor: %v\n%s", err, out)
 	}
-	for _, want := range []string{`"check": "legacy-host-entry"`, kiro, `"version": "0.1.2"`, "dot ai family install amem --adopt"} {
+	for _, want := range []string{`"check": "legacy-host-entry"`, kiro, `"version": "0.1.3"`, "dot ai family install amem --adopt"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor output missing %q:\n%s", want, out)
 		}

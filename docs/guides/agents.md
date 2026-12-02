@@ -40,7 +40,7 @@ Changes use the host-wide maintenance admission gate. Status and dry runs
 leave that slot free. asuite owns the family catalog.
 Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
-`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.2. Set
+`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.3. Set
 `modules.ai.suite_min_version` to require another release, or pass
 `dot ai suite install --version X.Y.Z` to install a newer version explicitly. A
 `--version` below the installed asuite is refused unless you add
@@ -69,7 +69,7 @@ Dot prefers its managed asuite under `~/.local/share/dotfiles/asuite/bin/`
 over copies on PATH, including the catalog launcher. Update dot's managed copy
 with `dot ai suite install --version X.Y.Z`.
 
-The asuite 0.1.2 catalog includes both atex and askill. Existing askill
+The asuite 0.1.3 catalog includes both atex and askill. Existing askill
 binaries remain available for selected skill deployment.
 
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
@@ -96,11 +96,9 @@ Claude Code, use either `amem setup claude` or the agent-mem plugin, not both:
 the plugin declares the MCP server too. `dot ai agents apply` reads family
 instruction blocks from active packages via `asuite blocks --json`. Dot backs
 up the shared source before updating those blocks and preserves its other
-contents. The first releases that supply these blocks are amem 0.45.0,
-vmem 0.18.0 and ares 0.7.0. The asuite 0.1.2 default catalog still pins
-earlier versions. Select the block-providing releases with
-`dot ai family install <id> --version X.Y.Z` if using that catalog. If asuite
-is unavailable, apply warns and preserves the existing family blocks. It
+contents. The asuite 0.1.3 default catalog installs the releases that supply
+these blocks: amem 0.45.0, vmem 0.18.0 and ares 0.7.0. If asuite is
+unavailable, apply warns and preserves the existing family blocks. It
 still removes the retired claude-mem block after backing up the source.
 amem has no resident worker, so dot writes no LaunchAgent for it. Clients
 without the setup hooks reach it through `amem ingest <agent>`.

@@ -36,7 +36,7 @@ func stubSuiteBlocks(t *testing.T, payload string, exit int) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	script := fmt.Sprintf(`#!/bin/sh
 case "$*" in
-  --version) printf 'asuite 0.1.2\n' ;;
+  --version) printf 'asuite 0.1.3\n' ;;
   "blocks --json")
     cat <<'SUITE_TEST_JSON'
 %s

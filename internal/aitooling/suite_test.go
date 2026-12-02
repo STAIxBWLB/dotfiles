@@ -123,7 +123,7 @@ func TestInstallSuiteRefusesDowngradeWithoutConsent(t *testing.T) {
 	e := testEngine(t)
 	writeDoctorSuite(t, e, "0.2.0")
 	e.acquire = func(context.Context, resourceguard.Options) (func(), error) { return func() {}, nil }
-	_, err := e.InstallSuite(context.Background(), "", "0.1.2", false)
+	_, err := e.InstallSuite(context.Background(), "0.1.2", "0.1.2", false)
 	if err == nil || !strings.Contains(err.Error(), "newer than the requested 0.1.2") || !strings.Contains(err.Error(), "--allow-downgrade") {
 		t.Fatalf("downgrade err = %v", err)
 	}
