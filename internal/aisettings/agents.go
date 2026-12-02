@@ -435,17 +435,9 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
 		}
 	}
-	if strings.Contains(next, legacyMemoryBlockStart) || strings.Contains(next, legacyMemoryBlockEnd) {
-		start := strings.Index(next, legacyMemoryBlockStart)
-		end := strings.Index(next, legacyMemoryBlockEnd)
-		if start >= 0 && end >= start+len(legacyMemoryBlockStart) &&
-			dotBlockMarker.MatchString(next[start+len(legacyMemoryBlockStart):end]) {
-			return SuiteBlockResult{Warning: "family instruction blocks left unchanged: nested claude-mem markers; reconcile them before applying"}, nil
-		}
-		next, err = patchBlock(next, legacyMemoryBlockStart, legacyMemoryBlockEnd, "")
-		if err != nil {
-			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
-		}
+	next, err = removeRetiredMemoryBlock(next)
+	if err != nil {
+		return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
 	}
 	if next == string(raw) {
 		return SuiteBlockResult{}, nil
@@ -461,6 +453,28 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 		return SuiteBlockResult{}, err
 	}
 	return SuiteBlockResult{Changed: true, Backup: backup}, nil
+}
+
+func removeRetiredMemoryBlock(content string) (string, error) {
+	starts, ends := strings.Count(content, legacyMemoryBlockStart), strings.Count(content, legacyMemoryBlockEnd)
+	if starts == 0 && ends == 0 {
+		return content, nil
+	}
+	start, end := strings.Index(content, legacyMemoryBlockStart), strings.Index(content, legacyMemoryBlockEnd)
+	if starts != 1 || ends != 1 || end < start+len(legacyMemoryBlockStart) ||
+		dotBlockMarker.MatchString(content[start+len(legacyMemoryBlockStart):end]) {
+		return "", fmt.Errorf("malformed, duplicate or nested claude-mem markers; reconcile them before applying")
+	}
+	head, tail := content[:start], content[end+len(legacyMemoryBlockEnd):]
+	newline := "\n"
+	if strings.HasPrefix(tail, "\r\n") {
+		newline = "\r\n"
+	}
+	tail = strings.TrimPrefix(tail, newline)
+	if head == "" || strings.HasSuffix(head, newline+newline) {
+		tail = strings.TrimPrefix(tail, newline)
+	}
+	return head + tail, nil
 }
 
 func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (string, error) {

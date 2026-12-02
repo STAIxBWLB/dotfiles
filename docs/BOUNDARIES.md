@@ -95,7 +95,8 @@ Dot-owned state trees:
   `dot ai agents apply` alone updates the family instruction blocks using
   `asuite blocks --json`. It backs up the SSOT to
   `backup/agents-ssot/<timestamp>/` first and warns without changing the
-  blocks if asuite is missing or the report or markers are malformed.
+  returned blocks if asuite is missing or the report or markers are malformed.
+  Retired claude-mem cleanup also runs when asuite is missing.
   Dot also maintains the selected setup continuity
   policy block (backed up before upgrading an existing SSOT). This dir is synced between
   machines, so it holds no machine state

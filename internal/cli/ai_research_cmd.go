@@ -60,7 +60,7 @@ written and every file it would change is listed.`,
 			if dryRun {
 				install = mgr.Plan
 			}
-			result, err := install(nil)
+			result, err := install()
 			if err != nil {
 				return err
 			}
@@ -83,7 +83,7 @@ written and every file it would change is listed.`,
 				p.Line("  %s", line)
 			}
 			if !dryRun {
-				auditAIEventBestEffort(cmd, "ai.research.install", map[string]any{"config_paths": result.ConfigPaths, "instructions": result.Instructions})
+				auditAIEventBestEffort(cmd, "ai.research.install", map[string]any{"config_paths": result.ConfigPaths, "instructions": false})
 			}
 			return nil
 		},

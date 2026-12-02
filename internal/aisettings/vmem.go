@@ -36,25 +36,10 @@ const (
 	vaultBlockEnd   = "<!-- dotfiles:vmem:end -->"
 )
 
-// vaultInstructions is a short pointer, not the rule text: the vault rules live in the workspace.
-const vaultInstructions = vaultBlockStart + `
-## Vault
-
-- Vault notes are written through the ` + "`vmem`" + ` MCP tools (vmem_create, vmem_patch, ...).
-- Find notes with vmem_search first. Notes, the vault's root docs and files under ` + "`ops/`" + ` and ` + "`reports/`" + ` may then be read read-only from files.
-- Files under ` + "`ops/`" + ` and ` + "`reports/`" + ` are written with ` + "`vmem report`" + `.
-- Never edit vault files directly or through another MCP server.
-- vmem validates every write; a refusal names the rule to fix. vmem_move, vmem_delete, vmem_promote and vmem_promote_from_amem preview first and need confirm=true with the returned fingerprint.
-` + vaultBlockEnd
-
 // VmemInstallResult reports what Install wrote or would write.
 type VmemInstallResult struct {
 	// ConfigPaths are the MCP config files that changed (or would change).
 	ConfigPaths []string
-	// Instructions is true when the AGENTS SSOT vault block changed (or would change).
-	Instructions bool
-	// Backup is the SSOT copy taken before the vault block was written.
-	Backup string
 	// Manual holds the exact `vmem setup` lines for the clients vmem registers itself.
 	Manual []string
 }
@@ -149,17 +134,16 @@ func (m *VmemManager) manualLines() []string {
 }
 
 // Plan returns what Install would change, writing nothing.
-func (m *VmemManager) Plan(agents *AgentsManager) (VmemInstallResult, error) {
-	return m.install(agents, true)
+func (m *VmemManager) Plan() (VmemInstallResult, error) {
+	return m.install(true)
 }
 
-// Install registers vmem for Kiro and Copilot when selected and writes the vault block into the agents SSOT
-// (after the SSOT backup every SSOT edit takes). It returns the `vmem setup` lines for the rest.
-func (m *VmemManager) Install(agents *AgentsManager) (VmemInstallResult, error) {
-	return m.install(agents, false)
+// Install registers MCP for selected Kiro and Copilot clients and returns setup guidance.
+func (m *VmemManager) Install() (VmemInstallResult, error) {
+	return m.install(false)
 }
 
-func (m *VmemManager) install(agents *AgentsManager, dryRun bool) (VmemInstallResult, error) {
+func (m *VmemManager) install(dryRun bool) (VmemInstallResult, error) {
 	if m.VmemPath == "" || !filepath.IsAbs(m.VmemPath) {
 		return VmemInstallResult{}, errors.New("vmem executable path must be absolute: install the exact @staix/vault-mem version first, then re-run")
 	}
@@ -168,14 +152,12 @@ func (m *VmemManager) install(agents *AgentsManager, dryRun bool) (VmemInstallRe
 	}
 	result := VmemInstallResult{Manual: m.manualLines()}
 	var err error
-	result.ConfigPaths, result.Instructions, result.Backup, err = registerMCPAndBlock(m.ownedTargets(), m.selected, VmemServerName, m.VmemPath, agents, vaultBlockStart, vaultBlockEnd, vaultInstructions, dryRun)
+	result.ConfigPaths, err = registerSelectedMCP(m.ownedTargets(), m.selected, VmemServerName, m.VmemPath, dryRun)
 	return result, err
 }
 
-// registerMCPAndBlock adds `<command> mcp` as server to each selected config dot owns and sets one
-// marker-delimited block in the agents SSOT (after the SSOT backup every SSOT edit takes). It returns
-// the configs that changed (or would change), whether the block changed, and the backup taken.
-func registerMCPAndBlock(targets []mcpTarget, selected func(string) bool, server, command string, agents *AgentsManager, start, end, block string, dryRun bool) ([]string, bool, string, error) {
+// registerSelectedMCP updates only the selected MCP configs dot owns.
+func registerSelectedMCP(targets []mcpTarget, selected func(string) bool, server, command string, dryRun bool) ([]string, error) {
 	var paths []string
 	for _, target := range targets {
 		if !selected(target.agent) {
@@ -183,35 +165,13 @@ func registerMCPAndBlock(targets []mcpTarget, selected func(string) bool, server
 		}
 		changed, err := ensureMCPServer(target.path, server, mcpServerEntry(command, target.variant), dryRun)
 		if err != nil {
-			return paths, false, "", err
+			return paths, err
 		}
 		if changed {
 			paths = append(paths, target.path)
 		}
 	}
-	if agents == nil {
-		return paths, false, "", nil
-	}
-	ssotPath := agents.SSOTPath()
-	raw, err := os.ReadFile(ssotPath)
-	switch {
-	case os.IsNotExist(err):
-		return paths, false, "", nil
-	case err != nil:
-		return paths, false, "", fmt.Errorf("read agents SSOT: %w", err)
-	}
-	next, err := patchBlock(string(raw), start, end, block)
-	if err != nil || next == string(raw) {
-		return paths, false, "", err
-	}
-	if dryRun {
-		return paths, true, "", nil
-	}
-	backup, err := agents.backupSSOT()
-	if err != nil {
-		return paths, true, "", fmt.Errorf("back up the agents SSOT before writing %s: %w", start, err)
-	}
-	return paths, true, backup, atomicWriteFile(ssotPath, []byte(next), fileModeOrDefault(ssotPath, 0o644))
+	return paths, nil
 }
 
 // mcpServerEntry is `<command> mcp` in the agent's shape (kiro enabled, copilot local with all tools).

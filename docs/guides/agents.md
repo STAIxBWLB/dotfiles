@@ -96,9 +96,14 @@ Claude Code, use either `amem setup claude` or the agent-mem plugin, not both:
 the plugin declares the MCP server too. `dot ai agents apply` reads family
 instruction blocks from active packages via `asuite blocks --json`. Dot backs
 up the shared source before updating those blocks and preserves its other
-contents. If asuite is unavailable, apply warns and uses the existing
-instructions. amem has no resident worker, so dot writes no LaunchAgent for it.
-Clients without the setup hooks reach it through `amem ingest <agent>`.
+contents. The first releases that supply these blocks are amem 0.45.0,
+vmem 0.18.0 and ares 0.7.0. The asuite 0.1.2 default catalog still pins
+earlier versions. Select the block-providing releases with
+`dot ai family install <id> --version X.Y.Z` if using that catalog. If asuite
+is unavailable, apply warns and preserves the existing family blocks. It
+still removes the retired claude-mem block after backing up the source.
+amem has no resident worker, so dot writes no LaunchAgent for it. Clients
+without the setup hooks reach it through `amem ingest <agent>`.
 Curated handoffs below are separate from amem.
 
 amem and vmem describe themselves, so a new release of either needs no new

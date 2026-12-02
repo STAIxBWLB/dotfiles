@@ -85,18 +85,13 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 		name, payload string
 		exit          int
 	}{
-		{"missing suite", "", 0},
 		{"partial failure", `[{"tool":"amem","text":"new text"}]`, 1},
 		{"bad report", `{"blocks":[]}`, 0},
 		{"duplicate tool", `[{"tool":"amem","text":"one"},{"tool":"amem","text":"two"}]`, 0},
 		{"foreign marker", `[{"tool":"amem","text":"<!-- dotfiles:vmem:end -->"}]`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.payload == "" {
-				t.Setenv("PATH", t.TempDir())
-			} else {
-				stubSuiteBlocks(t, tc.payload, tc.exit)
-			}
+			stubSuiteBlocks(t, tc.payload, tc.exit)
 			home := t.TempDir()
 			ssot := ssotFor(t, home)
 			body := "# rules\n\n<!-- dotfiles:amem:start -->\ncurrent text\n<!-- dotfiles:amem:end -->\n" + cliLegacyBlock
@@ -104,9 +99,6 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 			out, stderr, err := runDotForTest("--home", home, "ai", "agents", "apply", "--tool", "codex")
 			if err != nil || !strings.Contains(out+stderr, "family instruction blocks left unchanged") {
 				t.Fatalf("apply = %q %q, %v", out, stderr, err)
-			}
-			if tc.payload == "" && !strings.Contains(out+stderr, "dot ai suite install") {
-				t.Fatalf("missing suite warning has no next step: %q %q", out, stderr)
 			}
 			if got := readFile(t, ssot); got != body {
 				t.Fatalf("apply changed the SSOT: %q", got)
@@ -116,7 +108,20 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 }
 
 func TestAgentsApplyRemovesRetiredClaudeMemBlockOnce(t *testing.T) {
-	stubSuiteBlocks(t, "[]", 0)
+	for _, suite := range []string{"empty report", "missing suite"} {
+		t.Run(suite, func(t *testing.T) {
+			if suite == "empty report" {
+				stubSuiteBlocks(t, "[]", 0)
+			} else {
+				t.Setenv("PATH", t.TempDir())
+			}
+			testRetiredClaudeMemCleanup(t, suite == "missing suite")
+		})
+	}
+}
+
+func testRetiredClaudeMemCleanup(t *testing.T, missingSuite bool) {
+	t.Helper()
 	home := t.TempDir()
 	ssot := ssotFor(t, home)
 	prefix := "# rules\n\n"
@@ -125,10 +130,13 @@ func TestAgentsApplyRemovesRetiredClaudeMemBlockOnce(t *testing.T) {
 	writeCLITestFile(t, ssot, saved)
 	for i := 0; i < 2; i++ {
 		out, stderr, err := runDotForTest("--home", home, "ai", "agents", "apply", "--tool", "codex")
-		if err != nil || strings.Contains(out+stderr, "family instruction blocks left unchanged") {
+		if err != nil || strings.Contains(out+stderr, "asuite is missing") != missingSuite {
 			t.Fatalf("apply %d: %q %q, %v", i, out, stderr, err)
 		}
-		if got := readFile(t, ssot); got != prefix+suffix {
+		if missingSuite && !strings.Contains(out+stderr, "dot ai suite install") {
+			t.Fatalf("missing suite warning has no next step: %q %q", out, stderr)
+		}
+		if got := readFile(t, ssot); got != prefix+strings.TrimPrefix(suffix, "\n\n") {
 			t.Fatalf("apply %d changed more than the retired block: %q", i, got)
 		}
 		if changed := strings.Contains(out, "updated family instruction blocks"); changed != (i == 0) {

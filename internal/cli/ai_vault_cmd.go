@@ -86,7 +86,7 @@ vmem must already be installed (an @staix/vault-mem release inside the range
 			if dryRun {
 				install = mgr.Plan
 			}
-			result, err := install(nil)
+			result, err := install()
 			if err != nil {
 				return err
 			}
@@ -109,7 +109,7 @@ vmem must already be installed (an @staix/vault-mem release inside the range
 				p.Line("  %s", line)
 			}
 			if !dryRun {
-				auditAIEventBestEffort(cmd, "ai.vault.install", map[string]any{"config_paths": result.ConfigPaths, "instructions": result.Instructions})
+				auditAIEventBestEffort(cmd, "ai.vault.install", map[string]any{"config_paths": result.ConfigPaths, "instructions": false})
 			}
 			return nil
 		},

@@ -32,23 +32,10 @@ const (
 	researchBlockEnd   = "<!-- dotfiles:ares:end -->"
 )
 
-// researchInstructions is a short pointer, not the research rules: ares serves its own playbook.
-const researchInstructions = researchBlockStart + `
-## Research
-
-- Literature studies, experiments and their gates run through the ` + "`ares`" + ` MCP tools (ares_status, ares_lit_search, ...); read ares_playbook first.
-- Tools that reach the network, an executor or a container (ares_lit_search, ares_lit_verify, ares_attempt_run, ares_executor_check, ...) are never auto-approved; each call needs approval.
-- Gate approvals (ares_gate approve) are the person's decision, not an agent's.
-` + researchBlockEnd
-
 // AresInstallResult reports what Install wrote or would write.
 type AresInstallResult struct {
 	// ConfigPaths are the MCP config files that changed (or would change).
 	ConfigPaths []string
-	// Instructions is true when the AGENTS SSOT research block changed (or would change).
-	Instructions bool
-	// Backup is the SSOT copy taken before the research block was written.
-	Backup string
 	// Manual holds the exact `ares setup` lines for the clients ares registers itself.
 	Manual []string
 }
@@ -122,17 +109,16 @@ func (m *AresManager) manualLines() []string {
 }
 
 // Plan returns what Install would change, writing nothing.
-func (m *AresManager) Plan(agents *AgentsManager) (AresInstallResult, error) {
-	return m.install(agents, true)
+func (m *AresManager) Plan() (AresInstallResult, error) {
+	return m.install(true)
 }
 
-// Install registers ares for Kiro and Copilot when selected and writes the research block into the
-// agents SSOT. It returns the `ares setup` lines for the rest.
-func (m *AresManager) Install(agents *AgentsManager) (AresInstallResult, error) {
-	return m.install(agents, false)
+// Install registers MCP for selected Kiro and Copilot clients and returns setup guidance.
+func (m *AresManager) Install() (AresInstallResult, error) {
+	return m.install(false)
 }
 
-func (m *AresManager) install(agents *AgentsManager, dryRun bool) (AresInstallResult, error) {
+func (m *AresManager) install(dryRun bool) (AresInstallResult, error) {
 	if m.AresPath == "" || !filepath.IsAbs(m.AresPath) {
 		return AresInstallResult{}, errors.New("ares executable path must be absolute: install " + AresPackage + " first, then re-run")
 	}
@@ -141,7 +127,7 @@ func (m *AresManager) install(agents *AgentsManager, dryRun bool) (AresInstallRe
 	}
 	result := AresInstallResult{Manual: m.manualLines()}
 	var err error
-	result.ConfigPaths, result.Instructions, result.Backup, err = registerMCPAndBlock(m.ownedTargets(), m.selected, AresServerName, m.AresPath, agents, researchBlockStart, researchBlockEnd, researchInstructions, dryRun)
+	result.ConfigPaths, err = registerSelectedMCP(m.ownedTargets(), m.selected, AresServerName, m.AresPath, dryRun)
 	return result, err
 }
 
