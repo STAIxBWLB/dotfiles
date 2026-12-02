@@ -2,6 +2,24 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.89.1
+
+`dot ai auth` and `dot ai update schedule` commands that act on your own account or launchd domain now refuse `--home` and `DOTFILES_HOME` instead of mixing that home with yours, and the repair commands dot prints keep the home you selected.
+
+### Fixed
+
+- `dot ai auth login` and `dot ai auth relogin` with `--home` or `DOTFILES_HOME` signed in with your own account, not the selected home's, and `login --all-needed` took its server list from the selected home. They now refuse with the step to unset `DOTFILES_HOME` and drop `--home`. `dot ai auth status --probe` and `dot ai auth status --tool codex` are refused the same way, while plain `dot ai auth status` still shows the selected home's cached Claude state and says how to sign in. (#500)
+- `dot ai update schedule status` with an alternate home showed that home's schedule as not loaded, because launchd can only be checked for your own home. Like the other `dot ai update schedule` commands, it now refuses any `--home` or `DOTFILES_HOME`, even one that names your own home, with the step to fix it. (#500)
+- With an alternate home, interactive `dot ai setup` preselected agents installed under your own home. It now skips PATH entries that start with your own home directory and also looks in the selected home's tool directories. (#500)
+- `dot ai session start` with another user's home failed with a bare "rejects foreign --home". It now says the launch needs your own home and to unset `DOTFILES_HOME` and drop `--home`. (#500)
+- `dot ai suite doctor` and the asuite errors from `dot ai family` and `dot ai suite install` printed repair commands without `--home`, so following them acted on your own home. They now carry `--home '<home>'`, and the doctor's asuite sync example runs with the selected home only. (#500, #503)
+
+### Action needed
+
+- If you run `dot ai auth login`, `dot ai auth relogin`, `dot ai auth status --probe`, `dot ai auth status --tool codex` or any `dot ai update schedule` command with `DOTFILES_HOME` or `--home`, run it without them, as the user who owns that home. (#500)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.89.0...v2.89.1
+
 ## v2.89.0
 
 `dot ai family` now installs and updates the agent family through asuite, and the shared agent instructions take each tool's own block from asuite.
