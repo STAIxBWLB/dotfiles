@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	osexec "os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -101,9 +102,13 @@ old; legacy leftovers are warnings.`,
 }
 
 func runSuiteDoctor(cmd *cobra.Command, _ []string) error {
-	minimum, err := suiteMinimumForCmd(cmd)
-	if err != nil {
-		return err
+	var minimum string
+	if filepath.IsAbs(homeFor(cmd)) {
+		var err error
+		minimum, err = suiteMinimumForCmd(cmd)
+		if err != nil {
+			return err
+		}
 	}
 	report := familyEngine(cmd).SuiteDoctor(cmd.Context(), minimum)
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {

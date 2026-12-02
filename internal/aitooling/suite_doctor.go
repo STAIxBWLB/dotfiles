@@ -54,11 +54,6 @@ func (r SuiteDoctorReport) Failed() bool {
 // The doctor only reads them.
 func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	home := e.opts.HomeDir
-	claudeJSON := filepath.Join(home, ".claude.json")
-	if claude := e.profile("claude"); claude != filepath.Join(home, ".claude") {
-		// Claude keeps .claude.json inside a non-default config dir.
-		claudeJSON = filepath.Join(claude, ".claude.json")
-	}
 	var findings []SuiteFinding
 	profile := func(key, fallback string, normalize func(string) string) string {
 		if e.opts.ExplicitHome || os.Getenv(key) == "" {
@@ -88,18 +83,32 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	identity := func(root string) string { return root }
 	gemini := profile("GEMINI_CLI_HOME", home, identity)
 	jcode := profile("JCODE_HOME", filepath.Join(home, ".jcode"), identity)
+	claude := profile("CLAUDE_CONFIG_DIR", e.profile("claude"), identity)
+	codex := profile("CODEX_HOME", e.profile("codex"), identity)
+	kimi := profile("KIMI_CODE_HOME", e.profile("kimi"), identity)
+	opencode := profile("OPENCODE_CONFIG_DIR", e.profile("opencode"), identity)
 	paths := []string{
-		claudeJSON,
-		filepath.Join(e.profile("claude"), "settings.json"),
-		filepath.Join(e.profile("codex"), "config.toml"),
 		filepath.Join(home, ".kiro", "settings", "mcp.json"),
 		filepath.Join(home, ".copilot", "mcp-config.json"),
-		filepath.Join(e.profile("kimi"), "mcp.json"),
 		filepath.Join(home, ".gemini", "config", "mcp_config.json"),
 		filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"),
-		filepath.Join(e.profile("opencode"), "opencode.json"),
-		filepath.Join(e.profile("opencode"), "opencode.jsonc"),
 		filepath.Join(e.profile("grok"), "settings.json"),
+	}
+	if claude != "" {
+		claudeJSON := filepath.Join(claude, ".claude.json")
+		if claude == filepath.Join(home, ".claude") {
+			claudeJSON = filepath.Join(home, ".claude.json")
+		}
+		paths = append(paths, claudeJSON, filepath.Join(claude, "settings.json"))
+	}
+	if codex != "" {
+		paths = append(paths, filepath.Join(codex, "config.toml"))
+	}
+	if kimi != "" {
+		paths = append(paths, filepath.Join(kimi, "mcp.json"))
+	}
+	if opencode != "" {
+		paths = append(paths, filepath.Join(opencode, "opencode.json"), filepath.Join(opencode, "opencode.jsonc"))
 	}
 	if qwen != "" {
 		paths = append(paths, filepath.Join(qwen, "settings.json"))
@@ -146,6 +155,11 @@ func (e *Engine) SuiteDoctor(ctx context.Context, minimum string) SuiteDoctorRep
 		minVer = DefaultSuiteMinimum
 	}
 	report.Minimum = minVer
+	if !filepath.IsAbs(e.opts.HomeDir) {
+		report.Findings = append(report.Findings, SuiteFinding{Check: "home", State: SuiteFindingFail,
+			Detail: "tooling home is relative", Next: "pass an absolute --home or set DOTFILES_HOME to an absolute directory"})
+		return report
+	}
 	report.Findings = append(report.Findings, e.suiteBinaryFinding(ctx, &report))
 	report.Findings = append(report.Findings, e.legacyServedFindings()...)
 	report.Findings = append(report.Findings, e.legacyHostEntryFindings()...)
@@ -253,7 +267,7 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 				Detail: err.Error(), Next: "check the file and its permissions, then rerun dot ai suite doctor"})
 			continue
 		}
-		out = scanSuiteLegacyEntries(out, matcher, path, string(data))
+		out = e.scanSuiteLegacyEntries(out, matcher, path, string(data))
 	}
 	const inlineKey = "OPENCODE_CONFIG_CONTENT"
 	if data := os.Getenv(inlineKey); !e.opts.ExplicitHome && data != "" {
@@ -261,13 +275,13 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: inlineKey,
 				Detail: "inline host config exceeds the 8 MiB scan limit", Next: "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"})
 		} else {
-			out = scanSuiteLegacyEntries(out, matcher, inlineKey, data)
+			out = e.scanSuiteLegacyEntries(out, matcher, inlineKey, data)
 		}
 	}
 	return out
 }
 
-func scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, path, data string) []SuiteFinding {
+func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, path, data string) []SuiteFinding {
 	for i, line := range strings.Split(data, "\n") {
 		text := strings.ReplaceAll(line, `\\`, "/")
 		for _, hit := range matcher.FindAllStringIndex(text, -1) {
@@ -283,8 +297,16 @@ func scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, path, da
 				continue
 			}
 			next := "dot ai family install " + id + " --adopt, then asuite sync --tools " + id + " (preview), then asuite sync --tools " + id + " --apply"
-			if path == "OPENCODE_CONFIG_CONTENT" {
+			switch path {
+			case "OPENCODE_CONFIG_CONTENT":
 				next = "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"
+			case filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), filepath.Join(e.opts.HomeDir, ".copilot", "mcp-config.json"):
+				switch id {
+				case "amem", "vmem", "ares":
+					next = "dot ai family install " + id + " --adopt, then dot ai mcp install " + id
+				default:
+					next = "update the legacy command in this host config, then rerun dot ai suite doctor"
+				}
 			}
 			out = append(out, SuiteFinding{
 				Check:  "legacy-host-entry",

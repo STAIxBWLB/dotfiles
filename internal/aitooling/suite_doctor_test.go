@@ -285,3 +285,50 @@ func TestSuiteDoctorReportsUnreadablePATHDirectory(t *testing.T) {
 		t.Fatalf("PATH findings = %+v", got)
 	}
 }
+
+func TestSuiteDoctorGuidesKiroAndCopilotThroughDotMCP(t *testing.T) {
+	e := testEngine(t)
+	for _, file := range []string{".kiro/settings/mcp.json", ".copilot/mcp-config.json"} {
+		writeDoctorFile(t, filepath.Join(e.opts.HomeDir, file), `{"command":"~/.local/share/dotfiles/tools/vmem/bin/vmem"}`, 0o600)
+	}
+	got := e.legacyHostEntryFindings()
+	if len(got) != 2 {
+		t.Fatalf("findings = %+v", got)
+	}
+	for _, finding := range got {
+		if finding.Next != "dot ai family install vmem --adopt, then dot ai mcp install vmem" {
+			t.Errorf("next step = %q", finding.Next)
+		}
+	}
+}
+
+func TestSuiteDoctorWarnsInsteadOfScanningDefaultForRelativeProfile(t *testing.T) {
+	for _, tc := range []struct{ key, file string }{
+		{"CLAUDE_CONFIG_DIR", ".claude.json"},
+		{"CODEX_HOME", ".codex/config.toml"},
+		{"KIMI_CODE_HOME", ".kimi-code/mcp.json"},
+		{"OPENCODE_CONFIG_DIR", ".config/opencode/opencode.json"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			e := testEngine(t)
+			e.opts.ExplicitHome = false
+			t.Setenv(tc.key, "relative/profile")
+			writeDoctorFile(t, filepath.Join(e.opts.HomeDir, tc.file), `{"command":"~/.local/share/dotfiles/tools/amem/bin/amem"}`, 0o600)
+			got := e.legacyHostEntryFindings()
+			if len(got) != 1 || got[0].Check != "host-config-unscanned" ||
+				!strings.Contains(got[0].Detail, tc.key+" is relative") || got[0].Next == "" {
+				t.Fatalf("findings = %+v", got)
+			}
+		})
+	}
+}
+
+func TestSuiteDoctorRefusesRelativeHome(t *testing.T) {
+	e := testEngine(t)
+	e.opts.HomeDir = "relative/home"
+	report := e.SuiteDoctor(context.Background(), "")
+	if !report.Failed() || len(report.Findings) != 1 || report.Findings[0].Check != "home" ||
+		!strings.Contains(report.Findings[0].Next, "absolute --home") {
+		t.Fatalf("report = %+v", report)
+	}
+}

@@ -358,6 +358,11 @@ func TestJSONGoldens(t *testing.T) {
 					t.Setenv(key, "")
 				}
 			}
+			if tc.surface == "ai suite doctor" {
+				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"} {
+					t.Setenv(key, "")
+				}
+			}
 			if tc.surface == "ai skills status" {
 				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "JCODE_HOME"} {
 					t.Setenv(key, "")

@@ -239,3 +239,11 @@ func TestAISuiteDoctorFailsWithoutAsuite(t *testing.T) {
 		t.Fatalf("doctor without asuite: err=%v\n%s", err, out)
 	}
 }
+
+func TestAISuiteDoctorShowsRelativeHomeFinding(t *testing.T) {
+	out, _, err := runDotForTest("--home", "relative/home", "ai", "suite", "doctor", "--json")
+	if ErrorExitCode(err) != 1 || !strings.Contains(out, `"check": "home"`) ||
+		!strings.Contains(out, "tooling home is relative") {
+		t.Fatalf("doctor = %q, %v", out, err)
+	}
+}
