@@ -256,7 +256,7 @@ func TestAISuiteDoctorErrorNamesCauseAndNextStep(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
 	_, _, err := runDotForTest("--home", home, "ai", "suite", "doctor")
-	if err == nil || err.Error() != "asuite binary is missing; next: dot ai suite install" {
+	if err == nil || err.Error() != "asuite binary is missing; next: dot ai suite install --home "+shellQuote(home) {
 		t.Fatalf("doctor error = %v", err)
 	}
 }

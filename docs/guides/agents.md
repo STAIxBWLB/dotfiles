@@ -206,8 +206,12 @@ needs explicit or saved selections; first unattended setup requires `--agents`
 (`--agents=` selects none). An empty selection never means all tools.
 `DOTFILES_HOME` works like `--home` for every `dot ai` command. A home
 override isolates interactive skill discovery and ignores ambient agent profile
-variables. Memory audit skips Jcode statistics, schedule changes are refused,
-and MCP installs for amem, vmem and ares require an explicit agent selection.
+variables. Memory audit skips Jcode statistics, and MCP installs for amem,
+vmem and ares require an explicit agent selection. An override blocks schedule
+status and changes, live auth status, login and relogin. Cached Claude auth
+status remains available for the selected home. Native session start requires
+the current user's home. For blocked operations, unset `DOTFILES_HOME` and
+omit `--home`.
 
 Global instructions come from the existing AGENTS SSOT and overlays. Codex
 reconciles the standard home and active `CODEX_HOME` profile without duplicate

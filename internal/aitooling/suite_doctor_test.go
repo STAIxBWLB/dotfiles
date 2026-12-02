@@ -3,6 +3,7 @@ package aitooling
 import (
 	"context"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func TestSuiteDoctorFlagsLegacyStoreLeftovers(t *testing.T) {
 			hosts = append(hosts, f)
 		}
 	}
-	if len(served) != 1 || !strings.Contains(served[0].Detail, "amem") || served[0].Next != "dot ai family install amem --adopt" {
+	if len(served) != 1 || !strings.Contains(served[0].Detail, "amem") || served[0].Next != e.doctorDotCommand("dot ai family install amem --adopt") {
 		t.Fatalf("served = %+v", served)
 	}
 	if len(hosts) != 2 {
@@ -88,7 +89,7 @@ func TestSuiteDoctorAsuiteState(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
 		e := testEngine(t)
 		r := e.SuiteDoctor(context.Background(), "")
-		if !r.Failed() || r.Findings[0].Next != suiteInstallHint {
+		if !r.Failed() || r.Findings[0].Next != e.doctorDotCommand(suiteInstallHint) {
 			t.Fatalf("report = %+v", r)
 		}
 	})
@@ -149,7 +150,7 @@ func TestSuiteDoctorReportsAllLegacyPathsOnOneLine(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 	for i, id := range []string{"amem", "vmem", "ares"} {
-		if got[i].Path != path || got[i].Line != 1 || !strings.Contains(got[i].Next, "install "+id+" --adopt") {
+		if got[i].Path != path || got[i].Line != 1 || !strings.Contains(got[i].Next, e.doctorDotCommand("dot ai family install "+id+" --adopt")) {
 			t.Errorf("finding %d = %+v", i, got[i])
 		}
 	}
@@ -297,7 +298,7 @@ func TestSuiteDoctorGuidesKiroAndCopilotThroughDotMCP(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 	for _, finding := range got {
-		if finding.Next != "dot ai family install vmem --adopt, then dot ai mcp install vmem" {
+		if finding.Next != e.doctorDotCommand("dot ai family install vmem --adopt")+", then "+e.doctorDotCommand("dot ai mcp install vmem") {
 			t.Errorf("next step = %q", finding.Next)
 		}
 	}
@@ -399,7 +400,7 @@ func TestSuiteDoctorFollowsSymlinkChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := e.legacyServedFindings()
-	if len(got) != 1 || !strings.Contains(got[0].Detail, "(amem)") || got[0].Next != "dot ai family install amem --adopt" {
+	if len(got) != 1 || !strings.Contains(got[0].Detail, "(amem)") || got[0].Next != e.doctorDotCommand("dot ai family install amem --adopt") {
 		t.Fatalf("served findings = %+v", got)
 	}
 }
@@ -448,5 +449,48 @@ func TestSuiteDoctorRefusesEmptyJcodeHome(t *testing.T) {
 	}
 	if !refused {
 		t.Fatalf("findings = %+v", got)
+	}
+}
+
+func TestSuiteDoctorRemediationStaysInExplicitHome(t *testing.T) {
+	e := testEngine(t)
+	e.opts.HomeDir = filepath.Join(e.opts.HomeDir, "alternate home")
+	bin := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+	writeDoctorFile(t, bin, "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'asuite 0.1.3\\n'; else printf '%s\\n' \"$HOME\" \"${AGENT_SUITE_HOME-unset}\"; fi\n", 0o700)
+	t.Setenv("AGENT_SUITE_HOME", t.TempDir())
+	for _, f := range []string{".codex/config.toml", ".kiro/settings/mcp.json"} {
+		writeDoctorFile(t, filepath.Join(e.opts.HomeDir, f), `command = "~/.local/share/dotfiles/tools/amem/bin/amem"`, 0o600)
+	}
+	got := e.legacyHostEntryFindings()
+	if len(got) != 2 {
+		t.Fatalf("findings = %+v", got)
+	}
+	flag := " --home " + doctorShellQuote(e.opts.HomeDir)
+	for _, finding := range got {
+		if !strings.Contains(finding.Next, "dot ai family install amem --adopt"+flag) {
+			t.Fatalf("adopt hint = %q", finding.Next)
+		}
+		if strings.HasSuffix(finding.Path, "mcp.json") {
+			if !strings.HasSuffix(finding.Next, "dot ai mcp install amem"+flag) {
+				t.Fatalf("MCP hint = %q", finding.Next)
+			}
+			continue
+		}
+		args := strings.Split(finding.Next, ", then ")
+		if len(args) != 3 || !strings.HasPrefix(args[2], "/usr/bin/env -i HOME="+doctorShellQuote(e.opts.HomeDir)) ||
+			!strings.HasSuffix(args[2], " sync --tools amem --apply") {
+			t.Fatalf("sync hint = %q", finding.Next)
+		}
+		out, err := osexec.Command("/bin/sh", "-c", args[2]).CombinedOutput()
+		if err != nil || string(out) != e.opts.HomeDir+"\nunset\n" {
+			t.Fatalf("sync environment = %q, %v", out, err)
+		}
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	report := e.SuiteDoctor(context.Background(), "")
+	if len(report.Findings) == 0 || report.Findings[0].Next != suiteInstallHint+flag {
+		t.Fatalf("missing-suite hint = %+v", report)
 	}
 }

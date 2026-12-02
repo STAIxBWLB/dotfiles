@@ -65,6 +65,9 @@ func TestAIAuthStatusListsPendingServers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auth status: %v\nstderr=%s", err, errOut)
 	}
+	if !strings.Contains(out, "unset DOTFILES_HOME") && !strings.Contains(out, "Unset DOTFILES_HOME") {
+		t.Fatalf("cached status missing the live-login next step: %s", out)
+	}
 	if !strings.Contains(out, "needs auth") {
 		t.Fatalf("pending server not flagged:\n%s", out)
 	}
@@ -99,7 +102,9 @@ func TestAIAuthStatusEmptyHome(t *testing.T) {
 }
 
 func TestAIAuthLoginRequiresServerSelection(t *testing.T) {
-	_, _, err := runDotForTest("--home", t.TempDir(), "ai", "auth", "login")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", "")
+	_, _, err := runDotForTest("ai", "auth", "login")
 	if err == nil {
 		t.Fatal("login without servers or --all-needed should error")
 	}
@@ -116,7 +121,9 @@ func TestAIAuthAllNeededIsClaudeOnly(t *testing.T) {
 	home := t.TempDir()
 	writeCLITestFile(t, filepath.Join(home, ".claude", "mcp-needs-auth-cache.json"), `{"srv":{}}`)
 	// Claude's pending cache says nothing about codex servers.
-	_, _, err := runDotForTest("--home", home, "ai", "auth", "login", "--all-needed", "--tool", "codex")
+	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
+	_, _, err := runDotForTest("ai", "auth", "login", "--all-needed", "--tool", "codex")
 	if err == nil {
 		t.Fatal("--all-needed with --tool codex should error")
 	}
@@ -183,7 +190,9 @@ func TestParseCodexMCPList(t *testing.T) {
 }
 
 func TestAIAuthAllNeededRejectsExplicitServers(t *testing.T) {
-	_, _, err := runDotForTest("--home", t.TempDir(), "ai", "auth", "login", "--all-needed", "srv")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", "")
+	_, _, err := runDotForTest("ai", "auth", "login", "--all-needed", "srv")
 	if err == nil {
 		t.Fatal("--all-needed combined with server args should error")
 	}
