@@ -134,13 +134,14 @@ func TestSuiteDoctorReadsActiveProfile(t *testing.T) {
 	if len(hosts) != 1 || hosts[0].Path != stale || hosts[0].Line != 2 {
 		t.Fatalf("host findings = %+v", hosts)
 	}
-	if !strings.Contains(hosts[0].Next, "asuite sync --tools amem --apply") {
+	if !strings.Contains(hosts[0].Next, "' sync --tools amem --apply") {
 		t.Fatalf("next = %q", hosts[0].Next)
 	}
 }
 
 func TestSuiteDoctorReportsAllLegacyPathsOnOneLine(t *testing.T) {
 	e := testEngine(t)
+	writeDoctorSuite(t, e, "0.1.2")
 	path := filepath.Join(e.opts.HomeDir, ".claude.json")
 	writeDoctorFile(t, path, `{"mcpServers":{"dot":{"command":"~/.local/share/dotfiles/tools/dot/current/bin/dot"},"amem":{"command":"~/.local/share/dotfiles/tools/amem/current/bin/amem"},"vmem":{"command":"~/.local/share/dotfiles/tools/vmem/current/bin/vmem"},"ares":{"command":"`+e.FamilyRoot()+`/ares/current/bin/ares"}}}`, 0o600)
 	got := e.legacyHostEntryFindings()
@@ -330,5 +331,50 @@ func TestSuiteDoctorRefusesRelativeHome(t *testing.T) {
 	if !report.Failed() || len(report.Findings) != 1 || report.Findings[0].Check != "home" ||
 		!strings.Contains(report.Findings[0].Next, "absolute --home") {
 		t.Fatalf("report = %+v", report)
+	}
+}
+
+func TestSuiteDoctorSyncHintUsesQuotedManagedBinary(t *testing.T) {
+	e := testEngine(t)
+	e.opts.HomeDir = filepath.Join(e.opts.HomeDir, "home with a '")
+	writeDoctorSuite(t, e, "0.1.2")
+	path := filepath.Join(e.opts.HomeDir, ".codex", "config.toml")
+	writeDoctorFile(t, path, `command = "~/.local/share/dotfiles/tools/amem/bin/amem"`, 0o600)
+	got := e.legacyHostEntryFindings()
+	quoted := "'" + strings.ReplaceAll(filepath.Join(e.opts.HomeDir, suiteBinaryRel), "'", "'\"'\"'") + "'"
+	if len(got) != 1 || !strings.Contains(got[0].Next, quoted+" sync --tools amem (preview)") ||
+		!strings.Contains(got[0].Next, quoted+" sync --tools amem --apply") {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
+func TestSuiteDoctorCleansDefaultClaudeConfigDirectory(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = false
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(e.opts.HomeDir, ".claude")+"/.")
+	path := filepath.Join(e.opts.HomeDir, ".claude.json")
+	writeDoctorFile(t, path, `{"command":"~/.local/share/dotfiles/tools/amem/bin/amem"}`, 0o600)
+	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, ".claude", ".claude.json"), `{"command":"~/.local/share/dotfiles/tools/vmem/bin/vmem"}`, 0o600)
+	got := e.legacyHostEntryFindings()
+	if len(got) != 1 || got[0].Path != path {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
+func TestSuiteDoctorWarnsForRelativeOpenCodeXDGHome(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = false
+	t.Setenv("HOME", e.opts.HomeDir)
+	t.Setenv("XDG_CONFIG_HOME", "relative")
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	paths, findings := e.suiteHostConfigs()
+	if len(findings) != 1 || findings[0].Check != "host-config-unscanned" ||
+		!strings.Contains(findings[0].Detail, "XDG_CONFIG_HOME is relative") {
+		t.Fatalf("findings = %+v", findings)
+	}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "opencode.json") || strings.HasSuffix(path, "opencode.jsonc") {
+			t.Errorf("unexpected OpenCode path %q", path)
+		}
 	}
 }

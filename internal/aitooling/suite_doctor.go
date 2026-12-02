@@ -64,7 +64,7 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 			return fallback
 		}
 		if filepath.IsAbs(root) {
-			return root
+			return filepath.Clean(root)
 		}
 		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
 			Detail: key + " is relative", Next: "unset " + key + " or supply an absolute directory, then rerun dot ai suite doctor"})
@@ -87,6 +87,11 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	codex := profile("CODEX_HOME", e.profile("codex"), identity)
 	kimi := profile("KIMI_CODE_HOME", e.profile("kimi"), identity)
 	opencode := profile("OPENCODE_CONFIG_DIR", e.profile("opencode"), identity)
+	if opencode != "" && !filepath.IsAbs(opencode) {
+		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
+			Detail: "XDG_CONFIG_HOME is relative", Next: "unset XDG_CONFIG_HOME or supply an absolute directory, then rerun dot ai suite doctor"})
+		opencode = ""
+	}
 	paths := []string{
 		filepath.Join(home, ".kiro", "settings", "mcp.json"),
 		filepath.Join(home, ".copilot", "mcp-config.json"),
@@ -260,6 +265,12 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	}
 	matcher := regexp.MustCompile("(?:" + strings.Join(needles, "|") + ")[a-z0-9][a-z0-9_-]*")
 	paths, out := e.suiteHostConfigs()
+	var syncCommand string
+	if bin := e.SuiteBinary(); bin != "" {
+		if abs, err := filepath.Abs(bin); err == nil {
+			syncCommand = "'" + strings.ReplaceAll(abs, "'", "'\"'\"'") + "' sync --tools "
+		}
+	}
 	for _, path := range paths {
 		data, err := readSuiteHostConfig(path)
 		if err != nil {
@@ -267,7 +278,7 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 				Detail: err.Error(), Next: "check the file and its permissions, then rerun dot ai suite doctor"})
 			continue
 		}
-		out = e.scanSuiteLegacyEntries(out, matcher, path, string(data))
+		out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, path, string(data))
 	}
 	const inlineKey = "OPENCODE_CONFIG_CONTENT"
 	if data := os.Getenv(inlineKey); !e.opts.ExplicitHome && data != "" {
@@ -275,13 +286,13 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: inlineKey,
 				Detail: "inline host config exceeds the 8 MiB scan limit", Next: "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"})
 		} else {
-			out = e.scanSuiteLegacyEntries(out, matcher, inlineKey, data)
+			out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, inlineKey, data)
 		}
 	}
 	return out
 }
 
-func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, path, data string) []SuiteFinding {
+func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, syncCommand, path, data string) []SuiteFinding {
 	for i, line := range strings.Split(data, "\n") {
 		text := strings.ReplaceAll(line, `\\`, "/")
 		for _, hit := range matcher.FindAllStringIndex(text, -1) {
@@ -296,7 +307,10 @@ func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Rege
 			if id == "dot" {
 				continue
 			}
-			next := "dot ai family install " + id + " --adopt, then asuite sync --tools " + id + " (preview), then asuite sync --tools " + id + " --apply"
+			next := "run " + suiteInstallHint + ", then rerun dot ai suite doctor"
+			if syncCommand != "" {
+				next = "dot ai family install " + id + " --adopt, then " + syncCommand + id + " (preview), then " + syncCommand + id + " --apply"
+			}
 			switch path {
 			case "OPENCODE_CONFIG_CONTENT":
 				next = "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"
