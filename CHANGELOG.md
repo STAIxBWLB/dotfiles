@@ -30,9 +30,9 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 ### Action needed
 
 - Install asuite once, then move the family tools you installed with dot to it: `dot ai suite install`, then `dot ai family install <ids> --adopt` (for example `dot ai family install amem vmem ares --adopt`), then `dot ai agents apply` to refresh the instruction blocks; `dot apply` does not refresh them. Name only tools dot installed; `--adopt` replaces their `~/.local/bin` entries. Finally run `dot ai suite doctor` and follow its steps for any host config that still names the old store, so MCP servers stop launching the old binaries. (#492, #494)
-- If you deploy shared skills with `dot ai setup --skills`, install askill first (`dot ai family install askill`; it needs Bun). Without it, skill discovery is unavailable and deployment is deferred. (#485)
+- If you deploy shared skills with `dot ai setup --skills` and askill is not installed, install it first (`dot ai family install askill`); it also needs Bun on PATH. Without it, skill discovery is unavailable and deployment is deferred. (#485)
 - `dot ai family update --adopt` is gone. Adopt with `dot ai family install <ids> --adopt`. (#492)
-- asuite 0.1.3 is the minimum. Set `modules.ai.suite_min_version` to require a newer release. (#493)
+- asuite 0.1.3 is the default minimum. Set `modules.ai.suite_min_version` to require another release. (#493)
 - A family change that finds the maintenance slot busy now exits with code 75 without making the change. Retry later; scripts that treated any non-zero exit as failure should treat 75 as "deferred". (#492)
 - `DOTFILES_HOME` now works like `--home` for every `dot ai` command. If you export it, `dot ai` ignores your agent profile variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `KIMI_CODE_HOME`), refuses `dot ai update schedule` changes, and `dot ai mcp install amem|vmem|ares` needs an explicit agent selection. Unset it to act on your own home. (#495, #496)
 - `dot apply` no longer removes old dot-managed `~/.cursor/AGENTS.md` and `~/.grok/AGENTS.md` files; delete them yourself if they are still there. Upgrade with `dot update` or `brew upgrade dotfiles`. (#481)
