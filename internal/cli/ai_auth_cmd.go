@@ -140,12 +140,14 @@ func runAIAuthStatus(cmd *cobra.Command, _ []string) error {
 		label := fmt.Sprintf("%-28s %-11s %s", ui.StyleValue.Render(s.Name), state, ui.StyleHint.Render(s.detail()))
 		p.Bullet(style.Render(marker), label)
 	}
-	if len(pending) > 0 && homeOverrideFrom(cmd) == "" {
+	if homeOverrideFrom(cmd) != "" {
+		p.Line("Live login needs the current user's home. Unset DOTFILES_HOME and drop --home before running dot ai auth login.")
+	} else if len(pending) > 0 {
 		p.Blank()
 		p.Line("Run 'dot ai auth login --all-needed' to authenticate %d server(s).", len(pending))
 	}
 
-	if probe, _ := cmd.Flags().GetBool("probe"); probe {
+	if probe {
 		if !runner.CommandExists("claude") {
 			p.Warn("  --probe requires the claude CLI in PATH")
 			return nil
@@ -265,6 +267,9 @@ func runAIAuthLogin(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := requireCurrentAuthHome(cmd, "login"); err != nil {
+		return err
+	}
 	runner := newAuthRunnerFromCmd(cmd)
 	p := printerFrom(cmd)
 
@@ -335,8 +340,8 @@ func runAIAuthRelogin(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if homeOverrideFrom(cmd) != "" {
-		return fmt.Errorf("auth relogin cannot use --home or DOTFILES_HOME because the provider changes the current user's credentials; unset DOTFILES_HOME and drop --home to relogin for that user")
+	if err := requireCurrentAuthHome(cmd, "relogin"); err != nil {
+		return err
 	}
 	runner := newAuthRunnerFromCmd(cmd)
 	p := printerFrom(cmd)
@@ -433,6 +438,13 @@ func resolveAuthServers(cmd *cobra.Command, runner *execrun.Runner, args []strin
 		return nil, nil
 	}
 	return parseNeedsAuth(data)
+}
+
+func requireCurrentAuthHome(cmd *cobra.Command, action string) error {
+	if homeOverrideFrom(cmd) != "" {
+		return fmt.Errorf("auth %s cannot use --home or DOTFILES_HOME because the provider changes the current user's credentials; unset DOTFILES_HOME and drop --home to %s for that user", action, action)
+	}
+	return nil
 }
 
 func newAuthRunnerFromCmd(cmd *cobra.Command) *execrun.Runner {

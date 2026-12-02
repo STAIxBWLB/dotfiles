@@ -25,6 +25,8 @@ func TestAIAuthAndScheduleRefuseMixedHomesBeforeProbes(t *testing.T) {
 		{"ai", "auth", "status", "--tool", "codex"},
 		{"ai", "auth", "status", "--probe"},
 		{"ai", "auth", "relogin", "server", "--yes"},
+		{"ai", "auth", "login", "server"},
+		{"ai", "auth", "login", "--all-needed", "--tool", "codex"},
 		{"ai", "update", "schedule", "status"},
 	} {
 		_, _, err := runDotForTest(args...)
