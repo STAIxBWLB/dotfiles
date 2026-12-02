@@ -160,8 +160,8 @@ func TestSwitchBudgetAndOverride(t *testing.T) {
 func TestForeignHomeAndValidation(t *testing.T) {
 	o, home := fixture(t, "codex")
 	o.Home = t.TempDir()
-	if _, err := Run(context.Background(), o); err == nil {
-		t.Fatal("foreign home accepted")
+	if _, err := Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "unset DOTFILES_HOME and drop --home") {
+		t.Fatalf("foreign-home refusal = %v", err)
 	}
 	o.Home = home
 	o.Validate = func(context.Context, aipolicy.Resolution) error { return errors.New("provider changed") }

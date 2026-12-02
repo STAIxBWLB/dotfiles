@@ -40,13 +40,7 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 		}
 		selection = &config.AIToolingConfig{Agents: []string{}}
 		if !unattended {
-			for _, e := range aitooling.Catalog() {
-				if e.Kind == "agent" {
-					if _, err := exec.LookPath(e.Binary); err == nil {
-						selection.Agents = append(selection.Agents, e.ID)
-					}
-				}
-			}
+			selection.Agents = detectedSetupAgents(cmd)
 		}
 	}
 	for _, field := range []string{"agents", "tools", "skills"} {
@@ -148,4 +142,23 @@ func askillSkillChoices(cmd *cobra.Command) ([]string, error) {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
 	defer cancel()
 	return familyEngine(cmd).SkillChoices(ctx)
+}
+
+func detectedSetupAgents(cmd *cobra.Command) []string {
+	override := homeOverrideFrom(cmd)
+	engine := aitooling.New(aitooling.Options{HomeDir: homeFor(cmd), ExplicitHome: override != ""})
+	agents := []string{}
+	for _, entry := range aitooling.Catalog() {
+		if entry.Kind != "agent" {
+			continue
+		}
+		if override != "" {
+			if engine.FindExecutable(entry.Binary) != "" {
+				agents = append(agents, entry.ID)
+			}
+		} else if _, err := exec.LookPath(entry.Binary); err == nil {
+			agents = append(agents, entry.ID)
+		}
+	}
+	return agents
 }

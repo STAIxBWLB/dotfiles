@@ -47,6 +47,17 @@ func (r SuiteDoctorReport) Failed() bool {
 	return false
 }
 
+func doctorShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func (e *Engine) doctorDotCommand(command string) string {
+	if e.opts.ExplicitHome {
+		return command + " --home " + doctorShellQuote(e.opts.HomeDir)
+	}
+	return command
+}
+
 // suiteHostConfigs are host config files that can hold MCP entries for family
 // tools. Profile-aware hosts resolve through e.profile, so an active
 // CLAUDE_CONFIG_DIR, CODEX_HOME, KIMI_CODE_HOME or OPENCODE_CONFIG_DIR is read
@@ -67,7 +78,7 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 			return filepath.Clean(root)
 		}
 		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
-			Detail: key + " is relative", Next: "unset " + key + " or supply an absolute directory, then rerun dot ai suite doctor"})
+			Detail: key + " is relative", Next: "unset " + key + " or supply an absolute directory, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		return ""
 	}
 	qwen := profile("QWEN_HOME", e.profile("qwen"), func(root string) string {
@@ -86,7 +97,7 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	if value, set := os.LookupEnv("JCODE_HOME"); set && value == "" && !e.opts.ExplicitHome {
 		// jcode refuses an empty JCODE_HOME, as dot ai skills status does.
 		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
-			Detail: "JCODE_HOME is set but empty", Next: "unset JCODE_HOME or supply an absolute directory, then rerun dot ai suite doctor"})
+			Detail: "JCODE_HOME is set but empty", Next: "unset JCODE_HOME or supply an absolute directory, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		jcode = ""
 	}
 	claude := profile("CLAUDE_CONFIG_DIR", e.profile("claude"), identity)
@@ -95,7 +106,7 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	opencode := profile("OPENCODE_CONFIG_DIR", e.profile("opencode"), identity)
 	if opencode != "" && !filepath.IsAbs(opencode) {
 		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
-			Detail: "XDG_CONFIG_HOME is relative", Next: "unset XDG_CONFIG_HOME or supply an absolute directory, then rerun dot ai suite doctor"})
+			Detail: "XDG_CONFIG_HOME is relative", Next: "unset XDG_CONFIG_HOME or supply an absolute directory, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		opencode = ""
 	}
 	paths := []string{
@@ -138,7 +149,7 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 			paths = append(paths, path)
 		} else {
 			findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
-				Detail: fmt.Sprintf("resolve OPENCODE_CONFIG: %v", err), Next: "set OPENCODE_CONFIG to an absolute file path, then rerun dot ai suite doctor"})
+				Detail: fmt.Sprintf("resolve OPENCODE_CONFIG: %v", err), Next: "set OPENCODE_CONFIG to an absolute file path, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		}
 	}
 	seen := map[string]bool{}
@@ -162,7 +173,7 @@ func (e *Engine) SuiteDoctor(ctx context.Context, minimum string) SuiteDoctorRep
 	report := SuiteDoctorReport{}
 	minVer, err := suiteMinimum(minimum)
 	if err != nil {
-		report.Findings = append(report.Findings, SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: err.Error(), Next: "fix modules.ai.suite_min_version"})
+		report.Findings = append(report.Findings, SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: err.Error(), Next: "fix modules.ai.suite_min_version, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		minVer = DefaultSuiteMinimum
 	}
 	report.Minimum = minVer
@@ -180,16 +191,16 @@ func (e *Engine) SuiteDoctor(ctx context.Context, minimum string) SuiteDoctorRep
 func (e *Engine) suiteBinaryFinding(ctx context.Context, report *SuiteDoctorReport) SuiteFinding {
 	bin := e.SuiteBinary()
 	if bin == "" {
-		return SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: "asuite binary is missing", Next: suiteInstallHint}
+		return SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: "asuite binary is missing", Next: e.doctorDotCommand(suiteInstallHint)}
 	}
 	report.Binary = bin
 	installed, err := e.suiteVersion(ctx, bin)
 	if err != nil {
-		return SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: err.Error(), Path: bin, Next: suiteInstallHint}
+		return SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: err.Error(), Path: bin, Next: e.doctorDotCommand(suiteInstallHint)}
 	}
 	report.Version = installed
 	if compareSuiteVersions(installed, report.Minimum) < 0 {
-		return SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: fmt.Sprintf("asuite %s is older than required %s", installed, report.Minimum), Path: bin, Next: suiteInstallHint}
+		return SuiteFinding{Check: "asuite", State: SuiteFindingFail, Detail: fmt.Sprintf("asuite %s is older than required %s", installed, report.Minimum), Path: bin, Next: e.doctorDotCommand(suiteInstallHint)}
 	}
 	return SuiteFinding{Check: "asuite", State: SuiteFindingOK, Detail: fmt.Sprintf("asuite %s meets minimum %s", installed, report.Minimum), Path: bin}
 }
@@ -224,7 +235,7 @@ func (e *Engine) legacyServedFindings() []SuiteFinding {
 	}
 	if err != nil {
 		return []SuiteFinding{{Check: "legacy-store-unscanned", State: SuiteFindingWarn, Path: binDir,
-			Detail: fmt.Sprintf("read family PATH entries: %v", err), Next: "check the directory and its permissions, then rerun dot ai suite doctor"}}
+			Detail: fmt.Sprintf("read family PATH entries: %v", err), Next: "check the directory and its permissions, then rerun " + e.doctorDotCommand("dot ai suite doctor")}}
 	}
 	var out []SuiteFinding
 	for _, entry := range entries {
@@ -262,7 +273,7 @@ func (e *Engine) legacyServedFindings() []SuiteFinding {
 			State:  SuiteFindingWarn,
 			Detail: fmt.Sprintf("%s is still served from the legacy store (%s)", entry.Name(), id),
 			Path:   link,
-			Next:   "dot ai family install " + id + " --adopt",
+			Next:   e.doctorDotCommand("dot ai family install " + id + " --adopt"),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -292,14 +303,17 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	var syncCommand string
 	if bin := e.SuiteBinary(); bin != "" {
 		if abs, err := filepath.Abs(bin); err == nil {
-			syncCommand = "'" + strings.ReplaceAll(abs, "'", "'\"'\"'") + "' sync --tools "
+			syncCommand = doctorShellQuote(abs) + " sync --tools "
+			if e.opts.ExplicitHome {
+				syncCommand = "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " " + syncCommand
+			}
 		}
 	}
 	for _, path := range paths {
 		data, err := readSuiteHostConfig(path)
 		if err != nil {
 			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: path,
-				Detail: err.Error(), Next: "check the file and its permissions, then rerun dot ai suite doctor"})
+				Detail: err.Error(), Next: "check the file and its permissions, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 			continue
 		}
 		out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, path, string(data))
@@ -308,7 +322,7 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	if data := os.Getenv(inlineKey); !e.opts.ExplicitHome && data != "" {
 		if len(data) > maxSuiteHostConfig {
 			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: inlineKey,
-				Detail: "inline host config exceeds the 8 MiB scan limit", Next: "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"})
+				Detail: "inline host config exceeds the 8 MiB scan limit", Next: "update or unset OPENCODE_CONFIG_CONTENT, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		} else {
 			out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, inlineKey, data)
 		}
@@ -331,20 +345,20 @@ func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Rege
 			if id == "dot" {
 				continue
 			}
-			adopt := "dot ai family install " + id + " --adopt, then "
-			next := "run " + suiteInstallHint + ", then rerun dot ai suite doctor"
+			adopt := e.doctorDotCommand("dot ai family install "+id+" --adopt") + ", then "
+			next := "run " + e.doctorDotCommand(suiteInstallHint) + ", then rerun " + e.doctorDotCommand("dot ai suite doctor")
 			if syncCommand != "" {
-				next = "dot ai family install " + id + " --adopt, then " + syncCommand + id + " (preview), then " + syncCommand + id + " --apply"
+				next = adopt + syncCommand + id + " (preview), then " + syncCommand + id + " --apply"
 			}
 			switch path {
 			case "OPENCODE_CONFIG_CONTENT":
-				next = adopt + "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"
+				next = adopt + "update or unset OPENCODE_CONFIG_CONTENT, then rerun " + e.doctorDotCommand("dot ai suite doctor")
 			case filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), filepath.Join(e.opts.HomeDir, ".copilot", "mcp-config.json"):
 				switch id {
 				case "amem", "vmem", "ares":
-					next = "dot ai family install " + id + " --adopt, then dot ai mcp install " + id
+					next = adopt + e.doctorDotCommand("dot ai mcp install "+id)
 				default:
-					next = adopt + "update the legacy command in this host config, then rerun dot ai suite doctor"
+					next = adopt + "update the legacy command in this host config, then rerun " + e.doctorDotCommand("dot ai suite doctor")
 				}
 			}
 			out = append(out, SuiteFinding{

@@ -68,6 +68,10 @@ func runAIAuthStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	probe, _ := cmd.Flags().GetBool("probe")
+	if homeOverrideFrom(cmd) != "" && (bin == "codex" || probe) {
+		return fmt.Errorf("live auth status cannot use --home or DOTFILES_HOME because the provider uses the current user's credentials; unset DOTFILES_HOME and drop --home, or use cached Claude status without --probe")
+	}
 	if bin == "codex" {
 		return runAIAuthStatusCodex(cmd)
 	}
@@ -136,7 +140,7 @@ func runAIAuthStatus(cmd *cobra.Command, _ []string) error {
 		label := fmt.Sprintf("%-28s %-11s %s", ui.StyleValue.Render(s.Name), state, ui.StyleHint.Render(s.detail()))
 		p.Bullet(style.Render(marker), label)
 	}
-	if len(pending) > 0 {
+	if len(pending) > 0 && homeOverrideFrom(cmd) == "" {
 		p.Blank()
 		p.Line("Run 'dot ai auth login --all-needed' to authenticate %d server(s).", len(pending))
 	}
@@ -330,6 +334,9 @@ func runAIAuthRelogin(cmd *cobra.Command, args []string) error {
 	bin, err := authToolBinary(cmd)
 	if err != nil {
 		return err
+	}
+	if homeOverrideFrom(cmd) != "" {
+		return fmt.Errorf("auth relogin cannot use --home or DOTFILES_HOME because the provider changes the current user's credentials; unset DOTFILES_HOME and drop --home to relogin for that user")
 	}
 	runner := newAuthRunnerFromCmd(cmd)
 	p := printerFrom(cmd)

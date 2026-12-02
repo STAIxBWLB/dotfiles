@@ -31,10 +31,8 @@ func runAIUpdateSchedule(cmd *cobra.Command, action string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	home := homeFromCmd(cmd)
 	m := newAIScheduleManager(home, dryRun)
-	if action != "status" {
-		if over := homeOverrideFrom(cmd); over != "" {
-			return fmt.Errorf("schedule changes need the current user's home; unset DOTFILES_HOME and drop --home")
-		}
+	if homeOverrideFrom(cmd) != "" {
+		return fmt.Errorf("schedule commands use the current user's launchd domain; unset DOTFILES_HOME and drop --home")
 	}
 	var status aischedule.Status
 	var err error

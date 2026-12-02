@@ -257,12 +257,15 @@ func validateOptions(o Options) error {
 	if e != nil {
 		return e
 	}
+	if !filepath.IsAbs(o.Home) {
+		return errors.New("native launch cannot use a relative --home or DOTFILES_HOME; unset DOTFILES_HOME and drop --home")
+	}
 	requested, e := filepath.EvalSymlinks(o.Home)
 	if e != nil {
-		return e
+		return fmt.Errorf("resolve --home or DOTFILES_HOME: %w; unset DOTFILES_HOME and drop --home to launch in the current user's home", e)
 	}
-	if !filepath.IsAbs(o.Home) || actual != requested {
-		return errors.New("native launch rejects foreign --home")
+	if actual != requested {
+		return errors.New("native launch needs the current user's home; unset DOTFILES_HOME and drop --home")
 	}
 	if !filepath.IsAbs(o.WorkDir) {
 		return errors.New("work directory must be absolute")
