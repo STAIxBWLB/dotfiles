@@ -31,7 +31,7 @@ file states are maintained here.
 
 - Branch and PR; never commit to `main` directly.
 - Conventional commits, in English.
-- Before merge: CI green and a read-only OCR delegation review of the PR head.
+- Before merge, require green CI and an arev review of the PR head against `REVIEW.md`. Disposition every finding with `arev resolve` and pass `arev gate --pr <n> --head <sha>`.
 - Release: README, CI/CD.
 
 ## Release notes
