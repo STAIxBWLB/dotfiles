@@ -412,10 +412,14 @@ func newAIAuditSummaryCmd() *cobra.Command {
 }
 
 func auditAIEvent(cmd *cobra.Command, typ string, payload map[string]any) error {
+	return auditAIEventForHome(cmd, homeFromCmd(cmd), typ, payload)
+}
+
+func auditAIEventForHome(cmd *cobra.Command, home, typ string, payload map[string]any) error {
 	if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
 		return nil
 	}
-	_, err := aisettings.AppendAIEvent(homeFromCmd(cmd), typ, payload)
+	_, err := aisettings.AppendAIEvent(home, typ, payload)
 	return err
 }
 

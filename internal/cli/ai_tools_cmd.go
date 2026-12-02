@@ -71,7 +71,7 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		return runErr
 	}
 	if op == aitooling.Ensure && cmd.Context().Err() == nil && !toolingAdmissionBlocked(report) && len(selection.Agents) > 0 {
-		mgr := newAgentsManagerFromCmd(cmd)
+		mgr := newAgentsManagerForFlagHome(cmd)
 		mgr.SelectedTools = append([]string{}, selection.Agents...)
 		if _, err := mgr.Init(aisettings.InitOptions{}); err != nil {
 			return err
@@ -88,7 +88,7 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		}
 	}
 	if len(selection.Agents) > 0 {
-		mgr := newAgentsManagerFromCmd(cmd)
+		mgr := newAgentsManagerForFlagHome(cmd)
 		needed, err := mgr.ContinuityPolicyNeeded()
 		if err != nil {
 			return err

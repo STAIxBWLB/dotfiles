@@ -27,7 +27,7 @@ func memoryOptionsFromCmd(cmd *cobra.Command) aimemory.Options {
 	o := aimemory.Options{
 		Home:        home,
 		CodexHome:   filepath.Join(home, ".codex"),
-		MarkersPath: filepath.Join(newAgentsManagerFromCmd(cmd).SSOTDirPath(), memoryMarkersName),
+		MarkersPath: filepath.Join(newAgentsManagerForFlagHome(cmd).SSOTDirPath(), memoryMarkersName),
 	}
 	seen := map[string]bool{}
 	addClaude := func(dir string) {

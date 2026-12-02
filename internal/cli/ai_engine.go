@@ -50,6 +50,11 @@ func newAIEngine(cmd *cobra.Command) (*aisettings.Engine, error) {
 }
 
 func newAgentsManagerFromCmd(cmd *cobra.Command) *aisettings.AgentsManager {
+	return newAgentsManagerForHome(cmd, homeFor(cmd), homeOverrideFrom(cmd) != "")
+}
+
+// These callers still scope their other operations to --home.
+func newAgentsManagerForFlagHome(cmd *cobra.Command) *aisettings.AgentsManager {
 	override, _ := cmd.Flags().GetString("home")
 	return newAgentsManagerForHome(cmd, homeFromCmd(cmd), override != "")
 }

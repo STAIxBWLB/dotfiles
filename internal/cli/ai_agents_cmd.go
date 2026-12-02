@@ -103,7 +103,7 @@ func newAIAgentsInitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.init", map[string]any{
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.init", map[string]any{
 				"path":        res.Path,
 				"created":     res.Created,
 				"from_tool":   res.FromTool,
@@ -155,7 +155,7 @@ func newAIAgentsAuthorCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.author", map[string]any{
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.author", map[string]any{
 				"path":     res.Path,
 				"changed":  res.Changed,
 				"sections": res.Sections,
@@ -220,7 +220,7 @@ func newAIAgentsEditCmd() *cobra.Command {
 			if err := mgr.Edit(context.Background(), editor); err != nil {
 				return err
 			}
-			return auditAIEvent(cmd, "ai.agents.edit", map[string]any{"path": mgr.SSOTPath()})
+			return auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.edit", map[string]any{"path": mgr.SSOTPath()})
 		},
 	}
 }
@@ -234,7 +234,7 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			toolFlag, _ := cmd.Flags().GetString("tool")
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			force, _ := cmd.Flags().GetBool("force")
-			mgr := newAgentsManagerForHome(cmd, homeFor(cmd), homeOverrideFrom(cmd) != "")
+			mgr := newAgentsManagerFromCmd(cmd)
 			ids := parseAgentToolIDs(toolFlag)
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
@@ -246,10 +246,8 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !dryRun {
-				if _, err := aisettings.AppendAIEvent(mgr.HomeDir, "ai.agents.apply", agentsApplyPayload(result)); err != nil {
-					return err
-				}
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.apply", agentsApplyPayload(result)); err != nil {
+				return err
 			}
 			p := printerFrom(cmd)
 			p.Header("AI Agents Apply")
@@ -275,7 +273,7 @@ func newAIAgentsPullCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.pull", map[string]any{
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.pull", map[string]any{
 				"from_tool":   res.FromTool,
 				"source_path": res.SourcePath,
 				"ssot_path":   res.SSOTPath,

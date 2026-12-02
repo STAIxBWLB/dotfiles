@@ -497,7 +497,7 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 		return "", fmt.Errorf("empty asuite block for %s; check asuite blocks --json", block.Tool)
 	}
 	if dotBlockMarker.MatchString(text) {
-		return "", fmt.Errorf("unexpected managed marker in asuite block for %s; check the package instruction block and rerun dot ai agents apply", block.Tool)
+		return "", fmt.Errorf("unexpected managed marker in asuite block for %s; inspect asuite blocks --json and update the affected package with dot ai family update %s", block.Tool, block.Tool)
 	}
 	newline := "\n"
 	if strings.Contains(content, "\r\n") {

@@ -44,6 +44,10 @@ func TestAgentsApplyUsesSuiteAndMinimumFromDotfilesHome(t *testing.T) {
 	if out, stderr, err := runDotForTest("ai", "agents", "apply", "--tool", "codex"); err != nil {
 		t.Fatalf("apply = %q %q, %v", out, stderr, err)
 	}
+	status, stderr, err := runDotForTest("ai", "agents", "status")
+	if err != nil || !strings.Contains(status, ssotFor(t, override)) || strings.Contains(status, ssotFor(t, actual)) {
+		t.Fatalf("status = %q %q, %v", status, stderr, err)
+	}
 	if !strings.Contains(readFile(t, ssotFor(t, override)), "from override") || readFile(t, ssotFor(t, actual)) != "# actual\n" {
 		t.Fatal("apply did not use the requested home")
 	}
