@@ -50,23 +50,22 @@ func newAIEngine(cmd *cobra.Command) (*aisettings.Engine, error) {
 }
 
 func newAgentsManagerFromCmd(cmd *cobra.Command) *aisettings.AgentsManager {
+	override, _ := cmd.Flags().GetString("home")
+	return newAgentsManagerForHome(cmd, homeFromCmd(cmd), override != "")
+}
+
+func newAgentsManagerForHome(cmd *cobra.Command, home string, explicit bool) *aisettings.AgentsManager {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	home, _ := os.UserHomeDir()
-	if over, _ := cmd.Flags().GetString("home"); over != "" {
-		home = over
-	}
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
-	over, _ := cmd.Flags().GetString("home")
-	mgr := aisettings.NewAgentsManager(execrun.NewRunner(dryRun, logger), home, over != "")
+	mgr := aisettings.NewAgentsManager(execrun.NewRunner(dryRun, logger), home, explicit)
 	mgr.Out = cmd.OutOrStdout()
-	if selection, err := effectiveToolingForCmd(cmd); err != nil {
+	if path, _ := cmd.Flags().GetString("config"); path != "" {
+		selection, err := effectiveToolingForCmd(cmd)
 		mgr.SelectionError = err
-	} else if selection != nil {
-		mgr.SelectionError = nil
-		mgr.SelectedTools = append([]string{}, selection.Agents...)
-	} else if path, _ := cmd.Flags().GetString("config"); path != "" {
-		mgr.SelectionError = nil
 		mgr.SelectedTools = []string{}
+		if selection != nil {
+			mgr.SelectedTools = append(mgr.SelectedTools, selection.Agents...)
+		}
 	}
 	return mgr
 }

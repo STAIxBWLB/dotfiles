@@ -154,7 +154,7 @@ func newAIMemoryStatusCmd() *cobra.Command {
 				p.Bullet(ui.StyleHint.Render(ui.MarkPartial), fmt.Sprintf("%-13s %-12s %s", ui.StyleValue.Render(row[0]), "amem setup", "managed by `"+row[1]+"`; dot writes no config"))
 			}
 			p.Section("Shared")
-			printMemoryState(p, "instructions", status.InstructionsEnabled, "agents SSOT memory block")
+			printFamilyInstructionState(p, status.InstructionsEnabled, "agents SSOT memory block")
 			p.Line("Claude Code and Codex are registered by `amem setup`; see `dot ai mcp install amem` for the lines.")
 			return nil
 		},
@@ -192,4 +192,11 @@ func printMemoryState(p *Printer, label string, ok bool, detail string) {
 		state = "ready"
 	}
 	p.Bullet(marker, fmt.Sprintf("%-13s %-7s %s", ui.StyleValue.Render(label), state, detail))
+}
+
+func printFamilyInstructionState(p *Printer, ok bool, detail string) {
+	if !ok {
+		detail += "; run dot ai agents apply"
+	}
+	printMemoryState(p, "instructions", ok, detail)
 }

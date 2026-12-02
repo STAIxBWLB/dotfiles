@@ -117,16 +117,18 @@ func (d *jsonCommandFailure) valid() bool {
 		strings.IndexFunc(d.Message, unicode.IsControl) < 0 && strings.IndexFunc(d.Next, unicode.IsControl) < 0
 }
 
-type limitedBuffer struct{ bytes.Buffer }
+type limitedBuffer struct{ buffer bytes.Buffer }
+
+func (b *limitedBuffer) String() string { return b.buffer.String() }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	remaining := (1 << 20) - b.Len()
+	remaining := (1 << 20) - b.buffer.Len()
 	if remaining > 0 {
 		if len(p) > remaining {
 			p = p[:remaining]
 		}
-		_, _ = b.Buffer.Write(p)
+		_, _ = b.buffer.Write(p)
 	}
 	return n, nil
 }

@@ -143,7 +143,7 @@ func newAIVaultStatusCmd() *cobra.Command {
 			}
 			p.Line("Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity are registered by `vmem setup`; see `dot ai mcp install vmem` for the lines.")
 			p.Section("Shared")
-			printMemoryState(p, "instructions", status.InstructionsEnabled, "agents SSOT vault block")
+			printFamilyInstructionState(p, status.InstructionsEnabled, "agents SSOT vault block")
 			return nil
 		},
 	}

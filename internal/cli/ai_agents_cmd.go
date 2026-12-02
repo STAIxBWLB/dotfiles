@@ -234,7 +234,7 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			toolFlag, _ := cmd.Flags().GetString("tool")
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			force, _ := cmd.Flags().GetBool("force")
-			mgr := newAgentsManagerFromCmd(cmd)
+			mgr := newAgentsManagerForHome(cmd, homeFor(cmd), homeOverrideFrom(cmd) != "")
 			ids := parseAgentToolIDs(toolFlag)
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
@@ -246,8 +246,10 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.apply", agentsApplyPayload(result)); err != nil {
-				return err
+			if !dryRun {
+				if _, err := aisettings.AppendAIEvent(mgr.HomeDir, "ai.agents.apply", agentsApplyPayload(result)); err != nil {
+					return err
+				}
 			}
 			p := printerFrom(cmd)
 			p.Header("AI Agents Apply")
@@ -445,19 +447,23 @@ func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisett
 		return nil
 	}
 	var blocks []aisettings.SuiteInstructionBlock
-	if err := json.Unmarshal(stdout.Bytes(), &blocks); err != nil || blocks == nil {
-		p.Warn("asuite block refresh skipped: inspect asuite blocks --json and rerun dot ai agents apply")
+	if err := json.Unmarshal(stdout.buffer.Bytes(), &blocks); err != nil {
+		p.Warn("asuite block refresh skipped: invalid JSON report: %v; inspect asuite blocks --json and rerun dot ai agents apply", err)
+		return nil
+	}
+	if blocks == nil {
+		p.Warn("asuite block refresh skipped: null report; inspect asuite blocks --json and rerun dot ai agents apply")
 		return nil
 	}
 	return blocks
 }
 
-type suiteBlockOutput struct{ bytes.Buffer }
+type suiteBlockOutput struct{ buffer bytes.Buffer }
 
 func (out *suiteBlockOutput) Write(data []byte) (int, error) {
 	const limit = 16 << 20
-	if len(data) > limit-out.Len() {
+	if len(data) > limit-out.buffer.Len() {
 		return 0, fmt.Errorf("asuite blocks report exceeds 16 MiB")
 	}
-	return out.Buffer.Write(data)
+	return out.buffer.Write(data)
 }

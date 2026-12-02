@@ -117,7 +117,7 @@ func newAIResearchStatusCmd() *cobra.Command {
 			}
 			p.Line("Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity are registered by `ares setup`; see `dot ai mcp install ares` for the lines.")
 			p.Section("Shared")
-			printMemoryState(p, "instructions", status.InstructionsEnabled, "agents SSOT research block")
+			printFamilyInstructionState(p, status.InstructionsEnabled, "agents SSOT research block")
 			return nil
 		},
 	}
