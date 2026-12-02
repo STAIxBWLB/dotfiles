@@ -138,3 +138,91 @@ func TestSuiteDoctorReadsActiveProfile(t *testing.T) {
 		t.Fatalf("next = %q", hosts[0].Next)
 	}
 }
+
+func TestSuiteDoctorReportsAllLegacyPathsOnOneLine(t *testing.T) {
+	e := testEngine(t)
+	path := filepath.Join(e.opts.HomeDir, ".claude.json")
+	writeDoctorFile(t, path, `{"mcpServers":{"dot":{"command":"~/.local/share/dotfiles/tools/dot/current/bin/dot"},"amem":{"command":"~/.local/share/dotfiles/tools/amem/current/bin/amem"},"vmem":{"command":"~/.local/share/dotfiles/tools/vmem/current/bin/vmem"},"ares":{"command":"`+e.FamilyRoot()+`/ares/current/bin/ares"}}}`, 0o600)
+	got := e.legacyHostEntryFindings()
+	if len(got) != 3 {
+		t.Fatalf("findings = %+v", got)
+	}
+	for i, id := range []string{"amem", "vmem", "ares"} {
+		if got[i].Path != path || got[i].Line != 1 || !strings.Contains(got[i].Next, "install "+id+" --adopt") {
+			t.Errorf("finding %d = %+v", i, got[i])
+		}
+	}
+}
+
+func TestSuiteDoctorReadsAntigravityAppMCPConfig(t *testing.T) {
+	e := testEngine(t)
+	path := filepath.Join(e.opts.HomeDir, ".gemini", "antigravity", "mcp_config.json")
+	writeDoctorFile(t, path, `{"command":"$HOME/.local/share/dotfiles/tools/amem/current/bin/amem"}`, 0o600)
+	got := e.legacyHostEntryFindings()
+	if len(got) != 1 || got[0].Path != path {
+		t.Fatalf("Antigravity app findings = %+v", got)
+	}
+}
+
+func TestSuiteDoctorReadsQwenPiAndGeminiProfiles(t *testing.T) {
+	for _, tc := range []struct{ key, overrideFile, defaultFile string }{
+		{"QWEN_HOME", "settings.json", ".qwen/settings.json"},
+		{"PI_CODING_AGENT_DIR", "mcp.json", ".pi/agent/mcp.json"},
+		{"GEMINI_CLI_HOME", ".gemini/settings.json", ".gemini/settings.json"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			e := testEngine(t)
+			e.opts.ExplicitHome = false
+			profile := t.TempDir()
+			value := profile
+			switch tc.key {
+			case "QWEN_HOME":
+				profile = filepath.Join(e.opts.HomeDir, "alternate-qwen")
+				value = "~/alternate-qwen"
+			case "PI_CODING_AGENT_DIR":
+				value = " " + profile + " "
+			}
+			t.Setenv(tc.key, value)
+			active, fallback := filepath.Join(profile, tc.overrideFile), filepath.Join(e.opts.HomeDir, tc.defaultFile)
+			for _, path := range []string{active, fallback} {
+				writeDoctorFile(t, path, `{"command":"${HOME}/.local/share/dotfiles/tools/amem/bin/amem"}`, 0o600)
+			}
+			if got := e.legacyHostEntryFindings(); len(got) != 1 || got[0].Path != active {
+				t.Fatalf("active profile findings = %+v", got)
+			}
+			e.opts.ExplicitHome = true
+			if got := e.legacyHostEntryFindings(); len(got) != 1 || got[0].Path != fallback {
+				t.Fatalf("explicit home findings = %+v", got)
+			}
+		})
+	}
+}
+
+func TestSuiteDoctorReportsConfigsItCannotScan(t *testing.T) {
+	e := testEngine(t)
+	dir := filepath.Join(e.opts.HomeDir, ".codex", "config.toml")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	large := filepath.Join(e.opts.HomeDir, ".claude.json")
+	writeDoctorFile(t, large, "", 0o600)
+	if err := os.Truncate(large, maxSuiteHostConfig+1); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(e.opts.HomeDir, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(dangling), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.json", dangling); err != nil {
+		t.Fatal(err)
+	}
+	got := e.legacyHostEntryFindings()
+	if len(got) != 3 {
+		t.Fatalf("unscanned config findings = %+v", got)
+	}
+	for _, finding := range got {
+		if finding.Check != "host-config-unscanned" || finding.State != SuiteFindingWarn || finding.Next == "" {
+			t.Fatalf("unexpected finding %+v", finding)
+		}
+	}
+}

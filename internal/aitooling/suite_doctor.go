@@ -1,14 +1,15 @@
 package aitooling
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // Suite doctor finding states.
@@ -51,13 +52,40 @@ func (r SuiteDoctorReport) Failed() bool {
 // CLAUDE_CONFIG_DIR, CODEX_HOME, KIMI_CODE_HOME or OPENCODE_CONFIG_DIR is read
 // instead of the default; an explicit --home keeps the home-relative defaults.
 // The doctor only reads them.
-func (e *Engine) suiteHostConfigs() []string {
+func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	home := e.opts.HomeDir
 	claudeJSON := filepath.Join(home, ".claude.json")
 	if claude := e.profile("claude"); claude != filepath.Join(home, ".claude") {
 		// Claude keeps .claude.json inside a non-default config dir.
 		claudeJSON = filepath.Join(claude, ".claude.json")
 	}
+	var findings []SuiteFinding
+	profile := func(key, fallback string, normalize func(string) string) string {
+		if e.opts.ExplicitHome || os.Getenv(key) == "" {
+			return fallback
+		}
+		root := normalize(os.Getenv(key))
+		if root == "" {
+			return fallback
+		}
+		if filepath.IsAbs(root) {
+			return root
+		}
+		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
+			Detail: key + " is relative", Next: "unset " + key + " or supply an absolute directory, then rerun dot ai suite doctor"})
+		return ""
+	}
+	qwen := profile("QWEN_HOME", e.profile("qwen"), func(root string) string {
+		if root == "~" {
+			return home
+		}
+		if rel, ok := strings.CutPrefix(root, "~/"); ok {
+			return filepath.Join(home, rel)
+		}
+		return root
+	})
+	pi := profile("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"), strings.TrimSpace)
+	gemini := profile("GEMINI_CLI_HOME", home, func(root string) string { return root })
 	paths := []string{
 		claudeJSON,
 		filepath.Join(e.profile("claude"), "settings.json"),
@@ -65,13 +93,20 @@ func (e *Engine) suiteHostConfigs() []string {
 		filepath.Join(home, ".kiro", "settings", "mcp.json"),
 		filepath.Join(home, ".copilot", "mcp-config.json"),
 		filepath.Join(e.profile("kimi"), "mcp.json"),
-		filepath.Join(e.profile("qwen"), "settings.json"),
-		filepath.Join(home, ".gemini", "settings.json"),
 		filepath.Join(home, ".gemini", "config", "mcp_config.json"),
+		filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"),
 		filepath.Join(e.profile("opencode"), "opencode.json"),
 		filepath.Join(e.profile("opencode"), "opencode.jsonc"),
-		filepath.Join(home, ".pi", "agent", "settings.json"),
 		filepath.Join(e.profile("grok"), "settings.json"),
+	}
+	if qwen != "" {
+		paths = append(paths, filepath.Join(qwen, "settings.json"))
+	}
+	if pi != "" {
+		paths = append(paths, filepath.Join(pi, "settings.json"), filepath.Join(pi, "mcp.json"))
+	}
+	if gemini != "" {
+		paths = append(paths, filepath.Join(gemini, ".gemini", "settings.json"))
 	}
 	seen := map[string]bool{}
 	out := paths[:0]
@@ -81,7 +116,7 @@ func (e *Engine) suiteHostConfigs() []string {
 			out = append(out, p)
 		}
 	}
-	return out
+	return out, findings
 }
 
 // maxSuiteHostConfig bounds each host config read.
@@ -189,28 +224,30 @@ func (e *Engine) legacyStoreNeedles() []string {
 // legacy family prefix.
 func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	needles := e.legacyStoreNeedles()
-	var out []SuiteFinding
-	for _, path := range e.suiteHostConfigs() {
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSuiteHostConfig {
-			continue
-		}
-		data, err := os.ReadFile(path)
+	for i, needle := range needles {
+		needles[i] = regexp.QuoteMeta(needle)
+	}
+	matcher := regexp.MustCompile("(?:" + strings.Join(needles, "|") + ")[a-z0-9][a-z0-9_-]*")
+	paths, out := e.suiteHostConfigs()
+	for _, path := range paths {
+		data, err := readSuiteHostConfig(path)
 		if err != nil {
+			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: path,
+				Detail: err.Error(), Next: "check the file and its permissions, then rerun dot ai suite doctor"})
 			continue
 		}
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(make([]byte, 0, 64<<10), maxSuiteHostConfig)
-		for line := 1; scanner.Scan(); line++ {
-			text := strings.ReplaceAll(scanner.Text(), `\\`, `/`)
-			for _, needle := range needles {
-				idx := strings.Index(text, needle)
-				if idx < 0 {
+		for i, line := range strings.Split(string(data), "\n") {
+			text := strings.ReplaceAll(line, `\\`, "/")
+			for _, hit := range matcher.FindAllStringIndex(text, -1) {
+				start, end := hit[0], hit[1]
+				if start > 0 && !strings.ContainsRune(" \t=\"'([{,:", rune(text[start-1])) {
 					continue
 				}
-				id := strings.SplitN(text[idx+len(needle):], "/", 2)[0]
-				id = strings.TrimRight(id, `"' ,]}`)
-				if id == "" || id == "dot" {
+				if end < len(text) && !strings.ContainsRune("/ \t\r\"',]}", rune(text[end])) {
+					continue
+				}
+				id := filepath.Base(text[start:end])
+				if id == "dot" {
 					continue
 				}
 				out = append(out, SuiteFinding{
@@ -218,12 +255,43 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 					State:  SuiteFindingWarn,
 					Detail: fmt.Sprintf("host entry names the legacy store path for %s", id),
 					Path:   path,
-					Line:   line,
+					Line:   i + 1,
 					Next:   "dot ai family install " + id + " --adopt, then asuite sync --tools " + id + " (preview), then asuite sync --tools " + id + " --apply",
 				})
-				break
 			}
 		}
 	}
 	return out
+}
+
+func readSuiteHostConfig(path string) ([]byte, error) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect host config: %w", err)
+	}
+	// Nonblocking open prevents an unexpected FIFO from hanging the doctor.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open host config: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect host config: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("host config is not a regular file")
+	}
+	if info.Size() > maxSuiteHostConfig {
+		return nil, fmt.Errorf("host config exceeds the 8 MiB scan limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSuiteHostConfig+1))
+	if err != nil {
+		return nil, fmt.Errorf("read host config: %w", err)
+	}
+	if len(data) > maxSuiteHostConfig {
+		return nil, fmt.Errorf("host config exceeds the 8 MiB scan limit")
+	}
+	return data, nil
 }
