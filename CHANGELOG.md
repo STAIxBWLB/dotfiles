@@ -2,6 +2,24 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.89.1
+
+`dot ai` commands that act on your own account or launchd domain now refuse an alternate home instead of mixing it with yours, and the repair commands dot prints keep the home you selected.
+
+### Fixed
+
+- `dot ai auth login` and `dot ai auth relogin` with `--home` or `DOTFILES_HOME` read the pending servers from the selected home but signed in with your own account. They now refuse with the step to unset `DOTFILES_HOME` and drop `--home`. `dot ai auth status --probe` and `dot ai auth status --tool codex` are refused the same way, while plain `dot ai auth status` still shows the selected home's cached Claude state and says how to sign in. (#500)
+- `dot ai update schedule status` with an alternate home reported your own launchd service as if it belonged to that home. Every `dot ai update schedule` command now refuses an alternate home. (#500)
+- With an alternate home, interactive `dot ai setup` preselected agents installed under your own home. It now skips your home's PATH entries and looks in the selected home's tool directories instead. (#500)
+- `dot ai session start` with an alternate or relative home failed with a bare "rejects foreign --home". The message now says the launch needs your own home and how to get there. (#500)
+- `dot ai suite doctor` and the asuite errors from `dot ai family` and `dot ai suite install` printed repair commands without `--home`, so following them acted on your own home. They now carry `--home '<home>'`, and the doctor's asuite sync example runs with the selected home only. (#500, #503)
+
+### Action needed
+
+- If you run `dot ai auth login`, `relogin`, `auth status --probe` or `dot ai update schedule status` with `DOTFILES_HOME` or `--home`, run them without it, as the user who owns that home. (#500)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.89.0...v2.89.1
+
 ## v2.89.0
 
 `dot ai family` now installs and updates the agent family through asuite, and the shared agent instructions take each tool's own block from asuite.
