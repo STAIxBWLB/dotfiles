@@ -37,21 +37,10 @@ const (
 	memoryBlockStart = "<!-- dotfiles:amem:start -->"
 	memoryBlockEnd   = "<!-- dotfiles:amem:end -->"
 	// legacyMemoryBlockStart and End delimit the block `dot ai mcp install amem`
-	// wrote for claude-mem. Every apply removes it, once and exactly.
+	// wrote for claude-mem. Agents apply removes the retired block.
 	legacyMemoryBlockStart = "<!-- dotfiles:claude-mem:start -->"
 	legacyMemoryBlockEnd   = "<!-- dotfiles:claude-mem:end -->"
 )
-
-// memoryInstructions is a short pointer, not the rule text: the rules live in
-// the workspace (ai-workspace#53), and project memory and work lists come from
-// amem while permanent and external knowledge comes from the vault.
-const memoryInstructions = memoryBlockStart + `
-## Memory
-
-- Project memory and work lists come from the ` + "`amem`" + ` MCP server (amem_search, amem_work_state_read). Query it before non-trivial work when prior project context may affect the result, and treat what it returns as a lead to verify against the current workspace.
-- Permanent and external knowledge comes from the vault under the workspace Vault-First policy. Promote a durable note to the vault with the workspace vault skills, never by writing a memory file.
-- Session capture is automatic where the agent has hooks, and ` + "`amem ingest <agent>`" + ` covers the rest. Do not duplicate it into separate memory files unless explicitly requested.
-` + memoryBlockEnd
 
 // AmemInstallResult reports what Install wrote or would write.
 type AmemInstallResult struct {
@@ -175,11 +164,6 @@ func (m *AmemManager) targets() []mcpTarget {
 		{"kiro", m.KiroMCPPath(), mcpVariantKiro},
 		{"copilot", m.CopilotMCPPath(), mcpVariantCopilot},
 	}
-}
-
-// memoryConfigPaths are every MCP config that may register amem, whoever wrote it.
-func (m *AmemManager) memoryConfigPaths() []string {
-	return []string{m.KimiMCPPath(), m.QwenMCPPath(), m.AntigravityMCPPath(), m.KiroMCPPath(), m.CopilotMCPPath()}
 }
 
 func (m *AmemManager) selected(agent string) bool {
@@ -386,80 +370,6 @@ func (m *AmemManager) Status(ctx context.Context, ssotPath string) AmemStatus {
 	return status
 }
 
-// EnsureMemoryInstructions writes the amem block into the shared AGENTS SSOT
-// and removes the claude-mem block, so a re-apply never leaves two. It reports
-// whether the file changed. Rendering stays owned by AgentsManager.
-func EnsureMemoryInstructions(ssotPath string) (bool, error) {
-	raw, err := os.ReadFile(ssotPath)
-	if err != nil {
-		return false, fmt.Errorf("read agents SSOT: %w", err)
-	}
-	text := string(raw)
-	next, err := patchMemoryInstructions(text)
-	if err != nil {
-		return false, err
-	}
-	if next == text {
-		return false, nil
-	}
-	return true, atomicWriteFile(ssotPath, []byte(next), fileModeOrDefault(ssotPath, 0o644))
-}
-
-// MemoryInstructionsNeeded reports SSOT drift without writing.
-func MemoryInstructionsNeeded(ssotPath string) (bool, error) {
-	raw, err := os.ReadFile(ssotPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read agents SSOT: %w", err)
-	}
-	next, err := patchMemoryInstructions(string(raw))
-	return next != string(raw), err
-}
-
-// patchMemoryInstructions removes every legacy claude-mem block and sets the
-// amem block exactly once. Malformed or duplicate markers are an error rather
-// than a silent merge.
-func patchMemoryInstructions(content string) (string, error) {
-	var err error
-	content, err = removeBlock(content, legacyMemoryBlockStart, legacyMemoryBlockEnd)
-	if err != nil {
-		return "", err
-	}
-	starts, ends := strings.Count(content, memoryBlockStart), strings.Count(content, memoryBlockEnd)
-	if starts == 0 && ends == 0 {
-		return strings.TrimRight(content, "\n") + "\n\n" + memoryInstructions + "\n", nil
-	}
-	start, end := strings.Index(content, memoryBlockStart), strings.Index(content, memoryBlockEnd)
-	if starts != 1 || ends != 1 || end < start {
-		return "", errors.New("malformed or duplicate amem markers in agents SSOT; reconcile them before applying")
-	}
-	return content[:start] + memoryInstructions + content[end+len(memoryBlockEnd):], nil
-}
-
-// removeBlock deletes one marker-delimited block and the blank line before it.
-func removeBlock(content, startMarker, endMarker string) (string, error) {
-	starts, ends := strings.Count(content, startMarker), strings.Count(content, endMarker)
-	if starts == 0 && ends == 0 {
-		return content, nil
-	}
-	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
-	if starts != 1 || ends != 1 || end < start {
-		return "", fmt.Errorf("malformed or duplicate %s markers in agents SSOT; reconcile them before applying", startMarker)
-	}
-	end += len(endMarker)
-	head := strings.TrimRight(content[:start], "\n")
-	tail := strings.TrimLeft(content[end:], "\n")
-	switch {
-	case head == "":
-		return tail, nil
-	case tail == "":
-		return head + "\n", nil
-	}
-	return head + "\n\n" + tail, nil
-}
-
 func HasMemoryInstructions(path string) bool {
 	raw, err := os.ReadFile(path)
 	return err == nil && bytes.Contains(raw, []byte(memoryBlockStart)) && bytes.Contains(raw, []byte(memoryBlockEnd)) &&
@@ -507,93 +417,4 @@ func amemVersion(ctx context.Context, amemPath string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// MemoryBlockResult is what EnsureMemoryBlock did, or why it did not.
-type MemoryBlockResult struct {
-	// Changed is true when the SSOT was (or, in a dry run, would be) rewritten.
-	Changed bool
-	// Skipped says why nothing was done: memory is not wanted on this machine, or there is no SSOT.
-	Skipped string
-	// Warning is a finding the person must act on (a malformed marker). It never fails the caller.
-	Warning string
-	// Backup is the copy of the SSOT taken before it was rewritten, empty in a dry run.
-	Backup string
-}
-
-// MemoryWanted reports whether this machine uses amem: the executable is on PATH, one of the MCP
-// configs dot manages registers an amem server, or the SSOT already carries the amem block (so it is kept
-// current). A machine that has none of these still runs claude-mem, and its instruction block stays until
-// amem arrives or the person removes the old integration by hand.
-func (m *AgentsManager) MemoryWanted() bool {
-	if bytesContainsMarker(m.SSOTPath(), memoryBlockStart) {
-		return true
-	}
-	if path, err := exec.LookPath("amem"); err == nil && path != "" {
-		return true
-	}
-	probe := &AmemManager{HomeDir: m.homeDir()}
-	for _, path := range probe.memoryConfigPaths() {
-		if mcpConfigNamesAmem(path) {
-			return true
-		}
-	}
-	return false
-}
-
-func bytesContainsMarker(path, marker string) bool {
-	raw, err := os.ReadFile(path)
-	return err == nil && strings.Contains(string(raw), marker)
-}
-
-// mcpConfigNamesAmem reports whether a config registers any server called amem, whatever its command.
-func mcpConfigNamesAmem(path string) bool {
-	state, _ := mcpServerState(path, AmemServerName)
-	return state == present
-}
-
-// EnsureMemoryBlock writes the amem block into the SSOT and drops the claude-mem block, but only when
-// memory is wanted, and only after copying the SSOT to the backup tree (docs/BOUNDARIES.md: every SSOT edit
-// is backed up). A malformed or duplicate marker is reported in Warning with nothing written, so one bad
-// block cannot fail an apply that has other work to do. Only a real I/O failure returns an error.
-func (m *AgentsManager) EnsureMemoryBlock(dryRun bool) (MemoryBlockResult, error) {
-	path := m.SSOTPath()
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return MemoryBlockResult{Skipped: "no agents SSOT yet"}, nil
-	}
-	if err != nil {
-		return MemoryBlockResult{}, fmt.Errorf("read agents SSOT: %w", err)
-	}
-	if !m.MemoryWanted() {
-		return MemoryBlockResult{Skipped: "amem is not installed or registered on this machine; the SSOT is left as it is"}, nil
-	}
-	next, perr := patchMemoryInstructions(string(raw))
-	if perr != nil {
-		return MemoryBlockResult{Warning: perr.Error() + " (" + path + "); the memory block was not written"}, nil
-	}
-	if next == string(raw) {
-		return MemoryBlockResult{}, nil
-	}
-	if dryRun || m.runner().DryRun {
-		return MemoryBlockResult{Changed: true}, nil
-	}
-	backup, err := m.backupSSOT()
-	if err != nil {
-		return MemoryBlockResult{}, fmt.Errorf("back up the agents SSOT before the memory block: %w", err)
-	}
-	if err := atomicWriteFile(path, []byte(next), fileModeOrDefault(path, 0o644)); err != nil {
-		return MemoryBlockResult{}, err
-	}
-	return MemoryBlockResult{Changed: true, Backup: backup}, nil
-}
-
-// MemoryBlockNeeded reports whether EnsureMemoryBlock would change the SSOT, writing nothing. A malformed
-// marker is a warning, not an error.
-func (m *AgentsManager) MemoryBlockNeeded() (needed bool, warning string) {
-	res, err := m.EnsureMemoryBlock(true)
-	if err != nil {
-		return false, err.Error()
-	}
-	return res.Changed, res.Warning
 }

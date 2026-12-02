@@ -40,7 +40,7 @@ Changes use the host-wide maintenance admission gate. Status and dry runs
 leave that slot free. asuite owns the family catalog.
 Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
-`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.2. Set
+`~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.3. Set
 `modules.ai.suite_min_version` to require another release, or pass
 `dot ai suite install --version X.Y.Z` to install a newer version explicitly. A
 `--version` below the installed asuite is refused unless you add
@@ -69,7 +69,7 @@ Dot prefers its managed asuite under `~/.local/share/dotfiles/asuite/bin/`
 over copies on PATH, including the catalog launcher. Update dot's managed copy
 with `dot ai suite install --version X.Y.Z`.
 
-The asuite 0.1.2 catalog includes both atex and askill. Existing askill
+The asuite 0.1.3 catalog includes both atex and askill. Existing askill
 binaries remain available for selected skill deployment.
 
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
@@ -85,7 +85,7 @@ amem setup agy --apply            # inside each repository that uses Antigravity
 dot ai mcp install amem --dry-run   # what would change; nothing is written
 dot ai mcp install amem             # add `amem mcp` to Kiro and Copilot
 dot ai mcp status amem
-dot ai agents apply               # writes the amem + vault block into the agents SSOT
+dot ai agents apply               # refresh family instructions from asuite
 ```
 
 `amem setup` registers the MCP server (as `amem`, which the policy grants as
@@ -93,9 +93,14 @@ dot ai agents apply               # writes the amem + vault block into the agent
 undo receipts for every file it writes. dot therefore writes no Kimi, Qwen or
 Antigravity config, and `install` prints the `amem setup` lines instead. For
 Claude Code, use either `amem setup claude` or the agent-mem plugin, not both:
-the plugin declares the MCP server too. The memory block in the
-agents SSOT is written only on a machine that uses amem, after a backup of the
-SSOT. amem has no resident worker, so dot writes no LaunchAgent for it; clients
+the plugin declares the MCP server too. `dot ai agents apply` reads family
+instruction blocks from active packages via `asuite blocks --json`. Dot backs
+up the shared source before updating those blocks and preserves its other
+contents. The asuite 0.1.3 default catalog installs the releases that supply
+these blocks: amem 0.45.0, vmem 0.18.0 and ares 0.7.0. If asuite is
+unavailable, apply warns and preserves the existing family blocks. It
+still removes the retired claude-mem block after backing up the source.
+amem has no resident worker, so dot writes no LaunchAgent for it. Clients
 without the setup hooks reach it through `amem ingest <agent>`.
 Curated handoffs below are separate from amem.
 
@@ -157,14 +162,13 @@ own), then:
 vmem setup all --apply             # Claude Code, Codex, Kimi, Qwen, pi, jcode
 vmem setup agy --apply             # inside each workspace that uses Antigravity
 dot ai mcp install vmem --dry-run     # what would change; nothing is written
-dot ai mcp install vmem               # add `vmem mcp` to Kiro and Copilot, write the vault block
+dot ai mcp install vmem               # add `vmem mcp` to Kiro and Copilot
 dot ai mcp status vmem                # health of the Kiro and Copilot entries
 ```
 
 `vmem setup` registers the server as `vmem` (granted as `mcp__vmem__vmem_*`)
-and keeps undo receipts, so dot writes only the Kiro and Copilot entries and the
-agents SSOT vault block (after a backup). A binding to the old generic vault
-server (`obsidian`, @bitbonsai/mcpvault) earns no grant, so nothing is approved
+and keeps undo receipts. Dot writes only the Kiro and Copilot entries. A binding to the old
+generic vault server (`obsidian`, @bitbonsai/mcpvault) earns no grant, so nothing is approved
 through it; removing such an entry from a config is the person's own step.
 
 Research studies run through [ares](https://github.com/STAIxBWLB/agent-research)
@@ -177,13 +181,12 @@ publishes its own), then:
 ares setup all --apply             # Claude Code, Codex, Kimi, Qwen, pi, jcode
 ares setup agy --apply             # inside each workspace that uses Antigravity
 dot ai mcp install ares --dry-run  # every file it would change; nothing is written
-dot ai mcp install ares            # add `ares mcp` to Kiro and Copilot, write the research block
+dot ai mcp install ares            # add `ares mcp` to Kiro and Copilot
 dot ai mcp status ares             # version against the supported range, registrations, block
 ```
 
 `ares setup` registers the server as `ares` and keeps undo receipts, so dot
-writes only the Kiro and Copilot entries and the agents SSOT research block
-(after a backup). The policy grants `mcp__ares__*` for ares's read tools only:
+writes only the Kiro and Copilot entries. The policy grants `mcp__ares__*` for ares's read tools only:
 a tool is granted when dot's compiled list names it or `ares manifest --json`
 marks it `"readOnly": true`, and a `"readOnly": false` entry is never granted,
 whatever the compiled list says. ares marks every tool that writes a study,
@@ -347,4 +350,4 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 `dot ai mcp install|status vmem` register vmem's MCP server for Kiro and Copilot and report its health (`dot` never installs vmem; `vmem setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity).
 
-`dot ai mcp install|status ares` register ares's MCP server for Kiro and Copilot, write the research block into the agents SSOT and report its health (`ares setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity). The policy auto-approves ares's read tools only.
+`dot ai mcp install|status ares` register ares's MCP server for Kiro and Copilot and report its health (`ares setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity). The policy auto-approves ares's read tools only.

@@ -27,7 +27,7 @@ func writeDoctorSuite(t *testing.T, e *Engine, version string) {
 func TestSuiteDoctorFlagsLegacyStoreLeftovers(t *testing.T) {
 	e := testEngine(t)
 	home := e.opts.HomeDir
-	writeDoctorSuite(t, e, "0.1.2")
+	writeDoctorSuite(t, e, "0.1.3")
 
 	// amem is still served from the legacy store; dot's own tree never counts.
 	amem := filepath.Join(e.FamilyRoot(), "amem", "current", "bin", "amem")
@@ -51,7 +51,7 @@ func TestSuiteDoctorFlagsLegacyStoreLeftovers(t *testing.T) {
 	before, _ := os.ReadFile(kiro)
 
 	report := e.SuiteDoctor(context.Background(), "")
-	if report.Failed() || report.Version != "0.1.2" || report.Minimum != DefaultSuiteMinimum {
+	if report.Failed() || report.Version != "0.1.3" || report.Minimum != DefaultSuiteMinimum {
 		t.Fatalf("report = %+v", report)
 	}
 	var served, hosts []SuiteFinding
@@ -95,15 +95,15 @@ func TestSuiteDoctorAsuiteState(t *testing.T) {
 	t.Run("too old", func(t *testing.T) {
 		e := testEngine(t)
 		writeDoctorSuite(t, e, "0.1.1")
-		r := e.SuiteDoctor(context.Background(), "0.1.2")
-		if !r.Failed() || !strings.Contains(r.Findings[0].Detail, "older than required 0.1.2") {
+		r := e.SuiteDoctor(context.Background(), "0.1.3")
+		if !r.Failed() || !strings.Contains(r.Findings[0].Detail, "older than required 0.1.3") {
 			t.Fatalf("report = %+v", r)
 		}
 	})
 	t.Run("clean", func(t *testing.T) {
 		e := testEngine(t)
 		writeDoctorSuite(t, e, "0.2.0")
-		r := e.SuiteDoctor(context.Background(), "0.1.2")
+		r := e.SuiteDoctor(context.Background(), "0.1.3")
 		if r.Failed() || len(r.Findings) != 1 || r.Findings[0].State != SuiteFindingOK {
 			t.Fatalf("report = %+v", r)
 		}
@@ -114,7 +114,7 @@ func TestSuiteDoctorAsuiteState(t *testing.T) {
 func TestSuiteDoctorReadsActiveProfile(t *testing.T) {
 	e := testEngine(t)
 	e.opts.ExplicitHome = false
-	writeDoctorSuite(t, e, "0.1.2")
+	writeDoctorSuite(t, e, "0.1.3")
 	profile := t.TempDir()
 	t.Setenv("CODEX_HOME", profile)
 	for _, key := range []string{"CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR"} {
@@ -141,7 +141,7 @@ func TestSuiteDoctorReadsActiveProfile(t *testing.T) {
 
 func TestSuiteDoctorReportsAllLegacyPathsOnOneLine(t *testing.T) {
 	e := testEngine(t)
-	writeDoctorSuite(t, e, "0.1.2")
+	writeDoctorSuite(t, e, "0.1.3")
 	path := filepath.Join(e.opts.HomeDir, ".claude.json")
 	writeDoctorFile(t, path, `{"mcpServers":{"dot":{"command":"~/.local/share/dotfiles/tools/dot/current/bin/dot"},"amem":{"command":"~/.local/share/dotfiles/tools/amem/current/bin/amem"},"vmem":{"command":"~/.local/share/dotfiles/tools/vmem/current/bin/vmem"},"ares":{"command":"`+e.FamilyRoot()+`/ares/current/bin/ares"}}}`, 0o600)
 	got := e.legacyHostEntryFindings()
@@ -337,7 +337,7 @@ func TestSuiteDoctorRefusesRelativeHome(t *testing.T) {
 func TestSuiteDoctorSyncHintUsesQuotedManagedBinary(t *testing.T) {
 	e := testEngine(t)
 	e.opts.HomeDir = filepath.Join(e.opts.HomeDir, "home with a '")
-	writeDoctorSuite(t, e, "0.1.2")
+	writeDoctorSuite(t, e, "0.1.3")
 	path := filepath.Join(e.opts.HomeDir, ".codex", "config.toml")
 	writeDoctorFile(t, path, `command = "~/.local/share/dotfiles/tools/amem/bin/amem"`, 0o600)
 	got := e.legacyHostEntryFindings()

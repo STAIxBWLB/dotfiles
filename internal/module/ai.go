@@ -10,7 +10,6 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
-	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
 
 // AIModule manages AI CLI/config helper shell configs and Claude settings.
@@ -71,10 +70,6 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 			if needed {
 				changes = append(changes, Change{Description: "install shared development context guidance", Command: "dot ai tools apply"})
 			}
-		}
-		// Only where amem is in use; a malformed marker is a finding at apply time, never a failed Check.
-		if needed, _ := manager.MemoryBlockNeeded(); needed {
-			changes = append(changes, Change{Description: "write the amem memory block and drop the retired claude-mem block", Command: "dot ai agents apply"})
 		}
 		statuses, err := manager.Status()
 		if err != nil {
@@ -220,22 +215,6 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 			}
 			if changed {
 				messages = append(messages, "updated shared development context guidance")
-			}
-		}
-		if !rc.DryRun {
-			// Also right after the scaffold above, and only on a machine that uses amem. A bad marker is a
-			// message the person reads, never a reason to fail the rest of the apply.
-			res, err := manager.EnsureMemoryBlock(false)
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case res.Warning != "":
-				// A finding, not a change: messages render as present rows, so the
-				// warning takes the warn marker directly, as git.go does.
-				fmt.Fprintf(rc.progressOut(), "  %s ai: %s\n", ui.MarkerColumn(ui.RenderMarker(ui.MarkWarn)), res.Warning)
-			case res.Changed:
-				messages = append(messages, fmt.Sprintf("updated the amem memory block in the agents SSOT (backup: %s)", res.Backup))
 			}
 		}
 		if ssotMissing && rc.DryRun {

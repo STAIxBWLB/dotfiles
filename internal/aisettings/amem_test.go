@@ -62,122 +62,6 @@ func sameTree(a, b map[string]string) bool {
 	return true
 }
 
-// ---- AC1: the instruction block ----
-
-const legacyBlock = legacyMemoryBlockStart + "\n## Persistent Memory\n\n- query the claude-mem MCP server\n" + legacyMemoryBlockEnd
-
-func countOf(text, needle string) int { return strings.Count(text, needle) }
-
-func TestEnsureMemoryInstructionsReplacesLegacyBlockExactlyOnce(t *testing.T) {
-	ssot := filepath.Join(t.TempDir(), "AGENTS.md")
-	mustWriteFile(t, ssot, "# Rules\n\nkeep this\n\n"+legacyBlock+"\n\n## After\n\nkeep that too\n")
-	changed, err := EnsureMemoryInstructions(ssot)
-	if err != nil || !changed {
-		t.Fatalf("changed=%v err=%v", changed, err)
-	}
-	got, _ := os.ReadFile(ssot)
-	text := string(got)
-	if countOf(text, memoryBlockStart) != 1 || countOf(text, memoryBlockEnd) != 1 {
-		t.Fatalf("want exactly one amem block:\n%s", text)
-	}
-	if strings.Contains(text, "claude-mem") {
-		t.Fatalf("legacy block or mention survived:\n%s", text)
-	}
-	for _, keep := range []string{"# Rules", "keep this", "## After", "keep that too"} {
-		if !strings.Contains(text, keep) {
-			t.Fatalf("lost user content %q:\n%s", keep, text)
-		}
-	}
-	if !HasMemoryInstructions(ssot) {
-		t.Fatal("HasMemoryInstructions false after apply")
-	}
-}
-
-func TestEnsureMemoryInstructionsIsIdempotent(t *testing.T) {
-	ssot := filepath.Join(t.TempDir(), "AGENTS.md")
-	mustWriteFile(t, ssot, "# Rules\n\n"+legacyBlock+"\n")
-	if _, err := EnsureMemoryInstructions(ssot); err != nil {
-		t.Fatal(err)
-	}
-	first, _ := os.ReadFile(ssot)
-	for i := 0; i < 3; i++ {
-		changed, err := EnsureMemoryInstructions(ssot)
-		if err != nil || changed {
-			t.Fatalf("re-apply %d changed=%v err=%v", i, changed, err)
-		}
-	}
-	again, _ := os.ReadFile(ssot)
-	if string(first) != string(again) || countOf(string(again), memoryBlockStart) != 1 {
-		t.Fatalf("re-apply duplicated or drifted:\n%s", again)
-	}
-}
-
-func TestEnsureMemoryInstructionsOnFileWithNoBlockAppendsOne(t *testing.T) {
-	ssot := filepath.Join(t.TempDir(), "AGENTS.md")
-	mustWriteFile(t, ssot, "# Rules\n")
-	if changed, err := EnsureMemoryInstructions(ssot); err != nil || !changed {
-		t.Fatalf("changed=%v err=%v", changed, err)
-	}
-	got, _ := os.ReadFile(ssot)
-	if countOf(string(got), memoryBlockStart) != 1 || !strings.HasPrefix(string(got), "# Rules\n") {
-		t.Fatalf("%s", got)
-	}
-}
-
-func TestEnsureMemoryInstructionsRefusesMalformedMarkers(t *testing.T) {
-	for name, body := range map[string]string{
-		"duplicate legacy": legacyBlock + "\n" + legacyBlock + "\n",
-		"duplicate amem":   memoryBlockStart + "\nx\n" + memoryBlockEnd + "\n" + memoryBlockStart + "\nx\n" + memoryBlockEnd + "\n",
-		"unclosed amem":    "# r\n" + memoryBlockStart + "\nno end\n",
-		"end before start": memoryBlockEnd + "\n" + memoryBlockStart + "\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			ssot := filepath.Join(t.TempDir(), "AGENTS.md")
-			mustWriteFile(t, ssot, body)
-			if _, err := EnsureMemoryInstructions(ssot); err == nil {
-				t.Fatal("accepted malformed markers")
-			}
-			if got, _ := os.ReadFile(ssot); string(got) != body {
-				t.Fatalf("a refused apply still rewrote the file:\n%s", got)
-			}
-		})
-	}
-}
-
-func TestMemoryInstructionsNeededWritesNothing(t *testing.T) {
-	ssot := filepath.Join(t.TempDir(), "AGENTS.md")
-	mustWriteFile(t, ssot, legacyBlock+"\n")
-	before := snapshotTree(t, filepath.Dir(ssot))
-	needed, err := MemoryInstructionsNeeded(ssot)
-	if err != nil || !needed {
-		t.Fatalf("needed=%v err=%v", needed, err)
-	}
-	if !sameTree(before, snapshotTree(t, filepath.Dir(ssot))) {
-		t.Fatal("inspection wrote a file")
-	}
-	if _, err := EnsureMemoryInstructions(ssot); err != nil {
-		t.Fatal(err)
-	}
-	if needed, _ = MemoryInstructionsNeeded(ssot); needed {
-		t.Fatal("still needed after apply")
-	}
-}
-
-// The block is a pointer, not the rule text, and names the real amem surface.
-func TestMemoryInstructionsNameRealAmemSurface(t *testing.T) {
-	for _, want := range []string{"amem_search", "amem_work_state_read", "amem ingest", "Vault-First"} {
-		if !strings.Contains(memoryInstructions, want) {
-			t.Errorf("block does not mention %q", want)
-		}
-	}
-	if strings.Contains(memoryInstructions, "claude-mem") {
-		t.Error("amem block mentions claude-mem")
-	}
-	if n := strings.Count(memoryInstructions, "\n"); n > 8 {
-		t.Errorf("block is %d lines; the rule text lives in the workspace, this stays a short pointer", n)
-	}
-}
-
 // ---- AC2: install registers amem, writes no launchd agent ----
 
 func newAmem(t *testing.T) (*AmemManager, string) {
@@ -434,9 +318,7 @@ func TestAmemStatusReportsEachAgentAndVersion(t *testing.T) {
 	if _, err := m.Install(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureMemoryInstructions(ssot); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, ssot, memoryBlockStart+"\nexample memory block\n"+memoryBlockEnd+"\n")
 	st = m.Status(context.Background(), ssot)
 	if !st.KiroMCP || !st.CopilotMCP || !st.InstructionsEnabled {
 		t.Fatalf("installed home not ready: %+v", st)

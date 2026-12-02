@@ -1,15 +1,19 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
+	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
 
@@ -235,9 +239,7 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
 			}
-			// The amem memory block lives in the SSOT; write it (and drop the retired
-			// claude-mem block) before rendering so one apply carries both to the targets.
-			if err := ensureMemoryBlock(cmd, mgr, dryRun); err != nil {
+			if err := ensureSuiteBlocks(cmd, mgr, dryRun); err != nil {
 				return err
 			}
 			result, err := mgr.Apply(aisettings.ApplyOptions{Tools: ids, DryRun: dryRun, Force: force})
@@ -405,22 +407,57 @@ func shortHash(hash string) string {
 	return hash[:12]
 }
 
-// ensureMemoryBlock puts the amem memory block into the SSOT and removes the claude-mem block, only when
-// this machine uses amem, after a backup of the SSOT. A malformed marker is printed as a warning and does
-// not fail the command; a dry run only checks.
-func ensureMemoryBlock(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) error {
-	res, err := mgr.EnsureMemoryBlock(dryRun)
+func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) error {
+	p := printerFrom(cmd)
+	blocks := readSuiteBlocks(cmd, mgr)
+	res, err := mgr.ApplySuiteBlocks(blocks, dryRun)
 	if err != nil {
 		return err
 	}
-	p := printerFrom(cmd)
 	switch {
 	case res.Warning != "":
 		p.Warn("%s", res.Warning)
 	case res.Changed && dryRun:
-		p.Line("would write the amem memory block into %s and drop the claude-mem block", mgr.SSOTPath())
+		p.Line("would update family instruction blocks in %s", mgr.SSOTPath())
 	case res.Changed:
-		p.Line("wrote the amem memory block into %s (backup: %s)", mgr.SSOTPath(), res.Backup)
+		p.Line("updated family instruction blocks in %s (backup: %s)", mgr.SSOTPath(), res.Backup)
 	}
 	return nil
+}
+
+func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisettings.SuiteInstructionBlock {
+	p := printerFrom(cmd)
+	suite := aitooling.New(aitooling.Options{HomeDir: mgr.HomeDir, ExplicitHome: mgr.ExplicitHome})
+	if suite.SuiteBinary() == "" {
+		p.Warn("asuite is missing; run dot ai suite install to refresh family instruction blocks")
+		return nil
+	}
+	minimum, err := suiteMinimumForCmd(cmd)
+	if err != nil {
+		p.Warn("asuite block refresh skipped: %v", err)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+	defer cancel()
+	var stdout suiteBlockOutput
+	if err := suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json"); err != nil {
+		p.Warn("asuite block refresh skipped: %v", err)
+		return nil
+	}
+	var blocks []aisettings.SuiteInstructionBlock
+	if err := json.Unmarshal(stdout.Bytes(), &blocks); err != nil || blocks == nil {
+		p.Warn("asuite block refresh skipped: inspect asuite blocks --json and rerun dot ai agents apply")
+		return nil
+	}
+	return blocks
+}
+
+type suiteBlockOutput struct{ bytes.Buffer }
+
+func (out *suiteBlockOutput) Write(data []byte) (int, error) {
+	const limit = 16 << 20
+	if len(data) > limit-out.Len() {
+		return 0, fmt.Errorf("asuite blocks report exceeds 16 MiB")
+	}
+	return out.Buffer.Write(data)
 }
