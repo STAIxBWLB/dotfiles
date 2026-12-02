@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### New
 
-- `dot ai suite install` verifies an asuite release against its SHA-256 asset and activates it under `~/.local/share/dotfiles/asuite/bin/`. `--version X.Y.Z` installs a specific release; a version below the installed one is refused unless you add `--allow-downgrade`, and never below the configured minimum. (#492, #495)
+- `dot ai suite install` verifies an asuite release against its SHA-256 asset and activates it under `~/.local/share/dotfiles/asuite/bin/`. `--version X.Y.Z` installs a specific release; a version below dot's managed asuite is refused unless you add `--allow-downgrade`, and never below the configured minimum. (#492, #495)
 - `dot ai suite doctor` checks the move to asuite without writing anything. It fails when asuite is missing or older than the minimum, and warns about family binaries in `~/.local/bin` and host config lines that still point into the old `~/.local/share/dotfiles/tools/` store, each with the command that moves the tool to asuite. Add `--json` for a machine-readable report. (#494, #495)
 - `dot ai family` installs `askill` (`@staix/agent-skills`) and `atex` with the other family tools, and `dot ai family status`, `update` and `rollback` handle them too. (#484, #489)
 - Skill setup for the selected agents now goes through askill. `dot ai setup --skills <csv>` and interactive skill selection use it, and saved `maru` or `anchor` skill providers are switched to `askill` (or to `path` when a custom `ssot_path` is set, so that skill tree stays readable). (#485, #487)
@@ -30,6 +30,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 ### Action needed
 
 - Install asuite once, then move the family tools you installed with dot to it: `dot ai suite install`, then `dot ai family install <ids> --adopt` (for example `dot ai family install amem vmem ares --adopt`), then `dot ai agents apply` to refresh the instruction blocks; `dot apply` does not refresh them. Name only tools dot installed; `--adopt` replaces their `~/.local/bin` entries. Finally run `dot ai suite doctor` and follow its steps for any host config that still names the old store, so MCP servers stop launching the old binaries. (#492, #494)
+- If you deploy shared skills with `dot ai setup --skills`, install askill first (`dot ai family install askill`; it needs Bun). Without it, skill discovery is unavailable and deployment is deferred. (#485)
 - `dot ai family update --adopt` is gone. Adopt with `dot ai family install <ids> --adopt`. (#492)
 - asuite 0.1.3 is the minimum. Set `modules.ai.suite_min_version` to require a newer release. (#493)
 - A family change that finds the maintenance slot busy now exits with code 75 without making the change. Retry later; scripts that treated any non-zero exit as failure should treat 75 as "deferred". (#492)
