@@ -4,7 +4,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ## v2.89.1
 
-`dot ai` commands that act on your own account or launchd domain now refuse `--home` and `DOTFILES_HOME` instead of mixing that home with yours, and the repair commands dot prints keep the home you selected.
+`dot ai auth` and `dot ai update schedule` commands that act on your own account or launchd domain now refuse `--home` and `DOTFILES_HOME` instead of mixing that home with yours, and the repair commands dot prints keep the home you selected.
 
 ### Fixed
 
