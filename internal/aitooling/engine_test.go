@@ -31,7 +31,9 @@ func testEngine(t *testing.T) *Engine {
 	for _, entry := range os.Environ() {
 		key, _, ok := strings.Cut(entry, "=")
 		if ok && !safe[key] {
+			// Unset, not empty: some hosts treat a set-but-empty value as set.
 			t.Setenv(key, "")
+			_ = os.Unsetenv(key)
 		}
 	}
 	home := t.TempDir()

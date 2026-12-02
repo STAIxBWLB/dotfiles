@@ -378,3 +378,75 @@ func TestSuiteDoctorWarnsForRelativeOpenCodeXDGHome(t *testing.T) {
 		}
 	}
 }
+
+// #91 item 1: a symlink chain ending in the legacy store is reported.
+func TestSuiteDoctorFollowsSymlinkChains(t *testing.T) {
+	e := testEngine(t)
+	amem := filepath.Join(e.FamilyRoot(), "amem", "current", "bin", "amem")
+	writeDoctorFile(t, amem, "x", 0o700)
+	hop := filepath.Join(e.opts.HomeDir, "hop", "amem")
+	if err := os.MkdirAll(filepath.Dir(hop), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(amem, hop); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(e.opts.HomeDir, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hop, filepath.Join(bin, "amem")); err != nil {
+		t.Fatal(err)
+	}
+	got := e.legacyServedFindings()
+	if len(got) != 1 || !strings.Contains(got[0].Detail, "(amem)") || got[0].Next != "dot ai family install amem --adopt" {
+		t.Fatalf("served findings = %+v", got)
+	}
+}
+
+// #91 item 3: host-specific next steps keep the adopt step first.
+func TestSuiteDoctorHostSpecificStepsKeepAdoptFirst(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = false
+	t.Setenv("OPENCODE_CONFIG", "")
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"command":"~/.local/share/dotfiles/tools/vmem/bin/vmem"}`)
+	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), `{"command":"~/.local/share/dotfiles/tools/atex/bin/atex"}`, 0o600)
+	got := e.legacyHostEntryFindings()
+	want := map[string]string{
+		"OPENCODE_CONFIG_CONTENT":                                      "dot ai family install vmem --adopt, then update or unset OPENCODE_CONFIG_CONTENT",
+		filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"): "dot ai family install atex --adopt, then update the legacy command",
+	}
+	seen := 0
+	for _, f := range got {
+		if prefix, ok := want[f.Path]; ok {
+			seen++
+			if !strings.HasPrefix(f.Next, prefix) {
+				t.Errorf("%s next = %q, want prefix %q", f.Path, f.Next, prefix)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
+// #91 item 4: a set-but-empty JCODE_HOME is refused, not read as ~/.jcode.
+func TestSuiteDoctorRefusesEmptyJcodeHome(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = false
+	t.Setenv("JCODE_HOME", "")
+	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, ".jcode", "mcp.json"), `{"command":"~/.local/share/dotfiles/tools/amem/bin/amem"}`, 0o600)
+	got := e.legacyHostEntryFindings()
+	var refused bool
+	for _, f := range got {
+		if f.Check == "legacy-host-entry" && strings.HasPrefix(f.Path, filepath.Join(e.opts.HomeDir, ".jcode")) {
+			t.Fatalf("empty JCODE_HOME fell back to ~/.jcode: %+v", f)
+		}
+		if f.Check == "host-config-unscanned" && f.Detail == "JCODE_HOME is set but empty" && strings.Contains(f.Next, "unset JCODE_HOME") {
+			refused = true
+		}
+	}
+	if !refused {
+		t.Fatalf("findings = %+v", got)
+	}
+}

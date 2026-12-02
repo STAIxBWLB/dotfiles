@@ -117,3 +117,22 @@ func TestRunSuiteRejectsOldVersion(t *testing.T) {
 		t.Fatalf("old version was not refused: %v", err)
 	}
 }
+
+// #91 item 6: an explicit lower --version is refused unless allowDowngrade.
+func TestInstallSuiteRefusesDowngradeWithoutConsent(t *testing.T) {
+	e := testEngine(t)
+	writeDoctorSuite(t, e, "0.2.0")
+	e.acquire = func(context.Context, resourceguard.Options) (func(), error) { return func() {}, nil }
+	_, err := e.InstallSuite(context.Background(), "", "0.1.2", false)
+	if err == nil || !strings.Contains(err.Error(), "newer than the requested 0.1.2") || !strings.Contains(err.Error(), "--allow-downgrade") {
+		t.Fatalf("downgrade err = %v", err)
+	}
+	res, err := e.InstallSuite(context.Background(), "", "", false)
+	if err != nil || !strings.Contains(res.Detail, "already available") {
+		t.Fatalf("default install = %+v, %v", res, err)
+	}
+	res, err = e.InstallSuite(context.Background(), "", "0.2.0", false)
+	if err != nil || !strings.Contains(res.Detail, "already available") {
+		t.Fatalf("same version = %+v, %v", res, err)
+	}
+}

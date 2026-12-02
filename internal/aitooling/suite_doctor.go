@@ -83,6 +83,12 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	identity := func(root string) string { return root }
 	gemini := profile("GEMINI_CLI_HOME", home, identity)
 	jcode := profile("JCODE_HOME", filepath.Join(home, ".jcode"), identity)
+	if value, set := os.LookupEnv("JCODE_HOME"); set && value == "" && !e.opts.ExplicitHome {
+		// jcode refuses an empty JCODE_HOME, as dot ai skills status does.
+		findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
+			Detail: "JCODE_HOME is set but empty", Next: "unset JCODE_HOME or supply an absolute directory, then rerun dot ai suite doctor"})
+		jcode = ""
+	}
 	claude := profile("CLAUDE_CONFIG_DIR", e.profile("claude"), identity)
 	codex := profile("CODEX_HOME", e.profile("codex"), identity)
 	kimi := profile("KIMI_CODE_HOME", e.profile("kimi"), identity)
@@ -192,7 +198,12 @@ func (e *Engine) suiteBinaryFinding(ctx context.Context, report *SuiteDoctorRepo
 // family prefix. The standalone dot install tree under tools/dot is dot's own
 // and never counts.
 func (e *Engine) legacyFamilyDir(path string) (string, bool) {
-	rel, err := filepath.Rel(e.FamilyRoot(), path)
+	return legacyFamilyDirUnder(e.FamilyRoot(), path)
+}
+
+// legacyFamilyDirUnder is legacyFamilyDir against an already resolved store root.
+func legacyFamilyDirUnder(root, path string) (string, bool) {
+	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", false
 	}
@@ -231,7 +242,20 @@ func (e *Engine) legacyServedFindings() []SuiteFinding {
 		}
 		id, ok := e.legacyFamilyDir(filepath.Clean(target))
 		if !ok {
-			continue
+			// A chain of links can end in the store after more than one hop.
+			resolved, err := filepath.EvalSymlinks(link)
+			if err != nil {
+				continue
+			}
+			if id, ok = e.legacyFamilyDir(resolved); !ok {
+				root, rerr := filepath.EvalSymlinks(e.FamilyRoot())
+				if rerr != nil {
+					continue
+				}
+				if id, ok = legacyFamilyDirUnder(root, resolved); !ok {
+					continue
+				}
+			}
 		}
 		out = append(out, SuiteFinding{
 			Check:  "legacy-store-served",
@@ -307,19 +331,20 @@ func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Rege
 			if id == "dot" {
 				continue
 			}
+			adopt := "dot ai family install " + id + " --adopt, then "
 			next := "run " + suiteInstallHint + ", then rerun dot ai suite doctor"
 			if syncCommand != "" {
 				next = "dot ai family install " + id + " --adopt, then " + syncCommand + id + " (preview), then " + syncCommand + id + " --apply"
 			}
 			switch path {
 			case "OPENCODE_CONFIG_CONTENT":
-				next = "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"
+				next = adopt + "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"
 			case filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), filepath.Join(e.opts.HomeDir, ".copilot", "mcp-config.json"):
 				switch id {
 				case "amem", "vmem", "ares":
 					next = "dot ai family install " + id + " --adopt, then dot ai mcp install " + id
 				default:
-					next = "update the legacy command in this host config, then rerun dot ai suite doctor"
+					next = adopt + "update the legacy command in this host config, then rerun dot ai suite doctor"
 				}
 			}
 			out = append(out, SuiteFinding{
