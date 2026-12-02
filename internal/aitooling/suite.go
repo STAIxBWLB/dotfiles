@@ -155,11 +155,13 @@ type SuiteInstallResult struct {
 }
 
 // InstallSuite installs a verified asuite release, defaulting to the configured minimum.
-func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (SuiteInstallResult, error) {
+// A requested version below the installed one is refused unless allowDowngrade.
+func (e *Engine) InstallSuite(ctx context.Context, minimum, version string, allowDowngrade bool) (SuiteInstallResult, error) {
 	minimum, err := suiteMinimum(minimum)
 	if err != nil {
 		return SuiteInstallResult{}, err
 	}
+	requested := version != ""
 	if version == "" {
 		version = minimum
 	}
@@ -186,8 +188,14 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string) (Sui
 	}
 	defer release()
 	if bin := e.managedSuiteBinary(); bin != "" {
-		if current, err := e.suiteVersion(ctx, bin); err == nil && compareSuiteVersions(current, version) >= 0 {
-			return SuiteInstallResult{Detail: fmt.Sprintf("asuite %s is already available at %s", current, bin)}, nil
+		if current, err := e.suiteVersion(ctx, bin); err == nil {
+			order := compareSuiteVersions(current, version)
+			switch {
+			case order == 0, order > 0 && !requested:
+				return SuiteInstallResult{Detail: fmt.Sprintf("asuite %s is already available at %s", current, bin)}, nil
+			case order > 0 && !allowDowngrade:
+				return SuiteInstallResult{}, fmt.Errorf("asuite %s is installed at %s, newer than the requested %s; pass --allow-downgrade to replace it", current, bin, version)
+			}
 		}
 	}
 	base := suiteReleases + "/v" + version

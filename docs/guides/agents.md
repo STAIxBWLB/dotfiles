@@ -42,7 +42,9 @@ Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
 `~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.2. Set
 `modules.ai.suite_min_version` to require another release, or pass
-`dot ai suite install --version X.Y.Z` to install a newer version explicitly.
+`dot ai suite install --version X.Y.Z` to install a newer version explicitly. A
+`--version` below the installed asuite is refused unless you add
+`--allow-downgrade`.
 
 ```bash
 dot ai suite install

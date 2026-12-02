@@ -247,3 +247,52 @@ func TestAISuiteDoctorShowsRelativeHomeFinding(t *testing.T) {
 		t.Fatalf("doctor = %q, %v", out, err)
 	}
 }
+
+// #91 item 2: the doctor's error names the failing cause and its next step.
+func TestAISuiteDoctorErrorNamesCauseAndNextStep(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	_, _, err := runDotForTest("--home", home, "ai", "suite", "doctor")
+	if err == nil || err.Error() != "asuite binary is missing; run dot ai suite install" {
+		t.Fatalf("doctor error = %v", err)
+	}
+}
+
+// #91 item 5: a prerelease --version is refused before asuite runs.
+func TestAIFamilyInstallRejectsUnstableVersion(t *testing.T) {
+	home, log := suiteCLIFixture(t)
+	for _, version := range []string{"0.2.0-rc.1", "1.2", "latest"} {
+		_, _, err := runDotForTest("--home", home, "ai", "family", "install", "amem", "--version", version)
+		if err == nil || !strings.Contains(err.Error(), "not a stable X.Y.Z release") {
+			t.Fatalf("--version %s: err = %v", version, err)
+		}
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("asuite ran for an unstable version: %v", err)
+	}
+}
+
+// #91 item 7: DOTFILES_HOME selects an explicit home exactly like --home, so
+// the asuite child gets the same isolated environment either way.
+func TestAIFamilyTreatsDotfilesHomeLikeHomeFlag(t *testing.T) {
+	home, log := suiteCLIFixture(t)
+	t.Setenv("AGENT_SUITE_HOME", "/outside-suite")
+	t.Setenv("DOTFILES_HOME", home)
+	if _, _, err := runDotForTest("--dry-run", "ai", "family", "install", "amem"); err != nil {
+		t.Fatalf("DOTFILES_HOME install: %v", err)
+	}
+	if calls, _ := os.ReadFile(log); string(calls) != "--version\ninstall amem --dry-run\n" {
+		t.Fatalf("asuite calls = %q (AGENT_SUITE_HOME leaked: exit 42 path)", calls)
+	}
+}
+
+// #91 item 8: an asuite failure ends with a cause and next step, not a bare
+// exit-status line.
+func TestAIFamilyFailureNamesNextStep(t *testing.T) {
+	home, _ := suiteCLIFixture(t)
+	t.Setenv("ASUITE_TEST_EXIT", "17")
+	_, _, err := runDotForTest("--home", home, "ai", "family", "update")
+	if ErrorExitCode(err) != 17 || err.Error() != "asuite exited with status 17; its output above names the cause; check the installation with dot ai suite doctor" {
+		t.Fatalf("err = %v", err)
+	}
+}

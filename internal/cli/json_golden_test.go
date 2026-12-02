@@ -362,6 +362,10 @@ func TestJSONGoldens(t *testing.T) {
 				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"} {
 					t.Setenv(key, "")
 				}
+				// The doctor refuses a set-but-empty JCODE_HOME, so it must be absent.
+				if err := os.Unsetenv("JCODE_HOME"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.surface == "ai skills status" {
 				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "JCODE_HOME"} {

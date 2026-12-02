@@ -15,8 +15,9 @@ dot ai suite install [flags]
 ### Options
 
 ```
-  -h, --help[=true|false]   help for install
-      --version string      release version to install (defaults to the configured minimum)
+      --allow-downgrade[=true|false]   replace a newer installed asuite with --version
+  -h, --help[=true|false]              help for install
+      --version string                 release version to install (defaults to the configured minimum)
 ```
 
 ### Options inherited from parent commands

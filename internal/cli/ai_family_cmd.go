@@ -8,6 +8,7 @@ import (
 	"io"
 	osexec "os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -18,6 +19,9 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 	"github.com/spf13/cobra"
 )
+
+// stableFamilyVersion accepts only stable X.Y.Z releases (an optional v prefix).
+var stableFamilyVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func newAIFamilyCmd() *cobra.Command {
 	c := &cobra.Command{Use: "family", Short: "Manage agent family tools through asuite", Long: `Delegate agent family operations to asuite. Changes use maintenance admission.
@@ -38,6 +42,9 @@ Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`
 		}
 		if version != "" && len(args) != 1 {
 			return usageError(cmd, errors.New("--version needs exactly one id"))
+		}
+		if version != "" && !stableFamilyVersion.MatchString(version) {
+			return usageError(cmd, fmt.Errorf("--version %q is not a stable X.Y.Z release; pass a version such as 1.2.3", version))
 		}
 		argv := append([]string{"install"}, args...)
 		if all {
@@ -73,7 +80,8 @@ func newAISuiteCmd() *cobra.Command {
 			return err
 		}
 		version, _ := cmd.Flags().GetString("version")
-		result, err := familyEngine(cmd).InstallSuite(cmd.Context(), minimum, version)
+		allowDowngrade, _ := cmd.Flags().GetBool("allow-downgrade")
+		result, err := familyEngine(cmd).InstallSuite(cmd.Context(), minimum, version, allowDowngrade)
 		if err != nil {
 			return suiteExit(err)
 		}
@@ -84,6 +92,7 @@ func newAISuiteCmd() *cobra.Command {
 		return nil
 	}}
 	install.Flags().String("version", "", "release version to install (defaults to the configured minimum)")
+	install.Flags().Bool("allow-downgrade", false, "replace a newer installed asuite with --version")
 	doctor := &cobra.Command{
 		Use:   "doctor",
 		Short: "Check asuite and leftovers from the legacy family store",
@@ -148,9 +157,23 @@ func runSuiteDoctor(cmd *cobra.Command, _ []string) error {
 		p.Summary(summary)
 	}
 	if report.Failed() {
-		return &ExitCodeError{Code: 1, Err: errors.New("asuite is not ready; see dot ai suite doctor")}
+		return &ExitCodeError{Code: 1, Err: suiteDoctorFailure(report)}
 	}
 	return nil
+}
+
+// suiteDoctorFailure names the first failing finding's cause and next step.
+func suiteDoctorFailure(report aitooling.SuiteDoctorReport) error {
+	for _, f := range report.Findings {
+		if f.State != aitooling.SuiteFindingFail {
+			continue
+		}
+		if f.Next != "" {
+			return fmt.Errorf("%s; run %s", f.Detail, f.Next)
+		}
+		return errors.New(f.Detail)
+	}
+	return errors.New("asuite is not ready")
 }
 
 func suiteMinimumForCmd(cmd *cobra.Command) (string, error) {
@@ -228,7 +251,7 @@ func suiteExit(err error) error {
 		if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			code = 128 + int(status.Signal())
 		}
-		return &ExitCodeError{Code: code, Err: err}
+		return &ExitCodeError{Code: code, Err: fmt.Errorf("asuite exited with status %d; its output above names the cause; check the installation with dot ai suite doctor", code)}
 	}
 	return err
 }
