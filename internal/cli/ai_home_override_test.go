@@ -59,7 +59,8 @@ func TestAIHomeOverrideScopesFamilyStatusAndInstallPlan(t *testing.T) {
 }
 
 func TestAIHomeFlagWinsAndIsolatesProfile(t *testing.T) {
-	home, envHome, profile := t.TempDir(), t.TempDir(), t.TempDir()
+	home, envHome, profile, actual := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", actual)
 	t.Setenv("DOTFILES_HOME", envHome)
 	t.Setenv("CODEX_HOME", profile)
 	t.Setenv("PATH", t.TempDir())
@@ -68,9 +69,45 @@ func TestAIHomeFlagWinsAndIsolatesProfile(t *testing.T) {
 	if err != nil || !strings.Contains(out, filepath.Join(home, ".codex", "AGENTS.md")) {
 		t.Fatalf("apply = %q %q, %v", out, stderr, err)
 	}
-	for _, root := range []string{envHome, profile} {
+	for _, root := range []string{envHome, profile, actual} {
 		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
 			t.Fatalf("unexpected files in %s: %v %v", root, entries, err)
 		}
+	}
+}
+
+func TestAIFamilyDoesNotFindProcessHomeBinaryWithDotfilesHome(t *testing.T) {
+	actual, selected := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", actual)
+	t.Setenv("DOTFILES_HOME", selected)
+	bin := filepath.Join(actual, ".local/bin", "amem")
+	t.Setenv("PATH", filepath.Dir(bin))
+	writeCLITestFile(t, bin, "#!/bin/sh\nprintf '0.99.9\\n'\n")
+	if err := os.Chmod(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runDotForTest("ai", "mcp", "status", "amem")
+	if err != nil || strings.Contains(out+stderr, "0.99.9") || strings.Contains(out+stderr, bin) {
+		t.Fatalf("status = %q %q, %v", out, stderr, err)
+	}
+	_, _, err = runDotForTest("--dry-run", "ai", "mcp", "install", "amem")
+	if err == nil || !strings.Contains(err.Error(), "amem is not on PATH") {
+		t.Fatalf("install returned %v", err)
+	}
+}
+
+func TestAIEnvHomeIsolatesProfile(t *testing.T) {
+	home, actual, profile := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", actual)
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("CODEX_HOME", profile)
+	t.Setenv("PATH", t.TempDir())
+	writeCLITestFile(t, ssotFor(t, home), "# env home\n")
+	if out, stderr, err := runDotForTest("ai", "agents", "apply", "--tool", "codex"); err != nil ||
+		!strings.Contains(out, filepath.Join(home, ".codex/AGENTS.md")) {
+		t.Fatalf("apply = %q %q, %v", out, stderr, err)
+	}
+	if len(treeOf(t, profile)) != 0 || len(treeOf(t, actual)) != 0 {
+		t.Fatal("ambient home or profile changed")
 	}
 }

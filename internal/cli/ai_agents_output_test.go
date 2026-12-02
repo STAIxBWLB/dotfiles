@@ -54,7 +54,8 @@ func TestAgentsApplyUsesSuiteAndMinimumFromDotfilesHome(t *testing.T) {
 }
 
 func TestAgentsApplyReportsSuiteOutputOverflow(t *testing.T) {
-	home := t.TempDir()
+	home, actual := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", actual)
 	t.Setenv("PATH", t.TempDir())
 	writeCLITestFile(t, ssotFor(t, home), "# unchanged\n")
 	binary := filepath.Join(home, ".local/share/dotfiles/asuite/bin/asuite")
@@ -66,5 +67,8 @@ func TestAgentsApplyReportsSuiteOutputOverflow(t *testing.T) {
 	if err != nil || !strings.Contains(out+stderr, "asuite blocks report exceeds 16 MiB") ||
 		readFile(t, ssotFor(t, home)) != "# unchanged\n" {
 		t.Fatalf("apply = %q %q, %v", out, stderr, err)
+	}
+	if got := treeOf(t, actual); len(got) != 0 {
+		t.Fatal("process home changed")
 	}
 }

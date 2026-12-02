@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
+	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	execrun "github.com/STAIxBWLB/dotfiles/internal/exec"
 )
@@ -143,6 +144,12 @@ func familyToolPath(cmd *cobra.Command, name string) string {
 				return abs
 			}
 		}
+		engine := aitooling.New(aitooling.Options{HomeDir: override, ExplicitHome: true})
+		if found := engine.FindExecutable(name); found != "" {
+			abs, _ := filepath.Abs(found)
+			return abs
+		}
+		return ""
 	}
 	path, err := osexec.LookPath(name)
 	if err != nil {

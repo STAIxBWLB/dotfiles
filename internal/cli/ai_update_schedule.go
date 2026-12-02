@@ -33,7 +33,7 @@ func runAIUpdateSchedule(cmd *cobra.Command, action string) error {
 	m := newAIScheduleManager(home, dryRun)
 	if action != "status" {
 		if over := homeOverrideFrom(cmd); over != "" {
-			return fmt.Errorf("--home is not supported for schedule changes; launchd controls the current user's domain")
+			return fmt.Errorf("schedule changes need the current user's home; unset DOTFILES_HOME and drop --home")
 		}
 	}
 	var status aischedule.Status

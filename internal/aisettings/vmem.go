@@ -148,7 +148,7 @@ func (m *VmemManager) install(dryRun bool) (VmemInstallResult, error) {
 		return VmemInstallResult{}, errors.New("vmem executable path must be absolute: install the exact @staix/vault-mem version first, then re-run")
 	}
 	if m.ExplicitHome && m.SelectedAgents == nil && !dryRun {
-		return VmemInstallResult{}, errors.New("explicit --home requires an explicit agent selection")
+		return VmemInstallResult{}, errors.New("--home or DOTFILES_HOME requires an explicit agent selection")
 	}
 	result := VmemInstallResult{Manual: m.manualLines()}
 	var err error

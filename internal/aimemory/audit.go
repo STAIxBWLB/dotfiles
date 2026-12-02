@@ -252,7 +252,7 @@ func auditAgent(o Options, agent string, markers []Marker) []Store {
 		return out
 	case "jcode":
 		if o.JcodeStats == nil {
-			return []Store{missing(agent, "jcode memory stats", "jcode not on PATH, or --home is set; install jcode or run without --home")}
+			return []Store{missing(agent, "jcode memory stats", "jcode not on PATH, or --home or DOTFILES_HOME is set; install jcode or run without the home override")}
 		}
 		text, err := o.JcodeStats()
 		total, ok := jcodeTotal(text)

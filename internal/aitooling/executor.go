@@ -217,6 +217,10 @@ func (e *Engine) pathEnv() string {
 	dirs = append(dirs, filepath.Join(h, ".local", "bin"), filepath.Join(h, ".kimi-code", "bin"), filepath.Join(h, ".grok", "bin"), filepath.Join(h, ".opencode", "bin"), filepath.Join(h, ".bun", "bin"))
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
+
+// FindExecutable looks up a tool using the engine's managed PATH.
+func (e *Engine) FindExecutable(name string) string { return e.find(name) }
+
 func (e *Engine) find(name string) string {
 	for _, dir := range filepath.SplitList(e.pathEnv()) {
 		p := filepath.Join(dir, name)

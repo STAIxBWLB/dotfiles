@@ -15,7 +15,7 @@ import (
 // resolves to os.Stdout, so a caller that redirects cobra's output (a test
 // buffer, an embedding caller) silently loses every one of those lines.
 //
-// newAgentsManagerForHome wires the output stream for all
+// newAgentsManagerFromCmd wires the output stream for all
 // `dot ai` call sites, so asserting here covers them all. Deleting the
 // mgr.Out assignment must turn this test red.
 func TestNewAgentsManagerFromCmd_CarriesCommandWriter(t *testing.T) {
