@@ -246,6 +246,9 @@ func TestAISuiteDoctorShowsRelativeHomeFinding(t *testing.T) {
 		!strings.Contains(out, "tooling home is relative") {
 		t.Fatalf("doctor = %q, %v", out, err)
 	}
+	if msg := err.Error(); !strings.HasPrefix(msg, "tooling home is relative") || !strings.Contains(msg, "; next: ") || strings.Contains(msg, "; run ") {
+		t.Fatalf("doctor error = %q", msg)
+	}
 }
 
 // #91 item 2: the doctor's error names the failing cause and its next step.
@@ -253,7 +256,7 @@ func TestAISuiteDoctorErrorNamesCauseAndNextStep(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
 	_, _, err := runDotForTest("--home", home, "ai", "suite", "doctor")
-	if err == nil || err.Error() != "asuite binary is missing; run dot ai suite install" {
+	if err == nil || err.Error() != "asuite binary is missing; next: dot ai suite install" {
 		t.Fatalf("doctor error = %v", err)
 	}
 }

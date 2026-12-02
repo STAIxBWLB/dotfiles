@@ -8,7 +8,6 @@ import (
 	"io"
 	osexec "os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
@@ -19,9 +18,6 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 	"github.com/spf13/cobra"
 )
-
-// stableFamilyVersion accepts only stable X.Y.Z releases (an optional v prefix).
-var stableFamilyVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func newAIFamilyCmd() *cobra.Command {
 	c := &cobra.Command{Use: "family", Short: "Manage agent family tools through asuite", Long: `Delegate agent family operations to asuite. Changes use maintenance admission.
@@ -43,7 +39,7 @@ Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`
 		if version != "" && len(args) != 1 {
 			return usageError(cmd, errors.New("--version needs exactly one id"))
 		}
-		if version != "" && !stableFamilyVersion.MatchString(version) {
+		if version != "" && !aitooling.StableVersion(version) {
 			return usageError(cmd, fmt.Errorf("--version %q is not a stable X.Y.Z release; pass a version such as 1.2.3", version))
 		}
 		argv := append([]string{"install"}, args...)
@@ -169,7 +165,7 @@ func suiteDoctorFailure(report aitooling.SuiteDoctorReport) error {
 			continue
 		}
 		if f.Next != "" {
-			return fmt.Errorf("%s; run %s", f.Detail, f.Next)
+			return fmt.Errorf("%s; next: %s", f.Detail, f.Next)
 		}
 		return errors.New(f.Detail)
 	}
