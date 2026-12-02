@@ -61,7 +61,7 @@ func newAIToolsCmd() *cobra.Command {
 
 func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, op aitooling.Operation) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	engine := aitooling.New(aitooling.Options{HomeDir: homeFromCmd(cmd), ExplicitHome: over != "", DryRun: dry, Out: cmd.ErrOrStderr()})
 	if err := aitooling.ValidateSelection(selection); err != nil {
 		return err
@@ -71,7 +71,7 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		return runErr
 	}
 	if op == aitooling.Ensure && cmd.Context().Err() == nil && !toolingAdmissionBlocked(report) && len(selection.Agents) > 0 {
-		mgr := newAgentsManagerForFlagHome(cmd)
+		mgr := newAgentsManagerFromCmd(cmd)
 		mgr.SelectedTools = append([]string{}, selection.Agents...)
 		if _, err := mgr.Init(aisettings.InitOptions{}); err != nil {
 			return err
@@ -88,7 +88,7 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		}
 	}
 	if len(selection.Agents) > 0 {
-		mgr := newAgentsManagerForFlagHome(cmd)
+		mgr := newAgentsManagerFromCmd(cmd)
 		needed, err := mgr.ContinuityPolicyNeeded()
 		if err != nil {
 			return err

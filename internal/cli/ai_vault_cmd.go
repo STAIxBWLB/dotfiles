@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -30,13 +29,7 @@ version yourself or with 'dot ai family install vmem', then run
 
 func newVmemManagerFromCmd(cmd *cobra.Command) (*aisettings.VmemManager, error) {
 	home := homeFromCmd(cmd)
-	vmemPath, err := exec.LookPath("vmem")
-	if err == nil {
-		vmemPath, err = filepath.Abs(vmemPath)
-	}
-	if err != nil {
-		vmemPath = ""
-	}
+	vmemPath := familyToolPath(cmd, "vmem")
 	mgr := aisettings.NewVmemManager(home, vmemPath)
 	selected, err := effectiveToolingForCmd(cmd)
 	if err != nil {
@@ -47,7 +40,7 @@ func newVmemManagerFromCmd(cmd *cobra.Command) (*aisettings.VmemManager, error) 
 	} else if path, _ := cmd.Flags().GetString("config"); path != "" {
 		mgr.SelectedAgents = []string{}
 	}
-	override, _ := cmd.Flags().GetString("home")
+	override := homeOverrideFrom(cmd)
 	mgr.ExplicitHome = override != ""
 	// The person's active Claude and Codex profiles, never adopted for an explicit --home.
 	if override == "" {

@@ -101,7 +101,7 @@ func runAIRestore(cmd *cobra.Command, _ []string) error {
 		p.Line("  %s  %s", ui.StyleKey.Render("Previous:"), ui.StyleHint.Render(sum.PreBackupPath))
 	}
 	if reapplyAgents {
-		mgr := newAgentsManagerForFlagHome(cmd)
+		mgr := newAgentsManagerFromCmd(cmd)
 		dryRun, _ := cmd.Flags().GetBool("dry-run")
 		result, err := mgr.Apply(aisettings.ApplyOptions{Tools: mgr.DefaultApplyTools(), DryRun: dryRun})
 		if err != nil {

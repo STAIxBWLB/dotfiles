@@ -22,12 +22,12 @@ const memoryMarkersName = "memory-markers.yaml"
 
 func memoryOptionsFromCmd(cmd *cobra.Command) aimemory.Options {
 	home := homeFromCmd(cmd)
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	explicit := over != ""
 	o := aimemory.Options{
 		Home:        home,
 		CodexHome:   filepath.Join(home, ".codex"),
-		MarkersPath: filepath.Join(newAgentsManagerForFlagHome(cmd).SSOTDirPath(), memoryMarkersName),
+		MarkersPath: filepath.Join(newAgentsManagerFromCmd(cmd).SSOTDirPath(), memoryMarkersName),
 	}
 	seen := map[string]bool{}
 	addClaude := func(dir string) {

@@ -16,7 +16,7 @@ import (
 // buffer, an embedding caller) silently loses every one of those lines.
 //
 // newAgentsManagerForHome wires the output stream for all
-// twelve `dot ai` call sites, so asserting here covers them all. Deleting the
+// `dot ai` call sites, so asserting here covers them all. Deleting the
 // mgr.Out assignment must turn this test red.
 func TestNewAgentsManagerFromCmd_CarriesCommandWriter(t *testing.T) {
 	cmd := &cobra.Command{Use: "author"}

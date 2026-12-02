@@ -2,8 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os/exec"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -12,13 +10,7 @@ import (
 )
 
 func newAresManagerFromCmd(cmd *cobra.Command) (*aisettings.AresManager, error) {
-	aresPath, err := exec.LookPath("ares")
-	if err == nil {
-		aresPath, err = filepath.Abs(aresPath)
-	}
-	if err != nil {
-		aresPath = ""
-	}
+	aresPath := familyToolPath(cmd, "ares")
 	mgr := aisettings.NewAresManager(homeFromCmd(cmd), aresPath)
 	selected, err := effectiveToolingForCmd(cmd)
 	if err != nil {
@@ -29,7 +21,7 @@ func newAresManagerFromCmd(cmd *cobra.Command) (*aisettings.AresManager, error) 
 	} else if path, _ := cmd.Flags().GetString("config"); path != "" {
 		mgr.SelectedAgents = []string{}
 	}
-	override, _ := cmd.Flags().GetString("home")
+	override := homeOverrideFrom(cmd)
 	mgr.ExplicitHome = override != ""
 	return mgr, nil
 }

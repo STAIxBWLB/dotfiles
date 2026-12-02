@@ -126,6 +126,14 @@ Also available as 'dotfiles' for back-compat.`,
 	return root
 }
 
+func flagHomeOverride(cmd *cobra.Command) string {
+	if cmd == nil {
+		return ""
+	}
+	override, _ := cmd.Flags().GetString("home")
+	return override
+}
+
 // homeOverrideFrom returns the raw home override for this run: the --home flag
 // the root command registers above, falling back to $DOTFILES_HOME. Empty
 // means "the process home", which is what every caller's own fallback then
@@ -135,10 +143,7 @@ Also available as 'dotfiles' for back-compat.`,
 // spell out inline; commands that also load state keep that spelling so the
 // state fork stays visible beside them.
 func homeOverrideFrom(cmd *cobra.Command) string {
-	var override string
-	if cmd != nil {
-		override, _ = cmd.Flags().GetString("home")
-	}
+	override := flagHomeOverride(cmd)
 	if override == "" {
 		override = os.Getenv("DOTFILES_HOME")
 	}

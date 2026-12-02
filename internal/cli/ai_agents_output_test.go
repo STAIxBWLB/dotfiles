@@ -52,3 +52,19 @@ func TestAgentsApplyUsesSuiteAndMinimumFromDotfilesHome(t *testing.T) {
 		t.Fatal("apply did not use the requested home")
 	}
 }
+
+func TestAgentsApplyReportsSuiteOutputOverflow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	writeCLITestFile(t, ssotFor(t, home), "# unchanged\n")
+	binary := filepath.Join(home, ".local/share/dotfiles/asuite/bin/asuite")
+	writeCLITestFile(t, binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'asuite 0.1.3\\n'; else /usr/bin/head -c 16777217 /dev/zero; exit 1; fi\n")
+	if err := os.Chmod(binary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runDotForTest("--home", home, "ai", "agents", "apply", "--tool", "codex")
+	if err != nil || !strings.Contains(out+stderr, "asuite blocks report exceeds 16 MiB") ||
+		readFile(t, ssotFor(t, home)) != "# unchanged\n" {
+		t.Fatalf("apply = %q %q, %v", out, stderr, err)
+	}
+}

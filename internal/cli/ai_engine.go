@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	osexec "os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -19,7 +21,7 @@ import (
 
 func newAIEngine(cmd *cobra.Command) (*aisettings.Engine, error) {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	homeOverride, _ := cmd.Flags().GetString("home")
+	homeOverride := homeOverrideFrom(cmd)
 	var state *config.UserState
 	var err error
 	if homeOverride != "" {
@@ -30,10 +32,7 @@ func newAIEngine(cmd *cobra.Command) (*aisettings.Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load state: %w", err)
 	}
-	home, _ := os.UserHomeDir()
-	if homeOverride != "" {
-		home = homeOverride
-	}
+	home := homeFor(cmd)
 	root := resolveBackupRoot(cmd, state, home)
 	hostname, _ := os.Hostname()
 	if idx := strings.Index(hostname, "."); idx > 0 {
@@ -51,12 +50,6 @@ func newAIEngine(cmd *cobra.Command) (*aisettings.Engine, error) {
 
 func newAgentsManagerFromCmd(cmd *cobra.Command) *aisettings.AgentsManager {
 	return newAgentsManagerForHome(cmd, homeFor(cmd), homeOverrideFrom(cmd) != "")
-}
-
-// These callers still scope their other operations to --home.
-func newAgentsManagerForFlagHome(cmd *cobra.Command) *aisettings.AgentsManager {
-	override, _ := cmd.Flags().GetString("home")
-	return newAgentsManagerForHome(cmd, homeFromCmd(cmd), override != "")
 }
 
 func newAgentsManagerForHome(cmd *cobra.Command, home string, explicit bool) *aisettings.AgentsManager {
@@ -77,34 +70,28 @@ func newAgentsManagerForHome(cmd *cobra.Command, home string, explicit bool) *ai
 
 func newHUDManagerFromCmd(cmd *cobra.Command) *aisettings.HUDManager {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	home, _ := os.UserHomeDir()
-	if over, _ := cmd.Flags().GetString("home"); over != "" {
-		home = over
-	}
+	home := homeFor(cmd)
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
 	return aisettings.NewHUDManager(execrun.NewRunner(dryRun, logger), home)
 }
 
 func newCoauthorGuardManagerFromCmd(cmd *cobra.Command) *aisettings.CoauthorGuardManager {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	home, _ := os.UserHomeDir()
-	if over, _ := cmd.Flags().GetString("home"); over != "" {
-		home = over
-	}
+	home := homeFor(cmd)
 	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	return aisettings.NewCoauthorGuardManager(execrun.NewRunner(dryRun, logger), home, over != "")
 }
 
 func loadStateForCmd(cmd *cobra.Command) (*config.UserState, error) {
-	if homeOverride, _ := cmd.Flags().GetString("home"); homeOverride != "" {
+	if homeOverride := aiStateHomeOverride(cmd); homeOverride != "" {
 		return config.LoadStateForHome(homeOverride)
 	}
 	return config.LoadState()
 }
 
 func saveStateForCmd(cmd *cobra.Command, state *config.UserState) error {
-	if homeOverride, _ := cmd.Flags().GetString("home"); homeOverride != "" {
+	if homeOverride := aiStateHomeOverride(cmd); homeOverride != "" {
 		return config.SaveStateForHome(homeOverride, state)
 	}
 	return config.SaveState(state)
@@ -145,4 +132,22 @@ func applyStateWithToolingAuthority(cfg *config.Config, state *config.UserState,
 		cfg.Modules.AI.Tooling = selected
 		cfg.Modules.AI.Enabled = enabled || hasSelection || hasPolicy
 	}
+}
+
+// familyToolPath checks the selected home's launcher before the process PATH.
+func familyToolPath(cmd *cobra.Command, name string) string {
+	if override := homeOverrideFrom(cmd); override != "" {
+		path := filepath.Join(override, ".local", "bin", name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			if abs, err := filepath.Abs(path); err == nil {
+				return abs
+			}
+		}
+	}
+	path, err := osexec.LookPath(name)
+	if err != nil {
+		return ""
+	}
+	abs, _ := filepath.Abs(path)
+	return abs
 }

@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -39,13 +38,7 @@ store, and 'dot ai memory archive' moves stale files out of the loaded layer
 
 func newAmemManagerFromCmd(cmd *cobra.Command) (*aisettings.AmemManager, error) {
 	home := homeFromCmd(cmd)
-	amemPath, err := exec.LookPath("amem")
-	if err == nil {
-		amemPath, err = filepath.Abs(amemPath)
-	}
-	if err != nil {
-		amemPath = ""
-	}
+	amemPath := familyToolPath(cmd, "amem")
 	mgr := aisettings.NewAmemManager(home, amemPath)
 	selected, err := effectiveToolingForCmd(cmd)
 	if err != nil {
@@ -56,7 +49,7 @@ func newAmemManagerFromCmd(cmd *cobra.Command) (*aisettings.AmemManager, error) 
 	} else if path, _ := cmd.Flags().GetString("config"); path != "" {
 		mgr.SelectedAgents = []string{}
 	}
-	override, _ := cmd.Flags().GetString("home")
+	override := homeOverrideFrom(cmd)
 	mgr.ExplicitHome = override != ""
 	if override == "" {
 		if adopted := os.Getenv("KIMI_CODE_HOME"); filepath.IsAbs(adopted) {

@@ -440,7 +440,12 @@ func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisett
 	ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 	defer cancel()
 	var stdout suiteBlockOutput
-	if err := suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json"); err != nil {
+	err = suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json")
+	if stdout.overflow {
+		p.Warn("asuite blocks report exceeds 16 MiB; inspect asuite blocks --json")
+		return nil
+	}
+	if err != nil {
 		p.Warn("asuite block refresh skipped: %v", err)
 		return nil
 	}
@@ -456,11 +461,15 @@ func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisett
 	return blocks
 }
 
-type suiteBlockOutput struct{ buffer bytes.Buffer }
+type suiteBlockOutput struct {
+	buffer   bytes.Buffer
+	overflow bool
+}
 
 func (out *suiteBlockOutput) Write(data []byte) (int, error) {
 	const limit = 16 << 20
 	if len(data) > limit-out.buffer.Len() {
+		out.overflow = true
 		return 0, fmt.Errorf("asuite blocks report exceeds 16 MiB")
 	}
 	return out.buffer.Write(data)
