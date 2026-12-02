@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -39,13 +38,7 @@ store, and 'dot ai memory archive' moves stale files out of the loaded layer
 
 func newAmemManagerFromCmd(cmd *cobra.Command) (*aisettings.AmemManager, error) {
 	home := homeFromCmd(cmd)
-	amemPath, err := exec.LookPath("amem")
-	if err == nil {
-		amemPath, err = filepath.Abs(amemPath)
-	}
-	if err != nil {
-		amemPath = ""
-	}
+	amemPath := familyToolPath(cmd, "amem")
 	mgr := aisettings.NewAmemManager(home, amemPath)
 	selected, err := effectiveToolingForCmd(cmd)
 	if err != nil {
@@ -56,7 +49,7 @@ func newAmemManagerFromCmd(cmd *cobra.Command) (*aisettings.AmemManager, error) 
 	} else if path, _ := cmd.Flags().GetString("config"); path != "" {
 		mgr.SelectedAgents = []string{}
 	}
-	override, _ := cmd.Flags().GetString("home")
+	override := homeOverrideFrom(cmd)
 	mgr.ExplicitHome = override != ""
 	if override == "" {
 		if adopted := os.Getenv("KIMI_CODE_HOME"); filepath.IsAbs(adopted) {
@@ -85,6 +78,9 @@ amem must already be installed (an @staix/agent-mem release inside the range
 				return err
 			}
 			if mgr.AmemPath == "" {
+				if hint := missingFamilyToolForHome(cmd, "amem"); hint != "" {
+					return fmt.Errorf("%s", hint)
+				}
 				return fmt.Errorf("amem is not on PATH: install %s %s (for example `bun add -g %s`), then re-run", aisettings.AmemPackage, aisettings.AmemSupportedRange, aisettings.AmemPackage)
 			}
 			p := printerFrom(cmd)
@@ -134,7 +130,7 @@ func newAIMemoryStatusCmd() *cobra.Command {
 			status := mgr.Status(cmd.Context(), newAgentsManagerFromCmd(cmd).SSOTPath())
 			p := printerFrom(cmd)
 			p.Header("amem Status")
-			printFamilyVersion(p, "amem", status.AmemPath, status.Version, status.Installed(), status.Range(), status.Manifest.Supported != "")
+			printFamilyVersion(cmd, p, "amem", status.AmemPath, status.Version, status.Installed(), status.Range(), status.Manifest.Supported != "")
 			p.Section("Agents")
 			for _, row := range []struct {
 				label, id, detail string
@@ -154,7 +150,7 @@ func newAIMemoryStatusCmd() *cobra.Command {
 				p.Bullet(ui.StyleHint.Render(ui.MarkPartial), fmt.Sprintf("%-13s %-12s %s", ui.StyleValue.Render(row[0]), "amem setup", "managed by `"+row[1]+"`; dot writes no config"))
 			}
 			p.Section("Shared")
-			printMemoryState(p, "instructions", status.InstructionsEnabled, "agents SSOT memory block")
+			printFamilyInstructionState(cmd, p, status.InstructionsEnabled, "agents SSOT memory block")
 			p.Line("Claude Code and Codex are registered by `amem setup`; see `dot ai mcp install amem` for the lines.")
 			return nil
 		},
@@ -164,7 +160,7 @@ func newAIMemoryStatusCmd() *cobra.Command {
 // printFamilyVersion prints the installed amem or vmem against its supported range, and warns only
 // outside it. The range is the installed release's manifest, else dot's compiled fallback.
 // raw is the `--version` output, shown when it names no stable release (a prerelease warns too).
-func printFamilyVersion(p *Printer, name, path, raw, installed, supported string, fromManifest bool) {
+func printFamilyVersion(cmd *cobra.Command, p *Printer, name, path, raw, installed, supported string, fromManifest bool) {
 	source := "compiled fallback"
 	if fromManifest {
 		source = "from its manifest"
@@ -172,7 +168,10 @@ func printFamilyVersion(p *Printer, name, path, raw, installed, supported string
 	shown := installed
 	switch {
 	case path == "":
-		shown = "not found on PATH"
+		shown = missingFamilyToolForHome(cmd, name)
+		if shown == "" {
+			shown = "not found on PATH"
+		}
 	case installed == "" && raw == "":
 		shown = "version unreadable"
 	case installed == "":
@@ -192,4 +191,29 @@ func printMemoryState(p *Printer, label string, ok bool, detail string) {
 		state = "ready"
 	}
 	p.Bullet(marker, fmt.Sprintf("%-13s %-7s %s", ui.StyleValue.Render(label), state, detail))
+}
+
+func printFamilyInstructionState(cmd *cobra.Command, p *Printer, ok bool, detail string) {
+	if !ok {
+		detail += "; run " + aiCommandForHome(cmd, "dot ai agents apply")
+	}
+	printMemoryState(p, "instructions", ok, detail)
+}
+
+// aiCommandForHome carries an explicit flag into a command the person can copy.
+// An environment override is already inherited by the next shell command.
+func aiCommandForHome(cmd *cobra.Command, command string) string {
+	if home := flagHomeOverride(cmd); home != "" {
+		return command + " --home " + shellQuote(home)
+	}
+	return command
+}
+
+func missingFamilyToolForHome(cmd *cobra.Command, name string) string {
+	home := homeOverrideFrom(cmd)
+	if home == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s is not installed for %s (PATH entries under a different process home are ignored); run %s",
+		name, home, aiCommandForHome(cmd, "dot ai family install "+name))
 }

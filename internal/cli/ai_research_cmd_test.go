@@ -108,14 +108,14 @@ func TestResearchWithoutAres(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	home, files := researchFixture(t)
 	before := snapshotFiles(t, files)
-	if _, _, err := runDotForTest("--home", home, "ai", "mcp", "install", "ares"); err == nil || !strings.Contains(err.Error(), "ares is not on PATH") {
+	if _, _, err := runDotForTest("--home", home, "ai", "mcp", "install", "ares"); err == nil || !strings.Contains(err.Error(), "dot ai family install ares --home "+shellQuote(home)) {
 		t.Fatalf("expected refusal, got %v", err)
 	}
 	if !equalMaps(snapshotFiles(t, files), before) {
 		t.Fatal("refused install changed files")
 	}
 	out, errOut, err := runDotForTest("--home", home, "ai", "mcp", "status", "ares")
-	if err != nil || !strings.Contains(out, "not found on PATH") || !strings.Contains(out, "missing") {
+	if err != nil || !strings.Contains(out, "ares is not installed for "+home) || !strings.Contains(out, "missing") {
 		t.Fatalf("status without ares: %v\n%s%s", err, out, errOut)
 	}
 }

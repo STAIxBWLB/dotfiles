@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
@@ -30,13 +29,7 @@ version yourself or with 'dot ai family install vmem', then run
 
 func newVmemManagerFromCmd(cmd *cobra.Command) (*aisettings.VmemManager, error) {
 	home := homeFromCmd(cmd)
-	vmemPath, err := exec.LookPath("vmem")
-	if err == nil {
-		vmemPath, err = filepath.Abs(vmemPath)
-	}
-	if err != nil {
-		vmemPath = ""
-	}
+	vmemPath := familyToolPath(cmd, "vmem")
 	mgr := aisettings.NewVmemManager(home, vmemPath)
 	selected, err := effectiveToolingForCmd(cmd)
 	if err != nil {
@@ -47,7 +40,7 @@ func newVmemManagerFromCmd(cmd *cobra.Command) (*aisettings.VmemManager, error) 
 	} else if path, _ := cmd.Flags().GetString("config"); path != "" {
 		mgr.SelectedAgents = []string{}
 	}
-	override, _ := cmd.Flags().GetString("home")
+	override := homeOverrideFrom(cmd)
 	mgr.ExplicitHome = override != ""
 	// The person's active Claude and Codex profiles, never adopted for an explicit --home.
 	if override == "" {
@@ -80,6 +73,9 @@ vmem must already be installed (an @staix/vault-mem release inside the range
 				return err
 			}
 			if mgr.VmemPath == "" {
+				if hint := missingFamilyToolForHome(cmd, "vmem"); hint != "" {
+					return fmt.Errorf("%s", hint)
+				}
 				return fmt.Errorf("vmem is not on PATH: install %s %s (for example `bun add -g %s`), then re-run", aisettings.VmemPackage, aisettings.VmemSupportedRange, aisettings.VmemPackage)
 			}
 			install := mgr.Install
@@ -129,7 +125,7 @@ func newAIVaultStatusCmd() *cobra.Command {
 			status := mgr.Status(cmd.Context(), newAgentsManagerFromCmd(cmd).SSOTPath())
 			p := printerFrom(cmd)
 			p.Header("vmem Status")
-			printFamilyVersion(p, "vmem", status.VmemPath, status.Version, status.Installed(), status.Range(), status.Manifest.Supported != "")
+			printFamilyVersion(cmd, p, "vmem", status.VmemPath, status.Version, status.Installed(), status.Range(), status.Manifest.Supported != "")
 			p.Section("Agents")
 			for _, row := range []struct {
 				label, id string
@@ -143,7 +139,7 @@ func newAIVaultStatusCmd() *cobra.Command {
 			}
 			p.Line("Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity are registered by `vmem setup`; see `dot ai mcp install vmem` for the lines.")
 			p.Section("Shared")
-			printMemoryState(p, "instructions", status.InstructionsEnabled, "agents SSOT vault block")
+			printFamilyInstructionState(cmd, p, status.InstructionsEnabled, "agents SSOT vault block")
 			return nil
 		},
 	}

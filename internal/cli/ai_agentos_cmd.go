@@ -217,7 +217,7 @@ func skillsOptionsFromCmd(cmd *cobra.Command) (aisettings.SkillsOptions, error) 
 
 func newSkillsManagerFromCmd(cmd *cobra.Command) *aisettings.SkillsManager {
 	mgr := aisettings.NewSkillsManager(homeFromCmd(cmd))
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	mgr.ExplicitHome = over != ""
 	if selection, err := effectiveToolingForCmd(cmd); err == nil && selection != nil {
 		mgr.SelectedTools = append([]string{}, selection.Agents...)
@@ -412,20 +412,33 @@ func newAIAuditSummaryCmd() *cobra.Command {
 }
 
 func auditAIEvent(cmd *cobra.Command, typ string, payload map[string]any) error {
+	return auditAIEventForHome(cmd, homeFromCmd(cmd), typ, payload)
+}
+
+func auditAIEventForHome(cmd *cobra.Command, home, typ string, payload map[string]any) error {
 	if dryRun, _ := cmd.Flags().GetBool("dry-run"); dryRun {
 		return nil
 	}
-	_, err := aisettings.AppendAIEvent(homeFromCmd(cmd), typ, payload)
+	_, err := aisettings.AppendAIEvent(home, typ, payload)
 	return err
 }
 
-func homeFromCmd(cmd *cobra.Command) string {
-	home, _ := os.UserHomeDir()
-	if cmd != nil {
-		if over, _ := cmd.Flags().GetString("home"); over != "" {
-			home = over
+// aiStateHomeOverride preserves flag-only behavior for non-AI users of the
+// shared helpers.
+func aiStateHomeOverride(cmd *cobra.Command) string {
+	for current := cmd; current != nil; current = current.Parent() {
+		if current.Name() == "ai" {
+			return homeOverrideFrom(cmd)
 		}
 	}
+	return flagHomeOverride(cmd)
+}
+
+func homeFromCmd(cmd *cobra.Command) string {
+	if home := aiStateHomeOverride(cmd); home != "" {
+		return home
+	}
+	home, _ := os.UserHomeDir()
 	return home
 }
 

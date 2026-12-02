@@ -22,7 +22,7 @@ const memoryMarkersName = "memory-markers.yaml"
 
 func memoryOptionsFromCmd(cmd *cobra.Command) aimemory.Options {
 	home := homeFromCmd(cmd)
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	explicit := over != ""
 	o := aimemory.Options{
 		Home:        home,

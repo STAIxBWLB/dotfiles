@@ -39,12 +39,12 @@ func effectivePolicyForCmd(cmd *cobra.Command) (*config.AIPolicyConfig, error) {
 }
 
 func policyPreferences(cmd *cobra.Command) aipolicy.Preferences {
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	return aipolicy.Preferences{Home: homeFromCmd(cmd), Explicit: over != ""}
 }
 
 func inspectPolicyForCmd(cmd *cobra.Command) ([]aipolicy.Runtime, error) {
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	return aipolicy.Inspect(cmd.Context(), homeFromCmd(cmd), over != "")
 }
 

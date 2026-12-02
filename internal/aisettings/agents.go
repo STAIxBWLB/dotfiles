@@ -432,12 +432,12 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 		seen[block.Tool] = true
 		next, err = patchSuiteInstructionBlock(next, block)
 		if err != nil {
-			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
+			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 		}
 	}
 	next, err = removeRetiredMemoryBlock(next)
 	if err != nil {
-		return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged: %v", err)}, nil
+		return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 	}
 	if next == string(raw) {
 		return SuiteBlockResult{}, nil
@@ -497,7 +497,7 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 		return "", fmt.Errorf("empty asuite block for %s; check asuite blocks --json", block.Tool)
 	}
 	if dotBlockMarker.MatchString(text) {
-		return "", fmt.Errorf("unexpected managed marker in asuite block for %s", block.Tool)
+		return "", fmt.Errorf("unexpected managed marker in asuite block for %s; inspect asuite blocks --json and update the affected package with dot ai family update %s", block.Tool, block.Tool)
 	}
 	newline := "\n"
 	if strings.Contains(content, "\r\n") {

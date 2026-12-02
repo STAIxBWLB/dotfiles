@@ -103,7 +103,7 @@ func newAIAgentsInitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.init", map[string]any{
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.init", map[string]any{
 				"path":        res.Path,
 				"created":     res.Created,
 				"from_tool":   res.FromTool,
@@ -155,7 +155,7 @@ func newAIAgentsAuthorCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.author", map[string]any{
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.author", map[string]any{
 				"path":     res.Path,
 				"changed":  res.Changed,
 				"sections": res.Sections,
@@ -220,7 +220,7 @@ func newAIAgentsEditCmd() *cobra.Command {
 			if err := mgr.Edit(context.Background(), editor); err != nil {
 				return err
 			}
-			return auditAIEvent(cmd, "ai.agents.edit", map[string]any{"path": mgr.SSOTPath()})
+			return auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.edit", map[string]any{"path": mgr.SSOTPath()})
 		},
 	}
 }
@@ -246,7 +246,7 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.apply", agentsApplyPayload(result)); err != nil {
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.apply", agentsApplyPayload(result)); err != nil {
 				return err
 			}
 			p := printerFrom(cmd)
@@ -273,7 +273,7 @@ func newAIAgentsPullCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.agents.pull", map[string]any{
+			if err := auditAIEventForHome(cmd, mgr.HomeDir, "ai.agents.pull", map[string]any{
 				"from_tool":   res.FromTool,
 				"source_path": res.SourcePath,
 				"ssot_path":   res.SSOTPath,
@@ -440,24 +440,37 @@ func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisett
 	ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 	defer cancel()
 	var stdout suiteBlockOutput
-	if err := suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json"); err != nil {
+	err = suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json")
+	if stdout.overflow {
+		p.Warn("asuite blocks report exceeds 16 MiB; inspect asuite blocks --json")
+		return nil
+	}
+	if err != nil {
 		p.Warn("asuite block refresh skipped: %v", err)
 		return nil
 	}
 	var blocks []aisettings.SuiteInstructionBlock
-	if err := json.Unmarshal(stdout.Bytes(), &blocks); err != nil || blocks == nil {
-		p.Warn("asuite block refresh skipped: inspect asuite blocks --json and rerun dot ai agents apply")
+	if err := json.Unmarshal(stdout.buffer.Bytes(), &blocks); err != nil {
+		p.Warn("asuite block refresh skipped: invalid JSON report: %v; inspect asuite blocks --json and rerun dot ai agents apply", err)
+		return nil
+	}
+	if blocks == nil {
+		p.Warn("asuite block refresh skipped: null report; inspect asuite blocks --json and rerun dot ai agents apply")
 		return nil
 	}
 	return blocks
 }
 
-type suiteBlockOutput struct{ bytes.Buffer }
+type suiteBlockOutput struct {
+	buffer   bytes.Buffer
+	overflow bool
+}
 
 func (out *suiteBlockOutput) Write(data []byte) (int, error) {
 	const limit = 16 << 20
-	if len(data) > limit-out.Len() {
+	if len(data) > limit-out.buffer.Len() {
+		out.overflow = true
 		return 0, fmt.Errorf("asuite blocks report exceeds 16 MiB")
 	}
-	return out.Buffer.Write(data)
+	return out.buffer.Write(data)
 }

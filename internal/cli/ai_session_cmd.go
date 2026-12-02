@@ -95,7 +95,7 @@ func runAISessionStart(cmd *cobra.Command, _ []string) error {
 		if !reflect.DeepEqual(current, policy) {
 			return aipolicy.Resolution{}, fmt.Errorf("policy changed during session; restart after reviewing the new policy")
 		}
-		over, _ := cmd.Flags().GetString("home")
+		over := homeOverrideFrom(cmd)
 		inventory, inspectErr := aipolicy.Inspect(ctx, homeFromCmd(cmd), over != "")
 		if inspectErr != nil {
 			return aipolicy.Resolution{}, inspectErr

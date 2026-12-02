@@ -123,7 +123,7 @@ func (m *AresManager) install(dryRun bool) (AresInstallResult, error) {
 		return AresInstallResult{}, errors.New("ares executable path must be absolute: install " + AresPackage + " first, then re-run")
 	}
 	if m.ExplicitHome && m.SelectedAgents == nil && !dryRun {
-		return AresInstallResult{}, errors.New("explicit --home requires an explicit agent selection")
+		return AresInstallResult{}, errors.New("--home or DOTFILES_HOME requires an explicit agent selection; select agents with dot ai setup --agents <ids> for that home, or pass --config with modules.ai.tooling.agents")
 	}
 	result := AresInstallResult{Manual: m.manualLines()}
 	var err error

@@ -61,7 +61,7 @@ func newAIToolsCmd() *cobra.Command {
 
 func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, op aitooling.Operation) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
-	over, _ := cmd.Flags().GetString("home")
+	over := homeOverrideFrom(cmd)
 	engine := aitooling.New(aitooling.Options{HomeDir: homeFromCmd(cmd), ExplicitHome: over != "", DryRun: dry, Out: cmd.ErrOrStderr()})
 	if err := aitooling.ValidateSelection(selection); err != nil {
 		return err

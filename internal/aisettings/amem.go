@@ -205,7 +205,7 @@ func (m *AmemManager) install(dryRun bool) (AmemInstallResult, error) {
 	// An explicit --home may be another user's live profile: a real write needs the person to have
 	// said which agents. A plan writes nothing, so it can show what a selection would do.
 	if m.ExplicitHome && m.SelectedAgents == nil && !dryRun {
-		return AmemInstallResult{}, errors.New("explicit --home requires an explicit agent selection")
+		return AmemInstallResult{}, errors.New("--home or DOTFILES_HOME requires an explicit agent selection; select agents with dot ai setup --agents <ids> for that home, or pass --config with modules.ai.tooling.agents")
 	}
 	result := AmemInstallResult{Manual: m.manualLines()}
 	for _, target := range m.targets() {

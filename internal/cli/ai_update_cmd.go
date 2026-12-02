@@ -70,7 +70,7 @@ func runAIUpdate(cmd *cobra.Command, _ []string) error {
 			return printJSON(cmd, map[string]string{"status": "not-due"})
 		}
 	}
-	explicit, _ := cmd.Flags().GetString("home")
+	explicit := homeOverrideFrom(cmd)
 	engine := aitooling.New(aitooling.Options{HomeDir: home, ExplicitHome: explicit != "", DryRun: dry, Scheduled: scheduled, Out: cmd.ErrOrStderr(), Only: func() []string {
 		if cmd.Flags().Changed("tool") {
 			return ids

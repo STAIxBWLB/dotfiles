@@ -117,16 +117,18 @@ func (d *jsonCommandFailure) valid() bool {
 		strings.IndexFunc(d.Message, unicode.IsControl) < 0 && strings.IndexFunc(d.Next, unicode.IsControl) < 0
 }
 
-type limitedBuffer struct{ bytes.Buffer }
+type limitedBuffer struct{ buffer bytes.Buffer }
+
+func (b *limitedBuffer) String() string { return b.buffer.String() }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	remaining := (1 << 20) - b.Len()
+	remaining := (1 << 20) - b.buffer.Len()
 	if remaining > 0 {
 		if len(p) > remaining {
 			p = p[:remaining]
 		}
-		_, _ = b.Buffer.Write(p)
+		_, _ = b.buffer.Write(p)
 	}
 	return n, nil
 }
@@ -215,6 +217,10 @@ func (e *Engine) pathEnv() string {
 	dirs = append(dirs, filepath.Join(h, ".local", "bin"), filepath.Join(h, ".kimi-code", "bin"), filepath.Join(h, ".grok", "bin"), filepath.Join(h, ".opencode", "bin"), filepath.Join(h, ".bun", "bin"))
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
+
+// FindExecutable looks up a tool using the engine's managed PATH.
+func (e *Engine) FindExecutable(name string) string { return e.find(name) }
+
 func (e *Engine) find(name string) string {
 	for _, dir := range filepath.SplitList(e.pathEnv()) {
 		p := filepath.Join(dir, name)

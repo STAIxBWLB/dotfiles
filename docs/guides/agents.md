@@ -204,13 +204,15 @@ third-party source adoption and foreign-home mutation require explicit action.
 Status explains prerequisites and deferrals. Noninteractive setup
 needs explicit or saved selections; first unattended setup requires `--agents`
 (`--agents=` selects none). An empty selection never means all tools.
-With explicit `--home`, interactive setup discovers skills using the chosen
-home and ignores inherited profile location overrides.
+`DOTFILES_HOME` works like `--home` for every `dot ai` command. A home
+override isolates interactive skill discovery and ignores ambient agent profile
+variables. Memory audit skips Jcode statistics, schedule changes are refused,
+and MCP installs for amem, vmem and ares require an explicit agent selection.
 
 Global instructions come from the existing AGENTS SSOT and overlays. Codex
 reconciles the standard home and active `CODEX_HOME` profile without duplicate
 physical writes. Kimi uses `KIMI_CODE_HOME`, and OpenCode uses
-`OPENCODE_CONFIG_DIR` or its XDG configuration root. An explicit `--home`
+`OPENCODE_CONFIG_DIR` or its XDG configuration root. A home override
 isolates writes from ambient profile overrides. Qwen adds AGENTS discovery
 while preserving existing context filenames and unrelated settings.
 
@@ -271,7 +273,7 @@ enable it. Neither token counts nor a configured model prove account entitlement
 Apply writes only owned launch overlays, preserving native base settings,
 MCP identities, hooks and credentials. Claude consumes an additional settings
 file; Codex consumes a separate native profile. The active `CODEX_HOME` is
-honored, and explicit `--home` isolates inspection/overlays; foreign-home native
+honored, and a home override isolates inspection and overlays; foreign-home native
 launch is refused. Existing inline Codex profiles are reported as legacy, not
 rewritten. `rollback` removes unchanged owned overlays and leaves the desired
 policy definition intact; it neither alters a running session nor disables
