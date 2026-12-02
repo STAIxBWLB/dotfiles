@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Fixed
 
-- `dot ai auth login` and `dot ai auth relogin` with `--home` or `DOTFILES_HOME` read the pending servers from the selected home but signed in with your own account. They now refuse with the step to unset `DOTFILES_HOME` and drop `--home`. `dot ai auth status --probe` and `dot ai auth status --tool codex` are refused the same way, while plain `dot ai auth status` still shows the selected home's cached Claude state and says how to sign in. (#500)
+- `dot ai auth login` and `dot ai auth relogin` with `--home` or `DOTFILES_HOME` signed in with your own account, not the selected home's, and `login --all-needed` took its server list from the selected home. They now refuse with the step to unset `DOTFILES_HOME` and drop `--home`. `dot ai auth status --probe` and `dot ai auth status --tool codex` are refused the same way, while plain `dot ai auth status` still shows the selected home's cached Claude state and says how to sign in. (#500)
 - `dot ai update schedule status` with an alternate home reported your own launchd service as if it belonged to that home. Every `dot ai update schedule` command now refuses an alternate home. (#500)
 - With an alternate home, interactive `dot ai setup` preselected agents installed under your own home. It now skips PATH entries that start with your own home directory and also looks in the selected home's tool directories. (#500)
 - `dot ai session start` with an alternate or relative home failed with a bare "rejects foreign --home". The message now says the launch needs your own home and how to get there. (#500)
