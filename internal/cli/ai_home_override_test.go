@@ -87,11 +87,12 @@ func TestAIFamilyDoesNotFindProcessHomeBinaryWithDotfilesHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, stderr, err := runDotForTest("ai", "mcp", "status", "amem")
-	if err != nil || strings.Contains(out+stderr, "0.99.9") || strings.Contains(out+stderr, bin) {
+	if err != nil || strings.Contains(out+stderr, "0.99.9") || strings.Contains(out+stderr, bin) ||
+		!strings.Contains(out, "amem is not installed for "+selected) || !strings.Contains(out, "dot ai family install amem") {
 		t.Fatalf("status = %q %q, %v", out, stderr, err)
 	}
 	_, _, err = runDotForTest("--dry-run", "ai", "mcp", "install", "amem")
-	if err == nil || !strings.Contains(err.Error(), "amem is not on PATH") {
+	if err == nil || !strings.Contains(err.Error(), "amem is not installed for "+selected) || !strings.Contains(err.Error(), "dot ai family install amem") {
 		t.Fatalf("install returned %v", err)
 	}
 }
@@ -109,5 +110,16 @@ func TestAIEnvHomeIsolatesProfile(t *testing.T) {
 	}
 	if len(treeOf(t, profile)) != 0 || len(treeOf(t, actual)) != 0 {
 		t.Fatal("ambient home or profile changed")
+	}
+}
+
+func TestAIInstructionHintKeepsExplicitHomeFlag(t *testing.T) {
+	actual, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", actual)
+	t.Setenv("PATH", t.TempDir())
+	out, stderr, err := runDotForTest("--home", home, "ai", "mcp", "status", "vmem")
+	if err != nil || !strings.Contains(out, "dot ai agents apply --home "+shellQuote(home)) ||
+		!strings.Contains(out, "dot ai family install vmem --home "+shellQuote(home)) {
+		t.Fatalf("status = %q %q, %v", out, stderr, err)
 	}
 }

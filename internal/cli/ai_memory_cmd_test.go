@@ -278,7 +278,7 @@ func TestMemoryInstallWithoutAmemOnPathExplainsTheExactInstall(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := writeAgentsConfig(t, home, "kiro")
 	_, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "mcp", "install", "amem")
-	if err == nil || !strings.Contains(err.Error()+errOut, "@staix/agent-mem "+aisettings.AmemSupportedRange) {
+	if err == nil || !strings.Contains(err.Error()+errOut, "dot ai family install amem --home "+shellQuote(home)) {
 		t.Fatalf("no actionable message: %v\n%s", err, errOut)
 	}
 	if _, statErr := os.Stat(filepath.Join(home, ".kiro")); statErr == nil {

@@ -46,6 +46,9 @@ written and every file it would change is listed.`,
 				return err
 			}
 			if mgr.AresPath == "" {
+				if hint := missingFamilyToolForHome(cmd, "ares"); hint != "" {
+					return fmt.Errorf("%s", hint)
+				}
 				return fmt.Errorf("ares is not on PATH: install %s %s (for example `dot ai family install ares`), then re-run", aisettings.AresPackage, aisettings.AresSupportedRange)
 			}
 			install := mgr.Install
@@ -95,7 +98,7 @@ func newAIResearchStatusCmd() *cobra.Command {
 			status := mgr.Status(cmd.Context(), newAgentsManagerFromCmd(cmd).SSOTPath())
 			p := printerFrom(cmd)
 			p.Header("ares Status")
-			printFamilyVersion(p, "ares", status.AresPath, status.Version, status.Installed(), status.Range(), status.Manifest.Supported != "")
+			printFamilyVersion(cmd, p, "ares", status.AresPath, status.Version, status.Installed(), status.Range(), status.Manifest.Supported != "")
 			p.Section("Agents")
 			for _, row := range []struct {
 				label, id string
@@ -109,7 +112,7 @@ func newAIResearchStatusCmd() *cobra.Command {
 			}
 			p.Line("Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity are registered by `ares setup`; see `dot ai mcp install ares` for the lines.")
 			p.Section("Shared")
-			printFamilyInstructionState(p, status.InstructionsEnabled, "agents SSOT research block")
+			printFamilyInstructionState(cmd, p, status.InstructionsEnabled, "agents SSOT research block")
 			return nil
 		},
 	}
