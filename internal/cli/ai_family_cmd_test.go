@@ -201,3 +201,49 @@ func TestAIFamilyAuditsOnlySuccessfulMutations(t *testing.T) {
 		}
 	}
 }
+
+// #483 AC5: dot ai suite doctor flags a host entry inside the legacy store
+// without taking admission or writing anything.
+func TestAISuiteDoctorFlagsLegacyHostEntry(t *testing.T) {
+	home, log := suiteCLIFixture(t)
+	kiro := filepath.Join(home, ".kiro", "settings", "mcp.json")
+	if err := os.MkdirAll(filepath.Dir(kiro), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry := `{"mcpServers":{"amem":{"command":"` + filepath.Join(home, ".local", "share", "dotfiles", "tools", "amem", "current", "bin", "amem") + `"}}}` + "\n"
+	if err := os.WriteFile(kiro, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "suite", "doctor", "--json")
+	if err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out)
+	}
+	for _, want := range []string{`"check": "legacy-host-entry"`, kiro, `"version": "0.1.2"`, "dot ai family install amem --adopt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor output missing %q:\n%s", want, out)
+		}
+	}
+	if data, _ := os.ReadFile(log); strings.TrimSpace(string(data)) != "--version" {
+		t.Errorf("doctor ran asuite beyond --version: %q", data)
+	}
+	if got, _ := os.ReadFile(kiro); string(got) != entry {
+		t.Error("doctor modified the host config")
+	}
+}
+
+func TestAISuiteDoctorFailsWithoutAsuite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	out, _, err := runDotForTest("--home", home, "ai", "suite", "doctor")
+	if err == nil || !strings.Contains(out, "dot ai suite install") {
+		t.Fatalf("doctor without asuite: err=%v\n%s", err, out)
+	}
+}
+
+func TestAISuiteDoctorShowsRelativeHomeFinding(t *testing.T) {
+	out, _, err := runDotForTest("--home", "relative/home", "ai", "suite", "doctor", "--json")
+	if ErrorExitCode(err) != 1 || !strings.Contains(out, `"check": "home"`) ||
+		!strings.Contains(out, "tooling home is relative") {
+		t.Fatalf("doctor = %q, %v", out, err)
+	}
+}

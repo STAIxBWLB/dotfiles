@@ -1,0 +1,11 @@
+{
+  "minimum": "0.1.2",
+  "findings": [
+    {
+      "check": "asuite",
+      "state": "fail",
+      "detail": "asuite binary is missing",
+      "next": "dot ai suite install"
+    }
+  ]
+}

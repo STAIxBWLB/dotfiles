@@ -119,6 +119,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai policy rollback", args: []string{"ai", "policy", "rollback", "--json", "--dry-run"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai handoff show", args: []string{"ai", "handoff", "show", "--json"}, fixture: goldenAIHandoffFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
+		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
 		{surface: "ai tools apply", args: []string{"ai", "tools", "apply", "--json", "--dry-run"}, fixture: goldenAIEmptySelectionFixture},
 		{surface: "ai tools status", args: []string{"ai", "tools", "status", "--json"}, fixture: goldenAIEmptySelectionFixture},
 		{surface: "ai update schedule enable", args: []string{"ai", "update", "schedule", "enable", "--json", "--dry-run"}, fixture: goldenAIScheduleFixture},
@@ -354,6 +355,11 @@ func TestJSONGoldens(t *testing.T) {
 				// Keep policy inspection inside the fixture's native profiles.
 				// The fixture already sets HOME and XDG_CONFIG_HOME.
 				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR"} {
+					t.Setenv(key, "")
+				}
+			}
+			if tc.surface == "ai suite doctor" {
+				for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"} {
 					t.Setenv(key, "")
 				}
 			}

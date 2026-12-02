@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	osexec "os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
+	"github.com/STAIxBWLB/dotfiles/internal/ui"
 	"github.com/spf13/cobra"
 )
 
@@ -82,8 +84,73 @@ func newAISuiteCmd() *cobra.Command {
 		return nil
 	}}
 	install.Flags().String("version", "", "release version to install (defaults to the configured minimum)")
-	c.AddCommand(install)
+	doctor := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check asuite and leftovers from the legacy family store",
+		Long: `Check that asuite is installed at the configured minimum version, list family
+tools still served from ~/.local/share/dotfiles/tools/, and list host config
+entries that still name a path inside that legacy store. Read-only: nothing is
+written and no admission slot is taken. Exit 1 when asuite is missing or too
+old; legacy leftovers are warnings.`,
+		Example: "  dot ai suite doctor\n  dot ai suite doctor --json",
+		Args:    cobra.NoArgs,
+		RunE:    runSuiteDoctor,
+	}
+	doctor.Flags().Bool("json", false, "print JSON")
+	c.AddCommand(install, doctor)
 	return c
+}
+
+func runSuiteDoctor(cmd *cobra.Command, _ []string) error {
+	var minimum string
+	if filepath.IsAbs(homeFor(cmd)) {
+		var err error
+		minimum, err = suiteMinimumForCmd(cmd)
+		if err != nil {
+			return err
+		}
+	}
+	report := familyEngine(cmd).SuiteDoctor(cmd.Context(), minimum)
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			return err
+		}
+	} else {
+		p := printerFrom(cmd)
+		p.Header("Suite Doctor")
+		var summary ui.CheckSummary
+		for _, f := range report.Findings {
+			text := f.Detail
+			if f.Path != "" {
+				loc := f.Path
+				if f.Line > 0 {
+					loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
+				}
+				text += " " + ui.StyleHint.Render(loc)
+			}
+			switch f.State {
+			case aitooling.SuiteFindingOK:
+				summary.OK++
+				p.Bullet(ui.StyleSuccess.Render(ui.MarkPresent), text)
+			case aitooling.SuiteFindingWarn:
+				summary.Warnings++
+				p.Bullet(ui.StyleHint.Render(ui.MarkPartial), text)
+			default:
+				summary.Failed++
+				p.Bullet(ui.StyleError.Render(ui.MarkFail), text)
+			}
+			if f.Next != "" {
+				p.NextNested("%s", f.Next)
+			}
+		}
+		p.Summary(summary)
+	}
+	if report.Failed() {
+		return &ExitCodeError{Code: 1, Err: errors.New("asuite is not ready; see dot ai suite doctor")}
+	}
+	return nil
 }
 
 func suiteMinimumForCmd(cmd *cobra.Command) (string, error) {

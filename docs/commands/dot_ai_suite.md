@@ -23,5 +23,6 @@ Manage the asuite binary
 ### SEE ALSO
 
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
+* [dot ai suite doctor](dot_ai_suite_doctor.md)	 - Check asuite and leftovers from the legacy family store
 * [dot ai suite install](dot_ai_suite_install.md)	 - Install or update asuite from a verified release
 

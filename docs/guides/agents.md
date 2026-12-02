@@ -57,6 +57,12 @@ replaces existing `~/.local/bin/<bin>` entries, including regular files. The leg
 `~/.local/share/dotfiles/tools/` family installs stay in place. Add
 `--dry-run` to preview family installs, updates or rollbacks.
 
+`dot ai suite doctor` checks the handover without writing anything. It fails
+when asuite is missing or older than the minimum. It warns about family
+binaries in `~/.local/bin` still linked into the legacy store, and about host
+config lines that still name a path inside it, each with the adopt command
+that moves the tool to asuite. Add `--json` for a machine-readable report.
+
 Dot prefers its managed asuite under `~/.local/share/dotfiles/asuite/bin/`
 over copies on PATH, including the catalog launcher. Update dot's managed copy
 with `dot ai suite install --version X.Y.Z`.
