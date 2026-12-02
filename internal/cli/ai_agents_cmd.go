@@ -409,28 +409,7 @@ func shortHash(hash string) string {
 
 func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) error {
 	p := printerFrom(cmd)
-	suite := aitooling.New(aitooling.Options{HomeDir: mgr.HomeDir, ExplicitHome: mgr.ExplicitHome})
-	var blocks []aisettings.SuiteInstructionBlock
-	if suite.SuiteBinary() == "" {
-		p.Warn("asuite is missing; run dot ai suite install to refresh family instruction blocks")
-	} else {
-		minimum, err := suiteMinimumForCmd(cmd)
-		if err != nil {
-			p.Warn("family instruction blocks left unchanged: %v", err)
-			return nil
-		}
-		ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
-		defer cancel()
-		var stdout suiteBlockOutput
-		if err := suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json"); err != nil {
-			p.Warn("family instruction blocks left unchanged: %v", err)
-			return nil
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &blocks); err != nil || blocks == nil {
-			p.Warn("family instruction blocks left unchanged: inspect asuite blocks --json and rerun dot ai agents apply")
-			return nil
-		}
-	}
+	blocks := readSuiteBlocks(cmd, mgr)
 	res, err := mgr.ApplySuiteBlocks(blocks, dryRun)
 	if err != nil {
 		return err
@@ -444,6 +423,33 @@ func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun
 		p.Line("updated family instruction blocks in %s (backup: %s)", mgr.SSOTPath(), res.Backup)
 	}
 	return nil
+}
+
+func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisettings.SuiteInstructionBlock {
+	p := printerFrom(cmd)
+	suite := aitooling.New(aitooling.Options{HomeDir: mgr.HomeDir, ExplicitHome: mgr.ExplicitHome})
+	if suite.SuiteBinary() == "" {
+		p.Warn("asuite is missing; run dot ai suite install to refresh family instruction blocks")
+		return nil
+	}
+	minimum, err := suiteMinimumForCmd(cmd)
+	if err != nil {
+		p.Warn("asuite block refresh skipped: %v", err)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+	defer cancel()
+	var stdout suiteBlockOutput
+	if err := suite.RunSuite(ctx, minimum, nil, &stdout, cmd.ErrOrStderr(), "blocks", "--json"); err != nil {
+		p.Warn("asuite block refresh skipped: %v", err)
+		return nil
+	}
+	var blocks []aisettings.SuiteInstructionBlock
+	if err := json.Unmarshal(stdout.Bytes(), &blocks); err != nil || blocks == nil {
+		p.Warn("asuite block refresh skipped: inspect asuite blocks --json and rerun dot ai agents apply")
+		return nil
+	}
+	return blocks
 }
 
 type suiteBlockOutput struct{ bytes.Buffer }

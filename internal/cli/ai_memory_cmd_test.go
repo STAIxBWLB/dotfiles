@@ -85,8 +85,6 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 		name, payload string
 		exit          int
 	}{
-		{"partial failure", `[{"tool":"amem","text":"new text"}]`, 1},
-		{"bad report", `{"blocks":[]}`, 0},
 		{"duplicate tool", `[{"tool":"amem","text":"one"},{"tool":"amem","text":"two"}]`, 0},
 		{"foreign marker", `[{"tool":"amem","text":"<!-- dotfiles:vmem:end -->"}]`, 0},
 	} {
@@ -108,14 +106,22 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 }
 
 func TestAgentsApplyRemovesRetiredClaudeMemBlockOnce(t *testing.T) {
-	for _, suite := range []string{"empty report", "missing suite"} {
-		t.Run(suite, func(t *testing.T) {
-			if suite == "empty report" {
-				stubSuiteBlocks(t, "[]", 0)
-			} else {
+	for _, tc := range []struct {
+		name, payload string
+		exit          int
+	}{
+		{"empty report", "[]", 0},
+		{"missing suite", "", 0},
+		{"partial failure", `[{"tool":"amem","text":"new text"}]`, 1},
+		{"bad report", `{"blocks":[]}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.payload == "" {
 				t.Setenv("PATH", t.TempDir())
+			} else {
+				stubSuiteBlocks(t, tc.payload, tc.exit)
 			}
-			testRetiredClaudeMemCleanup(t, suite == "missing suite")
+			testRetiredClaudeMemCleanup(t, tc.payload == "")
 		})
 	}
 }
