@@ -226,3 +226,62 @@ func TestSuiteDoctorReportsConfigsItCannotScan(t *testing.T) {
 		}
 	}
 }
+
+func TestSuiteDoctorReadsJcodeMCPConfigs(t *testing.T) {
+	e := testEngine(t)
+	profile := t.TempDir()
+	t.Setenv("JCODE_HOME", profile)
+	mcp := `{"command":"~/.local/share/dotfiles/tools/amem/bin/amem"}`
+	toml := `command = "$HOME/.local/share/dotfiles/tools/vmem/bin/vmem"`
+	for _, root := range []string{profile, filepath.Join(e.opts.HomeDir, ".jcode")} {
+		writeDoctorFile(t, filepath.Join(root, "mcp.json"), mcp, 0o600)
+		writeDoctorFile(t, filepath.Join(root, "config.toml"), toml, 0o600)
+	}
+	for _, tc := range []struct {
+		explicit bool
+		root     string
+	}{
+		{false, profile},
+		{true, filepath.Join(e.opts.HomeDir, ".jcode")},
+	} {
+		e.opts.ExplicitHome = tc.explicit
+		got := e.legacyHostEntryFindings()
+		if len(got) != 2 || got[0].Path != filepath.Join(tc.root, "mcp.json") ||
+			got[1].Path != filepath.Join(tc.root, "config.toml") {
+			t.Fatalf("explicit home=%v, findings = %+v", tc.explicit, got)
+		}
+	}
+}
+
+func TestSuiteDoctorReadsOpenCodeFileAndInlineConfigOverrides(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = false
+	path := filepath.Join(t.TempDir(), "custom.jsonc")
+	t.Setenv("OPENCODE_CONFIG", path)
+	writeDoctorFile(t, path, `{"command":"~/.local/share/dotfiles/tools/amem/bin/amem"}`, 0o600)
+	t.Setenv("OPENCODE_CONFIG_CONTENT", "{\n\"command\":\"~/.local/share/dotfiles/tools/vmem/bin/vmem\",\"other\":\"private text\"\n}")
+	got := e.legacyHostEntryFindings()
+	if len(got) != 2 || got[0].Path != path || got[0].Line != 1 ||
+		got[1].Path != "OPENCODE_CONFIG_CONTENT" || got[1].Line != 2 ||
+		!strings.Contains(got[1].Next, "update or unset OPENCODE_CONFIG_CONTENT") {
+		t.Fatalf("OpenCode findings = %+v", got)
+	}
+	if strings.Contains(got[1].Detail, "private text") {
+		t.Fatalf("inline config leaked into finding: %+v", got[1])
+	}
+	e.opts.ExplicitHome = true
+	if got := e.legacyHostEntryFindings(); len(got) != 0 {
+		t.Fatalf("explicit home read OpenCode overrides: %+v", got)
+	}
+}
+
+func TestSuiteDoctorReportsUnreadablePATHDirectory(t *testing.T) {
+	e := testEngine(t)
+	path := filepath.Join(e.opts.HomeDir, ".local", "bin")
+	writeDoctorFile(t, path, "not a directory", 0o600)
+	got := e.legacyServedFindings()
+	if len(got) != 1 || got[0].Check != "legacy-store-unscanned" || got[0].Path != path ||
+		got[0].State != SuiteFindingWarn || got[0].Next == "" {
+		t.Fatalf("PATH findings = %+v", got)
+	}
+}

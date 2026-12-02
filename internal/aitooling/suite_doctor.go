@@ -85,7 +85,9 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 		return root
 	})
 	pi := profile("PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"), strings.TrimSpace)
-	gemini := profile("GEMINI_CLI_HOME", home, func(root string) string { return root })
+	identity := func(root string) string { return root }
+	gemini := profile("GEMINI_CLI_HOME", home, identity)
+	jcode := profile("JCODE_HOME", filepath.Join(home, ".jcode"), identity)
 	paths := []string{
 		claudeJSON,
 		filepath.Join(e.profile("claude"), "settings.json"),
@@ -107,6 +109,17 @@ func (e *Engine) suiteHostConfigs() ([]string, []SuiteFinding) {
 	}
 	if gemini != "" {
 		paths = append(paths, filepath.Join(gemini, ".gemini", "settings.json"))
+	}
+	if jcode != "" {
+		paths = append(paths, filepath.Join(jcode, "mcp.json"), filepath.Join(jcode, "config.toml"))
+	}
+	if override := os.Getenv("OPENCODE_CONFIG"); !e.opts.ExplicitHome && override != "" {
+		if path, err := filepath.Abs(override); err == nil {
+			paths = append(paths, path)
+		} else {
+			findings = append(findings, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn,
+				Detail: fmt.Sprintf("resolve OPENCODE_CONFIG: %v", err), Next: "set OPENCODE_CONFIG to an absolute file path, then rerun dot ai suite doctor"})
+		}
 	}
 	seen := map[string]bool{}
 	out := paths[:0]
@@ -176,8 +189,12 @@ func (e *Engine) legacyFamilyDir(path string) (string, bool) {
 func (e *Engine) legacyServedFindings() []SuiteFinding {
 	binDir := filepath.Join(e.opts.HomeDir, ".local", "bin")
 	entries, err := os.ReadDir(binDir)
-	if err != nil {
+	if os.IsNotExist(err) {
 		return nil
+	}
+	if err != nil {
+		return []SuiteFinding{{Check: "legacy-store-unscanned", State: SuiteFindingWarn, Path: binDir,
+			Detail: fmt.Sprintf("read family PATH entries: %v", err), Next: "check the directory and its permissions, then rerun dot ai suite doctor"}}
 	}
 	var out []SuiteFinding
 	for _, entry := range entries {
@@ -236,29 +253,47 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 				Detail: err.Error(), Next: "check the file and its permissions, then rerun dot ai suite doctor"})
 			continue
 		}
-		for i, line := range strings.Split(string(data), "\n") {
-			text := strings.ReplaceAll(line, `\\`, "/")
-			for _, hit := range matcher.FindAllStringIndex(text, -1) {
-				start, end := hit[0], hit[1]
-				if start > 0 && !strings.ContainsRune(" \t=\"'([{,:", rune(text[start-1])) {
-					continue
-				}
-				if end < len(text) && !strings.ContainsRune("/ \t\r\"',]}", rune(text[end])) {
-					continue
-				}
-				id := filepath.Base(text[start:end])
-				if id == "dot" {
-					continue
-				}
-				out = append(out, SuiteFinding{
-					Check:  "legacy-host-entry",
-					State:  SuiteFindingWarn,
-					Detail: fmt.Sprintf("host entry names the legacy store path for %s", id),
-					Path:   path,
-					Line:   i + 1,
-					Next:   "dot ai family install " + id + " --adopt, then asuite sync --tools " + id + " (preview), then asuite sync --tools " + id + " --apply",
-				})
+		out = scanSuiteLegacyEntries(out, matcher, path, string(data))
+	}
+	const inlineKey = "OPENCODE_CONFIG_CONTENT"
+	if data := os.Getenv(inlineKey); !e.opts.ExplicitHome && data != "" {
+		if len(data) > maxSuiteHostConfig {
+			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: inlineKey,
+				Detail: "inline host config exceeds the 8 MiB scan limit", Next: "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"})
+		} else {
+			out = scanSuiteLegacyEntries(out, matcher, inlineKey, data)
+		}
+	}
+	return out
+}
+
+func scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, path, data string) []SuiteFinding {
+	for i, line := range strings.Split(data, "\n") {
+		text := strings.ReplaceAll(line, `\\`, "/")
+		for _, hit := range matcher.FindAllStringIndex(text, -1) {
+			start, end := hit[0], hit[1]
+			if start > 0 && !strings.ContainsRune(" \t=\"'([{,:", rune(text[start-1])) {
+				continue
 			}
+			if end < len(text) && !strings.ContainsRune("/ \t\r\"',]}", rune(text[end])) {
+				continue
+			}
+			id := filepath.Base(text[start:end])
+			if id == "dot" {
+				continue
+			}
+			next := "dot ai family install " + id + " --adopt, then asuite sync --tools " + id + " (preview), then asuite sync --tools " + id + " --apply"
+			if path == "OPENCODE_CONFIG_CONTENT" {
+				next = "update or unset OPENCODE_CONFIG_CONTENT, then rerun dot ai suite doctor"
+			}
+			out = append(out, SuiteFinding{
+				Check:  "legacy-host-entry",
+				State:  SuiteFindingWarn,
+				Detail: fmt.Sprintf("host entry names the legacy store path for %s", id),
+				Path:   path,
+				Line:   i + 1,
+				Next:   next,
+			})
 		}
 	}
 	return out
