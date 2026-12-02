@@ -29,6 +29,7 @@ var stableVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // StableVersion reports whether v is a stable X.Y.Z release (optional v prefix).
 func StableVersion(v string) bool { return stableVersion.MatchString(v) }
+
 var versionInOutput = regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?\b`)
 
 func ValidateSelection(s config.AIToolingConfig) error {
