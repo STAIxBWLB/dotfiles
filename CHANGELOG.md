@@ -2,6 +2,45 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.89.0
+
+`dot ai family` now installs and updates the agent family through asuite, and the shared agent instructions take each tool's own block from asuite.
+
+### New
+
+- `dot ai suite install` verifies an asuite release against its SHA-256 asset and activates it under `~/.local/share/dotfiles/asuite/bin/`. `--version X.Y.Z` installs a specific release; a version below dot's managed asuite is refused unless you add `--allow-downgrade`, and never below the configured minimum. (#492, #495)
+- `dot ai suite doctor` checks the move to asuite without writing anything. It fails when asuite is missing or older than the minimum, and warns about family binaries in `~/.local/bin` and host config lines that still point into the old `~/.local/share/dotfiles/tools/` store, each with the command that moves the tool to asuite. Add `--json` for a machine-readable report. (#494, #495)
+- `dot ai family` installs `askill` (`@staix/agent-skills`) and `atex` with the other family tools, and `dot ai family status`, `update` and `rollback` handle them too. (#484, #489)
+- Skill setup for the selected agents now goes through askill. `dot ai setup --skills <csv>` and interactive skill selection use it, and saved `maru` or `anchor` skill providers are switched to `askill` (or to `path` when a custom `ssot_path` is set, so that skill tree stays readable). (#485, #487)
+
+### Improved
+
+- `dot ai family install`, `update`, `rollback` and `status` now run through asuite, and `dot ai family install --all` installs every tool in the asuite catalog. Changes take the host-wide maintenance slot and exit with code 75 at once if it is busy; status and `--dry-run` do not need it. (#492)
+- `dot ai agents apply` takes each family tool's instruction block (amem, vmem and ares today) from `asuite blocks --json` instead of dot's built-in copies, backs up the shared AGENTS file and changes only those blocks. If asuite is missing or its output is unusable, the existing family blocks are kept and a warning names the cause. It also removes the retired claude-mem block. If a returned record is invalid (such as a duplicate tool), or the file's markers for a returned block or the retired claude-mem block are broken, the shared AGENTS file's blocks are left unchanged and the warning names what to fix. (#493, #496)
+- `dot ai mcp status amem|vmem|ares` now says to run `dot ai agents apply` when the instruction block is missing. (#496)
+- A failed asuite run under `dot ai family` ends with "asuite exited with status N", pointing to the output above it and to `dot ai suite doctor`, instead of a bare exit status. (#495)
+
+### Fixed
+
+- With `DOTFILES_HOME` set, some `dot ai` commands acted on that home while others acted on your real home, so a status line and the command it suggested could look at different files. Every `dot ai` command now resolves `--home`, then `DOTFILES_HOME`, then your home. (#495, #496)
+- An inherited relative `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `OPENCODE_CONFIG_DIR` was passed to the provider CLI. dot now refuses before launching it, naming the variable and how to fix it. (#488)
+- `dot remote prune` failed when run from zsh, and expired leases whose process had exited were never reclaimed. Prune now works under zsh, `dot admit status` and `dot remote prune` mark those leases stale, and `dot remote prune --yes` rechecks and releases them; live leases and in-use mirrors are kept. (#491)
+- A very large `asuite blocks` report could exceed the output cap unnoticed. The cap now applies, and the warning names the size limit. (#496)
+
+### Action needed
+
+- Upgrade dot first with `dot update` or `brew upgrade dotfiles`; the commands below are new in this release. (#492)
+- Install asuite once, then move the family tools you installed with dot to it: `dot ai suite install`, then `dot ai family install <ids> --adopt` (for example `dot ai family install amem vmem ares --adopt`), then `dot ai agents apply` to refresh the instruction blocks; `dot apply` does not refresh them. Name only tools dot installed; `--adopt` replaces their `~/.local/bin` entries. Finally run `dot ai suite doctor` and follow its steps for any host config that still names the old store, so MCP servers stop launching the old binaries. These steps migrate your own home; the doctor's printed commands do not yet carry `--home` or `DOTFILES_HOME`, so migrate another home as the user who owns it. (#492, #494)
+- If you deploy shared skills with `dot ai setup --skills` and askill is not installed, install it first (`dot ai family install askill`); it also needs Bun on PATH. If an older askill is installed and skill setup is deferred for missing capabilities, run `dot ai family update askill`. Without it, skill discovery is unavailable and deployment is deferred. (#485)
+- `--provider maru` is gone from `dot ai skills status` and `dot ai skills path`. Use `--provider askill`, or `--provider path --ssot <dir>` to inspect a flat skill tree. (#485)
+- `dot ai family update --adopt` is gone. Adopt with `dot ai family install <ids> --adopt`. (#492)
+- asuite 0.1.3 is the default minimum. Set `modules.ai.suite_min_version` to require another release. (#493)
+- A family change that finds the maintenance slot busy now exits with code 75 without making the change. Retry later; scripts that treated any non-zero exit as failure should treat 75 as "deferred". (#492)
+- `DOTFILES_HOME` now works like `--home` for every `dot ai` command. If you export it, `dot ai` ignores your agent profile variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `KIMI_CODE_HOME`), refuses `dot ai update schedule` changes, and `dot ai mcp install amem|vmem|ares` needs an explicit agent selection. Unset it to act on your own home. (#495, #496)
+- `dot apply` no longer removes old dot-managed `~/.cursor/AGENTS.md` and `~/.grok/AGENTS.md` files; delete them yourself if they are still there. (#481)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.88.0...v2.89.0
+
 ## v2.88.0
 
 `dot ai family` now installs `arev`, the review CLI, with the other agent family tools, and `dot remote hold --dry-run` explains its GPU verdicts in full.
