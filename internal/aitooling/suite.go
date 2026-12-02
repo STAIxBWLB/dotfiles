@@ -111,7 +111,7 @@ func (e *Engine) suiteSlot(ctx context.Context, purpose string) (func(), error) 
 func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out, stderr io.Writer, args ...string) error {
 	bin := e.SuiteBinary()
 	if bin == "" {
-		return fmt.Errorf("asuite binary is missing; run %s", suiteInstallHint)
+		return fmt.Errorf("asuite binary is missing; run %s", e.doctorDotCommand(suiteInstallHint))
 	}
 	minimum, err := suiteMinimum(minimum)
 	if err != nil {
@@ -133,10 +133,10 @@ func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out
 	installed, err := e.suiteVersion(ctx, bin)
 	if err != nil {
 		// A version probe is not the requested operation and has no passthrough exit code.
-		return fmt.Errorf("%v; run %s", err, suiteInstallHint)
+		return fmt.Errorf("%v; run %s", err, e.doctorDotCommand(suiteInstallHint))
 	}
 	if compareSuiteVersions(installed, minimum) < 0 {
-		return fmt.Errorf("asuite %s is older than required %s; run %s", installed, minimum, suiteInstallHint)
+		return fmt.Errorf("asuite %s is older than required %s; run %s", installed, minimum, e.doctorDotCommand(suiteInstallHint))
 	}
 	cmd := osexec.CommandContext(ctx, bin, args...)
 	cmd.Env = e.suiteEnvironment()
@@ -200,7 +200,7 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string, allo
 	}
 	base := suiteReleases + "/v" + version
 	if err := e.installSuiteRelease(ctx, base, version, target); err != nil {
-		return SuiteInstallResult{}, fmt.Errorf("install asuite %s: %w; retry %s", version, err, suiteInstallHint)
+		return SuiteInstallResult{}, fmt.Errorf("install asuite %s: %w; retry %s", version, err, e.doctorDotCommand(suiteInstallHint))
 	}
 	path := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
 	return SuiteInstallResult{Detail: fmt.Sprintf("installed asuite %s at %s", version, path), Version: version, Path: path}, nil

@@ -136,3 +136,45 @@ func TestInstallSuiteRefusesDowngradeWithoutConsent(t *testing.T) {
 		t.Fatalf("same version = %+v, %v", res, err)
 	}
 }
+
+func TestSuiteInstallHintsUseTheSelectedHome(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, cause, verb string
+	}{
+		{"missing", "", "asuite binary is missing", "run"},
+		{"version probe", "#!/bin/sh\nexit 1\n", "check asuite version", "run"},
+		{"older than minimum", "#!/bin/sh\nprintf 'asuite 0.1.1\\n'\n", "older than required", "run"},
+		{"install failure", "", "asuite install directory", "retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, explicit := range []bool{false, true} {
+				e := testEngine(t)
+				e.opts.ExplicitHome = explicit
+				ctx := context.Background()
+				var err error
+				if tc.name == "install failure" {
+					// Reject the local destination before downloading anything.
+					if err := os.WriteFile(filepath.Join(e.opts.HomeDir, ".local"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					_, err = e.InstallSuite(ctx, "", "", false)
+				} else {
+					if tc.script != "" {
+						bin := fakeBinary(t, e, "asuite")
+						if err := os.WriteFile(bin, []byte(tc.script), 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					err = e.RunSuite(ctx, "", nil, io.Discard, io.Discard, "list", "--json")
+				}
+				want := "; " + tc.verb + " dot ai suite install"
+				if explicit {
+					want += " --home '" + e.opts.HomeDir + "'"
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.cause) || !strings.HasSuffix(err.Error(), want) {
+					t.Errorf("explicit home=%v, error = %v, want cause %q and suffix %q", explicit, err, tc.cause, want)
+				}
+			}
+		})
+	}
+}
