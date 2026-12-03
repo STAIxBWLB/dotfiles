@@ -1,3 +1,6 @@
+# ── PATH: each directory once, however many init files prepend it (#509) ──
+typeset -U path PATH
+
 # ── Shell config (순서 보장: 00 -> 50) ──
 for f in ~/.config/shell/[0-4]*.sh; do
   [ -r "$f" ] && source "$f"

@@ -29,6 +29,10 @@ never writes:
 | `~/.bashrc.local` | last line of `~/.bashrc` |
 | `~/.ssh/config.d/*` | first line of `~/.ssh/config`, so it applies to every host and its values win over the defaults below it |
 
+In zsh, `~/.zshrc` keeps each `PATH` directory once (`typeset -U path PATH`):
+an installer line that prepends a directory already on `PATH` moves it to the
+front instead of adding a copy.
+
 `dot diff` lists the files `dot apply` would rewrite.
 
 ## GitHub Transport
