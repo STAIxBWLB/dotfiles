@@ -14,3 +14,4 @@ graphify-out/
 /.agenthub/*
 !/.agenthub/config.json
 !/.agenthub/routing.toml
+!/.agenthub/sdlc.toml
