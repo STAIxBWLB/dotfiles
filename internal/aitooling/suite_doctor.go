@@ -190,16 +190,17 @@ func (e *Engine) SuiteDoctor(ctx context.Context, minimum string) SuiteDoctorRep
 }
 
 func (e *Engine) suitePATHFindings() []SuiteFinding {
-	root, err := os.OpenRoot(e.opts.HomeDir)
+	root, dir, err := e.openSuitePATHDir(false)
 	if err != nil {
-		path := filepath.Join(e.opts.HomeDir, suitePATHDir)
-		return []SuiteFinding{{Check: "suite-path-link", State: SuiteFindingWarn, Path: path,
-			Detail: fmt.Sprintf("inspect asuite PATH links: %v", err), Next: e.suiteLinkNext(path, err)}}
+		return []SuiteFinding{{Check: "suite-path-link", State: SuiteFindingWarn, Path: dir,
+			Detail: fmt.Sprintf("could not open asuite PATH directory: %v", err), Next: e.suitePATHDirNext()}}
 	}
-	defer root.Close()
+	if root != nil {
+		defer root.Close()
+	}
 	var out []SuiteFinding
 	for _, name := range suitePATHNames {
-		path := filepath.Join(e.opts.HomeDir, suitePATHDir, name)
+		path := filepath.Join(dir, name)
 		missing, err := e.suiteLinkState(root, name)
 		if missing || err != nil {
 			detail := "managed asuite PATH link is missing"
