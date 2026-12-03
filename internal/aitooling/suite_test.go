@@ -359,3 +359,22 @@ func TestInstallSuiteFollowsSymlinkedPATHDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestSuiteForeignLinkMessageNamesAcceptedTargets(t *testing.T) {
+	e := testEngine(t)
+	dir := filepath.Join(e.opts.HomeDir, suitePATHDir)
+	for _, name := range suitePATHNames {
+		writeDoctorFile(t, filepath.Join(dir, name), "unmanaged", 0o700)
+	}
+	findings := e.suitePATHFindings()
+	if len(findings) != 2 {
+		t.Fatalf("doctor findings = %+v", findings)
+	}
+	for _, f := range findings {
+		launcher := strings.Contains(f.Detail, "store launcher")
+		if !strings.Contains(f.Detail, "managed asuite binary") || launcher != (filepath.Base(f.Path) == "asuite") ||
+			!strings.Contains(f.Next, "remove or rename") {
+			t.Errorf("finding for %s = %+v", f.Path, f)
+		}
+	}
+}
