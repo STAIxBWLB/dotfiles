@@ -271,9 +271,10 @@ func TestInstallSuiteAcceptsStoreLauncher(t *testing.T) {
 			t.Setenv("AGENTHUB_HOME", hubHome)
 			store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
 			e.opts.ExplicitHome = mode == "explicit-home"
-			if mode == "suite-home" {
+			switch mode {
+			case "suite-home":
 				store = suiteHome
-			} else if mode == "hub-home" {
+			case "hub-home":
 				t.Setenv("AGENT_SUITE_HOME", "")
 				store = filepath.Join(hubHome, "suite")
 			}
