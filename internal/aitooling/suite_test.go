@@ -266,7 +266,10 @@ func TestInstallSuiteAcceptsStoreLauncher(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			e := testEngine(t)
 			writeDoctorSuite(t, e, DefaultSuiteMinimum)
-			suiteHome, hubHome := t.TempDir(), t.TempDir()
+			suiteHome, hubHome := filepath.Join(t.TempDir(), "suite-home"), t.TempDir()
+			if err := os.Symlink(t.TempDir(), suiteHome); err != nil {
+				t.Fatal(err)
+			}
 			t.Setenv("AGENT_SUITE_HOME", " "+suiteHome+" ")
 			t.Setenv("AGENTHUB_HOME", hubHome)
 			store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
@@ -334,6 +337,10 @@ func TestInstallSuiteFollowsSymlinkedPATHDirectory(t *testing.T) {
 			}
 			findings := e.suitePATHFindings()
 			if kind == "file" {
+				resolved, err := filepath.EvalSymlinks(resolved)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], resolved) ||
 					len(findings) != 1 || findings[0].Path != resolved || !strings.Contains(findings[0].Next, dir) {
 					t.Fatalf("install = %+v; doctor findings = %+v", result, findings)

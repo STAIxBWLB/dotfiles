@@ -58,10 +58,16 @@ func (e *Engine) suiteStoreLauncher() string {
 	if !filepath.IsAbs(store) {
 		return ""
 	}
-	if resolved, err := filepath.EvalSymlinks(store); err == nil {
-		store = resolved
-	}
 	return filepath.Join(store, "bin", "asuite")
+}
+
+// suiteLinkTarget normalizes directory aliases while keeping the binary name
+// itself, so links through a different launcher remain foreign.
+func suiteLinkTarget(path string) string {
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return filepath.Clean(path)
 }
 
 func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err error) {
@@ -85,9 +91,14 @@ func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err e
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(root.Name(), target)
 	}
-	target = filepath.Clean(target)
-	if target == filepath.Join(e.opts.HomeDir, suiteBinaryRel) || (name == "asuite" && target == e.suiteStoreLauncher()) {
+	target = suiteLinkTarget(target)
+	if target == suiteLinkTarget(filepath.Join(e.opts.HomeDir, suiteBinaryRel)) {
 		return false, nil
+	}
+	if name == "asuite" {
+		if launcher := e.suiteStoreLauncher(); launcher != "" && target == suiteLinkTarget(launcher) {
+			return false, nil
+		}
 	}
 	return false, errForeignSuiteLink
 }
