@@ -183,9 +183,35 @@ func (e *Engine) SuiteDoctor(ctx context.Context, minimum string) SuiteDoctorRep
 		return report
 	}
 	report.Findings = append(report.Findings, e.suiteBinaryFinding(ctx, &report))
+	report.Findings = append(report.Findings, e.suitePATHFindings()...)
 	report.Findings = append(report.Findings, e.legacyServedFindings()...)
 	report.Findings = append(report.Findings, e.legacyHostEntryFindings()...)
 	return report
+}
+
+func (e *Engine) suitePATHFindings() []SuiteFinding {
+	root, dir, err := e.openSuitePATHDir(false)
+	if err != nil {
+		return []SuiteFinding{{Check: "suite-path-link", State: SuiteFindingWarn, Path: dir,
+			Detail: fmt.Sprintf("could not open asuite PATH directory: %v", err), Next: e.suitePATHDirNext()}}
+	}
+	if root != nil {
+		defer root.Close()
+	}
+	var out []SuiteFinding
+	for _, name := range suitePATHNames {
+		path := filepath.Join(dir, name)
+		missing, err := e.suiteLinkState(root, name)
+		if missing || err != nil {
+			detail := "managed asuite PATH link is missing"
+			if err != nil {
+				detail = err.Error()
+			}
+			out = append(out, SuiteFinding{Check: "suite-path-link", State: SuiteFindingWarn,
+				Detail: detail, Path: path, Next: e.suiteLinkNext(path, err)})
+		}
+	}
+	return out
 }
 
 func (e *Engine) suiteBinaryFinding(ctx context.Context, report *SuiteDoctorReport) SuiteFinding {

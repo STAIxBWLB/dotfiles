@@ -131,6 +131,13 @@ Dot-owned state trees:
   Release files are staged under `~/.local/share/dotfiles/asuite/.staging-*`.
   The installer writes a sibling `.asuite-*` temporary file and atomically
   renames it into place.
+- `~/.local/bin/asuite` and `~/.local/bin/ast` are created by
+  `dot ai suite install` as symlinks to the managed binary above. Dot preserves
+  existing entries at either path and reports conflicts. A symlinked
+  `~/.local/bin` is followed to its directory and new links use absolute
+  targets. The `asuite` name is shared: a link to the suite store launcher
+  is also valid after asuite adoption. The `ast` name always targets the
+  dot-managed binary.
 - `~/.local/share/dotfiles/tools/dot/` is written by standalone `dot update`
   and `dot rollback`: verified release binaries in `<version>/bin/dot`, the
   previously installed binary (a `snapshot-<sha256>` directory for a development
@@ -606,13 +613,16 @@ ownership of its own bundle.
 
 ## asuite Owns
 
-asuite owns the agent tool family (#483). Dot writes none of these paths; it
-only runs asuite through `dot ai family` and reads them for diagnostics.
+asuite owns the agent tool family (#483). Dot runs asuite through
+`dot ai family` and reads its paths for diagnostics. The shared launcher
+name is documented below.
 
 - The family store: asuite's suite store (default `~/.agenthub/suite`) and the
   legacy prefixes `~/.local/share/dotfiles/tools/<id>/` that asuite adopts.
   `~/.local/share/dotfiles/tools/dot/` stays dot's own install tree.
-- `~/.local/bin/<bin>` entries for family tools.
+- `~/.local/bin/<bin>` entries for family tools. The `asuite` entry is shared
+  with `dot ai suite install`, which creates it only when it is missing and
+  accepts asuite's store launcher there. Dot owns the `ast` link.
 - Host MCP entries for family tools in host configs, except the Kiro and
   Copilot entries `dot ai mcp install` still writes until asuite syncs those
   hosts.

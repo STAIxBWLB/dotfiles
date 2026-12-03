@@ -178,3 +178,184 @@ func TestSuiteInstallHintsUseTheSelectedHome(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallSuiteRepairsPATHLinksWithoutReinstalling(t *testing.T) {
+	e := testEngine(t)
+	writeDoctorSuite(t, e, DefaultSuiteMinimum)
+	ctx := context.Background()
+	home, managed := e.opts.HomeDir, filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+	dir := filepath.Join(home, suitePATHDir)
+	e.opts.DryRun = true
+	plan, err := e.InstallSuite(ctx, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range suitePATHNames {
+		if !strings.Contains(plan.Detail, "would link "+filepath.Join(dir, name)+" to "+managed) {
+			t.Errorf("dry run omitted %s: %s", name, plan.Detail)
+		}
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run created a PATH directory: %v", err)
+	}
+	e.opts.DryRun = false
+	result, err := e.InstallSuite(ctx, "", "", false)
+	if err != nil || len(result.Warnings) != 0 || result.Path != managed || !strings.Contains(result.Detail, "already available") {
+		t.Fatalf("install = %+v, %v", result, err)
+	}
+	for _, name := range suitePATHNames {
+		path := filepath.Join(dir, name)
+		target, err := filepath.EvalSymlinks(path)
+		realManaged, wantErr := filepath.EvalSymlinks(managed)
+		if err != nil || wantErr != nil || target != realManaged {
+			t.Fatalf("%s resolves to %q, %v; want %q, %v", path, target, err, realManaged, wantErr)
+		}
+	}
+	before, err := os.Lstat(filepath.Join(dir, "ast"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = e.InstallSuite(ctx, "", "", false)
+	after, statErr := os.Lstat(filepath.Join(dir, "ast"))
+	if err != nil || statErr != nil || len(result.Warnings) != 0 || result.Path != "" || !os.SameFile(before, after) {
+		t.Fatalf("repeat install changed the path: %+v, %v, %v", result, err, statErr)
+	}
+}
+
+func TestInstallSuitePreservesForeignAlias(t *testing.T) {
+	for _, kind := range []string{"file", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			e := testEngine(t)
+			writeDoctorSuite(t, e, DefaultSuiteMinimum)
+			alias := filepath.Join(e.opts.HomeDir, suitePATHDir, "ast")
+			const foreign = "foreign-entry"
+			if err := os.MkdirAll(filepath.Dir(alias), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			read := os.Readlink
+			if kind == "symlink" {
+				if err := os.Symlink(foreign, alias); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeDoctorFile(t, alias, foreign, 0o700)
+				read = func(path string) (string, error) {
+					data, err := os.ReadFile(path)
+					return string(data), err
+				}
+			}
+			result, err := e.InstallSuite(context.Background(), "", "", false)
+			if err != nil || len(result.Warnings) != 1 ||
+				!strings.Contains(result.Warnings[0], alias) ||
+				!strings.Contains(result.Warnings[0], "remove or rename") ||
+				!strings.Contains(result.Warnings[0], "dot ai suite install --home") {
+				t.Fatalf("install = %+v, %v", result, err)
+			}
+			if got, err := read(alias); err != nil || got != foreign {
+				t.Fatalf("foreign alias = %q, %v", got, err)
+			}
+			if _, err := os.Readlink(filepath.Join(filepath.Dir(alias), "asuite")); err != nil {
+				t.Fatalf("asuite was not linked: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstallSuiteAcceptsStoreLauncher(t *testing.T) {
+	for _, mode := range []string{"explicit-home", "suite-home", "hub-home"} {
+		t.Run(mode, func(t *testing.T) {
+			e := testEngine(t)
+			writeDoctorSuite(t, e, DefaultSuiteMinimum)
+			suiteHome, hubHome := filepath.Join(t.TempDir(), "suite-home"), t.TempDir()
+			if err := os.Symlink(t.TempDir(), suiteHome); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENT_SUITE_HOME", " "+suiteHome+" ")
+			t.Setenv("AGENTHUB_HOME", hubHome)
+			store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
+			e.opts.ExplicitHome = mode == "explicit-home"
+			switch mode {
+			case "suite-home":
+				store = suiteHome
+			case "hub-home":
+				t.Setenv("AGENT_SUITE_HOME", "")
+				store = filepath.Join(hubHome, "suite")
+			}
+			launcher := filepath.Join(store, "bin", "asuite")
+			writeDoctorFile(t, launcher, "", 0o700)
+			alias := filepath.Join(e.opts.HomeDir, suitePATHDir, "asuite")
+			if err := os.MkdirAll(filepath.Dir(alias), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(launcher, alias); err != nil {
+				t.Fatal(err)
+			}
+			result, err := e.InstallSuite(context.Background(), "", "", false)
+			if err != nil || len(result.Warnings) != 0 {
+				t.Fatalf("install = %+v, %v", result, err)
+			}
+			if got, err := os.Readlink(alias); err != nil || got != launcher {
+				t.Fatalf("launcher link = %q, %v", got, err)
+			}
+			if findings := e.suitePATHFindings(); len(findings) != 0 {
+				t.Fatalf("doctor findings = %+v", findings)
+			}
+			ast := filepath.Join(filepath.Dir(alias), "ast")
+			if err := os.Remove(ast); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(launcher, ast); err != nil {
+				t.Fatal(err)
+			}
+			if findings := e.suitePATHFindings(); len(findings) != 1 || findings[0].Path != ast || findings[0].State != SuiteFindingWarn {
+				t.Fatalf("doctor findings for ast = %+v", findings)
+			}
+		})
+	}
+}
+
+func TestInstallSuiteFollowsSymlinkedPATHDirectory(t *testing.T) {
+	for _, kind := range []string{"directory", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			e := testEngine(t)
+			writeDoctorSuite(t, e, DefaultSuiteMinimum)
+			dir := filepath.Join(e.opts.HomeDir, suitePATHDir)
+			resolved := filepath.Join(t.TempDir(), kind)
+			if kind == "directory" {
+				if err := os.Mkdir(resolved, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeDoctorFile(t, resolved, "keep", 0o600)
+			}
+			if err := os.Symlink(resolved, dir); err != nil {
+				t.Fatal(err)
+			}
+			result, err := e.InstallSuite(context.Background(), "", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings := e.suitePATHFindings()
+			if kind == "file" {
+				resolved, err := filepath.EvalSymlinks(resolved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], resolved) ||
+					len(findings) != 1 || findings[0].Path != resolved || !strings.Contains(findings[0].Next, dir) {
+					t.Fatalf("install = %+v; doctor findings = %+v", result, findings)
+				}
+				return
+			}
+			if len(result.Warnings) != 0 || len(findings) != 0 {
+				t.Fatalf("install = %+v; doctor findings = %+v", result, findings)
+			}
+			managed := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+			for _, name := range suitePATHNames {
+				if got, err := os.Readlink(filepath.Join(resolved, name)); err != nil || got != managed {
+					t.Fatalf("%s link = %q, %v; want %q", name, got, err, managed)
+				}
+			}
+		})
+	}
+}

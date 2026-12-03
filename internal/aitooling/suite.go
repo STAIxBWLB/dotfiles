@@ -147,11 +147,12 @@ func (e *Engine) RunSuite(ctx context.Context, minimum string, in io.Reader, out
 	return cmd.Run()
 }
 
-// SuiteInstallResult identifies the binary when a release was activated.
+// SuiteInstallResult identifies the binary when installation or its PATH links changed.
 type SuiteInstallResult struct {
-	Detail  string
-	Version string
-	Path    string
+	Detail   string
+	Version  string
+	Path     string
+	Warnings []string
 }
 
 // InstallSuite installs a verified asuite release, defaulting to the configured minimum.
@@ -177,7 +178,7 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string, allo
 		return SuiteInstallResult{}, err
 	}
 	if e.opts.DryRun {
-		return SuiteInstallResult{Detail: "would install asuite " + version}, nil
+		return e.withSuitePATHLinks(SuiteInstallResult{Detail: "would install asuite " + version}, version), nil
 	}
 	if err := e.validateSuiteHome(); err != nil {
 		return SuiteInstallResult{}, err
@@ -192,7 +193,7 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string, allo
 			order := compareSuiteVersions(current, version)
 			switch {
 			case order == 0, order > 0 && !requested:
-				return SuiteInstallResult{Detail: fmt.Sprintf("asuite %s is already available at %s", current, bin)}, nil
+				return e.withSuitePATHLinks(SuiteInstallResult{Detail: fmt.Sprintf("asuite %s is already available at %s", current, bin)}, current), nil
 			case order > 0 && !allowDowngrade:
 				return SuiteInstallResult{}, fmt.Errorf("asuite %s is installed at %s, newer than the requested %s; pass --allow-downgrade to replace it", current, bin, version)
 			}
@@ -203,7 +204,7 @@ func (e *Engine) InstallSuite(ctx context.Context, minimum, version string, allo
 		return SuiteInstallResult{}, fmt.Errorf("install asuite %s: %w; retry %s", version, err, e.doctorDotCommand(suiteInstallHint))
 	}
 	path := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
-	return SuiteInstallResult{Detail: fmt.Sprintf("installed asuite %s at %s", version, path), Version: version, Path: path}, nil
+	return e.withSuitePATHLinks(SuiteInstallResult{Detail: fmt.Sprintf("installed asuite %s at %s", version, path), Version: version, Path: path}, version), nil
 }
 
 func suiteTarget(goos, goarch string) (string, error) {

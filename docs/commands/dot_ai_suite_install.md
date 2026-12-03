@@ -2,6 +2,11 @@
 
 Install or update asuite from a verified release
 
+### Synopsis
+
+Install or update the verified asuite binary and link asuite and ast in
+~/.local/bin.
+
 ```
 dot ai suite install [flags]
 ```
