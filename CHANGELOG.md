@@ -2,6 +2,24 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.90.0
+
+`dot ai suite install` now links `asuite` and its short alias `ast` into `~/.local/bin`.
+
+### New
+
+- `dot ai suite install` links `~/.local/bin/asuite` and `~/.local/bin/ast` to the asuite binary dot manages, so any shell with `~/.local/bin` on its PATH can run `asuite` or `ast` directly. Rerunning it adds any missing link, `--dry-run` lists the links it would create without writing them, and `--home` applies to the links as well. If `~/.local/bin` is a symlink to a directory, the links go into that directory. (#506)
+
+### Improved
+
+- `dot ai suite doctor` warns when `~/.local/bin/asuite` or `~/.local/bin/ast` is missing or points somewhere else, and names the step to fix it. (#506)
+
+### Action needed
+
+- After upgrading with `dot update` or `brew upgrade dotfiles`, run `dot ai suite install` once to create the links. An existing file or other link at either path is left alone and reported; remove or rename it, then rerun the command. A `~/.local/bin/asuite` link that asuite created with `dot ai family install asuite --adopt` is kept and counts as healthy. (#506)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.89.1...v2.90.0
+
 ## v2.89.1
 
 `dot ai auth` and `dot ai update schedule` commands that act on your own account or launchd domain now refuse `--home` and `DOTFILES_HOME` instead of mixing that home with yours, and the repair commands dot prints keep the home you selected.
