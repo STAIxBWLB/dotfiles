@@ -13,6 +13,9 @@ const suitePATHDir = ".local/bin"
 var suitePATHNames = [...]string{"asuite", "ast"}
 var errForeignSuiteLink = errors.New("entry is not a symlink to the managed asuite binary")
 
+// errForeignAsuiteLink names the store launcher that the shared asuite entry also accepts.
+var errForeignAsuiteLink = fmt.Errorf("%w or to asuite's store launcher", errForeignSuiteLink)
+
 // openSuitePATHDir returns a nil root when the directory is absent in read-only mode.
 func (e *Engine) openSuitePATHDir(create bool) (root *os.Root, dir string, err error) {
 	dir = filepath.Join(e.opts.HomeDir, suitePATHDir)
@@ -81,8 +84,12 @@ func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err e
 	if err != nil {
 		return false, err
 	}
+	foreign := errForeignSuiteLink
+	if name == "asuite" {
+		foreign = errForeignAsuiteLink
+	}
 	if info.Mode()&os.ModeSymlink == 0 {
-		return false, errForeignSuiteLink
+		return false, foreign
 	}
 	target, err := root.Readlink(name)
 	if err != nil {
@@ -100,7 +107,7 @@ func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err e
 			return false, nil
 		}
 	}
-	return false, errForeignSuiteLink
+	return false, foreign
 }
 
 func (e *Engine) suitePATHDirNext() string {
