@@ -178,3 +178,85 @@ func TestSuiteInstallHintsUseTheSelectedHome(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallSuiteRepairsPATHLinksWithoutReinstalling(t *testing.T) {
+	e := testEngine(t)
+	writeDoctorSuite(t, e, DefaultSuiteMinimum)
+	ctx := context.Background()
+	home, managed := e.opts.HomeDir, filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+	dir := filepath.Join(home, suitePATHDir)
+	e.opts.DryRun = true
+	plan, err := e.InstallSuite(ctx, "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range suitePATHNames {
+		if !strings.Contains(plan.Detail, "would link "+filepath.Join(dir, name)+" to "+managed) {
+			t.Errorf("dry run omitted %s: %s", name, plan.Detail)
+		}
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run created a PATH directory: %v", err)
+	}
+	e.opts.DryRun = false
+	result, err := e.InstallSuite(ctx, "", "", false)
+	if err != nil || len(result.Warnings) != 0 || result.Path != managed || !strings.Contains(result.Detail, "already available") {
+		t.Fatalf("install = %+v, %v", result, err)
+	}
+	for _, name := range suitePATHNames {
+		path := filepath.Join(dir, name)
+		target, err := filepath.EvalSymlinks(path)
+		realManaged, wantErr := filepath.EvalSymlinks(managed)
+		if err != nil || wantErr != nil || target != realManaged {
+			t.Fatalf("%s resolves to %q, %v; want %q, %v", path, target, err, realManaged, wantErr)
+		}
+	}
+	before, err := os.Lstat(filepath.Join(dir, "ast"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = e.InstallSuite(ctx, "", "", false)
+	after, statErr := os.Lstat(filepath.Join(dir, "ast"))
+	if err != nil || statErr != nil || len(result.Warnings) != 0 || result.Path != "" || !os.SameFile(before, after) {
+		t.Fatalf("repeat install changed the path: %+v, %v, %v", result, err, statErr)
+	}
+}
+
+func TestInstallSuitePreservesForeignAlias(t *testing.T) {
+	for _, kind := range []string{"file", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			e := testEngine(t)
+			writeDoctorSuite(t, e, DefaultSuiteMinimum)
+			alias := filepath.Join(e.opts.HomeDir, suitePATHDir, "ast")
+			const foreign = "foreign-entry"
+			if err := os.MkdirAll(filepath.Dir(alias), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			read := os.Readlink
+			if kind == "symlink" {
+				if err := os.Symlink(foreign, alias); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeDoctorFile(t, alias, foreign, 0o700)
+				read = func(path string) (string, error) {
+					data, err := os.ReadFile(path)
+					return string(data), err
+				}
+			}
+			result, err := e.InstallSuite(context.Background(), "", "", false)
+			if err != nil || len(result.Warnings) != 1 ||
+				!strings.Contains(result.Warnings[0], alias) ||
+				!strings.Contains(result.Warnings[0], "remove or rename") ||
+				!strings.Contains(result.Warnings[0], "dot ai suite install --home") {
+				t.Fatalf("install = %+v, %v", result, err)
+			}
+			if got, err := read(alias); err != nil || got != foreign {
+				t.Fatalf("foreign alias = %q, %v", got, err)
+			}
+			if _, err := os.Readlink(filepath.Join(filepath.Dir(alias), "asuite")); err != nil {
+				t.Fatalf("asuite was not linked: %v", err)
+			}
+		})
+	}
+}

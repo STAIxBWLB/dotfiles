@@ -6,6 +6,20 @@
       "state": "fail",
       "detail": "asuite binary is missing",
       "next": "dot ai suite install"
+    },
+    {
+      "check": "suite-path-link",
+      "state": "warn",
+      "detail": "managed asuite PATH link is missing",
+      "path": "@HOME@/.local/bin/asuite",
+      "next": "run dot ai suite install"
+    },
+    {
+      "check": "suite-path-link",
+      "state": "warn",
+      "detail": "managed asuite PATH link is missing",
+      "path": "@HOME@/.local/bin/ast",
+      "next": "run dot ai suite install"
     }
   ]
 }

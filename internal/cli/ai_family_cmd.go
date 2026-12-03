@@ -70,7 +70,7 @@ Adoption replaces existing ~/.local/bin/<bin> entries, including regular files.`
 
 func newAISuiteCmd() *cobra.Command {
 	c := &cobra.Command{Use: "suite", Short: "Manage the asuite binary"}
-	install := &cobra.Command{Use: "install", Short: "Install or update asuite from a verified release", Example: "  dot ai suite install", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	install := &cobra.Command{Use: "install", Short: "Install or update asuite from a verified release", Long: "Install or update the verified asuite binary and link asuite and ast in\n~/.local/bin.", Example: "  dot ai suite install", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		minimum, err := suiteMinimumForCmd(cmd)
 		if err != nil {
 			return err
@@ -84,7 +84,11 @@ func newAISuiteCmd() *cobra.Command {
 		if result.Path != "" {
 			auditSuiteEventBestEffort(cmd, "ai.suite.install", map[string]any{"version": result.Version, "path": result.Path})
 		}
-		printerFrom(cmd).Line("%s", result.Detail)
+		p := printerFrom(cmd)
+		p.Line("%s", result.Detail)
+		for _, warning := range result.Warnings {
+			p.Warn("%s", warning)
+		}
 		return nil
 	}}
 	install.Flags().String("version", "", "release version to install (defaults to the configured minimum)")

@@ -104,6 +104,9 @@ func TestSuiteDoctorAsuiteState(t *testing.T) {
 	t.Run("clean", func(t *testing.T) {
 		e := testEngine(t)
 		writeDoctorSuite(t, e, "0.2.0")
+		if result := e.withSuitePATHLinks(SuiteInstallResult{}, "0.2.0"); len(result.Warnings) != 0 {
+			t.Fatal(result.Warnings)
+		}
 		r := e.SuiteDoctor(context.Background(), "0.1.3")
 		if r.Failed() || len(r.Findings) != 1 || r.Findings[0].State != SuiteFindingOK {
 			t.Fatalf("report = %+v", r)
@@ -492,5 +495,19 @@ func TestSuiteDoctorRemediationStaysInExplicitHome(t *testing.T) {
 	report := e.SuiteDoctor(context.Background(), "")
 	if len(report.Findings) == 0 || report.Findings[0].Next != suiteInstallHint+flag {
 		t.Fatalf("missing-suite hint = %+v", report)
+	}
+}
+
+func TestSuiteDoctorWarnsAboutMissingAndForeignPATHLinks(t *testing.T) {
+	e := testEngine(t)
+	writeDoctorSuite(t, e, DefaultSuiteMinimum)
+	foreign := filepath.Join(e.opts.HomeDir, suitePATHDir, "ast")
+	writeDoctorFile(t, foreign, "unmanaged", 0o700)
+	findings := e.suitePATHFindings()
+	if len(findings) != 2 || findings[0].State != SuiteFindingWarn || findings[1].State != SuiteFindingWarn ||
+		!strings.Contains(findings[0].Detail, "missing") || findings[1].Path != foreign ||
+		!strings.Contains(findings[1].Next, "remove or rename") ||
+		!strings.Contains(findings[0].Next, "dot ai suite install --home") {
+		t.Fatalf("findings = %+v", findings)
 	}
 }

@@ -131,6 +131,9 @@ Dot-owned state trees:
   Release files are staged under `~/.local/share/dotfiles/asuite/.staging-*`.
   The installer writes a sibling `.asuite-*` temporary file and atomically
   renames it into place.
+- `~/.local/bin/asuite` and `~/.local/bin/ast` are created by
+  `dot ai suite install` as symlinks to the managed binary above. Dot preserves
+  existing entries at either path and reports conflicts.
 - `~/.local/share/dotfiles/tools/dot/` is written by standalone `dot update`
   and `dot rollback`: verified release binaries in `<version>/bin/dot`, the
   previously installed binary (a `snapshot-<sha256>` directory for a development
