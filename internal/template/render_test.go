@@ -1,6 +1,9 @@
 package template
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -343,6 +346,45 @@ func TestRender_SSHConfigIncludesConfigDForEveryHost(t *testing.T) {
 		}
 	}
 	t.Fatalf("no Include ~/.ssh/config.d/*:\n%s", out)
+}
+
+// Installer lines in ~/.zshenv, ~/.zprofile and ~/.zshrc.local prepend
+// directories already on PATH; ~/.zshrc must leave each one once (#509).
+func TestRender_ZshrcDeduplicatesPath(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh not installed")
+	}
+	out, err := NewEngine().Render("shell/zshrc.tmpl", map[string]any{"Timezone": "UTC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	for name, body := range map[string]string{
+		".zshrc":       string(out),
+		".zshrc.local": "export PATH=\"$HOME/.local/bin:$PATH\"\nexport PATH=\"$PATH:/usr/bin\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dup := home + "/.local/bin"
+	cmd := exec.Command(zsh, "-fc", `source "$HOME/.zshrc" 2>/dev/null; print -r -- "$PATH"`)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + dup + ":/usr/bin:" + dup + ":/bin:/usr/bin"}
+	got, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("zsh: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, dir := range strings.Split(strings.TrimSpace(string(got)), ":") {
+		if seen[dir] {
+			t.Errorf("PATH repeats %s: %s", dir, got)
+		}
+		seen[dir] = true
+	}
+	if !seen[dup] || !seen["/usr/bin"] {
+		t.Errorf("PATH lost a directory: %s", got)
+	}
 }
 
 // Installer lines belong in the user-owned .local files, sourced last (#396).
