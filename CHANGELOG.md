@@ -2,6 +2,12 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.90.2
+
+Maintenance release: no user-facing changes.
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.90.1...v2.90.2
+
 ## v2.90.1
 
 In zsh, `PATH` now lists each directory once, and the `dot ai suite doctor` warning for `~/.local/bin/asuite` names both targets it accepts.
