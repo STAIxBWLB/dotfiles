@@ -518,6 +518,11 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 	}
 	// Recheck immediately before mutation; do not silently install a moved target.
 	fresh, err := e.brewPackage(ctx, path, s)
+	// The host check above judged p's kind; a package that changed kind or name
+	// is a different plan.
+	if err == nil && (fresh.kind != p.kind || fresh.name != p.name) {
+		err = fmt.Errorf("homebrew package changed from %s %s to %s %s before installation; inspect and retry", p.kind, p.name, fresh.kind, fresh.name)
+	}
 	if err != nil || fresh.pinned || fresh.version != target {
 		r.Status = "deferred-provider"
 		r.Detail = "Homebrew metadata or pin changed before installation; inspect and retry"

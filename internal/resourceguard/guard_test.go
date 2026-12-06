@@ -285,6 +285,43 @@ func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	}
 }
 
+// #515: a light acquisition acts on the slot settings alone, so an override
+// that only bypassed pressure ending mid-acquire does not defer it, while one
+// that set the slot capacity it used still does.
+func TestLightAcquireRechecksOnlySlotOverrides(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "")
+	for _, tc := range []struct {
+		name      string
+		override  admission.RelaxOverride
+		wantDefer bool
+	}{
+		{"pressure only", admission.RelaxOverride{Ignore: []string{"pressure"}}, false},
+		{"slot bypass", admission.RelaxOverride{Ignore: []string{"slot"}}, true},
+		{"slot capacity", admission.RelaxOverride{Set: map[string]string{admission.KeyMaintenanceSlots: "2"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, none := healthySnapshot(), []string(nil)
+			a, store := testAdapter(t, &snap, &none)
+			tc.override.SetAt, tc.override.ExpiresAt = time.Now(), time.Now().Add(time.Minute)
+			if err := store.SaveRelaxOverride(tc.override); err != nil {
+				t.Fatalf("seeding the override: %v", err)
+			}
+			a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+			release, err := a.acquire(context.Background(), Options{Purpose: "dot rollback", ScopeKey: "tooling"})
+			if tc.wantDefer {
+				if !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+					t.Fatalf("err = %v, want the defer because the slot override ended", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want admitted: the ended override did not set the slot", err)
+			}
+			release()
+		})
+	}
+}
+
 // AC4 (#412): DOT_ADMISSION_IGNORE=slot admits a second job in a busy repo, in
 // an overflow slot that status lists, never without a lease.
 func TestAdapterIgnoreSlotTakesOverflowLease(t *testing.T) {
