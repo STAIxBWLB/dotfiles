@@ -470,3 +470,28 @@ func TestPruneExpiredOverrideRereadsUnderTheLock(t *testing.T) {
 		t.Fatalf("prune left an expired override on disk: %v", err)
 	}
 }
+
+// #515: an override that sets only removed prebuilt.* keys changes nothing, so
+// it resolves as no override; a mixed one keeps its live keys and stays active.
+func TestResolvePolicySkipsRetiredOnlyOverride(t *testing.T) {
+	clearIgnoreEnv(t)
+	store := NewStore(filepath.Join(t.TempDir(), "admission"), nil)
+	save := func(set map[string]string) {
+		t.Helper()
+		if err := store.SaveRelaxOverride(RelaxOverride{
+			SetAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), Set: set,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(map[string]string{"prebuilt.safety_window": "10s"})
+	policy, err := store.ResolvePolicy(ResolveOptions{})
+	if err != nil || policy.Relax != nil {
+		t.Fatalf("retired-only override = %v, relax %+v; want no override", err, policy.Relax)
+	}
+	save(map[string]string{"prebuilt.safety_window": "10s", KeyHeavyPerRepo: "2"})
+	policy, err = store.ResolvePolicy(ResolveOptions{})
+	if err != nil || policy.Relax == nil || policy.Slots.HeavyPerRepo != 2 {
+		t.Fatalf("mixed override = %v, relax %+v slots %+v; want it applied", err, policy.Relax, policy.Slots)
+	}
+}

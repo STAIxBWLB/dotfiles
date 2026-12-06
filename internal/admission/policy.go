@@ -278,7 +278,7 @@ func (o *PolicyOverrides) SetKey(key, value string) error {
 		return setNames(&o.UncoveredIgnoreNames)
 	}
 	if strings.HasPrefix(key, retiredSection+".") {
-		return fmt.Errorf("%w: %s%s (dot's own updates no longer wait for host load)", ErrRetiredKey, policyKeyPrefix, key)
+		return fmt.Errorf("%w: %s%s; drop this assignment (verified dot updates no longer wait for host load; `dot admit relax --help` lists the supported keys)", ErrRetiredKey, policyKeyPrefix, key)
 	}
 	return fmt.Errorf("unknown admission policy key %q (known keys: %s)",
 		policyKeyPrefix+key, strings.Join(KeyOrder(), ", "))

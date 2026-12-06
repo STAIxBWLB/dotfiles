@@ -66,6 +66,11 @@ func (s *Store) ResolvePolicy(opts ResolveOptions) (Policy, error) {
 		if relaxIgnore, err = relax.IgnoreSet(); err != nil {
 			return Policy{}, err
 		}
+		if relaxOverrides.IsZero() && !relaxIgnore.Any() {
+			// Only retired keys: the override changes nothing, so it must not
+			// bound the gate's validity or be rechecked at commit.
+			relax = nil
+		}
 	}
 	policy, sources, err := resolvePolicy(configOverrides, relaxOverrides)
 	if err != nil {
