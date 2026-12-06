@@ -476,18 +476,59 @@ func normalizeRemotePeerNames(ctx context.Context, runner *exec.Runner, cfg *Con
 	return nil
 }
 
+const peerSkippedPrefix = "skipping non-regular file "
+
+// peerInventoryLines splits rsync inventory stdout into lines, undoing one
+// interleave. rsync's generator and receiver are separate processes writing
+// the same stdout through their own buffers, so a complete warning line from
+// one can land inside an --out-format record from the other (#523): the
+// record arrives as "prefix" + warning, then its continuation line. The
+// warning is kept as its own line and the record halves are rejoined. A
+// split with no continuation line is refused.
+func peerInventoryLines(stdout string) ([]string, error) {
+	lines := strings.Split(stdout, "\n")
+	out := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		at := strings.Index(line, peerSkippedPrefix)
+		if at <= 0 {
+			out = append(out, line)
+			continue
+		}
+		j := i + 1
+		for j < len(lines) && strings.HasPrefix(lines[j], peerSkippedPrefix) {
+			j++
+		}
+		// The last element is what follows the final newline, so it cannot
+		// be the continuation; an empty line before it can (the split fell
+		// right before the record's newline).
+		if j >= len(lines)-1 || strings.HasPrefix(lines[j], "@@") {
+			return nil, fmt.Errorf("peer inventory: rsync warning inside record %q", line)
+		}
+		out = append(out, line[at:])
+		out = append(out, lines[i+1:j]...)
+		// Reprocess the rejoined record: it may hold a second warning.
+		lines[j] = line[:at] + lines[j]
+		i = j - 1
+	}
+	return out, nil
+}
+
 func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline map[string]Fingerprint, requireNFD bool) (PeerSnapshot, error) {
+	lines, err := peerInventoryLines(stdout)
+	if err != nil {
+		return nil, err
+	}
 	out := PeerSnapshot{}
-	for _, raw := range strings.Split(stdout, "\n") {
+	for _, raw := range lines {
 		if raw == "" {
 			continue
 		}
 		if !strings.HasPrefix(raw, "@@") {
-			const skippedPrefix = "skipping non-regular file "
-			if strings.HasPrefix(raw, skippedPrefix) {
+			if strings.HasPrefix(raw, peerSkippedPrefix) {
 				// The peer's rsync writes this warning, so -8 (a client option)
 				// does not reach it and it escapes bytes 0x80-0x9f (#364).
-				skipped, err := strconv.Unquote(decodeRsyncHighBytes(strings.TrimPrefix(raw, skippedPrefix)))
+				skipped, err := strconv.Unquote(decodeRsyncHighBytes(strings.TrimPrefix(raw, peerSkippedPrefix)))
 				if err != nil {
 					return nil, fmt.Errorf("peer inventory: malformed non-regular warning %q", raw)
 				}

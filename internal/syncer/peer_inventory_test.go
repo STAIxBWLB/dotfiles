@@ -53,6 +53,40 @@ func TestParsePeerRemoteInventoryIgnoresUnknownNonRegularButRejectsBaselineTrans
 	}
 }
 
+// #523: the receiver's warning landed inside a generator record, right after
+// the high bytes of an NFD jamo whose 0x8b byte rsync escapes as \#213.
+func TestParsePeerRemoteInventoryRejoinsRecordSplitByWarning(t *testing.T) {
+	name := norm.NFD.String("자료/과업지시서.txt")
+	cut := strings.Index(name, "\x8b")
+	if cut < 0 {
+		t.Fatal("test name has no 0x8b byte")
+	}
+	escaped := name[:cut] + `\#213` + name[cut+1:]
+	split := cut + 1 // after the backslash, as in the failing log
+	warnings := "skipping non-regular file \"lms/a.csv\"\nskipping non-regular file \"lms/b.csv\"\n"
+	stdout := "@@1\t2026/08/10-12:34:56\t" + escaped[:split] + warnings + escaped[split:] + "\n" +
+		"@@2\t2026/08/10-12:34:56\tnext.txt\n"
+	got, err := parsePeerRemoteInventory(stdout, time.UTC, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[name].Present || !got["next.txt"].Present {
+		t.Fatalf("inventory = %#v", got)
+	}
+	// The split-out warning still guards the baseline.
+	if _, err := parsePeerRemoteInventory(stdout, time.UTC, map[string]Fingerprint{"lms/b.csv": {Size: 1}}, true); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+		t.Fatalf("baseline guard lost: %v", err)
+	}
+	// The split can fall right before the record's own newline.
+	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+warnings+"\n", time.UTC, nil, false); err != nil || !got["ab"].Present {
+		t.Fatalf("split before newline: got=%v err=%v", got, err)
+	}
+	// Without a continuation line there is nothing to rejoin: fail closed.
+	if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+warnings+"@@2\t2026/08/10-12:34:56\tnext.txt\n", time.UTC, nil, false); err == nil {
+		t.Fatal("accepted a record with an embedded warning and no continuation")
+	}
+}
+
 func TestParsePeerRemoteInventoryRequiresNFDWhenMigrationIsMarked(t *testing.T) {
 	nfc := "@@1\t2026/08/10-12:34:56\t자료/카페.txt\n"
 	if _, err := parsePeerRemoteInventory(nfc, time.UTC, nil, true); err == nil || !strings.Contains(err.Error(), "not NFD-normalized") {
