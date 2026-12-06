@@ -68,7 +68,13 @@ func New(o Options) *Engine {
 	if o.HomeDir == "" {
 		o.HomeDir, _ = os.UserHomeDir()
 	}
-	return &Engine{opts: o, exec: execute, http: &http.Client{Timeout: 20 * time.Second}, acquire: resourceguard.Acquire, waitAcquire: resourceguard.WaitAcquire, checkHost: resourceguard.CheckHost, receipts: map[string]receipt{}, processes: listProcesses}
+	checkHost := resourceguard.CheckHost
+	if o.Scheduled {
+		// The unattended pass waits out a pressure recovery window, as it waits
+		// for a busy slot.
+		checkHost = func(ctx context.Context) error { return resourceguard.WaitCheckHost(ctx, 6*time.Minute) }
+	}
+	return &Engine{opts: o, exec: execute, http: &http.Client{Timeout: 20 * time.Second}, acquire: resourceguard.Acquire, waitAcquire: resourceguard.WaitAcquire, checkHost: checkHost, receipts: map[string]receipt{}, processes: listProcesses}
 }
 func (e *Engine) Run(ctx context.Context, s config.AIToolingConfig, op Operation) (Report, error) {
 	r := Report{Items: []ItemResult{}}

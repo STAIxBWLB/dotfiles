@@ -8,9 +8,10 @@ Update only the saved nine-agent/four-addon allowlist.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred
-for host load. Unavailable metadata, unsupported adapters, a busy maintenance
-slot, authentication and trust remain explicitly pending; no blanket plugin,
-marketplace, or skill update runs.
+for host load, except a Homebrew formula upgrade: it can build from source, so
+it defers on a busy host. Unavailable metadata, unsupported adapters, a busy
+maintenance slot, authentication and trust remain explicitly pending; no
+blanket plugin, marketplace, or skill update runs.
 
 ```
 dot ai update [flags]

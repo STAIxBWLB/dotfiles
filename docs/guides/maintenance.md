@@ -118,7 +118,7 @@ One controller admits heavy work: builds, full test runs, indexing and bulk copi
   - a slot bypass takes a lease in an overflow slot past capacity (at most eight past it), which `dot admit status` lists
   - the uncovered bypass still scans and prints the jobs it found
   - `--json` adds `ignored` and `ignored_reasons`
-- The selected-tooling updates (`dot ai update`, `dot ai tools apply` and the AI module of `dot apply`) take the maintenance slot and defer at once when it is busy; the scheduled pass waits up to 6 minutes for it.
+- The selected-tooling updates (`dot ai update`, `dot ai tools apply` and the AI module of `dot apply`) take the maintenance slot and defer at once when it is busy; the scheduled pass waits up to 6 minutes for it, and up to 6 minutes for a quiet host before a Homebrew formula upgrade.
 
 **Host-pressure gate.** New work defers on any of:
 

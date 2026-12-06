@@ -293,6 +293,22 @@ func CheckHost(ctx context.Context) error {
 	return native().checkHost(ctx)
 }
 
+// WaitCheckHost retries CheckHost's deferrals for up to maxWait, sampling
+// often enough for a pressure recovery window to complete.
+func WaitCheckHost(ctx context.Context, maxWait time.Duration) error {
+	return native().waitCheckHost(ctx, maxWait)
+}
+
+func (a *adapter) waitCheckHost(ctx context.Context, maxWait time.Duration) error {
+	_, err := retryAcquire(ctx, maxWait, sampleInterval, func(ctx context.Context) (func(), error) {
+		return func() {}, a.checkHost(ctx)
+	}, func(err error) bool {
+		var deferred *DeferredError
+		return errors.As(err, &deferred)
+	}, "wait ended")
+	return err
+}
+
 func (a *adapter) checkHost(ctx context.Context) error {
 	root, err := a.root()
 	if err != nil {
@@ -303,6 +319,8 @@ func (a *adapter) checkHost(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var watch admission.RelaxWatch
+	watch.Note(policy)
 	if err := a.gate(ctx, store, policy); err != nil {
 		return err
 	}
@@ -313,6 +331,10 @@ func (a *adapter) checkHost(ctx context.Context) error {
 	}
 	if len(jobs) > 0 {
 		return &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
+	}
+	// The override the gate and the scan acted on must still be in force.
+	if err := a.commitCheck(&watch); err != nil {
+		return &DeferredError{Reason: err.Error()}
 	}
 	return nil
 }

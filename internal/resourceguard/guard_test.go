@@ -262,6 +262,40 @@ func TestCheckHostGatesAndScansWithoutASlot(t *testing.T) {
 	}
 }
 
+// CheckHost does not admit on an override that ended while it scanned: the
+// uncovered bypass it acted on is no longer in force.
+func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "")
+	snap, jobs := healthySnapshot(), []string{"cargo(pid=88,parent=1,repo=/a/.git)"}
+	a, store := testAdapter(t, &snap, &jobs)
+	if err := store.SaveRelaxOverride(admission.RelaxOverride{
+		SetAt:     time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+		Ignore:    []string{"uncovered"},
+	}); err != nil {
+		t.Fatalf("seeding the override: %v", err)
+	}
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+		t.Fatalf("err = %v, want the defer because the override ended before the commit", err)
+	}
+	a.now = nil
+	if err := a.checkHost(context.Background()); err != nil {
+		t.Fatalf("check with the override still live = %v", err)
+	}
+}
+
+// The scheduled pass's wait stops at its deadline with the last reason.
+func TestWaitCheckHostStopsAtDeadline(t *testing.T) {
+	snap, jobs := healthySnapshot(), []string{"cargo(pid=9,parent=1,repo=)"}
+	a, _ := testAdapter(t, &snap, &jobs)
+	start := time.Now()
+	err := a.waitCheckHost(context.Background(), 50*time.Millisecond)
+	if !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") || !strings.Contains(err.Error(), "wait ended") || time.Since(start) > 5*time.Second {
+		t.Fatalf("wait = %v after %v", err, time.Since(start))
+	}
+}
+
 // AC4 (#412): DOT_ADMISSION_IGNORE=slot admits a second job in a busy repo, in
 // an overflow slot that status lists, never without a lease.
 func TestAdapterIgnoreSlotTakesOverflowLease(t *testing.T) {
