@@ -237,7 +237,7 @@ func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
 			}
 			r := e.brewBinary(context.Background(), Entry{ID: "codex"}, "2.0.0", Update, path, binarySpecs()["codex"], ItemResult{Installed: "1.0.0"})
 			if kind == "formula" {
-				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, "memory pressure critical") || !strings.Contains(r.Detail, "dot admit status") || checks != 1 || mutations != 0 {
+				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, "memory pressure critical") || !strings.Contains(r.Detail, "dot ai update --tool codex") || !strings.Contains(r.Detail, "dot admit status") || checks != 1 || mutations != 0 {
 					t.Fatalf("formula under load: %+v checks=%d mutations=%d", r, checks, mutations)
 				}
 				return

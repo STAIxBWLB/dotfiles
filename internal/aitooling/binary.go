@@ -521,7 +521,7 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 				r.Status, r.Detail = "failed", err.Error()
 				return r
 			}
-			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; retry later, or see dot admit status"
+			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; rerun dot ai update --tool "+en.ID+" once the host is quiet (dot admit status shows why)"
 			return r
 		}
 	}

@@ -17,7 +17,7 @@ dot ai update schedule disable [flags]
 ```
   -h, --help[=true|false]   help for disable
       --json[=true|false]   emit scheduler status as JSON
-      --wait duration       maximum time to wait for the maintenance slot and host recovery when enabling (at most 10m) (default 6m0s)
+      --wait duration       maximum time to wait for a busy maintenance slot when enabling (at most 10m) (default 6m0s)
 ```
 
 ### Options inherited from parent commands
