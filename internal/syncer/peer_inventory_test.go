@@ -85,6 +85,17 @@ func TestParsePeerRemoteInventoryRejoinsRecordSplitByWarning(t *testing.T) {
 	if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+warnings+"@@2\t2026/08/10-12:34:56\tnext.txt\n", time.UTC, nil, false); err == nil {
 		t.Fatal("accepted a record with an embedded warning and no continuation")
 	}
+	// A split before an "@@" in the name leaves a continuation that is not a record.
+	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tdocs/"+warnings+"@@draft.txt\n", time.UTC, nil, false); err != nil || !got["docs/@@draft.txt"].Present {
+		t.Fatalf("continuation starting with @@: got=%v err=%v", got, err)
+	}
+	// The warning phrase inside an ordinary name is not a split.
+	for _, name := range []string{"notes skipping non-regular file examples.txt", `a skipping non-regular file "b`} {
+		got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\t"+name+"\n", time.UTC, nil, false)
+		if err != nil || !got[name].Present {
+			t.Fatalf("ordinary name %q: got=%v err=%v", name, got, err)
+		}
+	}
 }
 
 func TestParsePeerRemoteInventoryRequiresNFDWhenMigrationIsMarked(t *testing.T) {

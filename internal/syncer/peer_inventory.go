@@ -482,16 +482,21 @@ const peerSkippedPrefix = "skipping non-regular file "
 // interleave. rsync's generator and receiver are separate processes writing
 // the same stdout through their own buffers, so a complete warning line from
 // one can land inside an --out-format record from the other (#523): the
-// record arrives as "prefix" + warning, then its continuation line. The
-// warning is kept as its own line and the record halves are rejoined. A
-// split with no continuation line is refused.
-func peerInventoryLines(stdout string) ([]string, error) {
+// record arrives as "prefix" + warning, then its continuation line. A line
+// counts as split only when it ends in a complete quoted warning and the next
+// non-warning line is not a full record of the given field count; the warning
+// is then kept as its own line and the record halves are rejoined. A split
+// with no continuation is refused: the record's tail is lost.
+func peerInventoryLines(stdout string, fields int) ([]string, error) {
 	lines := strings.Split(stdout, "\n")
+	isRecord := func(line string) bool {
+		return strings.HasPrefix(line, "@@") && len(strings.SplitN(line, "\t", fields)) == fields
+	}
 	out := make([]string, 0, len(lines))
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		at := strings.Index(line, peerSkippedPrefix)
-		if at <= 0 {
+		at := strings.LastIndex(line, peerSkippedPrefix)
+		if at <= 0 || !isPeerSkippedWarning(line[at:]) {
 			out = append(out, line)
 			continue
 		}
@@ -502,8 +507,8 @@ func peerInventoryLines(stdout string) ([]string, error) {
 		// The last element is what follows the final newline, so it cannot
 		// be the continuation; an empty line before it can (the split fell
 		// right before the record's newline).
-		if j >= len(lines)-1 || strings.HasPrefix(lines[j], "@@") {
-			return nil, fmt.Errorf("peer inventory: rsync warning inside record %q", line)
+		if j >= len(lines)-1 || isRecord(lines[j]) {
+			return nil, fmt.Errorf("peer inventory: rsync warning interleaved into record %q with no continuation line; run the peer command again", line)
 		}
 		out = append(out, line[at:])
 		out = append(out, lines[i+1:j]...)
@@ -514,8 +519,17 @@ func peerInventoryLines(stdout string) ([]string, error) {
 	return out, nil
 }
 
+func isPeerSkippedWarning(line string) bool {
+	quoted := strings.TrimPrefix(line, peerSkippedPrefix)
+	if !strings.HasPrefix(quoted, "\"") || !strings.HasSuffix(quoted, "\"") {
+		return false
+	}
+	_, err := strconv.Unquote(decodeRsyncHighBytes(quoted))
+	return err == nil
+}
+
 func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline map[string]Fingerprint, requireNFD bool) (PeerSnapshot, error) {
-	lines, err := peerInventoryLines(stdout)
+	lines, err := peerInventoryLines(stdout, 3)
 	if err != nil {
 		return nil, err
 	}
