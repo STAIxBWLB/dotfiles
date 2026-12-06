@@ -842,6 +842,12 @@ func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
 	if snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{rel}, nil, false); err != nil || len(snap) != 0 {
 		t.Fatalf("remote inventory = %+v, %v", snap, err)
 	}
+	if err := os.WriteFile(PeerHomePathsFile(cfg.LocalPaths), []byte(".claude/skills\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := additiveHomeEntries(cfg); err != nil || len(got) != 1 || got[0] != ".claude/skills" {
+		t.Fatalf("additive entries = %v, %v; the skipped tracked entry must not take .claude/skills", got, err)
+	}
 	list := filepath.Join(t.TempDir(), "list")
 	if err := os.WriteFile(list, []byte(rel+"\n"), 0o644); err != nil {
 		t.Fatal(err)

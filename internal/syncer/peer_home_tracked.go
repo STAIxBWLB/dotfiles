@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -100,7 +99,9 @@ func commitPeerHomeBaseline(cfg *Config, snapshot PeerSnapshot) error {
 }
 
 // readPeerHomeTrackedEntries parses a tracked list file: one home-relative
-// path per line, comments and blanks skipped, duplicates removed.
+// path per line, comments and blanks skipped, duplicates removed. Entries
+// under peerHomeSkippedRels are dropped, so neither the tracked plan nor
+// the additive ownership filter ever sees them.
 func readPeerHomeTrackedEntries(path string) ([]string, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -116,6 +117,9 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 		entry = strings.TrimSuffix(filepath.ToSlash(entry), "/")
 		if err := validateTombstoneRel(entry); err != nil {
 			return nil, fmt.Errorf("tracked home paths %s: %w", path, err)
+		}
+		if skippedPeerHomeRel(entry) {
+			continue
 		}
 		if !seen[entry] {
 			seen[entry] = true
@@ -998,7 +1002,6 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	if err != nil {
 		return nil, err
 	}
-	entries = slices.DeleteFunc(entries, skippedPeerHomeRel)
 	if len(entries) == 0 {
 		return nil, nil
 	}
