@@ -475,7 +475,7 @@ func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Conf
 	}
 	defer os.RemoveAll(root)
 
-	args := []string{"-r", "-l", "-8", "--dry-run", "--ignore-missing-args", "--from0",
+	args := []string{"-r", "-l", "-D", "-8", "--dry-run", "--ignore-missing-args", "--from0",
 		"--out-format=@@%i\t%l\t%M\t%n\t%L", "--files-from=" + listFile}
 	remoteRsync := cfg.RemoteRsyncPath
 	if remoteRsync == "" {
@@ -502,43 +502,33 @@ func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint
 		if raw == "" {
 			continue
 		}
-		if !strings.HasPrefix(raw, "@@") {
-			// Reuse the workspace warning validation: unknown sockets/FIFOs
-			// are omitted, but a baseline payload becoming non-regular or
-			// unexpected output still makes the inventory incomplete.
-			if _, err := parsePeerRemoteInventory(raw, time.UTC, baseline, false); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		parts := strings.SplitN(strings.TrimPrefix(raw, "@@"), "\t", 5)
-		if len(parts) != 5 || len(parts[0]) < 2 {
-			return nil, fmt.Errorf("peer home inventory: malformed rsync record %q", raw)
-		}
-		one, err := parsePeerRemoteInventory("@@"+strings.Join(parts[1:4], "\t"), time.UTC, baseline, false)
+		parts, err := splitPeerInventoryRecord(raw, 5)
 		if err != nil {
 			return nil, err
 		}
-		for rel, file := range one {
-			if _, duplicate := out[rel]; duplicate {
-				return nil, fmt.Errorf("peer home inventory: duplicate path %q", rel)
-			}
-			if parts[0][1] == 'L' {
-				if !strings.HasPrefix(parts[4], " -> ") {
-					return nil, fmt.Errorf("peer home inventory: unsafe link target for %q", rel)
-				}
-				target, err := decodePeerHomeLinkTarget(strings.TrimPrefix(parts[4], " -> "), file.FP.Size)
-				if err != nil {
-					return nil, fmt.Errorf("peer home inventory: link target for %q: %w", rel, err)
-				}
-				file.FP = fingerprintLinkTarget(target, file.FP.Mtime)
-			} else if parts[0][1] != 'f' {
-				return nil, fmt.Errorf("peer home inventory: unsupported payload type for %q", rel)
-			} else if parts[4] != "" {
-				return nil, fmt.Errorf("peer home inventory: unexpected regular-file suffix for %q", rel)
-			}
-			out[rel] = file
+		rel, file, ok, err := peerInventoryEntry(parts[:4], time.UTC, baseline, false, true)
+		if err != nil {
+			return nil, err
 		}
+		if !ok {
+			continue
+		}
+		if _, duplicate := out[rel]; duplicate {
+			return nil, fmt.Errorf("peer home inventory: duplicate path %q", rel)
+		}
+		if parts[0][1] == 'L' {
+			if !strings.HasPrefix(parts[4], " -> ") {
+				return nil, fmt.Errorf("peer home inventory: unsafe link target for %q", rel)
+			}
+			target, err := decodePeerHomeLinkTarget(strings.TrimPrefix(parts[4], " -> "), file.FP.Size)
+			if err != nil {
+				return nil, fmt.Errorf("peer home inventory: link target for %q: %w", rel, err)
+			}
+			file.FP = fingerprintLinkTarget(target, file.FP.Mtime)
+		} else if parts[4] != "" {
+			return nil, fmt.Errorf("peer home inventory: unexpected regular-file suffix for %q", rel)
+		}
+		out[rel] = file
 	}
 	return out, nil
 }

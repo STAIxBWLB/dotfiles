@@ -11,8 +11,8 @@ import (
 )
 
 func TestParsePeerRemoteInventoryAcceptsSpacesAndKorean(t *testing.T) {
-	stdout := "@@12\t2026/08/10-12:34:56\t자료/한글 파일.txt\n" +
-		"@@0\t2026/08/10-12:34:56\t자료/\n"
+	stdout := "@@>f+++++++++\t12\t2026/08/10-12:34:56\t자료/한글 파일.txt\n" +
+		"@@cd+++++++++\t0\t2026/08/10-12:34:56\t자료/\n"
 	got, err := parsePeerRemoteInventory(stdout, time.FixedZone("peer", 9*60*60), nil, false)
 	if err != nil {
 		t.Fatal(err)
@@ -26,13 +26,13 @@ func TestParsePeerRemoteInventoryAcceptsSpacesAndKorean(t *testing.T) {
 func TestParsePeerRemoteInventoryRejectsMalformedOrUnsafeRecords(t *testing.T) {
 	for _, stdout := range []string{
 		"warning continuation\n",
-		"@@1\t2026/08/10-12:34:56\t../escape.txt\n",
-		"@@1\t2026/08/10-12:34:56\t/absolute.txt\n",
-		"@@1\t2026/08/10-12:34:56\ta/../escape.txt\n",
-		"@@-1\t2026/08/10-12:34:56\tbad.txt\n",
-		"@@1\tbad-time\tbad.txt\n",
-		"@@1\t2026/08/10-12:34:56\ttab\tname.txt\n",
-		"@@1\t2026/08/10-12:34:56\tdup.txt\n@@1\t2026/08/10-12:34:56\tdup.txt\n",
+		"@@>f+++++++++\t1\t2026/08/10-12:34:56\t../escape.txt\n",
+		"@@>f+++++++++\t1\t2026/08/10-12:34:56\t/absolute.txt\n",
+		"@@>f+++++++++\t1\t2026/08/10-12:34:56\ta/../escape.txt\n",
+		"@@>f+++++++++\t-1\t2026/08/10-12:34:56\tbad.txt\n",
+		"@@>f+++++++++\t1\tbad-time\tbad.txt\n",
+		"@@>f+++++++++\t1\t2026/08/10-12:34:56\ttab\tname.txt\n",
+		"@@>f+++++++++\t1\t2026/08/10-12:34:56\tdup.txt\n@@>f+++++++++\t1\t2026/08/10-12:34:56\tdup.txt\n",
 	} {
 		if _, err := parsePeerRemoteInventory(stdout, time.UTC, nil, false); err == nil {
 			t.Errorf("accepted unsafe inventory %q", stdout)
@@ -43,22 +43,29 @@ func TestParsePeerRemoteInventoryRejectsMalformedOrUnsafeRecords(t *testing.T) {
 }
 
 func TestParsePeerRemoteInventoryIgnoresUnknownNonRegularButRejectsBaselineTransition(t *testing.T) {
-	stdout := "skipping non-regular file \"links/current\"\n"
-	if got, err := parsePeerRemoteInventory(stdout, time.UTC, nil, false); err != nil || len(got) != 0 {
-		t.Fatalf("unknown symlink should be outside payload: got=%v err=%v", got, err)
+	// -l -D itemizes links, FIFOs, sockets and devices as records (#523).
+	for _, item := range []string{"cL+++++++++", "cS+++++++++", "cD+++++++++"} {
+		stdout := "@@" + item + "\t7\t2026/08/10-12:34:56\tlinks/current\n"
+		if got, err := parsePeerRemoteInventory(stdout, time.UTC, nil, false); err != nil || len(got) != 0 {
+			t.Fatalf("%s: unknown non-regular entry should be outside payload: got=%v err=%v", item, got, err)
+		}
+		baseline := map[string]Fingerprint{"links/current": {Size: 1}}
+		if _, err := parsePeerRemoteInventory(stdout, time.UTC, baseline, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+			t.Fatalf("%s: baseline transition error = %v", item, err)
+		}
 	}
-	baseline := map[string]Fingerprint{"links/current": {Size: 1}}
-	if _, err := parsePeerRemoteInventory(stdout, time.UTC, baseline, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
-		t.Fatalf("baseline symlink transition error = %v", err)
+	// A warning line no longer belongs in the listing, so it fails closed.
+	if _, err := parsePeerRemoteInventory("skipping non-regular file \"links/current\"\n", time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "unexpected rsync output") {
+		t.Fatalf("warning line accepted: %v", err)
 	}
 }
 
 func TestParsePeerRemoteInventoryRequiresNFDWhenMigrationIsMarked(t *testing.T) {
-	nfc := "@@1\t2026/08/10-12:34:56\t자료/카페.txt\n"
+	nfc := "@@>f+++++++++\t1\t2026/08/10-12:34:56\t자료/카페.txt\n"
 	if _, err := parsePeerRemoteInventory(nfc, time.UTC, nil, true); err == nil || !strings.Contains(err.Error(), "not NFD-normalized") {
 		t.Fatalf("NFC inventory error = %v", err)
 	}
-	nfd := "@@1\t2026/08/10-12:34:56\t" + norm.NFD.String("자료/카페.txt") + "\n"
+	nfd := "@@>f+++++++++\t1\t2026/08/10-12:34:56\t" + norm.NFD.String("자료/카페.txt") + "\n"
 	if _, err := parsePeerRemoteInventory(nfd, time.UTC, nil, true); err != nil {
 		t.Fatalf("NFD inventory rejected: %v", err)
 	}

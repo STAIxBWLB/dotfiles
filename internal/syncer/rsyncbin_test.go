@@ -243,7 +243,7 @@ func TestPeerDiff_NonASCIINameThroughResolvedLocalRsync(t *testing.T) {
 }
 
 func TestParsePeerRemoteInventory_EscapedNameIsNotAnNFDError(t *testing.T) {
-	out := "@@4\t2026/09/28-01:02:03\tdocs/Icon\\#015\n"
+	out := "@@>f+++++++++\t4\t2026/09/28-01:02:03\tdocs/Icon\\#015\n"
 	_, err := parsePeerRemoteInventory(out, nil, nil, true)
 	if err == nil {
 		t.Fatal("escaped control character accepted")
@@ -262,7 +262,7 @@ func TestRsyncHighByteEscapesDecode(t *testing.T) {
 		"docs/\xe1\\#204\\#222\xe1\\#205\xac\xe1\\#204\\#213\xe1\\#205\xb4-r.md",
 		"docs/\\#341\\#204\\#222\\#341\\#205\\#254\\#341\\#204\\#213\\#341\\#205\\#264-r.md",
 	} {
-		snap, err := parsePeerRemoteInventory("@@4\t2026/09/28-01:02:03\t"+printed+"\n", nil, nil, true)
+		snap, err := parsePeerRemoteInventory("@@>f+++++++++\t4\t2026/09/28-01:02:03\t"+printed+"\n", nil, nil, true)
 		if err != nil {
 			t.Fatalf("%q: %v", printed, err)
 		}
@@ -279,13 +279,13 @@ func TestRsyncHighByteEscapesDecode(t *testing.T) {
 	}
 }
 
-// The peer's rsync, not the client, writes the non-regular warning and
-// escapes bytes 0x80-0x9f of a Korean symlink name in it (#364).
-func TestParsePeerRemoteInventory_EscapedNonRegularWarning(t *testing.T) {
-	line := "skipping non-regular file \"admin/2025-2/\xed\\#225\\#234\xeb\\#235\xbc\xeb\\#214\\#200 AI\"\n"
-	snap, err := parsePeerRemoteInventory(line+"@@4\t2026/09/28-01:02:03\tdocs/a.md\n", nil, nil, true)
+// A Korean link name can arrive half escaped (#364). It is skipped, or refused
+// when it was a baseline payload, and is not held to the NFD rule.
+func TestParsePeerRemoteInventory_EscapedNonRegularName(t *testing.T) {
+	line := "@@cL+++++++++\t9\t2026/09/28-01:02:03\tadmin/2025-2/\xed\\#225\\#234\xeb\\#235\xbc\xeb\\#214\\#200 AI\n"
+	snap, err := parsePeerRemoteInventory(line+"@@>f+++++++++\t4\t2026/09/28-01:02:03\tdocs/a.md\n", nil, nil, true)
 	if err != nil {
-		t.Fatalf("half-escaped warning: %v", err)
+		t.Fatalf("half-escaped link: %v", err)
 	}
 	if _, ok := snap["docs/a.md"]; !ok || len(snap) != 1 {
 		t.Fatalf("snapshot %v", snap)
