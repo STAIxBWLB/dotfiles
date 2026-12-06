@@ -239,8 +239,8 @@ func TestPeerHomeSymlinkRemoteParserRejectsAmbiguity(t *testing.T) {
 	}
 }
 
-func TestPeerHomeSymlinkRemoteParserNonRegularWarnings(t *testing.T) {
-	warnings := "skipping non-regular file \"skills/fifo\"\nskipping non-regular file \"skills/socket\"\n"
+func TestPeerHomeSymlinkRemoteParserNonRegularRecords(t *testing.T) {
+	warnings := "@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/fifo\t\n@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/socket\t\n"
 	file := "@@>f+++++++++\t4\t2026/02/03-04:05:06\tskills/keep\t\n"
 	snap, err := parsePeerHomeRemoteInventory(warnings+file, nil)
 	if err != nil || len(snap) != 1 || !snap["skills/keep"].Present {
@@ -251,8 +251,10 @@ func TestPeerHomeSymlinkRemoteParserNonRegularWarnings(t *testing.T) {
 			t.Fatalf("baseline transition %q accepted: %v", rel, err)
 		}
 	}
-	if _, err := parsePeerHomeRemoteInventory("unexpected stdout\n"+file, nil); err == nil {
-		t.Fatal("unexpected stdout accepted")
+	for _, bad := range []string{"unexpected stdout\n", "skipping non-regular file \"skills/fifo\"\n"} {
+		if _, err := parsePeerHomeRemoteInventory(bad+file, nil); err == nil {
+			t.Fatalf("unexpected stdout %q accepted", bad)
+		}
 	}
 }
 
@@ -725,5 +727,67 @@ func TestPeerSyncTrackedHoldKeepsWorkspaceBaseline(t *testing.T) {
 	}
 	if _, ok := baseline["new.txt"]; !ok {
 		t.Errorf("workspace baseline not committed during a tracked hold: %v", baseline)
+	}
+}
+
+// #523: the workspace listing itemizes links and FIFOs instead of letting the
+// receiver's warnings interleave with its records.
+func TestPeerRemoteInventoryItemizesNonRegularWithRealRsync(t *testing.T) {
+	cfg, _, _, _ := peerHomeTrackedFixture(t, "")
+	ws := cfg.Target.Path
+	if err := os.MkdirAll(filepath.Join(ws, "lms"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePeerHomeFile(t, ws, "lms/keep.txt", "keep", peerHomeFixedTime)
+	if err := os.Symlink("keep.txt", filepath.Join(ws, "lms/link.csv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", filepath.Join(ws, "lms/dangling.csv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(ws, "lms/fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := peerRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, runtimeFilters{}, nil)
+	if err != nil || len(snap) != 1 || !snap["lms/keep.txt"].Present {
+		t.Fatalf("actual-rsync workspace inventory=%+v, %v", snap, err)
+	}
+	for _, rel := range []string{"lms/link.csv", "lms/dangling.csv", "lms/fifo"} {
+		if _, err := peerRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, runtimeFilters{}, map[string]Fingerprint{rel: {Size: 4}}); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+			t.Fatalf("baseline %s transition accepted: %v", rel, err)
+		}
+	}
+}
+
+// #523: a non-root receiver itemizes a device instead of warning about it.
+// A test cannot create a device node, so it lists /dev/null with the shared
+// inventory flags through both output formats.
+func TestPeerInventoryArgsItemizeDeviceWithRealRsync(t *testing.T) {
+	rsync, err := osexec.LookPath("rsync")
+	if err != nil {
+		t.Skip("rsync not installed")
+	}
+	if _, err := os.Stat("/dev/null"); err != nil {
+		t.Skip("no /dev/null")
+	}
+	for _, c := range []struct {
+		format string
+		parse  func(string, map[string]Fingerprint) (PeerSnapshot, error)
+	}{
+		{"@@%i\t%l\t%M\t%n", func(out string, b map[string]Fingerprint) (PeerSnapshot, error) {
+			return parsePeerRemoteInventory(out, time.UTC, b, false)
+		}},
+		{"@@%i\t%l\t%M\t%n\t%L", parsePeerHomeRemoteInventory},
+	} {
+		out, err := osexec.Command(rsync, peerInventoryArgs("--out-format="+c.format, "/dev/null", t.TempDir()+"/")...).CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(out), "@@cD") {
+			t.Fatalf("%q: device not itemized: %v\n%s", c.format, err, out)
+		}
+		if snap, err := c.parse(string(out), nil); err != nil || len(snap) != 0 {
+			t.Fatalf("%q: device listed: %+v, %v", c.format, snap, err)
+		}
+		if _, err := c.parse(string(out), map[string]Fingerprint{"null": {Size: 4}}); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+			t.Fatalf("%q: baseline device transition accepted: %v", c.format, err)
+		}
 	}
 }

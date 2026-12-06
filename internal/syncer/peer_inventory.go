@@ -21,6 +21,14 @@ import (
 // coordinator check below reads the same document off the remote machine.
 const PeerStatusSchemaVersion = 1
 
+// peerInventoryArgs are the dry-run flags both peer inventories share. -l -D
+// itemize links, FIFOs, sockets and devices as records instead of warnings
+// (#523), and --super keeps a non-root receiver from still warning about
+// devices; the parser skips them by type. Nothing is written in a dry run.
+func peerInventoryArgs(extra ...string) []string {
+	return append([]string{"-r", "-l", "-D", "--super", "-8", "--dry-run"}, extra...)
+}
+
 // peerRemoteInventory uses an empty dry-run destination as a portable remote
 // listing. `rsync --list-only` ignores --out-format on Apple's rsync, while a
 // dry-run against an empty destination emits every remote file through the
@@ -39,7 +47,7 @@ func peerRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Config, 
 	// -8 keeps rsync 3.x from escaping high-bit bytes as \#ooo, which it does
 	// for every non-ASCII name when the locale is C (a bare ssh command, a
 	// launchd job). The names must arrive as bytes for the NFD check.
-	args := []string{"-r", "-8", "--dry-run", "--no-links", "--out-format=@@%l\t%M\t%n"}
+	args := peerInventoryArgs("--out-format=@@%i\t%l\t%M\t%n")
 	args = append(args, PeerFilterArgs(cfg, rf)...)
 	remoteRsync := cfg.RemoteRsyncPath
 	if remoteRsync == "" {
@@ -482,74 +490,93 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 		if raw == "" {
 			continue
 		}
-		if !strings.HasPrefix(raw, "@@") {
-			const skippedPrefix = "skipping non-regular file "
-			if strings.HasPrefix(raw, skippedPrefix) {
-				// The peer's rsync writes this warning, so -8 (a client option)
-				// does not reach it and it escapes bytes 0x80-0x9f (#364).
-				skipped, err := strconv.Unquote(decodeRsyncHighBytes(strings.TrimPrefix(raw, skippedPrefix)))
-				if err != nil {
-					return nil, fmt.Errorf("peer inventory: malformed non-regular warning %q", raw)
-				}
-				rel, err := cleanPeerInventoryRel(skipped, false)
-				if err != nil {
-					return nil, err
-				}
-				if _, tracked := baseline[rel]; tracked {
-					return nil, fmt.Errorf("peer inventory: baseline path %q is non-regular on the peer", rel)
-				}
-				// Unknown symlinks and sockets were never payloads. --no-links
-				// deliberately omits them, so they cannot be edits or deletions.
-				continue
-			}
-			// Stdout is reserved for the machine-readable --out-format. Treat a
-			// continuation from a newline-bearing filename, or any other surprise,
-			// as an incomplete inventory and fail closed.
-			return nil, fmt.Errorf("peer inventory: unexpected rsync output %q", raw)
-		}
-		parts := strings.SplitN(strings.TrimPrefix(raw, "@@"), "\t", 3)
-		if len(parts) != 3 {
-			return nil, fmt.Errorf("peer inventory: malformed rsync record %q", raw)
-		}
-		rawRel := decodeRsyncHighBytes(parts[2])
-		isDir := strings.HasSuffix(rawRel, "/")
-		rel, err := cleanPeerInventoryRel(rawRel, isDir)
+		parts, err := splitPeerInventoryRecord(raw, 4)
 		if err != nil {
 			return nil, err
 		}
-		if rsyncEscapeRe.MatchString(rel) {
-			return nil, fmt.Errorf("peer inventory: rsync printed the name %q with \\#ooo octal escapes, not an NFD problem: the name holds a control character (Finder's Icon\\r, say) or a literal \\# before digits, which rsync always escapes; rename or exclude that file", rel)
+		rel, file, ok, err := peerInventoryEntry(parts, remoteLoc, baseline, requireNFD, false)
+		if err != nil {
+			return nil, err
 		}
-		if requireNFD && rel != "" && !NFDPathNormalized(rel) {
-			return nil, fmt.Errorf("peer inventory: path %q is %w", rel, errPeerNameNotNFD)
-		}
-		// The dry-run listing includes directory traversal records. Inventory is
-		// file-only, so skip them before trimming the rsync directory marker.
-		// Keeping this check before TrimSuffix is important: treating a directory
-		// as a zero-byte file would manufacture a peer change for every subtree.
-		if isDir || rel == "" {
+		if !ok {
 			continue
-		}
-		size, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("peer inventory: malformed size %q: %w", parts[0], err)
-		}
-		if size < 0 {
-			return nil, fmt.Errorf("peer inventory: malformed negative size %q", parts[0])
-		}
-		mtime, err := parsePeerRsyncTime(parts[1], remoteLoc)
-		if err != nil {
-			return nil, fmt.Errorf("peer inventory: malformed mtime for %q: %w", rel, err)
 		}
 		if _, duplicate := out[rel]; duplicate {
 			return nil, fmt.Errorf("peer inventory: duplicate path %q", rel)
 		}
-		out[filepath.ToSlash(rel)] = PeerFile{
-			Present: true,
-			FP:      Fingerprint{Size: size, Mtime: mtime},
-		}
+		out[rel] = file
 	}
 	return out, nil
+}
+
+// peerInventoryNextStep ends every refusal of a damaged listing.
+const peerInventoryNextStep = "run dot peer doctor to compare both machines' rsync, then retry dot peer diff"
+
+// splitPeerInventoryRecord splits one itemized --out-format record into its
+// tab-separated fields, the %i item first. The listing itemizes every entry
+// type (-l -D), so rsync prints no "skipping non-regular file" warning that
+// could land inside a record (#523). Stdout is reserved for these records:
+// a continuation from a newline-bearing filename, or any other surprise, is
+// an incomplete inventory and fails closed.
+func splitPeerInventoryRecord(raw string, fields int) ([]string, error) {
+	if !strings.HasPrefix(raw, "@@") {
+		return nil, fmt.Errorf("peer inventory: unexpected rsync output %q; %s", raw, peerInventoryNextStep)
+	}
+	parts := strings.SplitN(strings.TrimPrefix(raw, "@@"), "\t", fields)
+	// %i is the update type (<>ch.) then the entry type: file, directory,
+	// link, device, special. A directory, and only a directory, ends in "/".
+	if len(parts) != fields || len(parts[0]) < 2 || !strings.ContainsRune("<>ch.", rune(parts[0][0])) ||
+		!strings.ContainsRune("fdLDS", rune(parts[0][1])) || (parts[0][1] == 'd') != strings.HasSuffix(parts[3], "/") {
+		return nil, fmt.Errorf("peer inventory: malformed rsync record %q; %s", raw, peerInventoryNextStep)
+	}
+	return parts, nil
+}
+
+// peerInventoryEntry reads the %i, %l, %M and %n fields of one record. It
+// returns ok=false for directories and for non-regular entries (links unless
+// links is set, FIFOs, sockets, devices): those were never payloads, so they
+// cannot be edits or deletions, but a baseline path that became one makes the
+// inventory incomplete.
+func peerInventoryEntry(parts []string, remoteLoc *time.Location, baseline map[string]Fingerprint, requireNFD, links bool) (string, PeerFile, bool, error) {
+	rawRel := decodeRsyncHighBytes(parts[3])
+	isDir := strings.HasSuffix(rawRel, "/")
+	rel, err := cleanPeerInventoryRel(rawRel, isDir)
+	if err != nil {
+		return "", PeerFile{}, false, err
+	}
+	if kind := parts[0][1]; !isDir && kind != 'f' && (kind != 'L' || !links) {
+		// Look the baseline up by the fully decoded name: an escape that
+		// survives decodeRsyncHighBytes would otherwise miss a tracked path.
+		if _, tracked := baseline[strings.TrimPrefix(decodeRsyncEscapes(parts[3]), "./")]; tracked {
+			return "", PeerFile{}, false, fmt.Errorf("peer inventory: baseline path %q is non-regular on the peer", rel)
+		}
+		return "", PeerFile{}, false, nil
+	}
+	if rsyncEscapeRe.MatchString(rel) {
+		return "", PeerFile{}, false, fmt.Errorf("peer inventory: rsync printed the name %q with \\#ooo octal escapes, not an NFD problem: the name holds a control character (Finder's Icon\\r, say) or a literal \\# before digits, which rsync always escapes; rename or exclude that file", rel)
+	}
+	if requireNFD && rel != "" && !NFDPathNormalized(rel) {
+		return "", PeerFile{}, false, fmt.Errorf("peer inventory: path %q is %w", rel, errPeerNameNotNFD)
+	}
+	// The dry-run listing includes directory traversal records. Inventory is
+	// file-only, so skip them before trimming the rsync directory marker.
+	// Keeping this check before TrimSuffix is important: treating a directory
+	// as a zero-byte file would manufacture a peer change for every subtree.
+	if isDir || rel == "" {
+		return "", PeerFile{}, false, nil
+	}
+	size, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return "", PeerFile{}, false, fmt.Errorf("peer inventory: malformed size %q: %w", parts[1], err)
+	}
+	if size < 0 {
+		return "", PeerFile{}, false, fmt.Errorf("peer inventory: malformed negative size %q", parts[1])
+	}
+	mtime, err := parsePeerRsyncTime(parts[2], remoteLoc)
+	if err != nil {
+		return "", PeerFile{}, false, fmt.Errorf("peer inventory: malformed mtime for %q: %w", rel, err)
+	}
+	return filepath.ToSlash(rel), PeerFile{Present: true, FP: Fingerprint{Size: size, Mtime: mtime}}, true, nil
 }
 
 // rsyncEscapeRe matches rsync's \#ooo octal escape in an --out-format name.
@@ -570,6 +597,18 @@ func decodeRsyncHighBytes(name string) string {
 	return rsyncEscapeRe.ReplaceAllStringFunc(name, func(m string) string {
 		v, err := strconv.ParseUint(m[2:], 8, 8)
 		if err != nil || v < 0x80 {
+			return m
+		}
+		return string([]byte{byte(v)})
+	})
+}
+
+// decodeRsyncEscapes turns every \#ooo escape back into its byte. rsync
+// escapes a literal backslash before '#' and digits, so this is unambiguous.
+func decodeRsyncEscapes(name string) string {
+	return rsyncEscapeRe.ReplaceAllStringFunc(name, func(m string) string {
+		v, err := strconv.ParseUint(m[2:], 8, 8)
+		if err != nil {
 			return m
 		}
 		return string([]byte{byte(v)})
