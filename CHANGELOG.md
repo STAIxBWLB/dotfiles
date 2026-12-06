@@ -2,6 +2,17 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.91.1
+
+`dot peer sync` no longer gets stuck after a tracked host directory becomes a link, or when the peer holds links, FIFOs or devices.
+
+### Fixed
+
+- `dot peer sync` failed on every run once a tracked host directory (an agent skills directory, for example) was replaced by a link. When both Macs made the same change, the old files under it are now dropped from the baseline; when only one Mac did, the sync holds the tracked host paths with a warning instead of failing. (#525)
+- `dot peer sync` and `dot peer diff` could stop with a malformed inventory when the peer's workspace or tracked host paths held links, FIFOs, sockets or devices. Those entries are now listed and set aside. A damaged listing still stops the run, and the message now tells you to run `dot peer doctor` and retry `dot peer diff`. (#529)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.91.0...v2.91.1
+
 ## v2.91.0
 
 Verified `dot update` runs and dot's other light installs and updates no longer wait for host load, and the unused `admission.prebuilt` settings are removed.
