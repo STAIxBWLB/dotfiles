@@ -21,6 +21,14 @@ import (
 // coordinator check below reads the same document off the remote machine.
 const PeerStatusSchemaVersion = 1
 
+// peerInventoryArgs are the dry-run flags both peer inventories share. -l -D
+// itemize links, FIFOs, sockets and devices as records instead of warnings
+// (#523), and --super keeps a non-root receiver from still warning about
+// devices; the parser skips them by type. Nothing is written in a dry run.
+func peerInventoryArgs(extra ...string) []string {
+	return append([]string{"-r", "-l", "-D", "--super", "-8", "--dry-run"}, extra...)
+}
+
 // peerRemoteInventory uses an empty dry-run destination as a portable remote
 // listing. `rsync --list-only` ignores --out-format on Apple's rsync, while a
 // dry-run against an empty destination emits every remote file through the
@@ -39,9 +47,7 @@ func peerRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Config, 
 	// -8 keeps rsync 3.x from escaping high-bit bytes as \#ooo, which it does
 	// for every non-ASCII name when the locale is C (a bare ssh command, a
 	// launchd job). The names must arrive as bytes for the NFD check.
-	// -l -D itemizes links, FIFOs, sockets and devices as records instead of
-	// warning about them (#523); the parser skips them by type.
-	args := []string{"-r", "-l", "-D", "-8", "--dry-run", "--out-format=@@%i\t%l\t%M\t%n"}
+	args := peerInventoryArgs("--out-format=@@%i\t%l\t%M\t%n")
 	args = append(args, PeerFilterArgs(cfg, rf)...)
 	remoteRsync := cfg.RemoteRsyncPath
 	if remoteRsync == "" {

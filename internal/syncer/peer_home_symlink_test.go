@@ -758,3 +758,36 @@ func TestPeerRemoteInventoryItemizesNonRegularWithRealRsync(t *testing.T) {
 		}
 	}
 }
+
+// #523: a non-root receiver itemizes a device instead of warning about it.
+// A test cannot create a device node, so it lists /dev/null with the shared
+// inventory flags through both output formats.
+func TestPeerInventoryArgsItemizeDeviceWithRealRsync(t *testing.T) {
+	rsync, err := osexec.LookPath("rsync")
+	if err != nil {
+		t.Skip("rsync not installed")
+	}
+	if _, err := os.Stat("/dev/null"); err != nil {
+		t.Skip("no /dev/null")
+	}
+	for _, c := range []struct {
+		format string
+		parse  func(string, map[string]Fingerprint) (PeerSnapshot, error)
+	}{
+		{"@@%i\t%l\t%M\t%n", func(out string, b map[string]Fingerprint) (PeerSnapshot, error) {
+			return parsePeerRemoteInventory(out, time.UTC, b, false)
+		}},
+		{"@@%i\t%l\t%M\t%n\t%L", parsePeerHomeRemoteInventory},
+	} {
+		out, err := osexec.Command(rsync, peerInventoryArgs("--out-format="+c.format, "/dev/null", t.TempDir()+"/")...).CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(out), "@@cD") {
+			t.Fatalf("%q: device not itemized: %v\n%s", c.format, err, out)
+		}
+		if snap, err := c.parse(string(out), nil); err != nil || len(snap) != 0 {
+			t.Fatalf("%q: device listed: %+v, %v", c.format, snap, err)
+		}
+		if _, err := c.parse(string(out), map[string]Fingerprint{"null": {Size: 4}}); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+			t.Fatalf("%q: baseline device transition accepted: %v", c.format, err)
+		}
+	}
+}

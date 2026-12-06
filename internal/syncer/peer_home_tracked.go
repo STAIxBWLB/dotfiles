@@ -475,8 +475,8 @@ func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Conf
 	}
 	defer os.RemoveAll(root)
 
-	args := []string{"-r", "-l", "-D", "-8", "--dry-run", "--ignore-missing-args", "--from0",
-		"--out-format=@@%i\t%l\t%M\t%n\t%L", "--files-from=" + listFile}
+	args := peerInventoryArgs("--ignore-missing-args", "--from0",
+		"--out-format=@@%i\t%l\t%M\t%n\t%L", "--files-from="+listFile)
 	remoteRsync := cfg.RemoteRsyncPath
 	if remoteRsync == "" {
 		remoteRsync = "rsync"
