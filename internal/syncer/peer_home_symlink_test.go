@@ -855,3 +855,27 @@ func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
 		t.Fatalf("additive pass copied %s: %v", rel, err)
 	}
 }
+
+// .claude/skills/synced as a symlink, not a directory, is excluded too.
+func TestPeerHomeSkipsSyncedSkillLeaf(t *testing.T) {
+	cfg, _, local, _ := peerHomeTrackedFixture(t, ".claude/skills\n")
+	writePeerHomeFile(t, local, ".claude/skills/a/SKILL.md", "a", peerHomeFixedTime)
+	if err := os.Symlink("a", filepath.Join(local, ".claude/skills/synced")); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(list, []byte(".claude/skills\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
+	if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+		t.Fatalf("additive rsync: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/a/SKILL.md")); err != nil {
+		t.Fatalf("listed sibling not copied: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/synced")); !os.IsNotExist(err) {
+		t.Fatalf("additive pass copied the synced leaf: %v", err)
+	}
+}

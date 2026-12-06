@@ -44,13 +44,13 @@ func skippedPeerHomeRel(rel string) bool {
 }
 
 // peerHomeSkipExcludes spells peerHomeSkippedRels as rsync excludes anchored
-// at the home transfer root. "***" matches the directory and every
-// descendant: a path listed directly in --files-from is not reached through
-// its parent, so excluding the directory alone would let it through.
+// at the home transfer root: the exact path, whatever its type, and every
+// descendant, since a path listed directly in --files-from is not reached
+// through its parent.
 func peerHomeSkipExcludes() []string {
-	out := make([]string, 0, len(peerHomeSkippedRels))
+	out := make([]string, 0, 2*len(peerHomeSkippedRels))
 	for _, rel := range peerHomeSkippedRels {
-		out = append(out, "--exclude=/"+rel+"/***")
+		out = append(out, "--exclude=/"+rel, "--exclude=/"+rel+"/**")
 	}
 	return out
 }
