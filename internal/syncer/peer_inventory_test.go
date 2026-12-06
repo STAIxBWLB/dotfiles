@@ -54,8 +54,20 @@ func TestParsePeerRemoteInventoryIgnoresUnknownNonRegularButRejectsBaselineTrans
 			t.Fatalf("%s: baseline transition error = %v", item, err)
 		}
 	}
+	// A tracked name with a literal \#ooo is printed with its backslash escaped.
+	escaped := "@@cL+++++++++\t7\t2026/08/10-12:34:56\tlinks/a\\#134#123\n"
+	if _, err := parsePeerRemoteInventory(escaped, time.UTC, map[string]Fingerprint{`links/a\#123`: {Size: 1}}, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+		t.Fatalf("escaped baseline transition error = %v", err)
+	}
+	// An unknown entry type is a damaged record, not an absent file.
+	if _, err := parsePeerRemoteInventory("@@cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt\n", time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "malformed rsync record") {
+		t.Fatalf("unknown entry type accepted: %v", err)
+	}
+	if _, err := parsePeerHomeRemoteInventory("@@cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt\t\n", nil); err == nil || !strings.Contains(err.Error(), "malformed rsync record") {
+		t.Fatalf("tracked-home unknown entry type accepted: %v", err)
+	}
 	// A warning line no longer belongs in the listing, so it fails closed.
-	if _, err := parsePeerRemoteInventory("skipping non-regular file \"links/current\"\n", time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "unexpected rsync output") {
+	if _, err := parsePeerRemoteInventory("skipping non-regular file \"links/current\"\n", time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "unexpected rsync output") || !strings.Contains(err.Error(), "dot peer doctor") {
 		t.Fatalf("warning line accepted: %v", err)
 	}
 }

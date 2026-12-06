@@ -517,10 +517,11 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 // an incomplete inventory and fails closed.
 func splitPeerInventoryRecord(raw string, fields int) ([]string, error) {
 	if !strings.HasPrefix(raw, "@@") {
-		return nil, fmt.Errorf("peer inventory: unexpected rsync output %q", raw)
+		return nil, fmt.Errorf("peer inventory: unexpected rsync output %q; run dot peer doctor to compare both machines' rsync, then retry dot peer diff", raw)
 	}
 	parts := strings.SplitN(strings.TrimPrefix(raw, "@@"), "\t", fields)
-	if len(parts) != fields || len(parts[0]) < 2 {
+	// %i's second byte is the entry type: file, directory, link, device, special.
+	if len(parts) != fields || len(parts[0]) < 2 || !strings.ContainsRune("fdLDS", rune(parts[0][1])) {
 		return nil, fmt.Errorf("peer inventory: malformed rsync record %q", raw)
 	}
 	return parts, nil
@@ -539,7 +540,9 @@ func peerInventoryEntry(parts []string, remoteLoc *time.Location, baseline map[s
 		return "", PeerFile{}, false, err
 	}
 	if kind := parts[0][1]; !isDir && kind != 'f' && (kind != 'L' || !links) {
-		if _, tracked := baseline[rel]; tracked {
+		// Look the baseline up by the fully decoded name: an escape that
+		// survives decodeRsyncHighBytes would otherwise miss a tracked path.
+		if _, tracked := baseline[strings.TrimPrefix(decodeRsyncEscapes(parts[3]), "./")]; tracked {
 			return "", PeerFile{}, false, fmt.Errorf("peer inventory: baseline path %q is non-regular on the peer", rel)
 		}
 		return "", PeerFile{}, false, nil
@@ -589,6 +592,18 @@ func decodeRsyncHighBytes(name string) string {
 	return rsyncEscapeRe.ReplaceAllStringFunc(name, func(m string) string {
 		v, err := strconv.ParseUint(m[2:], 8, 8)
 		if err != nil || v < 0x80 {
+			return m
+		}
+		return string([]byte{byte(v)})
+	})
+}
+
+// decodeRsyncEscapes turns every \#ooo escape back into its byte. rsync
+// escapes a literal backslash before '#' and digits, so this is unambiguous.
+func decodeRsyncEscapes(name string) string {
+	return rsyncEscapeRe.ReplaceAllStringFunc(name, func(m string) string {
+		v, err := strconv.ParseUint(m[2:], 8, 8)
+		if err != nil {
 			return m
 		}
 		return string([]byte{byte(v)})
