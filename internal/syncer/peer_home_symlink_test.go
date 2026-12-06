@@ -862,8 +862,8 @@ func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
 	}
 }
 
-// .claude/skills/synced is excluded whatever its type, its letter case, or
-// a "/./" rsync would read as a transfer-root marker.
+// .claude/skills/synced is excluded whatever its type or letter case, and an
+// additive entry rsync could read with a transfer-root marker is refused.
 func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 	cfg, _, local, _ := peerHomeTrackedFixture(t, ".unrelated\n")
 	writePeerHomeFile(t, local, ".claude/skills/a/SKILL.md", "a", peerHomeFixedTime)
@@ -872,7 +872,15 @@ func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join(t.TempDir(), "list")
-	if err := os.WriteFile(src, []byte(".claude/skills\n.claude/./skills\n.claude/skills/./Synced\n"), 0o644); err != nil {
+	for _, bad := range []string{".claude/./skills", "../.claude/./skills", ".claude//skills", "./.claude"} {
+		if err := os.WriteFile(src, []byte(".claude/skills\n"+bad+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := peerHomeUntrackedList(cfg, src, true); err == nil {
+			t.Errorf("unclean additive entry %q was accepted", bad)
+		}
+	}
+	if err := os.WriteFile(src, []byte(".claude/skills\n; old/../.claude\n.claude/skills/Synced\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	list, cleanup, err := peerHomeUntrackedList(cfg, src, true)
@@ -893,13 +901,7 @@ func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 			t.Errorf("additive pass copied %s: %v", rel, err)
 		}
 	}
-	// Nothing is rewritten: a "/./" elsewhere keeps its rsync meaning, and a
-	// ";" comment never becomes a path.
-	other := []string{"parent/./child", "; old/../.claude/x"}
-	if kept, changed := filterUntrackedHomeEntries(other, nil); changed || len(kept) != 2 || kept[0] != other[0] || kept[1] != other[1] {
-		t.Errorf("filterUntrackedHomeEntries(%q) = %q, %v", other, kept, changed)
-	}
-	for _, rel := range []string{".Claude/Skills/SYNCED/x", ".claude/skills/./synced"} {
+	for _, rel := range []string{".Claude/Skills/SYNCED/x", ".claude/skills/synced"} {
 		if !skippedPeerHomeRel(rel) {
 			t.Errorf("skippedPeerHomeRel(%q) = false", rel)
 		}
