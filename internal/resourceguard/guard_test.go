@@ -260,17 +260,6 @@ func TestCheckHostGatesAndScansWithoutASlot(t *testing.T) {
 	if leases, err := store.ListLeases(); err != nil || len(leases) != 0 {
 		t.Fatalf("CheckHost took a slot: leases=%+v err=%v", leases, err)
 	}
-	// Work that starts after the check is caught by the commit.
-	quiet, later := healthySnapshot(), []string(nil)
-	fresh, _ := testAdapter(t, &quiet, &later)
-	commit, err := fresh.checkHost(context.Background())
-	if err != nil {
-		t.Fatalf("quiet host = %v", err)
-	}
-	later = []string{"cargo(pid=89,parent=1,repo=)"}
-	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") {
-		t.Fatalf("commit after new work = %v, want a deferral", err)
-	}
 }
 
 // CheckHost does not admit on an override that ended while it scanned: the
@@ -300,17 +289,27 @@ func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
 		t.Fatalf("commit = %v, want the defer because the override ended before the step", err)
 	}
-	// The override ends during the commit's own scan: still deferred.
-	a.now = nil
-	if commit, err = a.checkHost(context.Background()); err != nil {
-		t.Fatalf("check with the override still live = %v", err)
+}
+
+// CheckHost takes no slot, so a slot-only override ending before the step does
+// not defer it.
+func TestCheckHostIgnoresSlotOnlyOverride(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "")
+	snap, jobs := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &jobs)
+	if err := store.SaveRelaxOverride(admission.RelaxOverride{
+		SetAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+		Ignore: []string{"slot"}, Set: map[string]string{admission.KeyMaintenanceSlots: "2"},
+	}); err != nil {
+		t.Fatalf("seeding the override: %v", err)
 	}
-	a.uncovered = func(context.Context, string, bool, []int, admission.UncoveredSettings) ([]string, error) {
-		a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-		return jobs, nil
+	commit, err := a.checkHost(context.Background())
+	if err != nil {
+		t.Fatalf("check = %v", err)
 	}
-	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
-		t.Fatalf("commit = %v, want the defer because the override ended during the final scan", err)
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if err := commit(); err != nil {
+		t.Fatalf("commit = %v, want admitted: the ended override only set slots", err)
 	}
 }
 

@@ -302,13 +302,30 @@ func relaxSetsSlot(p admission.Policy) bool {
 	return err != nil || set.Slot
 }
 
+// relaxOnlySlots reports whether the active override changes nothing but slot
+// settings, which a slotless check does not act on.
+func relaxOnlySlots(p admission.Policy) bool {
+	if p.Relax == nil {
+		return false
+	}
+	set, err := p.Relax.IgnoreSet()
+	if err != nil || set.Pressure || set.Uncovered || set.RemoteLoad {
+		return false
+	}
+	for key, source := range p.Sources {
+		if source == admission.SourceRelax && key != admission.KeyMaintenanceSlots && key != admission.KeyHeavyPerRepo {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckHost runs the host-pressure gate and the host-wide uncovered-work scan
 // without taking a slot. A light maintenance job calls it, inside its slot,
 // before a step that may turn heavy, such as a Homebrew formula upgrade that
 // builds from source when no bottle fits the host (#515). On admission it
-// returns commit, which the caller runs right before the step: it defers when
-// an override the check relied on has since ended or changed, or uncovered
-// work has started since the scan.
+// returns commit, a cheap check the caller runs right before the step: it
+// defers when an override the check relied on has since ended or changed.
 func CheckHost(ctx context.Context) (commit func() error, err error) {
 	return native().checkHost(ctx)
 }
@@ -324,7 +341,11 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 		return nil, err
 	}
 	var watch admission.RelaxWatch
-	watch.Note(policy)
+	if !relaxOnlySlots(policy) {
+		// The check takes no slot, so only an override of what it acts on
+		// (pressure or the inventory) must still be in force at the step.
+		watch.Note(policy)
+	}
 	if err := a.gate(ctx, store, policy); err != nil {
 		return nil, err
 	}
@@ -337,23 +358,15 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 		return nil, &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
 	}
 	// At the step, the override the gate and the scan acted on must still be
-	// in force and no uncovered work may have started since the scan.
+	// in force. The commit stays cheap so it can sit at the mutation boundary.
 	commit := func() error {
-		jobs, err := a.scanUncovered(ctx, dir, true, store, policy)
-		if err != nil {
-			return &DeferredError{Reason: "heavy-work inventory unavailable: " + err.Error()}
-		}
-		if len(jobs) > 0 {
-			return &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
-		}
-		// Last, so an override that ended during the scan is caught.
 		if err := a.commitCheck(&watch); err != nil {
 			return &DeferredError{Reason: err.Error()}
 		}
 		return nil
 	}
-	if err := a.commitCheck(&watch); err != nil {
-		return nil, &DeferredError{Reason: err.Error()}
+	if err := commit(); err != nil {
+		return nil, err
 	}
 	return commit, nil
 }
