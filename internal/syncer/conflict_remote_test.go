@@ -67,19 +67,22 @@ func TestListAndPruneRemoteConflictsUsesValidatedInventory(t *testing.T) {
 	}
 	runner := dotexec.NewRunner(true, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	manual := filepath.Join(root, "manual-261206")
-	if err := os.MkdirAll(manual, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	oneDigit := filepath.Join(root, "2026-01-01T00-00-00.1Z")
 	manualTime := time.Now().Add(-60 * 24 * time.Hour).Truncate(time.Second)
-	if err := os.Chtimes(manual, manualTime, manualTime); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{manual, oneDigit} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, manualTime, manualTime); err != nil {
+			t.Fatal(err)
+		}
 	}
 	entries, skipped, err := ListRemoteConflicts(context.Background(), runner, target, remoteRoot)
 	if err != nil {
 		t.Fatalf("ListRemoteConflicts: %v", err)
 	}
-	if len(skipped) != 1 || skipped[0] != "manual-261206" {
-		t.Fatalf("skipped = %v, want the hand-made directory", skipped)
+	if len(skipped) != 2 || skipped[0] != "2026-01-01T00-00-00.1Z" || skipped[1] != "manual-261206" {
+		t.Fatalf("skipped = %v, want the hand-made directories", skipped)
 	}
 	if len(entries) != 2 || entries[0].Timestamp != filepath.Base(old) || entries[1].Timestamp != filepath.Base(keep) {
 		t.Fatalf("entries = %+v, want oldest-first old/keep", entries)
@@ -125,8 +128,10 @@ func TestListAndPruneRemoteConflictsUsesValidatedInventory(t *testing.T) {
 	if _, err := os.Stat(late); err != nil {
 		t.Errorf("unconfirmed late conflict should survive exact prune: %v", err)
 	}
-	if _, err := os.Stat(manual); err != nil {
-		t.Errorf("hand-made directory must never be pruned: %v", err)
+	for _, dir := range []string{manual, oneDigit} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("hand-made directory must never be pruned: %v", err)
+		}
 	}
 }
 

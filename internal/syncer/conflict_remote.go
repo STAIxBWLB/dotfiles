@@ -193,7 +193,9 @@ func validateRemoteConflictName(stamp string) error {
 
 func isManagedConflictTimestamp(stamp string) bool {
 	for _, layout := range []string{"2006-01-02T15-04-05Z", "2006-01-02T15-04-05.000000Z"} {
-		if _, err := time.Parse(layout, stamp); err == nil {
+		// time.Parse accepts fractional seconds the layout omits, so only a
+		// name that formats back to itself is one dot wrote.
+		if t, err := time.Parse(layout, stamp); err == nil && t.Format(layout) == stamp {
 			return true
 		}
 	}
