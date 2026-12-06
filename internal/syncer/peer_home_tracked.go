@@ -1022,8 +1022,12 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 		return nil, err
 	}
 	for link := range retiring {
-		if f, ok := remote[link]; !isPeerHomeLink(f, ok) {
+		f, ok := remote[link]
+		if !isPeerHomeLink(f, ok) {
 			return nil, fmt.Errorf("%w: peer home path %q is a link here but not on the peer", errPeerHomeTransition, link)
+		}
+		if f.FP.Sha != local[link].FP.Sha {
+			return nil, fmt.Errorf("%w: peer home path %q links to a different target on the peer", errPeerHomeTransition, link)
 		}
 	}
 	plan, err := PlanPeerReconcile(baseline, local, remote)
@@ -1034,11 +1038,9 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 }
 
 func peerHomeTrackedSync(ctx context.Context, runner, probe *exec.Runner, cfg *Config, progress func(PeerEvent), dryRun, pushOnly, pullOnly bool) (bool, *homeTrackedPlan, error) {
+	// A held transition comes back as an errPeerHomeTransition error for
+	// the caller to hold the pass on.
 	tp, err := planPeerHomeTracked(ctx, probe, cfg, progress, dryRun)
-	if errors.Is(err, errPeerHomeTransition) {
-		emitPeer(progress, PeerEvent{Kind: PeerEventHomeTrackedHeld, Err: err})
-		return false, nil, nil
-	}
 	if err != nil || tp == nil {
 		return err == nil, nil, err
 	}

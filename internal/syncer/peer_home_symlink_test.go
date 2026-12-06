@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	osexec "os/exec"
@@ -485,15 +486,9 @@ func TestPeerHomeTopologyConflictsRefusedBeforeEffects(t *testing.T) {
 			writePeerHomeFile(t, dirHome, "skills/tool/keep", "must survive", peerHomeFixedTime)
 			// A nearby sortable sibling must not hide the descendant search.
 			writePeerHomeFile(t, local, "skills/tool.", "nearby", peerHomeFixedTime)
-			var held error
-			progress := func(e PeerEvent) {
-				if e.Kind == PeerEventHomeTrackedHeld {
-					held = e.Err
-				}
-			}
-			complete, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, progress, false, false, false)
-			if err != nil || complete || held == nil || !strings.Contains(held.Error(), "topology") {
-				t.Fatalf("topology conflict not held: complete=%v err=%v held=%v", complete, err, held)
+			complete, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, nil, false, false, false)
+			if complete || !errors.Is(err, errPeerHomeTransition) || !strings.Contains(err.Error(), "topology") {
+				t.Fatalf("topology conflict not held: complete=%v err=%v", complete, err)
 			}
 			if body, err := os.ReadFile(filepath.Join(dirHome, "skills/tool/keep")); err != nil || string(body) != "must survive" {
 				t.Fatalf("populated directory mutated=%q, %v", body, err)
@@ -596,12 +591,14 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 		list                string
 		localLink, peerLink bool
 		peerEmptyDir        bool
+		peerTarget          string
 	}{
 		{name: "both", list: "skills\n", localLink: true, peerLink: true},
 		{name: "both-nested-entries", list: "skills\nskills/tool\n", localLink: true, peerLink: true},
 		{name: "local-only", list: "skills\n", localLink: true},
 		{name: "local-only-peer-emptied", list: "skills\n", localLink: true, peerEmptyDir: true},
 		{name: "peer-only", list: "skills\n", peerLink: true},
+		{name: "both-different-targets", list: "skills\n", localLink: true, peerLink: true, peerTarget: "../other/tool"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, _, local, peer := peerHomeTrackedFixture(t, tc.list)
@@ -609,40 +606,42 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 				writePeerHomeFile(t, home, "skills/tool/SKILL.md", "v1", peerHomeFixedTime)
 			}
 			seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{"skills/tool/SKILL.md": peerHomeFP(t, local, "skills/tool/SKILL.md")})
-			for home, link := range map[string]bool{local: tc.localLink, peer: tc.peerLink} {
-				if link {
-					if err := os.RemoveAll(filepath.Join(home, "skills/tool")); err != nil {
+			peerTarget := "../pkg/tool"
+			if tc.peerTarget != "" {
+				peerTarget = tc.peerTarget
+			}
+			for _, side := range []struct {
+				home, target string
+				link         bool
+			}{{local, "../pkg/tool", tc.localLink}, {peer, peerTarget, tc.peerLink}} {
+				if side.link {
+					if err := os.RemoveAll(filepath.Join(side.home, "skills/tool")); err != nil {
 						t.Fatal(err)
 					}
-					writePeerHomeLink(t, home, "skills/tool", "../pkg/tool")
+					writePeerHomeLink(t, side.home, "skills/tool", side.target)
 				}
 			}
+			converged := tc.localLink && tc.peerLink && tc.peerTarget == ""
 			if tc.peerEmptyDir {
 				if err := os.Remove(filepath.Join(peer, "skills/tool/SKILL.md")); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if tc.localLink && !tc.peerLink {
+			if tc.localLink && !converged {
 				res, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false), Itemize: true})
 				if err != nil || res.Items == nil || res.Items.HostTrackedHeld == "" {
 					t.Fatalf("diff preview did not hold the tracked pass: res=%+v err=%v", res, err)
 				}
 			}
-			var held error
-			progress := func(e PeerEvent) {
-				if e.Kind == PeerEventHomeTrackedHeld {
-					held = e.Err
-				}
-			}
-			complete, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, progress, false, false, false)
-			if err != nil {
-				t.Fatal(err)
+			complete, _, held := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, nil, false, false, false)
+			if held != nil && !errors.Is(held, errPeerHomeTransition) {
+				t.Fatal(held)
 			}
 			baseline, lerr := LoadBaselineManifest(peerHomeBaselineFile(cfg.LocalPaths))
 			if lerr != nil {
 				t.Fatal(lerr)
 			}
-			if tc.localLink && tc.peerLink {
+			if converged {
 				if !complete || held != nil {
 					t.Fatalf("converged transition: complete=%v held=%v", complete, held)
 				}
@@ -660,6 +659,14 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 			if _, ok := baseline["skills/tool/SKILL.md"]; !ok {
 				t.Error("a held pass rewrote the baseline")
 			}
+			if tc.peerTarget != "" {
+				for home, want := range map[string]string{local: "../pkg/tool", peer: tc.peerTarget} {
+					if got, err := os.Readlink(filepath.Join(home, "skills/tool")); err != nil || got != want {
+						t.Fatalf("held pass changed a link: %q, %v", got, err)
+					}
+				}
+				return
+			}
 			dirHome := peer
 			if !tc.localLink {
 				dirHome = local
@@ -673,5 +680,45 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A held tracked pass leaves the run incomplete, but the workspace exchange
+// that already ran still commits its baseline, and the itemized plan says why
+// the tracked pass is missing.
+func TestPeerSyncTrackedHoldKeepsWorkspaceBaseline(t *testing.T) {
+	cfg, paths, local, peer := peerHomeTrackedFixture(t, "skills\n")
+	if err := os.WriteFile(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), "new.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{local, peer} {
+		writePeerHomeFile(t, home, "skills/tool/SKILL.md", "v1", peerHomeFixedTime)
+	}
+	seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{"skills/tool/SKILL.md": peerHomeFP(t, local, "skills/tool/SKILL.md")})
+	if err := os.RemoveAll(filepath.Join(local, "skills/tool")); err != nil {
+		t.Fatal(err)
+	}
+	writePeerHomeLink(t, local, "skills/tool", "../pkg/tool")
+	var held error
+	res, err := PeerSync(context.Background(), PeerSyncOptions{
+		Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), Itemize: true,
+		Progress: func(e PeerEvent) {
+			if e.Kind == PeerEventHomeTrackedHeld {
+				held = e.Err
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Complete || held == nil || res.Plan == nil || res.Plan.HostTrackedHeld == "" {
+		t.Fatalf("hold not reported: complete=%v held=%v plan=%+v", res.Complete, held, res.Plan)
+	}
+	baseline, err := LoadBaselineManifest(paths.BaselineFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := baseline["new.txt"]; !ok {
+		t.Errorf("workspace baseline not committed during a tracked hold: %v", baseline)
 	}
 }

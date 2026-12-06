@@ -783,8 +783,18 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// the peer: 16 of its 19 submodule remotes are SSH. The tracked pass
 	// runs first so its three-way plan observes the tracked trees before
 	// the additive pass touches anything.
+	// The workspace baseline and conflict audit cover the workspace plan
+	// only, so a held host-path pass does not stall them.
+	workspaceComplete := complete
 	if !opts.SkipHome {
 		trackedComplete, tracked, trackedErr := peerHomeTrackedSync(ctx, runner, probe, cfg, opts.Progress, dryRun, opts.PushOnly, opts.PullOnly)
+		if errors.Is(trackedErr, errPeerHomeTransition) {
+			emitPeer(opts.Progress, PeerEvent{Kind: PeerEventHomeTrackedHeld, Err: trackedErr})
+			if runPlan != nil {
+				runPlan.HostTrackedHeld = trackedErr.Error()
+			}
+			trackedErr = nil
+		}
 		if err := failOnPartial(opts.Progress, trackedErr); err != nil {
 			return nil, err
 		}
@@ -830,12 +840,12 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// enough to keep the baseline unchanged until a later verified run.
 	canCommitBaseline := baselineReady ||
 		(len(plan.DeleteLocal) == 0 && len(plan.DeleteRemote) == 0)
-	if complete && !dryRun && !opts.PullOnly {
+	if workspaceComplete && !dryRun && !opts.PullOnly {
 		if err := AppendPeerConflictAudit(cfg, plan); err != nil {
 			return nil, err
 		}
 	}
-	if complete && !dryRun && !opts.PushOnly && !opts.PullOnly && canCommitBaseline {
+	if workspaceComplete && !dryRun && !opts.PushOnly && !opts.PullOnly && canCommitBaseline {
 		if err := CommitPeerBaseline(cfg, plan.NextBaseline); err != nil {
 			return nil, err
 		}
