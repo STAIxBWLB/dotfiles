@@ -210,6 +210,8 @@ func TestParseRemoteConflictListRejectsMalformedRecords(t *testing.T) {
 		"DOTFILES_CONFLICT_V1\t../escape\t1\t1\n",
 		"DOTFILES_CONFLICT_V1\t2026-01-01T00-00-00Z\t-1\t1\n",
 		"DOTFILES_CONFLICT_V1\t2026-01-01T00-00-00Z\t1\t-1\n",
+		"DOTFILES_CONFLICT_V1\tmanual-261206\t-1\t1\n",
+		"DOTFILES_CONFLICT_V1\tmanual-261206\t1\t-1\n",
 	} {
 		if _, _, err := parseRemoteConflictList(body, root); err == nil {
 			t.Errorf("parseRemoteConflictList accepted malformed body %q", body)

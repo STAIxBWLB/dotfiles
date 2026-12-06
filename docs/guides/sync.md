@@ -21,7 +21,9 @@ conflicts the last push refused on) apart from `Backups: M directories
 `backupBytes` next to `conflictCount` (retained backup directories). Old
 backups stay until `dot sync conflicts prune`.
 A directory in a peer conflict store that is not a dot timestamp (a backup made by
-hand, say) is listed as a warning and never pruned.
+hand, say) is listed as a warning and never pruned, provided its name starts with
+a letter or digit and holds only letters, digits, `.`, `_` and `-`; any other
+name still fails the listing.
 
 ## Peer profile
 

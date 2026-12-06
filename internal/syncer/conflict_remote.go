@@ -224,10 +224,6 @@ func parseRemoteConflictList(stdout, root string) ([]RemoteConflictEntry, []stri
 			return nil, nil, fmt.Errorf("duplicate remote conflict timestamp %q", stamp)
 		}
 		seen[stamp] = struct{}{}
-		if !isManagedConflictTimestamp(stamp) {
-			skipped = append(skipped, stamp)
-			continue
-		}
 		unix, err := strconv.ParseInt(fields[2], 10, 64)
 		if err != nil || unix < 0 {
 			return nil, nil, fmt.Errorf("invalid mtime for %q: %q", stamp, fields[2])
@@ -235,6 +231,10 @@ func parseRemoteConflictList(stdout, root string) ([]RemoteConflictEntry, []stri
 		size, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil || size < 0 {
 			return nil, nil, fmt.Errorf("invalid size for %q: %q", stamp, fields[3])
+		}
+		if !isManagedConflictTimestamp(stamp) {
+			skipped = append(skipped, stamp)
+			continue
 		}
 		out = append(out, RemoteConflictEntry{
 			ConflictEntry: ConflictEntry{
