@@ -827,8 +827,31 @@ func TestPeerHomeTrackedSkipsSyncedClaudeSkills(t *testing.T) {
 	if err != nil || len(tombs) != 0 {
 		t.Fatalf("tombstones=%v, %v", tombs, err)
 	}
-	args := strings.Join(peerHomeAdditiveArgs(cfg, "list", false, false), " ")
-	if !strings.Contains(args, "--exclude=/.claude/skills/synced") {
-		t.Fatalf("additive args miss the exclude: %s", args)
+}
+
+// A path below .claude/skills/synced listed directly is not reached through
+// its parent, so the rsync rule has to match descendants too.
+func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
+	const rel = ".claude/skills/synced/b/SKILL.md"
+	cfg, _, local, peer := peerHomeTrackedFixture(t, rel+"\n")
+	writePeerHomeFile(t, local, rel, "here", peerHomeFixedTime)
+	writePeerHomeFile(t, peer, rel, "peer", peerHomeFixedTime.Add(time.Hour))
+	if tp, err := planPeerHomeTracked(context.Background(), peerScheduleRunner(false), cfg, nil, false); err != nil || tp != nil {
+		t.Fatalf("tracked plan for a skipped-only list = %+v, %v", tp, err)
+	}
+	if snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{rel}, nil, false); err != nil || len(snap) != 0 {
+		t.Fatalf("remote inventory = %+v, %v", snap, err)
+	}
+	list := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(list, []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
+	if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+		t.Fatalf("additive rsync: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
+		t.Fatalf("additive pass copied %s: %v", rel, err)
 	}
 }

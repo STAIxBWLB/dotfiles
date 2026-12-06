@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -43,11 +44,13 @@ func skippedPeerHomeRel(rel string) bool {
 }
 
 // peerHomeSkipExcludes spells peerHomeSkippedRels as rsync excludes anchored
-// at the home transfer root.
+// at the home transfer root. "***" matches the directory and every
+// descendant: a path listed directly in --files-from is not reached through
+// its parent, so excluding the directory alone would let it through.
 func peerHomeSkipExcludes() []string {
 	out := make([]string, 0, len(peerHomeSkippedRels))
 	for _, rel := range peerHomeSkippedRels {
-		out = append(out, "--exclude=/"+rel)
+		out = append(out, "--exclude=/"+rel+"/***")
 	}
 	return out
 }
@@ -995,6 +998,7 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	if err != nil {
 		return nil, err
 	}
+	entries = slices.DeleteFunc(entries, skippedPeerHomeRel)
 	if len(entries) == 0 {
 		return nil, nil
 	}
