@@ -35,7 +35,7 @@ type KnowledgeApproval struct {
 var vaultKnowledgeTools = []string{"vmem_append", "vmem_check", "vmem_create", "vmem_delete", "vmem_graph_build", "vmem_graph_neighbors", "vmem_link", "vmem_links", "vmem_lint", "vmem_list", "vmem_log_append", "vmem_log_tail", "vmem_mocs", "vmem_move", "vmem_patch", "vmem_promote", "vmem_promote_from_amem", "vmem_read", "vmem_read_many", "vmem_search", "vmem_set_frontmatter", "vmem_skills_mine", "vmem_status", "vmem_supersede"}
 
 // vaultServer is the MCP server name vmem is registered under (`vmem setup` and the mcpServers key dot
-// writes for Kiro and Copilot). The retired Obsidian MCP server ("obsidian", @bitbonsai/mcpvault) earns
+// writes for Copilot). The retired Obsidian MCP server ("obsidian", @bitbonsai/mcpvault) earns
 // no grant: its bindings are never recognized and never mapped onto vmem.
 const vaultServer = "vmem"
 
@@ -47,7 +47,7 @@ const vaultServer = "vmem"
 var memoryKnowledgeTools = []string{"amem_search", "amem_evidence", "amem_show", "amem_timeline", "amem_brief", "amem_graph", "amem_work_state_read", "amem_work_state_write", "amem_remember", "amem_correct", "amem_vault_candidates", "amem_capacity"}
 
 // memoryServer is the MCP server name amem is registered under (the name `amem setup`
-// registers for Claude Code and Codex, and the mcpServers key dot writes for Kiro and Copilot).
+// registers for Claude Code and Codex, and the mcpServers key dot writes for Copilot).
 const memoryServer = "amem"
 
 // researchKnowledgeTools is ares's read surface as dot last verified it (@staix/agent-research 0.1.0
@@ -59,7 +59,7 @@ const memoryServer = "amem"
 var researchKnowledgeTools = []string{"ares_ablate_show", "ares_attempt_list", "ares_attempt_show", "ares_cite_check", "ares_console_list", "ares_investigate_show", "ares_lit_list", "ares_manifest", "ares_paper_check", "ares_plan_show", "ares_playbook", "ares_posthoc_show", "ares_review_show", "ares_skill_list", "ares_status", "ares_watch_show"}
 
 // researchServer is the MCP server name ares is registered under (`ares setup` and the mcpServers key
-// dot writes for Kiro and Copilot).
+// dot writes for Copilot).
 const researchServer = "ares"
 
 // knowledgeManifest returns the MCP tools the installed amem, vmem or ares publishes in its manifest, nil

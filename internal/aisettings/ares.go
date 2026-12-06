@@ -42,7 +42,6 @@ type AresInstallResult struct {
 
 // AresStatus is the read-only health of the ares integration.
 type AresStatus struct {
-	KiroMCP             bool
 	CopilotMCP          bool
 	InstructionsEnabled bool
 	Selected            map[string]bool
@@ -58,8 +57,8 @@ func (s AresStatus) Installed() string { return installedVersion(s.Manifest, s.V
 // Range is the supported range: the manifest's when it publishes one, else AresSupportedRange.
 func (s AresStatus) Range() string { return supportedRange(s.Manifest, AresSupportedRange) }
 
-// AresManager registers ares's MCP stdio server for Kiro and Copilot, the agents `ares setup` does not
-// cover. It never starts a process.
+// AresManager registers ares's MCP stdio server for Copilot, which `ares setup` does not
+// configure. It never starts a process.
 type AresManager struct {
 	HomeDir        string
 	AresPath       string
@@ -75,9 +74,6 @@ func NewAresManager(homeDir, aresPath string) *AresManager {
 	return &AresManager{HomeDir: homeDir, AresPath: aresPath}
 }
 
-func (m *AresManager) KiroMCPPath() string {
-	return filepath.Join(m.HomeDir, ".kiro", "settings", "mcp.json")
-}
 func (m *AresManager) CopilotMCPPath() string {
 	return filepath.Join(m.HomeDir, ".copilot", "mcp-config.json")
 }
@@ -92,10 +88,6 @@ func (m *AresManager) selected(agent string) bool {
 		}
 	}
 	return false
-}
-
-func (m *AresManager) ownedTargets() []mcpTarget {
-	return []mcpTarget{{"kiro", m.KiroMCPPath(), mcpVariantKiro}, {"copilot", m.CopilotMCPPath(), mcpVariantCopilot}}
 }
 
 // manualLines are the person's (or an agent's) steps for the hosts ares registers itself.
@@ -113,7 +105,7 @@ func (m *AresManager) Plan() (AresInstallResult, error) {
 	return m.install(true)
 }
 
-// Install registers MCP for selected Kiro and Copilot clients and returns setup guidance.
+// Install registers MCP for Copilot when selected and returns setup guidance.
 func (m *AresManager) Install() (AresInstallResult, error) {
 	return m.install(false)
 }
@@ -126,8 +118,11 @@ func (m *AresManager) install(dryRun bool) (AresInstallResult, error) {
 		return AresInstallResult{}, errors.New("--home or DOTFILES_HOME requires an explicit agent selection; select agents with dot ai setup --agents <ids> for that home, or pass --config with modules.ai.tooling.agents")
 	}
 	result := AresInstallResult{Manual: m.manualLines()}
+	if m.selected("kiro") {
+		result.Manual = append(result.Manual, kiroMCPSetup)
+	}
 	var err error
-	result.ConfigPaths, err = registerSelectedMCP(m.ownedTargets(), m.selected, AresServerName, m.AresPath, dryRun)
+	result.ConfigPaths, err = registerCopilotMCP(m.selected("copilot"), m.CopilotMCPPath(), AresServerName, m.AresPath, dryRun)
 	return result, err
 }
 
@@ -135,10 +130,9 @@ func (m *AresManager) install(dryRun bool) (AresInstallResult, error) {
 // `ares manifest --json`.
 func (m *AresManager) Status(ctx context.Context, ssotPath string) AresStatus {
 	status := AresStatus{
-		KiroMCP:    hasMCPServer(m.KiroMCPPath(), AresServerName, m.AresPath, mcpVariantKiro),
-		CopilotMCP: hasMCPServer(m.CopilotMCPPath(), AresServerName, m.AresPath, mcpVariantCopilot),
+		CopilotMCP: hasMCPServer(m.CopilotMCPPath(), AresServerName, m.AresPath),
 		AresPath:   m.AresPath,
-		Selected:   map[string]bool{"kiro": m.selected("kiro"), "copilot": m.selected("copilot")},
+		Selected:   map[string]bool{"copilot": m.selected("copilot")},
 	}
 	raw, err := os.ReadFile(ssotPath)
 	status.InstructionsEnabled = err == nil && bytes.Contains(raw, []byte(researchBlockStart)) && bytes.Contains(raw, []byte(researchBlockEnd))

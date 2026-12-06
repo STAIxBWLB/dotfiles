@@ -29,15 +29,17 @@ func newAresManagerFromCmd(cmd *cobra.Command) (*aisettings.AresManager, error) 
 func newAIResearchInstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "install",
-		Short: "Register ares's MCP server for Kiro and Copilot",
-		Long: `Add the ares MCP server ('ares mcp') to the Kiro and Copilot configs when
-those agents are selected and print the 'ares setup' lines for other agents.
+		Short: "Register ares's MCP server for Copilot",
+		Long: `Add the ares MCP server ('ares mcp') to the Copilot config when
+Copilot is selected and print the 'ares setup' lines for other agents.
 Every other server and key is preserved. Use 'dot ai agents apply' to refresh
 family instructions. Re-running changes nothing.
 
 ares must already be installed (an @staix/agent-research release inside the
 range 'dot ai mcp status ares' names) and on PATH. With --dry-run nothing is
-written and every file it would change is listed.`,
+written and every file it would change is listed.
+For Kiro, preview agent-suite changes with 'asuite sync --hosts kiro', then
+run 'asuite sync --hosts kiro --apply'.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -67,7 +69,7 @@ written and every file it would change is listed.`,
 				verb = "would write"
 			}
 			if len(result.ConfigPaths) == 0 {
-				p.Line("Nothing to change: Kiro and Copilot already register ares or are not selected")
+				p.Line("Nothing to change: Copilot already registers ares or is not selected")
 			}
 			for _, path := range result.ConfigPaths {
 				p.Line("%s %s", verb, path)
@@ -103,7 +105,7 @@ func newAIResearchStatusCmd() *cobra.Command {
 			for _, row := range []struct {
 				label, id string
 				ok        bool
-			}{{"kiro", "kiro", status.KiroMCP}, {"copilot", "copilot", status.CopilotMCP}} {
+			}{{"copilot", "copilot", status.CopilotMCP}} {
 				if !status.Selected[row.id] {
 					p.Bullet(ui.StyleHint.Render(ui.MarkAbsent), fmt.Sprintf("%-13s %-12s %s", ui.StyleValue.Render(row.label), "not selected", "dot manages no config for it"))
 					continue

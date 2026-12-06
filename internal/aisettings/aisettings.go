@@ -138,7 +138,6 @@ func Entries(includeAuth bool) []Entry {
 		{Tool: "codex", Path: ".codex/rules", Description: "Codex rules"},
 		{Tool: "agents", Path: AgentsSSOTRelPath, Description: "AI agents SSOT"},
 		{Tool: "kiro", Path: ".kiro/steering/AGENTS.md", Description: "Kiro global steering instructions"},
-		{Tool: "kiro", Path: ".kiro/settings/mcp.json", Description: "Kiro CLI MCP servers"},
 		{Tool: "kimi", Path: ".kimi-code/AGENTS.md", Description: "Kimi Code global instructions"},
 		{Tool: "kimi", Path: ".kimi-code/mcp.json", Description: "Kimi Code MCP servers"},
 		// Unlike .codex/config.toml this needs no restore guard: kimi stores
@@ -1306,8 +1305,9 @@ func validatedRestoreEntries(root string, includeAuth bool) ([]validatedRestoreE
 	// list them, so they are recognized and skipped rather than rejected as
 	// unknown.
 	retiredSources := map[string]bool{
-		".cursor/AGENTS.md": true,
-		".grok/AGENTS.md":   true,
+		".kiro/settings/mcp.json": true, // agent-suite owns Kiro MCP settings
+		".cursor/AGENTS.md":       true,
+		".grok/AGENTS.md":         true,
 	}
 	seenSource := map[string]bool{}
 	seenTarget := map[string]bool{}

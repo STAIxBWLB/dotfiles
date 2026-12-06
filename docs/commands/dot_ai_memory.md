@@ -4,9 +4,9 @@ Audit and archive native agent memory
 
 ### Synopsis
 
-Register amem (@staix/agent-mem) as the project memory for Kiro and
-GitHub Copilot, and print the 'amem setup' lines for Claude Code, Codex, Kimi,
-Qwen, pi and Antigravity, which amem registers itself.
+Register amem (@staix/agent-mem) as the project memory for GitHub
+Copilot, and print the 'amem setup' lines for Claude Code, Codex, Kimi, Qwen,
+pi and Antigravity, which amem registers itself.
 
 dot runs no memory process and installs amem only on request: install the exact
 version yourself or with 'dot ai family install amem', then run

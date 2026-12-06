@@ -72,6 +72,11 @@ with `dot ai suite install --version X.Y.Z`.
 The asuite 0.1.3 catalog includes both atex and askill. Existing askill
 binaries remain available for selected skill deployment.
 
+Agent-suite v0.1.15 or later manages Kiro MCP registration for amem, vmem and
+ares. Preview with `asuite sync --hosts kiro`, then run
+`asuite sync --hosts kiro --apply` in the intended Kiro profile. Existing Kiro
+MCP entries remain in place until you apply a change through agent-suite.
+
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
 (`@staix/agent-mem`), which dot registers but installs only through
 `dot ai family install amem`. Install a release
@@ -83,7 +88,7 @@ installed amem publishes its own; every amem that shares a memory home must run
 amem setup all --apply            # in your terminal: Claude Code, Codex, Kimi, Qwen, pi
 amem setup agy --apply            # inside each repository that uses Antigravity
 dot ai mcp install amem --dry-run   # what would change; nothing is written
-dot ai mcp install amem             # add `amem mcp` to Kiro and Copilot
+dot ai mcp install amem             # add `amem mcp` to Copilot
 dot ai mcp status amem
 dot ai agents apply               # refresh family instructions from asuite
 ```
@@ -162,12 +167,12 @@ own), then:
 vmem setup all --apply             # Claude Code, Codex, Kimi, Qwen, pi, jcode
 vmem setup agy --apply             # inside each workspace that uses Antigravity
 dot ai mcp install vmem --dry-run     # what would change; nothing is written
-dot ai mcp install vmem               # add `vmem mcp` to Kiro and Copilot
-dot ai mcp status vmem                # health of the Kiro and Copilot entries
+dot ai mcp install vmem               # add `vmem mcp` to Copilot
+dot ai mcp status vmem                # health of the Copilot entries
 ```
 
 `vmem setup` registers the server as `vmem` (granted as `mcp__vmem__vmem_*`)
-and keeps undo receipts. Dot writes only the Kiro and Copilot entries. A binding to the old
+and keeps undo receipts. Dot writes only the Copilot entries. A binding to the old
 generic vault server (`obsidian`, @bitbonsai/mcpvault) earns no grant, so nothing is approved
 through it; removing such an entry from a config is the person's own step.
 
@@ -181,12 +186,12 @@ publishes its own), then:
 ares setup all --apply             # Claude Code, Codex, Kimi, Qwen, pi, jcode
 ares setup agy --apply             # inside each workspace that uses Antigravity
 dot ai mcp install ares --dry-run  # every file it would change; nothing is written
-dot ai mcp install ares            # add `ares mcp` to Kiro and Copilot
+dot ai mcp install ares            # add `ares mcp` to Copilot
 dot ai mcp status ares             # version against the supported range, registrations, block
 ```
 
 `ares setup` registers the server as `ares` and keeps undo receipts, so dot
-writes only the Kiro and Copilot entries. The policy grants `mcp__ares__*` for ares's read tools only:
+writes only the Copilot entries. The policy grants `mcp__ares__*` for ares's read tools only:
 a tool is granted when dot's compiled list names it or `ares manifest --json`
 marks it `"readOnly": true`, and a `"readOnly": false` entry is never granted,
 whatever the compiled list says. ares marks every tool that writes a study,
@@ -352,8 +357,8 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 ## amem, and claude-mem before it
 
-`dot ai mcp install|status amem` register amem's MCP server for Kiro and Copilot and report its health (`dot` never installs amem; `amem setup` registers Claude Code, Codex, Kimi, Qwen, pi and Antigravity). The former `dot ai memory sync|update|bridge` commands and the hourly peer sync LaunchAgent are gone: amem syncs through its own git refs and has no resident process.
+`dot ai mcp install|status amem` register amem's MCP server for Copilot and report its health (`dot` never installs amem; `amem setup` registers Claude Code, Codex, Kimi, Qwen, pi and Antigravity). The former `dot ai memory sync|update|bridge` commands and the hourly peer sync LaunchAgent are gone: amem syncs through its own git refs and has no resident process.
 
-`dot ai mcp install|status vmem` register vmem's MCP server for Kiro and Copilot and report its health (`dot` never installs vmem; `vmem setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity).
+`dot ai mcp install|status vmem` register vmem's MCP server for Copilot and report its health (`dot` never installs vmem; `vmem setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity).
 
-`dot ai mcp install|status ares` register ares's MCP server for Kiro and Copilot and report its health (`ares setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity). The policy auto-approves ares's read tools only.
+`dot ai mcp install|status ares` register ares's MCP server for Copilot and report its health (`ares setup` registers Claude Code, Codex, Kimi, Qwen, pi, jcode and Antigravity). The policy auto-approves ares's read tools only.

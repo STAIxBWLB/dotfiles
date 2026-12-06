@@ -56,11 +56,9 @@ var pathBoundaryTable = []pathBoundaryEntry{
 	{"AmemManager.AntigravityMCPPath", classHomeWrite},
 	{"AmemManager.CopilotMCPPath", classHomeWrite},
 	{"AmemManager.KimiMCPPath", classHomeWrite},
-	{"AmemManager.KiroMCPPath", classHomeWrite},
 	{"AmemManager.PiAgentsPath", classHomeWrite},
 	{"AmemManager.QwenMCPPath", classHomeWrite},
 	{"AresManager.CopilotMCPPath", classHomeWrite},
-	{"AresManager.KiroMCPPath", classHomeWrite},
 	{"CoauthorGuardManager.SSOTPath", classHomeWrite},
 	{"CoauthorGuardManager.dotManagedHooksPath", classTransform},
 	{"CoauthorGuardManager.gitConfigPath", classHomeWrite},
@@ -75,7 +73,6 @@ var pathBoundaryTable = []pathBoundaryEntry{
 	{"VmemManager.ClaudeConfigPath", classReadOnly}, // the status read only reads it; Claude Code owns it
 	{"VmemManager.CodexConfigPath", classReadOnly},  // the status read only reads it; the person owns it
 	{"VmemManager.CopilotMCPPath", classHomeWrite},
-	{"VmemManager.KiroMCPPath", classHomeWrite},
 	{"canonicalSkillPath", classTransform},
 	{"normalizeGitPath", classTransform},
 	{"validateMaterializedPath", classTransform},
@@ -106,7 +103,6 @@ var allowedBoundaryRoots = []string{
 	"~/.kimi-code/mcp.json",
 	"~/.qwen/settings.json",
 	"~/.gemini/config/mcp_config.json",
-	"~/.kiro/settings/mcp.json",
 	"~/.copilot/mcp-config.json",
 	"~/.codex/config.toml",
 	// The agents fan-out targets, one root per registry entry. Listing each
@@ -311,14 +307,8 @@ func resolveHomeWrite(t *testing.T, name, home string) string {
 		return (&AmemManager{HomeDir: home}).AntigravityMCPPath()
 	case "AmemManager.PiAgentsPath":
 		return (&AmemManager{HomeDir: home}).PiAgentsPath()
-	case "AmemManager.KiroMCPPath":
-		return (&AmemManager{HomeDir: home}).KiroMCPPath()
-	case "AresManager.KiroMCPPath":
-		return (&AresManager{HomeDir: home}).KiroMCPPath()
 	case "AresManager.CopilotMCPPath":
 		return (&AresManager{HomeDir: home}).CopilotMCPPath()
-	case "VmemManager.KiroMCPPath":
-		return (&VmemManager{HomeDir: home}).KiroMCPPath()
 	case "VmemManager.CopilotMCPPath":
 		return (&VmemManager{HomeDir: home}).CopilotMCPPath()
 	case "CoauthorGuardManager.SSOTPath":

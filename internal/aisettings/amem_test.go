@@ -90,39 +90,28 @@ func readServers(t *testing.T, path string) map[string]map[string]any {
 	return doc.Servers
 }
 
-func TestAmemInstallRegistersKiroAndCopilotOnCleanHome(t *testing.T) {
+func TestAmemInstallRegistersCopilotOnCleanHome(t *testing.T) {
 	m, home := newAmem(t)
 	result, err := m.Install()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.ConfigPaths) != 2 {
-		t.Fatalf("want the Kiro and Copilot configs written, got %v", result.ConfigPaths)
+	if len(result.ConfigPaths) != 1 || result.ConfigPaths[0] != m.CopilotMCPPath() {
+		t.Fatalf("want only the Copilot config written, got %v", result.ConfigPaths)
 	}
-	for agent, path := range map[string]string{"kiro": m.KiroMCPPath(), "copilot": m.CopilotMCPPath()} {
-		entry := readServers(t, path)[AmemServerName]
-		if entry == nil {
-			t.Fatalf("%s: no amem entry in %s", agent, path)
-		}
-		if entry["command"] != m.AmemPath {
-			t.Errorf("%s: command %v, want %s", agent, entry["command"], m.AmemPath)
-		}
-		if args, _ := entry["args"].([]any); len(args) != 1 || args[0] != "mcp" {
-			t.Errorf("%s: args %v, want [mcp]", agent, entry["args"])
-		}
-		if !strings.HasPrefix(path, home) {
-			t.Errorf("%s wrote outside the home: %s", agent, path)
-		}
+	entry := readServers(t, m.CopilotMCPPath())[AmemServerName]
+	if entry["command"] != m.AmemPath || entry["type"] != "local" {
+		t.Errorf("Copilot entry: %v", entry)
 	}
-	if e := readServers(t, m.KiroMCPPath())[AmemServerName]; e["disabled"] != false {
-		t.Errorf("kiro entry must carry disabled:false: %v", e)
+	if args, _ := entry["args"].([]any); len(args) != 1 || args[0] != "mcp" {
+		t.Errorf("Copilot args %v, want [mcp]", entry["args"])
 	}
-	if e := readServers(t, m.CopilotMCPPath())[AmemServerName]; e["type"] != "local" {
-		t.Errorf("copilot entry must be type local: %v", e)
+	if tools, _ := entry["tools"].([]any); len(tools) != 1 || tools[0] != "*" {
+		t.Errorf("Copilot tools %v, want [*]", entry["tools"])
 	}
-	for _, dir := range []string{".pi", ".kimi-code", ".qwen", ".gemini"} {
-		if _, err := os.Stat(filepath.Join(home, dir)); err == nil {
-			t.Errorf("install created %s, which `amem setup` owns", dir)
+	for _, dir := range []string{".kiro", ".pi", ".kimi-code", ".qwen", ".gemini"} {
+		if _, err := os.Stat(filepath.Join(home, dir)); !os.IsNotExist(err) {
+			t.Errorf("install touched %s: %v", dir, err)
 		}
 	}
 }
@@ -179,7 +168,7 @@ func TestAmemInstallPlanWritesNothing(t *testing.T) {
 	m, home := newAmem(t)
 	before := snapshotTree(t, home)
 	result, err := m.Plan()
-	if err != nil || len(result.ConfigPaths) != 2 {
+	if err != nil || len(result.ConfigPaths) != 1 {
 		t.Fatalf("plan: %v %v", result, err)
 	}
 	if !sameTree(before, snapshotTree(t, home)) {
@@ -189,19 +178,19 @@ func TestAmemInstallPlanWritesNothing(t *testing.T) {
 
 func TestAmemInstallPreservesOtherServersAndKeysAndIsIdempotent(t *testing.T) {
 	m, _ := newAmem(t)
-	mustWriteJSON(t, m.KiroMCPPath(), map[string]any{
+	mustWriteJSON(t, m.CopilotMCPPath(), map[string]any{
 		"context":    map[string]any{"fileName": []string{"AGENTS.md"}},
 		"mcpServers": map[string]any{"other": map[string]any{"command": "/bin/other", "args": []string{"x"}}},
 	})
 	if _, err := m.Install(); err != nil {
 		t.Fatal(err)
 	}
-	servers := readServers(t, m.KiroMCPPath())
+	servers := readServers(t, m.CopilotMCPPath())
 	if servers["other"]["command"] != "/bin/other" || servers[AmemServerName] == nil {
 		t.Fatalf("lost or missed a server: %v", servers)
 	}
 	var doc map[string]json.RawMessage
-	raw, _ := os.ReadFile(m.KiroMCPPath())
+	raw, _ := os.ReadFile(m.CopilotMCPPath())
 	_ = json.Unmarshal(raw, &doc)
 	if _, ok := doc["context"]; !ok {
 		t.Fatal("lost the unrelated top-level key")
@@ -214,11 +203,11 @@ func TestAmemInstallPreservesOtherServersAndKeysAndIsIdempotent(t *testing.T) {
 
 func TestAmemInstallTreatsAnEmptyConfigAsNoServers(t *testing.T) {
 	m, _ := newAmem(t)
-	mustWriteFile(t, m.KiroMCPPath(), "")
+	mustWriteFile(t, m.CopilotMCPPath(), "")
 	if _, err := m.Install(); err != nil {
 		t.Fatal(err)
 	}
-	if readServers(t, m.KiroMCPPath())[AmemServerName] == nil {
+	if readServers(t, m.CopilotMCPPath())[AmemServerName] == nil {
 		t.Fatal("no entry in the formerly empty config")
 	}
 }
@@ -257,7 +246,7 @@ func TestAmemInstallNeedsAbsoluteExecutable(t *testing.T) {
 		t.Error("explicit --home without a selection must be refused")
 	}
 	// ... but a plan writes nothing, so it may show what every agent would get.
-	if r, err := m.Plan(); err != nil || len(r.ConfigPaths) != 2 {
+	if r, err := m.Plan(); err != nil || len(r.ConfigPaths) != 1 {
 		t.Errorf("plan under an explicit --home without a selection: %v %v", r, err)
 	}
 	if entries, _ := os.ReadDir(m.HomeDir); len(entries) != 0 {
@@ -309,7 +298,7 @@ func TestAmemStatusReportsEachAgentAndVersion(t *testing.T) {
 	ssot := filepath.Join(m.HomeDir, "AGENTS.md")
 	mustWriteFile(t, ssot, "# r\n")
 	st := m.Status(context.Background(), ssot)
-	if st.KiroMCP || st.CopilotMCP || st.InstructionsEnabled {
+	if st.CopilotMCP || st.InstructionsEnabled {
 		t.Fatalf("clean home reported ready: %+v", st)
 	}
 	if st.Version != "0.14.0" {
@@ -320,26 +309,28 @@ func TestAmemStatusReportsEachAgentAndVersion(t *testing.T) {
 	}
 	mustWriteFile(t, ssot, memoryBlockStart+"\nexample memory block\n"+memoryBlockEnd+"\n")
 	st = m.Status(context.Background(), ssot)
-	if !st.KiroMCP || !st.CopilotMCP || !st.InstructionsEnabled {
+	if !st.CopilotMCP || !st.InstructionsEnabled {
 		t.Fatalf("installed home not ready: %+v", st)
 	}
 }
 
-// A different executable, a disabled kiro entry and a wrong-shaped copilot entry
+// A different executable and a wrong-shaped Copilot entry
 // must not read as ready.
 func TestAmemStatusRejectsForeignOrMisshapenEntries(t *testing.T) {
 	m, _ := newAmem(t)
-	mustWriteJSON(t, m.KiroMCPPath(), map[string]any{"mcpServers": map[string]any{AmemServerName: map[string]any{"command": m.AmemPath, "args": []string{"mcp"}, "disabled": true}}})
 	mustWriteJSON(t, m.CopilotMCPPath(), map[string]any{"mcpServers": map[string]any{AmemServerName: map[string]any{"command": m.AmemPath, "args": []string{"mcp"}}}})
 	m.Version = func(context.Context, string) (string, error) { return "", os.ErrNotExist }
 	st := m.Status(context.Background(), "")
-	if st.KiroMCP || st.CopilotMCP {
+	if st.CopilotMCP {
 		t.Fatalf("misshapen entries counted as ready: %+v", st)
 	}
-	mustWriteJSON(t, m.KiroMCPPath(), map[string]any{"mcpServers": map[string]any{AmemServerName: map[string]any{"command": "/usr/bin/other", "args": []string{"mcp"}}}})
 	mustWriteJSON(t, m.CopilotMCPPath(), map[string]any{"mcpServers": map[string]any{AmemServerName: map[string]any{"command": m.AmemPath, "args": []string{"mcp", "--extra"}, "type": "local", "tools": []string{"*"}}}})
-	if st := m.Status(context.Background(), ""); st.KiroMCP || st.CopilotMCP {
+	if st := m.Status(context.Background(), ""); st.CopilotMCP {
 		t.Fatalf("a foreign command or extra args counted as ready: %+v", st)
+	}
+	mustWriteJSON(t, m.CopilotMCPPath(), map[string]any{"mcpServers": map[string]any{AmemServerName: map[string]any{"command": "/usr/bin/other", "args": []string{"mcp"}, "type": "local", "tools": []string{"*"}}}})
+	if st := m.Status(context.Background(), ""); st.CopilotMCP {
+		t.Fatalf("a foreign command counted as ready: %+v", st)
 	}
 	if st.Version != "" {
 		t.Fatalf("an unreadable version must stay empty, got %q", st.Version)

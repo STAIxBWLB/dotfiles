@@ -2,6 +2,12 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## Unreleased
+
+### Action needed
+
+- Use agent-suite v0.1.15 or later to register amem, vmem and ares in Kiro. Run `asuite sync --hosts kiro` to preview, then `asuite sync --hosts kiro --apply`. Dot leaves existing Kiro entries in place and skips Kiro MCP settings when restoring AI archives.
+
 ## v2.91.2
 
 `dot sync conflicts --store=peer` works again with a hand-made folder in the peer's conflict store, and `dot peer sync` stops quarantining the Claude skills each Mac downloads from its account.
