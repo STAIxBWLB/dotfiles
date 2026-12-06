@@ -36,11 +36,10 @@ the previous binary without downloading. Homebrew owns its versions, so
 
 A Homebrew install, cask or formula, is upgraded through the brew that owns it
 instead: when the installed tap recipe matches the verified native release, dot
-verifies the release before brew upgrade. Stale or changed tap metadata takes
-the standard Homebrew upgrade, after brew update; a formula install that brew
-update moves to the cask is then updated as the cask. A pinned formula is left
-alone. Updates take the host-wide maintenance slot but are not deferred for host
-load.
+verifies the release and upgrades without waiting for host load. Stale or
+changed tap metadata uses the full maintenance gate before brew update; a
+formula install that brew update moves to the cask is then updated as the cask.
+A pinned formula is left alone.
 Use --homebrew to target an existing Homebrew install from a standalone dot
 binary. --check only reports the latest version and which path an update would
 take, and why the verified-prebuilt path is skipped when it is. --wait 30m
@@ -190,7 +189,7 @@ func updatePath(ctx context.Context, brew homebrewDot, viaBrew bool, current, la
 		return "verified prebuilt download"
 	}
 	if _, _, why := homebrewPrebuiltPlan(ctx, brew, current, latest, tag); why != "" {
-		return "standard Homebrew upgrade, because " + why
+		return "full maintenance gate, because " + why
 	}
 	return "verified prebuilt (Homebrew)"
 }
@@ -268,7 +267,7 @@ func performVerifiedUpdate(ctx context.Context, p *Printer, home string, explici
 	}
 
 	fullHomebrewFallback := func(reason string) error {
-		p.Line("Verified-prebuilt Homebrew update unavailable: %s. Using the standard Homebrew upgrade.", reason)
+		p.Line("Verified-prebuilt Homebrew update unavailable: %s. Using the full maintenance gate.", reason)
 		return upgradeHomebrew(ctx, p, brew, current, latest, false, wait)
 	}
 	osName, archName, err := supportedNativeReleaseTarget()

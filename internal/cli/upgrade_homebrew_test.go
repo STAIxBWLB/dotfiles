@@ -49,6 +49,7 @@ type fakeUpgrade struct {
 	infos      []string // successive brew info outputs; the last one repeats
 	version    string   // dot --version output
 	acquired   int
+	bounded    int // acquisitions that skipped the host-load gate (#515)
 	deferErr   error
 	launchd    func(args []string) (string, error)
 	upgradeErr error  // returned by brew upgrade
@@ -65,11 +66,14 @@ func (f *fakeUpgrade) install(t *testing.T) {
 	run, acquire, poll := upgradeRun, upgradeAcquire, upgradePoll
 	t.Cleanup(func() { upgradeRun, upgradeAcquire, upgradePoll = run, acquire, poll })
 	upgradePoll = time.Millisecond
-	upgradeAcquire = func(context.Context, resourceguard.Options) (func(), error) {
+	upgradeAcquire = func(_ context.Context, opts resourceguard.Options) (func(), error) {
 		if f.deferErr != nil {
 			return nil, f.deferErr
 		}
 		f.acquired++
+		if !opts.Unbounded {
+			f.bounded++
+		}
 		return func() {}, nil
 	}
 	upgradeRun = func(ctx context.Context, _ bool, name string, args ...string) (string, error) {
@@ -168,7 +172,10 @@ func TestRunUpgradeHomebrew(t *testing.T) {
 		if f.acquired != wantAcquired {
 			t.Fatalf("%s: maintenance slot acquired %d times, want %d", mode, f.acquired, wantAcquired)
 		}
-		if mode == "check" && !strings.Contains(out.String(), "Update path: standard Homebrew upgrade, because ") {
+		if f.bounded != 0 {
+			t.Fatalf("%s: the full maintenance gate was taken without Unbounded %d times; it must keep the host-load gate", mode, f.bounded)
+		}
+		if mode == "check" && !strings.Contains(out.String(), "Update path: full maintenance gate, because ") {
 			t.Fatalf("--check must name the update path and why the prebuilt path is skipped, got %q", out.String())
 		}
 		wantRequests := 1

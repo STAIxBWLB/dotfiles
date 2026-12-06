@@ -347,6 +347,32 @@ func TestAdapterOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	release()
 }
 
+// An ended override also frees an unbounded nested maintenance reuse that found nothing,
+// because the parent lease and the scan were both judged on the same policy the
+// commit point re-reads.
+func TestAdapterNestedReuseOverrideEndingBeforeTheCommitDefers(t *testing.T) {
+	snap, none := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &none)
+	a.parentLease = func(context.Context, *admission.Store, string, string, int) bool { return true }
+	t.Setenv(admission.NestedEnv, admission.NestedEnvValue(admission.MaintenanceScope, admission.ClassMaintenance))
+	if err := store.SaveRelaxOverride(admission.RelaxOverride{
+		SetAt:     time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+		Ignore:    []string{"uncovered"},
+	}); err != nil {
+		t.Fatalf("seeding the override: %v", err)
+	}
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+
+	release, err := a.acquire(context.Background(), Options{ScopeKey: "tooling", ProjectDir: t.TempDir(), Unbounded: true})
+	if !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("err = %v, want the defer because the override ended before the reuse", err)
+	}
+}
+
 // AC2 (#412): the config's slot capacity admits a second concurrent job without
 // any bypass, and the scan settings reach the seam.
 func TestAdapterConfigCapacityAndScanSettings(t *testing.T) {

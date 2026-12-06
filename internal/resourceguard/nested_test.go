@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -116,6 +117,102 @@ func TestForgedNestedMaintenanceMarkerCannotReuseSlot(t *testing.T) {
 	leases, err := store.ListLeases()
 	if err != nil || len(leases) != 1 || leases[0].Owner != "other-update@test" {
 		t.Fatalf("forged marker changed the slot: leases=%+v err=%v", leases, err)
+	}
+}
+
+// Unbounded maintenance work (a brew upgrade of an unverified recipe) keeps the
+// full gate: a forged nested marker cannot skip it, and an authenticated parent
+// is reused only after the gate and a fresh host-wide inventory.
+func TestForgedNestedMaintenanceMarkerCannotSkipFullGate(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "") // a shell with the bypass exported must not flip this
+	snap, jobs := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &jobs)
+	t.Setenv(admission.NestedEnv, admission.NestedEnvValue(admission.MaintenanceScope, admission.ClassMaintenance))
+	snap.MemoryLevel = admission.MemoryCritical
+	probeCalls, leaseCalls, scanCalls, parentChecks := 0, 0, 0, 0
+	a.monitor = func() *admission.Monitor {
+		return &admission.Monitor{GOOS: "darwin", SnapshotFunc: func(context.Context, *admission.Monitor) admission.PressureSnapshot {
+			probeCalls++
+			return snap
+		}}
+	}
+	a.parentLease = func(context.Context, *admission.Store, string, string, int) bool {
+		parentChecks++
+		return true
+	}
+	a.lease = func(context.Context, *execprobe.Runner, string) (admission.Lease, error) {
+		leaseCalls++
+		return admission.Lease{}, nil
+	}
+	a.uncovered = func(context.Context, string, bool, []int, admission.UncoveredSettings) ([]string, error) {
+		scanCalls++
+		return nil, nil
+	}
+	_, err := a.acquire(context.Background(), Options{Purpose: "forged full maintenance", ScopeKey: "tooling", Unbounded: true})
+	if !deferred(err) || !strings.Contains(err.Error(), "memory pressure critical") {
+		t.Fatalf("forged full-maintenance marker = %v, want critical-pressure defer", err)
+	}
+	if probeCalls != 1 || leaseCalls != 0 || scanCalls != 0 || parentChecks != 0 {
+		t.Fatalf("forged-path calls: probes=%d leases=%d scans=%d parent-checks=%d", probeCalls, leaseCalls, scanCalls, parentChecks)
+	}
+	leases, err := store.ListLeases()
+	if err != nil || len(leases) != 0 {
+		t.Fatalf("blocked full gate created a lease: leases=%+v err=%v", leases, err)
+	}
+}
+
+func TestAuthenticatedNestedMaintenanceRunsFullGateAndFreshInventory(t *testing.T) {
+	snap, jobs := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &jobs)
+	t.Setenv(admission.NestedEnv, admission.NestedEnvValue(admission.MaintenanceScope, admission.ClassMaintenance))
+	parent, _, err := store.Acquire(context.Background(), admission.MaintenanceScope, admission.ClassMaintenance, admission.Lease{
+		Owner: "authenticated-full-parent@test", PID: os.Getpid(), PIDStart: "parent-start",
+	})
+	if err != nil || parent == nil {
+		t.Fatalf("seed full-gate parent lease: %v", err)
+	}
+	defer func() { _ = parent.Release() }()
+	probeCalls, leaseCalls, scanCalls := 0, 0, 0
+	a.monitor = func() *admission.Monitor {
+		return &admission.Monitor{GOOS: "darwin", SnapshotFunc: func(context.Context, *admission.Monitor) admission.PressureSnapshot {
+			probeCalls++
+			return snap
+		}}
+	}
+	a.parentLease = func(_ context.Context, got *admission.Store, scope, class string, childPID int) bool {
+		return scope == admission.MaintenanceScope && class == admission.ClassMaintenance && childPID == os.Getpid() && got.Root == store.Root
+	}
+	a.lease = func(context.Context, *execprobe.Runner, string) (admission.Lease, error) {
+		leaseCalls++
+		return admission.Lease{}, errors.New("authenticated nested maintenance should reuse its parent")
+	}
+	a.uncovered = func(_ context.Context, _ string, maintenance bool, leased []int, _ admission.UncoveredSettings) ([]string, error) {
+		scanCalls++
+		if !maintenance {
+			t.Error("full maintenance reentry did not run a host-wide inventory")
+		}
+		foundParent := false
+		for _, pid := range leased {
+			foundParent = foundParent || pid == os.Getpid()
+		}
+		if !foundParent {
+			t.Errorf("full maintenance inventory omitted parent PID: %v", leased)
+		}
+		return nil, nil
+	}
+	release, err := a.acquire(context.Background(), Options{Purpose: "authenticated full maintenance", ScopeKey: "tooling", Unbounded: true})
+	if err != nil {
+		t.Fatalf("authenticated nested full-gate acquire: %v", err)
+	}
+	release()
+	if probeCalls != 1 || scanCalls != 1 || leaseCalls != 0 {
+		t.Fatalf("full reentry calls: probes=%d scans=%d lease-acquires=%d", probeCalls, scanCalls, leaseCalls)
+	}
+	if _, err := os.Stat(store.HistoryPath()); err != nil {
+		t.Fatalf("default full-gate history missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store.Root, admission.PrebuiltHistoryFile)); !os.IsNotExist(err) {
+		t.Fatalf("full gate wrote prebuilt history: %v", err)
 	}
 }
 

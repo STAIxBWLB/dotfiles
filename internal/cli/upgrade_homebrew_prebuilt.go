@@ -18,7 +18,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
-var errHomebrewNeedsFullGate = errors.New("homebrew metadata or recipe needs the standard Homebrew upgrade")
+var errHomebrewNeedsFullGate = errors.New("homebrew metadata or recipe needs a full maintenance gate")
 
 var prebuiltHomebrewEnvironment = []string{
 	"HOMEBREW_NO_AUTO_UPDATE=1",
@@ -30,8 +30,7 @@ var portableRubyVersionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(_[0-9]
 
 // upgradeHomebrewPrebuilt takes the verified path only when the current
 // Homebrew tap contains the exact GoReleaser-generated native-only formula or
-// cask for this verified release. Any drift returns to the standard Homebrew
-// upgrade.
+// cask for this verified release. Any drift returns to the full-gate path.
 func upgradeHomebrewPrebuilt(ctx context.Context, p *Printer, h homebrewDot, current, version string, checksums []byte, dryRun bool, wait time.Duration) error {
 	if os.Geteuid() == 0 {
 		return fmt.Errorf("this dot binary belongs to Homebrew, which does not run as root; run dot update as the user who owns %s", h.prefix)
@@ -366,7 +365,7 @@ func releaseArchiveSums(version string, checksums []byte) ([]string, error) {
 // homebrew_casks entry in .goreleaser.yaml (#344): arm before intel, the
 // binary linked as dot and dotfiles, and the quarantine removal for the
 // unsigned binary on macOS, run before the binary is linked. Any other text, a newer GoReleaser template
-// included, sends the update through the standard Homebrew upgrade.
+// included, sends the update through the full maintenance gate.
 func canonicalGoReleaserCask(version string, checksums []byte) (string, error) {
 	sums, err := releaseArchiveSums(version, checksums)
 	if err != nil {

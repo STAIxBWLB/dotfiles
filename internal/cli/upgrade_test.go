@@ -366,7 +366,7 @@ func TestUpdatePathNamesTheSkipReason(t *testing.T) {
 		t.Fatalf("standalone path without a verified release asset = %q", got)
 	}
 	got := updatePath(context.Background(), homebrewDot{prefix: t.TempDir(), formula: "dotfiles"}, true, "1.0.0", "1.0.1", "v1.0.1-rc1")
-	if !strings.HasPrefix(got, "standard Homebrew upgrade, because ") || !strings.Contains(got, "not an exact stable version") {
+	if !strings.HasPrefix(got, "full maintenance gate, because ") || !strings.Contains(got, "not an exact stable version") {
 		t.Fatalf("homebrew path = %q, want the full gate with the reason", got)
 	}
 }

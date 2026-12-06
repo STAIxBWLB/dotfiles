@@ -30,6 +30,10 @@ type Options struct {
 	Purpose    string
 	ProjectDir string
 	ScopeKey   string // "tooling" selects the host-wide maintenance slot
+	// Unbounded marks maintenance work whose cost dot cannot bound, such as a
+	// brew upgrade of an unverified recipe: it keeps the pressure gate and the
+	// uncovered-work scan that dot's own light installs and updates skip.
+	Unbounded bool
 }
 
 // DeferredError reports that admission deferred the job; callers retry later.
@@ -167,10 +171,10 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	// dot's own installs and updates are light (#515): they take the slot so they
 	// never overlap, but neither the pressure gate nor the uncovered scan can
 	// defer them.
-	light := class == admission.ClassMaintenance
+	light := class == admission.ClassMaintenance && !opts.Unbounded
 	// A child of a job that already holds this slot runs inside it.
 	nested := admission.NestedScope(os.Getenv(admission.NestedEnv), scope, class)
-	if nested && !light {
+	if nested && class != admission.ClassMaintenance {
 		return func() {}, nil
 	}
 	root, err := a.root()
@@ -192,14 +196,28 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	var watch admission.RelaxWatch
 	watch.Note(policy)
 
-	if nested && a.parentLease != nil && a.parentLease(ctx, store, scope, class, os.Getpid()) {
-		// A verified ancestor owns this exact maintenance slot; run inside it.
-		return func() {}, nil
-	}
 	if !light {
 		if err := a.gate(ctx, store, policy); err != nil {
 			return nil, err
 		}
+	}
+	if nested && a.parentLease != nil && a.parentLease(ctx, store, scope, class, os.Getpid()) {
+		// A verified ancestor owns this exact maintenance slot; run inside it.
+		if !light {
+			// Unbounded work re-scans after its gate and immediately before reuse,
+			// because uncovered work may have started while the gate sampled.
+			jobs, scanErr := a.scanUncovered(ctx, dir, true, store, policy)
+			if scanErr != nil {
+				return nil, &DeferredError{Reason: "heavy-work inventory unavailable: " + scanErr.Error()}
+			}
+			if len(jobs) > 0 {
+				return nil, &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
+			}
+			if err := a.commitCheck(&watch); err != nil {
+				return nil, &DeferredError{Reason: err.Error()}
+			}
+		}
+		return func() {}, nil
 	}
 	lease, err := a.lease(ctx, a.runner, dir)
 	if err != nil {
@@ -229,7 +247,7 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	// Scan with the slot held, so the job that owned it is never mistaken for
 	// uncovered work; release it again on defer.
 	if !light {
-		jobs, err := a.scanUncovered(ctx, dir, false, store, policy)
+		jobs, err := a.scanUncovered(ctx, dir, class == admission.ClassMaintenance, store, policy)
 		if err != nil || len(jobs) > 0 {
 			_ = slot.Release()
 			if err != nil {
