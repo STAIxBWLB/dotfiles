@@ -77,29 +77,23 @@ func TestParsePeerRemoteInventoryRejoinsRecordSplitByWarning(t *testing.T) {
 	if _, err := parsePeerRemoteInventory(stdout, time.UTC, map[string]Fingerprint{"lms/b.csv": {Size: 1}}, true); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
 		t.Fatalf("baseline guard lost: %v", err)
 	}
-	// The split can fall right before the record's own newline.
-	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+warnings+"\n", time.UTC, nil, false); err != nil || !got["ab"].Present {
-		t.Fatalf("split before newline: got=%v err=%v", got, err)
-	}
-	// A warning whose path holds the phrase is still split out whole and
-	// still guards the baseline.
+	// A warning whose path holds the phrase is split out whole and still
+	// guards the baseline.
 	inner := "skipping non-regular file \"dir/skipping non-regular file notes\"\n"
-	if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+inner+"\n", time.UTC, map[string]Fingerprint{"dir/skipping non-regular file notes": {Size: 1}}, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+	innerOut := "@@1\t2026/08/10-12:34:56\t" + escaped[:split] + inner + escaped[split:] + "\n"
+	if _, err := parsePeerRemoteInventory(innerOut, time.UTC, map[string]Fingerprint{"dir/skipping non-regular file notes": {Size: 1}}, true); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
 		t.Fatalf("warning with the phrase in its path: %v", err)
 	}
-	// A continuation may itself start with the phrase.
-	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tdocs/"+warnings+"skipping non-regular file notes.txt\n@@2\t2026/08/10-12:34:56\tnext.txt\n", time.UTC, nil, false); err != nil || !got["docs/skipping non-regular file notes.txt"].Present {
-		t.Fatalf("continuation starting with the phrase: got=%v err=%v", got, err)
+	// A split whose continuation is missing, a record or a malformed warning
+	// is refused.
+	for _, rest := range []string{"", "@@2\t2026/08/10-12:34:56\tnext.txt\n", "skipping non-regular file \"z\"link\"\n"} {
+		if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\t"+escaped[:split]+warnings+rest, time.UTC, nil, true); err == nil || !strings.Contains(err.Error(), "run the peer command again") {
+			t.Fatalf("split without continuation %q accepted: %v", rest, err)
+		}
 	}
-	// A split before an "@@" in the name leaves a continuation that is not a record.
-	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tdocs/"+warnings+"@@draft.txt\n", time.UTC, nil, false); err != nil || !got["docs/@@draft.txt"].Present {
-		t.Fatalf("continuation starting with @@: got=%v err=%v", got, err)
-	}
-	// A name ending in a quoted warning, split right before that suffix with
-	// a warning interleaved, reads two ways: refuse it.
-	ambiguous := "@@1\t2026/08/10-12:34:56\tdocs/skipping non-regular file \"fifo\"\nskipping non-regular file \"draft\"\n@@2\t2026/08/10-12:34:56\tnext.txt\n"
-	if _, err := parsePeerRemoteInventory(ambiguous, time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "run the peer command again") {
-		t.Fatalf("ambiguous split accepted: %v", err)
+	// An ordinary record followed by a malformed warning still fails closed.
+	if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tnotes skipping non-regular file \"draft\"\nskipping non-regular file \"z\"link\"\n", time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "malformed non-regular warning") {
+		t.Fatalf("malformed standalone warning accepted: %v", err)
 	}
 	// The warning phrase inside an ordinary name is not a split.
 	for _, name := range []string{"notes skipping non-regular file examples.txt", `a skipping non-regular file "b`, `notes skipping non-regular file "draft"`} {

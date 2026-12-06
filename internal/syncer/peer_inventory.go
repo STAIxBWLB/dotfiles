@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 )
@@ -482,15 +483,16 @@ const peerSkippedPrefix = "skipping non-regular file "
 // interleave. rsync's generator and receiver are separate processes writing
 // the same stdout through their own buffers, so a complete warning line from
 // one can land inside an --out-format record from the other (#523): the
-// record arrives as "prefix" + warning, then its continuation line (empty
-// when the split fell right before the record's newline). A line counts as
-// split only when it ends in a complete quoted warning and the next line that
-// is not a complete warning is a continuation: neither a full record of the
-// given field count nor the text after the final newline. The warning is then
-// kept as its own line and the record halves are rejoined. With nothing
-// interleaved after it the line is an ordinary record whose name holds
-// warning text. With warning lines between it and the next record, one of
-// them could be the name's own suffix: that stream is refused.
+// record arrives as "prefix" + warning, then its continuation line. Only a
+// split inside a character is repaired, where the prefix is not valid UTF-8
+// and so cannot be a whole name: the warning is kept as its own line and the
+// halves are rejoined across any further complete warnings. A split between
+// characters reads the same as a name holding warning text, so that line
+// stays an ordinary record, as before #523. A repair whose continuation is
+// missing, a record, or a malformed warning is refused.
+// ponytail: ASCII-boundary splits are not repaired; they fail closed later or
+// read as a record, as before. Reading the inventory from a channel warnings
+// cannot enter would remove the case.
 func peerInventoryLines(stdout string, fields int) ([]string, error) {
 	lines := strings.Split(stdout, "\n")
 	isRecord := func(line string) bool {
@@ -500,7 +502,7 @@ func peerInventoryLines(stdout string, fields int) ([]string, error) {
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		at := embeddedPeerSkippedWarning(line)
-		if at < 0 {
+		if at < 0 || utf8.ValidString(decodeRsyncHighBytes(line[:at])) {
 			out = append(out, line)
 			continue
 		}
@@ -508,12 +510,8 @@ func peerInventoryLines(stdout string, fields int) ([]string, error) {
 		for j < len(lines) && isPeerSkippedWarning(lines[j]) {
 			j++
 		}
-		if j >= len(lines)-1 || isRecord(lines[j]) {
-			if j > i+1 {
-				return nil, fmt.Errorf("peer inventory: cannot tell an rsync warning from the name in %q; run the peer command again, and rename the file if this repeats", line)
-			}
-			out = append(out, line)
-			continue
+		if j >= len(lines)-1 || isRecord(lines[j]) || strings.HasPrefix(lines[j], peerSkippedPrefix) {
+			return nil, fmt.Errorf("peer inventory: an rsync warning split the record %q and its continuation is missing; run the peer command again", line)
 		}
 		out = append(out, line[at:])
 		out = append(out, lines[i+1:j]...)
