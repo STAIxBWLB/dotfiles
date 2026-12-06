@@ -95,3 +95,6 @@ type = "escalation"
 efficient = "fast"
 capable = "coding"
 confirmations = 2
+
+[inference]
+triage_adec = "shadow"
