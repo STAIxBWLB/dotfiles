@@ -440,14 +440,13 @@ type BackupRecord struct {
 // against each other.
 type UserAdmissionState struct {
 	Thresholds UserAdmissionThresholds `yaml:"thresholds,omitempty"`
-	Prebuilt   UserAdmissionPrebuilt   `yaml:"prebuilt,omitempty"`
 	Slots      UserAdmissionSlots      `yaml:"slots,omitempty"`
 	Uncovered  UserAdmissionUncovered  `yaml:"uncovered,omitempty"`
 }
 
 // IsZero lets yaml.v3 omit an unset admission block from rendered output.
 func (c UserAdmissionState) IsZero() bool {
-	return c.Thresholds.IsZero() && c.Prebuilt.IsZero() && c.Slots.IsZero() && c.Uncovered.IsZero()
+	return c.Thresholds.IsZero() && c.Slots.IsZero() && c.Uncovered.IsZero()
 }
 
 // UserAdmissionThresholds is one optional override of the host-pressure
@@ -472,21 +471,6 @@ func (c UserAdmissionThresholds) IsZero() bool {
 		c.LoadDeferFrac == nil && c.LoadRecoverFrac == nil &&
 		c.DeferSustain == nil && c.RecoverSustain == nil && c.WSGrace == nil &&
 		c.MemAvailWarnPct == nil && c.MemAvailCriticalPct == nil
-}
-
-// UserAdmissionPrebuilt is the verified prebuilt update profile's own block.
-type UserAdmissionPrebuilt struct {
-	IdleDeferBelow  *float64          `yaml:"idle_defer_below,omitempty"`
-	IdleRecoverAt   *float64          `yaml:"idle_recover_at,omitempty"`
-	LoadDeferFrac   *float64          `yaml:"load_defer_frac,omitempty"`
-	LoadRecoverFrac *float64          `yaml:"load_recover_frac,omitempty"`
-	SafetyWindow    *OptionalDuration `yaml:"safety_window,omitempty"`
-}
-
-// IsZero lets yaml.v3 omit an unset prebuilt block from rendered output.
-func (c UserAdmissionPrebuilt) IsZero() bool {
-	return c.IdleDeferBelow == nil && c.IdleRecoverAt == nil &&
-		c.LoadDeferFrac == nil && c.LoadRecoverFrac == nil && c.SafetyWindow == nil
 }
 
 // UserAdmissionSlots is how many concurrent leases each scope allows.

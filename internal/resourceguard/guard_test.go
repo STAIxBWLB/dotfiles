@@ -295,15 +295,15 @@ func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	}
 }
 
-// An override that changes nothing CheckHost acts on (slots, prebuilt.*)
-// ending before the step does not defer it.
+// An override that changes nothing CheckHost acts on (slots, or a removed
+// prebuilt.* key, which is skipped) ending before the step does not defer it.
 func TestCheckHostIgnoresSlotOnlyOverride(t *testing.T) {
 	t.Setenv(admission.IgnoreEnv, "")
 	snap, jobs := healthySnapshot(), []string(nil)
 	a, store := testAdapter(t, &snap, &jobs)
 	if err := store.SaveRelaxOverride(admission.RelaxOverride{
 		SetAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
-		Ignore: []string{"slot"}, Set: map[string]string{admission.KeyMaintenanceSlots: "2", admission.KeyPrebuiltSafetyWindow: "10m"},
+		Ignore: []string{"slot"}, Set: map[string]string{admission.KeyMaintenanceSlots: "2", "prebuilt.safety_window": "10m"},
 	}); err != nil {
 		t.Fatalf("seeding the override: %v", err)
 	}

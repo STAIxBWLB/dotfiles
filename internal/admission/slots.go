@@ -771,20 +771,6 @@ func (s *Store) GateResolved(ctx context.Context, m *Monitor, policy Policy) (De
 	})
 }
 
-// PrebuiltGate builds the verified-prebuilt profile from a resolved policy: its
-// own thresholds, its own history file and its own safety window, so a change
-// to one profile never leaks into the other.
-func PrebuiltGate(policy Policy) GatePolicy {
-	window := policy.Prebuilt.SafetyWindow
-	return GatePolicy{
-		HistoryFile: PrebuiltHistoryFile,
-		Thresholds:  policy.Prebuilt.Thresholds,
-		Evaluate: func(snap PressureSnapshot, th Thresholds, hist History, now time.Time) Decision {
-			return EvaluatePrebuiltPressureWithWindow(snap, th, hist, now, window)
-		},
-	}
-}
-
 // GatePolicy selects one gate profile's history, thresholds and evaluator for a
 // narrowly-scoped admission policy. HistoryFile must be a basename under
 // Store.Root; the default policy uses history.json. A bypassed pressure rule
@@ -849,11 +835,10 @@ func (s *Store) GateWithPolicy(ctx context.Context, m *Monitor, policy GatePolic
 	// not even the sample time.
 	if !policy.ValidUntil.IsZero() && now.After(policy.ValidUntil) {
 		return Decision{
-			Admit:        false,
-			Reasons:      []string{"admission override expired during the probe; resample to use the current limits"},
-			RetryAfter:   time.Second,
-			Recovering:   true, // makes `dot admit` resample inside its --wait budget
-			ProfileRetry: true, // and the verified prebuilt path inside its own budget
+			Admit:      false,
+			Reasons:    []string{"admission override expired during the probe; resample to use the current limits"},
+			RetryAfter: time.Second,
+			Recovering: true, // makes `dot admit` resample inside its --wait budget
 		}, nil
 	}
 	hist = PrepareHistorySample(hist, policy.Thresholds, snap, now)

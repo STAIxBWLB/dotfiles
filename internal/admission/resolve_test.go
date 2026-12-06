@@ -41,7 +41,7 @@ func TestResolvePolicyMissingConfigIsDefaults(t *testing.T) {
 		t.Errorf("thresholds = %+v, want the policy defaults", policy.Thresholds)
 	}
 	want := DefaultPolicy()
-	if policy.Prebuilt != want.Prebuilt || policy.Slots != want.Slots ||
+	if policy.Slots != want.Slots ||
 		policy.Uncovered.Enabled != want.Uncovered.Enabled ||
 		policy.Uncovered.CPUPercent != want.Uncovered.CPUPercent ||
 		len(policy.Uncovered.IgnoreNames) != 0 {
@@ -49,9 +49,6 @@ func TestResolvePolicyMissingConfigIsDefaults(t *testing.T) {
 	}
 	if len(policy.Sources) != 0 || policy.Ignore.Any() || policy.Relax != nil {
 		t.Errorf("a missing config reported overrides: %+v", policy)
-	}
-	if policy.Prebuilt.SafetyWindow != PrebuiltSafetyWindow {
-		t.Errorf("safety window = %s, want the shipped %s", policy.Prebuilt.SafetyWindow, PrebuiltSafetyWindow)
 	}
 }
 
@@ -64,9 +61,9 @@ admission:
     recover_sustain: 1m
     idle_defer_below: 5
     idle_recover_at: 10
-  prebuilt:
+  prebuilt: # removed section (#515): still loads, ignored
     idle_defer_below: 10
-    safety_window: 45s
+    safety_window: soon
   slots:
     heavy_per_repo: 2
     maintenance: 3
@@ -88,9 +85,6 @@ admission:
 	if policy.Source(KeyDeferSustain) != SourceDefault || policy.Thresholds.DeferSustain != DefaultDeferSustain {
 		t.Errorf("defer_sustain = %s (%s), want the unchanged default",
 			policy.Thresholds.DeferSustain, policy.Source(KeyDeferSustain))
-	}
-	if policy.Prebuilt.Thresholds.IdleDeferBelow != 10 || policy.Prebuilt.SafetyWindow != 45*time.Second {
-		t.Errorf("prebuilt = %+v, want the config block", policy.Prebuilt)
 	}
 	if policy.Slots.HeavyPerRepo != 2 || policy.Slots.Maintenance != 3 {
 		t.Errorf("slots = %+v, want 2 and 3", policy.Slots)
@@ -114,7 +108,6 @@ func TestResolvePolicyRejectsInvalidConfigNamingKey(t *testing.T) {
 		{"admission:\n  thresholds:\n    idle_defer_below: 150\n", KeyIdleDeferBelow},
 		{"admission:\n  slots:\n    heavy_per_repo: 9\n", KeyHeavyPerRepo},
 		{"admission:\n  uncovered:\n    cpu_percent: -1\n", KeyUncoveredCPUPercent},
-		{"admission:\n  prebuilt:\n    safety_window: soon\n", KeyPrebuiltSafetyWindow},
 		{"admission:\n  thresholds:\n    recover_sustain: 1x\n", KeyRecoverSustain},
 	}
 	for _, tc := range cases {
