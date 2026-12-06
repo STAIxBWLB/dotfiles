@@ -126,6 +126,9 @@ func printPeerPlanOutput(c *cobra.Command, p *Printer, plan *syncer.PeerRunPlan,
 // scope, then the deletion counts next to max_delete.
 func printPeerRunPlan(p *Printer, plan *syncer.PeerRunPlan) error {
 	p.Section(fmt.Sprintf("peer plan (%d action(s))", len(plan.Items)))
+	if plan.HostTrackedHeld != "" {
+		p.Warn("tracked host paths held: %s; make the same change on both machines, then run this again", plan.HostTrackedHeld)
+	}
 	scope := ""
 	for _, it := range plan.Items {
 		if it.Scope != scope {

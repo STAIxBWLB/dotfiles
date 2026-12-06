@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -214,6 +215,7 @@ const (
 	PeerEventHostMergeHeld                              // a one-way run leaves a differing host_merge file alone; Path names it
 	PeerEventOwnerAliasesRetired                        // both machines record the renamed owner; Path lists the profiles cleared
 	PeerEventOwnerRenamePending                         // the peer still records this Mac's earlier name; Path is the command to run there
+	PeerEventHomeTrackedHeld                            // the tracked host-path pass is held on a directory/link transition; Err carries it
 )
 
 // PeerEvent is one step outcome. Only the fields its kind documents are set.
@@ -459,7 +461,9 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		items := newPeerRunPlan(cfg)
 		items.addPlan(plan, PlanScopeWorkspace, planRun{authorized: authorized, evidence: evidence})
 		tracked, err := planPeerHomeTracked(ctx, opts.Probe, cfg, nil, true)
-		if err != nil {
+		if errors.Is(err, errPeerHomeTransition) {
+			items.HostTrackedHeld = err.Error()
+		} else if err != nil {
 			return nil, err
 		}
 		if tracked != nil {
@@ -541,6 +545,9 @@ type PeerSyncResult struct {
 	QuarantinedHere   int
 	QuarantinedOnPeer int
 	ConflictStamp     string
+	// BaselineSaved means the workspace baseline was committed, which a
+	// held tracked host-path pass does not prevent.
+	BaselineSaved bool
 	// Plan is the itemized plan under Itemize.
 	Plan *PeerRunPlan
 	// Hooks are the on_deactivate results of a demotion.
@@ -779,8 +786,20 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// the peer: 16 of its 19 submodule remotes are SSH. The tracked pass
 	// runs first so its three-way plan observes the tracked trees before
 	// the additive pass touches anything.
+	// The workspace baseline and conflict audit cover the workspace plan
+	// only, so a held host-path pass does not stall them.
+	workspaceComplete := complete
+	baselineSaved := false
 	if !opts.SkipHome {
 		trackedComplete, tracked, trackedErr := peerHomeTrackedSync(ctx, runner, probe, cfg, opts.Progress, dryRun, opts.PushOnly, opts.PullOnly)
+		var hold peerHomeTrackedHold
+		if errors.As(trackedErr, &hold) {
+			emitPeer(opts.Progress, PeerEvent{Kind: PeerEventHomeTrackedHeld, Err: trackedErr})
+			if runPlan != nil {
+				runPlan.HostTrackedHeld = trackedErr.Error()
+			}
+			trackedErr = nil
+		}
 		if err := failOnPartial(opts.Progress, trackedErr); err != nil {
 			return nil, err
 		}
@@ -826,15 +845,16 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// enough to keep the baseline unchanged until a later verified run.
 	canCommitBaseline := baselineReady ||
 		(len(plan.DeleteLocal) == 0 && len(plan.DeleteRemote) == 0)
-	if complete && !dryRun && !opts.PullOnly {
+	if workspaceComplete && !dryRun && !opts.PullOnly {
 		if err := AppendPeerConflictAudit(cfg, plan); err != nil {
 			return nil, err
 		}
 	}
-	if complete && !dryRun && !opts.PushOnly && !opts.PullOnly && canCommitBaseline {
+	if workspaceComplete && !dryRun && !opts.PushOnly && !opts.PullOnly && canCommitBaseline {
 		if err := CommitPeerBaseline(cfg, plan.NextBaseline); err != nil {
 			return nil, err
 		}
+		baselineSaved = true
 	}
 	if complete && !dryRun && !opts.PushOnly && !opts.PullOnly {
 		// After every complete two-way run the coordinator pushes its
@@ -881,7 +901,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	if runPlan != nil {
 		runPlan.sortItems()
 	}
-	return &PeerSyncResult{Complete: complete, QuarantinedHere: quarantinedHere, QuarantinedOnPeer: quarantinedOnPeer, ConflictStamp: conflict.Timestamp, Plan: runPlan}, nil
+	return &PeerSyncResult{Complete: complete, BaselineSaved: baselineSaved, QuarantinedHere: quarantinedHere, QuarantinedOnPeer: quarantinedOnPeer, ConflictStamp: conflict.Timestamp, Plan: runPlan}, nil
 }
 
 // recordPeerRun stamps a finished peer run onto state.yaml. A held run still

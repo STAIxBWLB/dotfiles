@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -98,7 +99,15 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 			out = append(out, entry)
 		}
 	}
-	return out, nil
+	// An entry under another entry is already covered by it; kept, its own
+	// ancestor check would refuse a covering entry that became a link.
+	var kept []string
+	for _, entry := range out {
+		if i := strings.LastIndex(entry, "/"); i < 0 || !underTrackedEntry(entry[:i], out) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept, nil
 }
 
 // inventoryPeerHomeTracked walks only the tracked entries under home and
@@ -236,7 +245,7 @@ func validatePeerHomeAncestors(home string, rels []string) error {
 				return err
 			}
 			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return fmt.Errorf("peer home path %q: unsafe ancestor %s", rel, path)
+				return fmt.Errorf("%w: peer home path %q: unsafe ancestor %s", errPeerHomeTransition, rel, path)
 			}
 		}
 	}
@@ -300,6 +309,10 @@ func preflightPeerHomeAncestors(ctx context.Context, runner *exec.Runner, cfg *C
 	}
 	for _, command := range commands {
 		if err := runPeerHomePreflight(ctx, runner, cfg, command); err != nil {
+			var cmdErr *exec.CmdError
+			if errors.As(err, &cmdErr) && cmdErr.ExitCode == 43 {
+				return fmt.Errorf("%w: peer home ancestor preflight: %w", errPeerHomeTransition, err)
+			}
 			return fmt.Errorf("peer home ancestor preflight: %w", err)
 		}
 	}
@@ -661,7 +674,7 @@ func validatePeerHomeTopology(baseline map[string]Fingerprint, snapshots ...Peer
 	for _, rel := range rels {
 		child := sort.SearchStrings(rels, rel+"/")
 		if leaves[rel] && child < len(rels) && strings.HasPrefix(rels[child], rel+"/") {
-			return fmt.Errorf("peer home topology: payload %q conflicts with populated directory descendant %q; refusing scoped effects", rel, rels[child])
+			return fmt.Errorf("%w: peer home topology: payload %q conflicts with populated directory descendant %q; refusing scoped effects", errPeerHomeTransition, rel, rels[child])
 		}
 	}
 	return nil
@@ -929,6 +942,31 @@ func (tp *homeTrackedPlan) run(pushOnly, pullOnly bool) (planRun, error) {
 	return planRun{pushOnly: pushOnly, pullOnly: pullOnly, authorized: tp.ready, evidence: evidence}, err
 }
 
+// errPeerHomeTransition marks a refused directory/link transition. Raised
+// while planning, it holds the tracked pass instead of failing the run (#522).
+var errPeerHomeTransition = errors.New("tracked host path changed between directory and link")
+
+// peerHomeTrackedHold wraps a transition refused while planning. Only it
+// holds the tracked pass; the same refusal during the transfer stays fatal.
+type peerHomeTrackedHold struct{ error }
+
+func (h peerHomeTrackedHold) Unwrap() error { return h.error }
+
+func isPeerHomeLink(f PeerFile, ok bool) bool {
+	return ok && f.Present && strings.HasPrefix(f.FP.Sha, "link:")
+}
+
+// localLinkAncestor returns the proper ancestor of rel that is a link in
+// local, or "".
+func localLinkAncestor(rel string, local PeerSnapshot) string {
+	for i := strings.LastIndex(rel, "/"); i > 0; i = strings.LastIndex(rel[:i], "/") {
+		if f, ok := local[rel[:i]]; isPeerHomeLink(f, ok) {
+			return rel[:i]
+		}
+	}
+	return ""
+}
+
 // planPeerHomeTracked builds the tracked host-path plan without moving
 // anything. A nil plan means there is no tracked list, or it is empty.
 func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, progress func(PeerEvent), dryRun bool) (*homeTrackedPlan, error) {
@@ -962,8 +1000,19 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	if err != nil {
 		return nil, err
 	}
+	// #522: baseline files under a path that is now a link here are gone on
+	// this side. They retire only when the peer has a link at the same path;
+	// any other peer state holds the pass below.
+	full := baseline
+	baseline = make(map[string]Fingerprint, len(full))
+	retiring := map[string]bool{}
 	var baselineRels []string
-	for rel := range baseline {
+	for rel, fp := range full {
+		if link := localLinkAncestor(rel, local); link != "" {
+			retiring[link] = true
+			continue
+		}
+		baseline[rel] = fp
 		if underTrackedEntry(rel, entries) {
 			baselineRels = append(baselineRels, rel)
 		}
@@ -978,6 +1027,15 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	if err := validatePeerHomeTopology(baseline, local, remote); err != nil {
 		return nil, err
 	}
+	for link := range retiring {
+		f, ok := remote[link]
+		if !isPeerHomeLink(f, ok) {
+			return nil, fmt.Errorf("%w: peer home path %q is a link here but not on the peer", errPeerHomeTransition, link)
+		}
+		if f.FP.Sha != local[link].FP.Sha {
+			return nil, fmt.Errorf("%w: peer home path %q links to a different target on the peer", errPeerHomeTransition, link)
+		}
+	}
 	plan, err := PlanPeerReconcile(baseline, local, remote)
 	if err != nil {
 		return nil, fmt.Errorf("peer tracked home: %w", err)
@@ -986,7 +1044,12 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 }
 
 func peerHomeTrackedSync(ctx context.Context, runner, probe *exec.Runner, cfg *Config, progress func(PeerEvent), dryRun, pushOnly, pullOnly bool) (bool, *homeTrackedPlan, error) {
+	// A transition refused while planning comes back as a
+	// peerHomeTrackedHold for the caller to hold the pass on.
 	tp, err := planPeerHomeTracked(ctx, probe, cfg, progress, dryRun)
+	if errors.Is(err, errPeerHomeTransition) {
+		return false, nil, peerHomeTrackedHold{err}
+	}
 	if err != nil || tp == nil {
 		return err == nil, nil, err
 	}

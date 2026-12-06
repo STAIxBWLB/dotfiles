@@ -525,7 +525,7 @@ func TestPeerHomeSync_StripsTrackedEntries(t *testing.T) {
 func TestReadPeerHomeTrackedEntries(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "home-paths-tracked.txt")
-	body := "# comment\n\n.claude/projects/-x-y/memory\n.claude/projects/-x-y/memory\nmem/\n"
+	body := "# comment\n\n.claude/projects/-x-y/memory\n.claude/projects/-x-y/memory\nmem/\nmem/sub\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +535,7 @@ func TestReadPeerHomeTrackedEntries(t *testing.T) {
 	}
 	want := []string{".claude/projects/-x-y/memory", "mem"}
 	if !slices.Equal(entries, want) {
-		t.Errorf("entries = %v, want %v (comments, blanks, duplicates, trailing slashes handled)", entries, want)
+		t.Errorf("entries = %v, want %v (comments, blanks, duplicates, trailing slashes, covered entries handled)", entries, want)
 	}
 
 	for _, bad := range []string{"../escape", "/abs/path", "has\x00nul", "x/../../y"} {

@@ -59,7 +59,9 @@ type PeerRunPlan struct {
 	Items     []PeerPlanItem         `json:"items"`
 	Deletes   map[string]PlanDeletes `json:"deletes"`
 	MaxDelete int                    `json:"maxDelete"`
-	deletes   bool                   // propagation.delete
+	// HostTrackedHeld is why the tracked host-path pass is held, if it is.
+	HostTrackedHeld string `json:"hostTrackedHeld,omitempty"`
+	deletes         bool   // propagation.delete
 }
 
 func newPeerRunPlan(cfg *Config) *PeerRunPlan {
