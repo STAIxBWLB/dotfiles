@@ -545,6 +545,9 @@ type PeerSyncResult struct {
 	QuarantinedHere   int
 	QuarantinedOnPeer int
 	ConflictStamp     string
+	// BaselineSaved means the workspace baseline was committed, which a
+	// held tracked host-path pass does not prevent.
+	BaselineSaved bool
 	// Plan is the itemized plan under Itemize.
 	Plan *PeerRunPlan
 	// Hooks are the on_deactivate results of a demotion.
@@ -786,9 +789,11 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// The workspace baseline and conflict audit cover the workspace plan
 	// only, so a held host-path pass does not stall them.
 	workspaceComplete := complete
+	baselineSaved := false
 	if !opts.SkipHome {
 		trackedComplete, tracked, trackedErr := peerHomeTrackedSync(ctx, runner, probe, cfg, opts.Progress, dryRun, opts.PushOnly, opts.PullOnly)
-		if errors.Is(trackedErr, errPeerHomeTransition) {
+		var hold peerHomeTrackedHold
+		if errors.As(trackedErr, &hold) {
 			emitPeer(opts.Progress, PeerEvent{Kind: PeerEventHomeTrackedHeld, Err: trackedErr})
 			if runPlan != nil {
 				runPlan.HostTrackedHeld = trackedErr.Error()
@@ -849,6 +854,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 		if err := CommitPeerBaseline(cfg, plan.NextBaseline); err != nil {
 			return nil, err
 		}
+		baselineSaved = true
 	}
 	if complete && !dryRun && !opts.PushOnly && !opts.PullOnly {
 		// After every complete two-way run the coordinator pushes its
@@ -895,7 +901,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	if runPlan != nil {
 		runPlan.sortItems()
 	}
-	return &PeerSyncResult{Complete: complete, QuarantinedHere: quarantinedHere, QuarantinedOnPeer: quarantinedOnPeer, ConflictStamp: conflict.Timestamp, Plan: runPlan}, nil
+	return &PeerSyncResult{Complete: complete, BaselineSaved: baselineSaved, QuarantinedHere: quarantinedHere, QuarantinedOnPeer: quarantinedOnPeer, ConflictStamp: conflict.Timestamp, Plan: runPlan}, nil
 }
 
 // recordPeerRun stamps a finished peer run onto state.yaml. A held run still

@@ -315,6 +315,8 @@ on a laptop.`,
 			p.Blank()
 			if res.Complete {
 				p.Success("peer sync complete")
+			} else if res.BaselineSaved {
+				p.Warn("peer sync held destructive transitions; workspace baseline saved, tracked host baseline unchanged")
 			} else {
 				p.Warn("peer sync held destructive transitions; baseline unchanged")
 			}

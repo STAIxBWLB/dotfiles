@@ -946,6 +946,12 @@ func (tp *homeTrackedPlan) run(pushOnly, pullOnly bool) (planRun, error) {
 // while planning, it holds the tracked pass instead of failing the run (#522).
 var errPeerHomeTransition = errors.New("tracked host path changed between directory and link")
 
+// peerHomeTrackedHold wraps a transition refused while planning. Only it
+// holds the tracked pass; the same refusal during the transfer stays fatal.
+type peerHomeTrackedHold struct{ error }
+
+func (h peerHomeTrackedHold) Unwrap() error { return h.error }
+
 func isPeerHomeLink(f PeerFile, ok bool) bool {
 	return ok && f.Present && strings.HasPrefix(f.FP.Sha, "link:")
 }
@@ -1038,9 +1044,12 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 }
 
 func peerHomeTrackedSync(ctx context.Context, runner, probe *exec.Runner, cfg *Config, progress func(PeerEvent), dryRun, pushOnly, pullOnly bool) (bool, *homeTrackedPlan, error) {
-	// A held transition comes back as an errPeerHomeTransition error for
-	// the caller to hold the pass on.
+	// A transition refused while planning comes back as a
+	// peerHomeTrackedHold for the caller to hold the pass on.
 	tp, err := planPeerHomeTracked(ctx, probe, cfg, progress, dryRun)
+	if errors.Is(err, errPeerHomeTransition) {
+		return false, nil, peerHomeTrackedHold{err}
+	}
 	if err != nil || tp == nil {
 		return err == nil, nil, err
 	}

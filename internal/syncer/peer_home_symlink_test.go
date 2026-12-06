@@ -711,8 +711,13 @@ func TestPeerSyncTrackedHoldKeepsWorkspaceBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Complete || held == nil || res.Plan == nil || res.Plan.HostTrackedHeld == "" {
-		t.Fatalf("hold not reported: complete=%v held=%v plan=%+v", res.Complete, held, res.Plan)
+	if res.Complete || !res.BaselineSaved || held == nil || res.Plan == nil || res.Plan.HostTrackedHeld == "" {
+		t.Fatalf("hold not reported: complete=%v saved=%v held=%v plan=%+v", res.Complete, res.BaselineSaved, held, res.Plan)
+	}
+	// Only a planning refusal is a hold; the same refusal during the
+	// transfer stays fatal.
+	if hold := (peerHomeTrackedHold{}); errors.As(fmt.Errorf("%w: x", errPeerHomeTransition), &hold) {
+		t.Fatal("a transfer-time refusal reads as a hold")
 	}
 	baseline, err := LoadBaselineManifest(paths.BaselineFile)
 	if err != nil {
