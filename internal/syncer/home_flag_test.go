@@ -50,6 +50,7 @@ func homeFlagSandbox(t *testing.T) (invoker, target string, cfg *Config) {
 		LocalPaths:  ResolveLocalPathsForProfile(localPath, PeerProfile),
 		SystemPaths: systemPaths,
 	}
+	cfg.ConfigDir = cfg.LocalPaths.StoreDir // as loadConfig sets it
 	return invoker, target, cfg
 }
 

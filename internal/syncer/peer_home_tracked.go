@@ -109,28 +109,43 @@ func commitPeerHomeBaseline(cfg *Config, snapshot PeerSnapshot) error {
 	return nil
 }
 
-// readPeerHomeAdditiveEntries reads home-paths.txt: one home-relative path
-// per line, blanks and rsync's "#" and ";" comments skipped. A path that is
-// not clean is refused, as in the tracked list: rsync reads "/./" in a
-// --files-from entry as a transfer-root marker, which would move it outside
-// the anchored excludes.
+// peerHomeListEntries splits a home-path list into its entries: records end
+// at LF or CR, as in rsync's --files-from, and blanks and "#" or ";"
+// comments are skipped.
+func peerHomeListEntries(body []byte) []string {
+	var out []string
+	for _, line := range strings.FieldsFunc(string(body), func(r rune) bool { return r == '\n' || r == '\r' }) {
+		entry := strings.TrimSpace(line)
+		if entry != "" && !strings.HasPrefix(entry, "#") && !strings.HasPrefix(entry, ";") {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// validatePeerHomeListRel refuses a list entry that is not a clean
+// home-relative path, naming the list to edit.
+func validatePeerHomeListRel(list, rel string) error {
+	if validateTombstoneRel(rel) != nil {
+		return fmt.Errorf("%s: %q is not a clean home-relative path; edit the list to spell it like .claude/skills (no leading /, no . or .. segment, no //)", list, rel)
+	}
+	return nil
+}
+
+// readPeerHomeAdditiveEntries reads home-paths.txt and refuses an entry that
+// is not a clean home-relative path.
 func readPeerHomeAdditiveEntries(path string) ([]string, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for _, line := range strings.Split(string(body), "\n") {
-		entry := strings.TrimSpace(line)
-		if entry == "" || strings.HasPrefix(entry, "#") || strings.HasPrefix(entry, ";") {
-			continue
+	entries := peerHomeListEntries(body)
+	for _, entry := range entries {
+		if err := validatePeerHomeListRel(path, strings.TrimSuffix(filepath.ToSlash(entry), "/")); err != nil {
+			return nil, err
 		}
-		if err := validateTombstoneRel(strings.TrimSuffix(filepath.ToSlash(entry), "/")); err != nil {
-			return nil, fmt.Errorf("home paths %s: %w", path, err)
-		}
-		out = append(out, entry)
 	}
-	return out, nil
+	return entries, nil
 }
 
 // readPeerHomeTrackedEntries parses a tracked list file: one home-relative
@@ -144,14 +159,10 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, line := range strings.Split(string(body), "\n") {
-		entry := strings.TrimSpace(line)
-		if entry == "" || strings.HasPrefix(entry, "#") {
-			continue
-		}
+	for _, entry := range peerHomeListEntries(body) {
 		entry = strings.TrimSuffix(filepath.ToSlash(entry), "/")
-		if err := validateTombstoneRel(entry); err != nil {
-			return nil, fmt.Errorf("tracked home paths %s: %w", path, err)
+		if err := validatePeerHomeListRel(path, entry); err != nil {
+			return nil, err
 		}
 		if skippedPeerHomeRel(entry) {
 			continue
@@ -434,12 +445,11 @@ func writePeerHomeList(cfg *Config, name string, rels []string, dryRun bool) (st
 	return path, cleanup, nil
 }
 
-// peerHomeUntrackedList returns the host-path list with entries the tracked
-// pass owns stripped, so the additive --update pass never touches them. With
-// no tracked list, or no overlap, the original file is used unchanged and
-// untracked behavior stays byte-identical.
+// peerHomeUntrackedList writes the additive pass's --files-from list from
+// the validated entries of home-paths.txt, minus those the tracked pass owns,
+// so the additive --update pass never touches them. rsync never reads
+// home-paths.txt itself: Go is the only parser of what is transferred.
 func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(), error) {
-	noop := func() {}
 	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths))
 	if err != nil && !os.IsNotExist(err) {
 		return "", nil, err
@@ -448,16 +458,13 @@ func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(
 	if err != nil {
 		return "", nil, err
 	}
-	kept, changed := filterUntrackedHomeEntries(active, tracked)
-	if !changed {
-		return list, noop, nil
-	}
+	kept, _ := filterUntrackedHomeEntries(active, tracked)
 	dir, cleanup, err := peerHomeScopedDir(cfg, dryRun)
 	if err != nil {
 		return "", nil, err
 	}
 	var b strings.Builder
-	b.WriteString("# Auto-generated per run by `dot peer sync` — tracked entries removed.\n")
+	b.WriteString("# Auto-generated per run by `dot peer sync` from home-paths.txt.\n")
 	for _, entry := range kept {
 		b.WriteString(entry)
 		b.WriteByte('\n')
