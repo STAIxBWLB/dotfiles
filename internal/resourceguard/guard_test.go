@@ -234,6 +234,34 @@ func TestAdapterToolingIgnoresPressureAndUncoveredWork(t *testing.T) {
 	}
 }
 
+// #515: CheckHost runs the gate and the host-wide scan, takes no slot, and
+// admits a quiet host.
+func TestCheckHostGatesAndScansWithoutASlot(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "") // a shell with the bypass exported must not flip this
+	snap, jobs := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &jobs)
+	var hostWide bool
+	a.uncovered = func(_ context.Context, _ string, maintenance bool, _ []int, _ admission.UncoveredSettings) ([]string, error) {
+		hostWide = maintenance
+		return jobs, nil
+	}
+	if err := a.checkHost(context.Background()); err != nil || !hostWide {
+		t.Fatalf("quiet host = %v (host-wide scan %v), want admitted after a host-wide scan", err, hostWide)
+	}
+	jobs = []string{"cargo(pid=88,parent=1,repo=/a/.git)"}
+	if err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") {
+		t.Fatalf("uncovered work = %v, want a deferral", err)
+	}
+	jobs = nil
+	snap.MemoryLevel = admission.MemoryCritical
+	if err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "memory pressure critical") {
+		t.Fatalf("critical pressure = %v, want a deferral", err)
+	}
+	if leases, err := store.ListLeases(); err != nil || len(leases) != 0 {
+		t.Fatalf("CheckHost took a slot: leases=%+v err=%v", leases, err)
+	}
+}
+
 // AC4 (#412): DOT_ADMISSION_IGNORE=slot admits a second job in a busy repo, in
 // an overflow slot that status lists, never without a lease.
 func TestAdapterIgnoreSlotTakesOverflowLease(t *testing.T) {

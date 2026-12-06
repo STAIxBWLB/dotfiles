@@ -3,6 +3,7 @@ package aitooling
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	osexec "os/exec"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
 )
 
 type binarySpec struct {
@@ -508,6 +511,19 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 			r.Detail = err.Error()
 		}
 		return r
+	}
+	if fresh.kind == "formula" {
+		// A formula upgrade builds from source when no bottle fits the host, so it
+		// keeps the host-load check the other updates skip (#515).
+		if err := e.checkHost(ctx); err != nil {
+			var deferred *resourceguard.DeferredError
+			if !errors.As(err, &deferred) {
+				r.Status, r.Detail = "failed", err.Error()
+				return r
+			}
+			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason
+			return r
+		}
 	}
 	live := ""
 	if path != "" {

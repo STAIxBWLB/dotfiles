@@ -344,3 +344,55 @@ func envWith(env []string, key, value string) []string {
 	}
 	return append(filtered, prefix+value)
 }
+
+// Unbounded work under a verified parent defers on a fresh nonempty inventory
+// and leaves the parent's lease alone.
+func TestUnboundedParentReentryDefersOnFreshInventory(t *testing.T) {
+	snap, none := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &none)
+	t.Setenv(admission.NestedEnv, admission.NestedEnvValue(admission.MaintenanceScope, admission.ClassMaintenance))
+	parent, _, err := store.Acquire(context.Background(), admission.MaintenanceScope, admission.ClassMaintenance, admission.Lease{
+		Owner: "verified-parent@test", PID: os.Getpid(), PIDStart: "parent-start",
+	})
+	if err != nil || parent == nil {
+		t.Fatalf("seed parent maintenance lease: %v", err)
+	}
+	defer func() { _ = parent.Release() }()
+	a.parentLease = func(context.Context, *admission.Store, string, string, int) bool { return true }
+	probeCalls, leaseCalls, scanCalls := 0, 0, 0
+	a.monitor = func() *admission.Monitor {
+		return &admission.Monitor{GOOS: "darwin", SnapshotFunc: func(context.Context, *admission.Monitor) admission.PressureSnapshot {
+			probeCalls++
+			return snap
+		}}
+	}
+	a.lease = func(context.Context, *execprobe.Runner, string) (admission.Lease, error) {
+		leaseCalls++
+		return admission.Lease{}, errors.New("authenticated parent path must reuse its lease")
+	}
+	a.uncovered = func(_ context.Context, _ string, maintenance bool, leased []int, _ admission.UncoveredSettings) ([]string, error) {
+		scanCalls++
+		if !maintenance {
+			t.Error("reentry inventory scan was not host-wide")
+		}
+		foundParent := false
+		for _, pid := range leased {
+			foundParent = foundParent || pid == os.Getpid()
+		}
+		if !foundParent {
+			t.Errorf("inventory scan did not exclude the parent's leased PID: %v", leased)
+		}
+		return []string{"cargo(pid=900,parent=1,repo=)"}, nil
+	}
+	_, err = a.acquire(context.Background(), Options{Purpose: "nested unbounded update", ScopeKey: "tooling", Unbounded: true})
+	if !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work: cargo(pid=900") {
+		t.Fatalf("fresh inventory result = %v, want uncovered-work defer", err)
+	}
+	if probeCalls != 1 || scanCalls != 1 || leaseCalls != 0 {
+		t.Fatalf("reentry counts: probes=%d scans=%d lease-acquires=%d, want 1, 1, and 0", probeCalls, scanCalls, leaseCalls)
+	}
+	leases, err := store.ListLeases()
+	if err != nil || len(leases) != 1 || leases[0].Owner != "verified-parent@test" {
+		t.Fatalf("inventory defer changed parent lease: leases=%+v err=%v", leases, err)
+	}
+}

@@ -285,6 +285,38 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	}, nil
 }
 
+// CheckHost runs the host-pressure gate and the host-wide uncovered-work scan
+// without taking a slot. A light maintenance job calls it, inside its slot,
+// before a step that may turn heavy, such as a Homebrew formula upgrade that
+// builds from source when no bottle fits the host (#515).
+func CheckHost(ctx context.Context) error {
+	return native().checkHost(ctx)
+}
+
+func (a *adapter) checkHost(ctx context.Context) error {
+	root, err := a.root()
+	if err != nil {
+		return err
+	}
+	store := admission.NewStore(root, a.runner)
+	policy, err := a.policy()
+	if err != nil {
+		return err
+	}
+	if err := a.gate(ctx, store, policy); err != nil {
+		return err
+	}
+	dir, _ := os.Getwd()
+	jobs, err := a.scanUncovered(ctx, dir, true, store, policy)
+	if err != nil {
+		return &DeferredError{Reason: "heavy-work inventory unavailable: " + err.Error()}
+	}
+	if len(jobs) > 0 {
+		return &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
+	}
+	return nil
+}
+
 // gate runs the host-pressure gate for a heavy acquisition.
 func (a *adapter) gate(ctx context.Context, store *admission.Store, policy admission.Policy) error {
 	monitor := a.monitor()

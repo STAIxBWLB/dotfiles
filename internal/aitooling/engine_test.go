@@ -44,6 +44,7 @@ func testEngine(t *testing.T) *Engine {
 	})}
 	e.exec = func(context.Context, command) (string, error) { t.Fatal("unexpected command"); return "", nil }
 	e.acquire = func(context.Context, resourceguard.Options) (func(), error) { return func() {}, nil }
+	e.checkHost = func(context.Context) error { return nil }
 	e.processes = func(context.Context) (string, error) { return "", nil }
 	return e
 }

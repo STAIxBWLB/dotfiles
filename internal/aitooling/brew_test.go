@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
 )
 
 func brewFixture(t *testing.T, kind string) (*Engine, string, string) {
@@ -204,5 +206,45 @@ func TestBrewSelectedInstallAndFailure(t *testing.T) {
 	}
 	if err := e.applyBrew(context.Background(), p, "2.0.0", false); err == nil {
 		t.Fatal("installation failure hidden")
+	}
+}
+
+// #515: a formula upgrade can build from source, so it defers under host load
+// without mutating; a cask upgrade never consults the host check.
+func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
+	for _, kind := range []string{"formula", "cask"} {
+		t.Run(kind, func(t *testing.T) {
+			e, path, _ := brewFixture(t, kind)
+			e.opts.ExplicitHome = false
+			checks, mutations := 0, 0
+			e.checkHost = func(context.Context) error {
+				checks++
+				return &resourceguard.DeferredError{Reason: "memory pressure critical"}
+			}
+			e.exec = func(_ context.Context, c command) (string, error) {
+				if c.Args[0] == "info" {
+					tap := "homebrew/core"
+					if kind == "cask" {
+						tap = "homebrew/cask"
+					}
+					return brewJSON(kind, "2.0.0", tap, false), nil
+				}
+				if c.Path == path {
+					return "codex 2.0.0", nil
+				}
+				mutations++
+				return "", nil
+			}
+			r := e.brewBinary(context.Background(), Entry{ID: "codex"}, "2.0.0", Update, path, binarySpecs()["codex"], ItemResult{Installed: "1.0.0"})
+			if kind == "formula" {
+				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, "memory pressure critical") || checks != 1 || mutations != 0 {
+					t.Fatalf("formula under load: %+v checks=%d mutations=%d", r, checks, mutations)
+				}
+				return
+			}
+			if r.Status != "updated" || checks != 0 || mutations != 1 {
+				t.Fatalf("cask under load: %+v checks=%d mutations=%d", r, checks, mutations)
+			}
+		})
 	}
 }
