@@ -61,7 +61,7 @@ func runAIUpdateSchedule(cmd *cobra.Command, action string) error {
 			if e != nil {
 				var deferred *resourceguard.DeferredError
 				if errors.As(e, &deferred) {
-					return fmt.Errorf("%w; rerun dot ai update schedule enable once that owner finishes, or raise --wait (at most 10m)", e)
+					return fmt.Errorf("%w; rerun dot ai update schedule enable later (dot admit status shows the slot owner and any override), or raise --wait (at most 10m)", e)
 				}
 				return e
 			}

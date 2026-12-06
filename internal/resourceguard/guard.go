@@ -173,7 +173,7 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	// defer them.
 	light := class == admission.ClassMaintenance && !opts.Unbounded
 	// A child of a job that already holds this slot runs inside it.
-	nested := admission.NestedScope(os.Getenv(admission.NestedEnv), scope, class)
+	nested := admission.NestedSlot(os.Getenv(admission.NestedEnv), scope, class)
 	if nested && class != admission.ClassMaintenance {
 		return func() {}, nil
 	}
@@ -273,7 +273,12 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	// inside this job runs in the slot instead of deadlocking on it.
 	// ponytail: process-wide env; fine while one guarded job runs per process.
 	prev, hadPrev := os.LookupEnv(admission.NestedEnv)
-	_ = os.Setenv(admission.NestedEnv, admission.NestedEnvValue(scope, class))
+	marker := admission.NestedEnvValue(scope, class)
+	if light {
+		// The gate did not run, so a nested `dot admit` must not skip it.
+		marker = admission.NestedSlotOnlyEnvValue(scope, class)
+	}
+	_ = os.Setenv(admission.NestedEnv, marker)
 	stopHeartbeat := keepAlive(slot, a.heartbeat)
 	var once sync.Once
 	return func() {
@@ -340,12 +345,13 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	var watch admission.RelaxWatch
-	if !relaxOnlySlots(policy) {
-		// The check takes no slot, so only an override of what it acts on
-		// (pressure or the inventory) must still be in force at the step.
-		watch.Note(policy)
+	if relaxOnlySlots(policy) {
+		// The check takes no slot, so neither the gate's sample deadline nor the
+		// commit watches an override that changes only slot settings.
+		policy.Relax = nil
 	}
+	var watch admission.RelaxWatch
+	watch.Note(policy)
 	if err := a.gate(ctx, store, policy); err != nil {
 		return nil, err
 	}
@@ -504,7 +510,7 @@ func (a *adapter) holdBackground(ctx context.Context, purpose string) func() {
 }
 
 func hasLiveParentLease(ctx context.Context, runner *exec.Runner, store *admission.Store, scope, class string, childPID int) bool {
-	if !admission.NestedScope(os.Getenv(admission.NestedEnv), scope, class) || scope != admission.MaintenanceScope || class != admission.ClassMaintenance {
+	if !admission.NestedSlot(os.Getenv(admission.NestedEnv), scope, class) || scope != admission.MaintenanceScope || class != admission.ClassMaintenance {
 		return false
 	}
 	leases, err := store.ListLeases()

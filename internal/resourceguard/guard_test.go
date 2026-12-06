@@ -225,6 +225,10 @@ func TestAdapterToolingIgnoresPressureAndUncoveredWork(t *testing.T) {
 	if err != nil || len(leases) != 1 || leases[0].Scope != admission.MaintenanceScope || leases[0].Session != "dot update" {
 		t.Fatalf("tooling acquire did not hold the maintenance slot: leases=%+v err=%v", leases, err)
 	}
+	// Its children may reuse the slot, but a nested dot admit must not skip the gate.
+	if mark := os.Getenv(admission.NestedEnv); admission.NestedScope(mark, admission.MaintenanceScope, admission.ClassMaintenance) || !admission.NestedSlot(mark, admission.MaintenanceScope, admission.ClassMaintenance) {
+		t.Fatalf("light acquire exported %q, want a slot-only marker", mark)
+	}
 	release()
 	if scans != 0 {
 		t.Fatalf("uncovered scans = %d, want none for maintenance work", scans)

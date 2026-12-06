@@ -1042,24 +1042,45 @@ func (s *Store) ReleaseStaleRemoteLease(ctx context.Context, lease Lease) (bool,
 }
 
 // NestedScope reports whether env (the value of DOT_ADMISSION_SCOPE) marks
-// this process as the child of an admitted job for scope and class.
+// this process as the child of an admitted job for scope and class: one that
+// passed the full gate, not a slot-only holder.
 func NestedScope(env, scope, class string) bool {
+	slot, slotOnly := nestedMark(env, scope, class)
+	return slot && !slotOnly
+}
+
+// NestedSlot reports whether env marks this process as the child of a job that
+// holds the slot for scope and class, whether or not that job passed the gate.
+func NestedSlot(env, scope, class string) bool {
+	slot, _ := nestedMark(env, scope, class)
+	return slot
+}
+
+func nestedMark(env, scope, class string) (match, slotOnly bool) {
 	if env == "" {
-		return false
+		return false, false
 	}
 	var mark struct {
-		Scope string `json:"scope"`
-		Class string `json:"class"`
+		Scope    string `json:"scope"`
+		Class    string `json:"class"`
+		SlotOnly bool   `json:"slot_only,omitempty"`
 	}
 	if json.Unmarshal([]byte(env), &mark) != nil {
-		return false
+		return false, false
 	}
-	return mark.Scope == scope && mark.Class == class
+	return mark.Scope == scope && mark.Class == class, mark.SlotOnly
 }
 
 // NestedEnvValue renders the DOT_ADMISSION_SCOPE value a parent exports to
 // its child.
 func NestedEnvValue(scope, class string) string {
 	data, _ := json.Marshal(map[string]string{"scope": scope, "class": class})
+	return string(data)
+}
+
+// NestedSlotOnlyEnvValue renders the marker a parent that holds the slot but
+// skipped the gate exports (#515): a nested `dot admit` does not trust it.
+func NestedSlotOnlyEnvValue(scope, class string) string {
+	data, _ := json.Marshal(map[string]any{"scope": scope, "class": class, "slot_only": true})
 	return string(data)
 }
