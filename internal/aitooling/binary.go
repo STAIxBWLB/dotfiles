@@ -502,8 +502,21 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 		r.Detail = "installed version changed outside dot; inspect and re-adopt before updating"
 		return r
 	}
+	// A formula upgrade builds from source when no bottle fits the host, so it
+	// keeps the host-load check the other updates skip (#515); the scheduled
+	// pass already passed the full gate. The slow check runs before the
+	// metadata recheck, its cheap commit right before the mutation.
+	commit := func() error { return nil }
+	if p.kind == "formula" && !e.opts.Scheduled {
+		if commit, err = e.checkHost(ctx); err != nil {
+			return hostDeferred(r, en.ID, err)
+		}
+	}
 	// Recheck immediately before mutation; do not silently install a moved target.
 	fresh, err := e.brewPackage(ctx, path, s)
+	if err == nil && fresh.kind != p.kind {
+		err = fmt.Errorf("homebrew package changed from %s to %s before installation; inspect and retry", p.kind, fresh.kind)
+	}
 	if err != nil || fresh.pinned || fresh.version != target {
 		r.Status = "deferred-provider"
 		r.Detail = "Homebrew metadata or pin changed before installation; inspect and retry"
@@ -516,20 +529,8 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 	if path != "" {
 		live = drainNote(e.liveProcesses(ctx, en.Binary, path, "", s))
 	}
-	if fresh.kind == "formula" && !e.opts.Scheduled {
-		// A formula upgrade builds from source when no bottle fits the host, so it
-		// keeps the host-load check the other updates skip (#515). The scheduled
-		// pass already passed the full gate.
-		// Last before the mutation, so its decision holds at the boundary.
-		if err := e.checkHost(ctx); err != nil {
-			var deferred *resourceguard.DeferredError
-			if !errors.As(err, &deferred) {
-				r.Status, r.Detail = "failed", err.Error()
-				return r
-			}
-			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; rerun dot ai update --tool "+en.ID+" once the host is quiet (dot admit status shows why)"
-			return r
-		}
+	if err := commit(); err != nil {
+		return hostDeferred(r, en.ID, err)
 	}
 	if err = e.applyBrew(ctx, fresh, target, path != ""); err != nil {
 		r.Status = "failed"
@@ -554,3 +555,16 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 // ListInstallProcesses is the bounded read-only process snapshot shared by
 // native and family install retention. Its output must not be persisted.
 func ListInstallProcesses(ctx context.Context) (string, error) { return listProcesses(ctx) }
+
+// hostDeferred reports a formula upgrade the host check held back, with the
+// rerun that applies it.
+func hostDeferred(r ItemResult, id string, err error) ItemResult {
+	rerun := "rerun dot ai update --tool " + id
+	var deferred *resourceguard.DeferredError
+	if !errors.As(err, &deferred) {
+		r.Status, r.Detail = "failed", "the host-load check before a Homebrew formula upgrade failed: "+err.Error()+"; check dot admit status, then "+rerun
+		return r
+	}
+	r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; "+rerun+" once the host is quiet (dot admit status shows why)"
+	return r
+}

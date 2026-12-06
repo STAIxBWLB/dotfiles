@@ -209,31 +209,37 @@ func TestBrewSelectedInstallAndFailure(t *testing.T) {
 	}
 }
 
-// #515: a formula upgrade can build from source, so it defers under host load
-// without mutating; a cask upgrade never consults the host check, and neither
-// does the scheduled pass, which already passed the full gate.
+// #515: a formula upgrade can build from source, so it defers under host load,
+// or when the check's commit fails at the mutation boundary, without mutating;
+// a cask upgrade and the scheduled pass (already fully gated) never check.
 func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
-	for _, kind := range []string{"formula", "cask", "scheduled-formula"} {
-		t.Run(kind, func(t *testing.T) {
-			scheduled := kind == "scheduled-formula"
-			if scheduled {
-				kind = "formula"
-			}
-			e, path, _ := brewFixture(t, kind)
+	for _, tc := range []struct {
+		name, kind       string
+		scheduled, check bool
+		checkErr, commit error
+		want             string
+	}{
+		{name: "formula under load", kind: "formula", check: true, checkErr: &resourceguard.DeferredError{Reason: "memory pressure critical"}, want: "memory pressure critical"},
+		{name: "override ends before mutation", kind: "formula", check: true, commit: &resourceguard.DeferredError{Reason: "override ended during admission"}, want: "override ended"},
+		{name: "cask", kind: "cask"},
+		{name: "scheduled formula", kind: "formula", scheduled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, path, _ := brewFixture(t, tc.kind)
 			e.opts.ExplicitHome = false
-			e.opts.Scheduled = scheduled
+			e.opts.Scheduled = tc.scheduled
 			checks, mutations := 0, 0
-			e.checkHost = func(context.Context) error {
+			e.checkHost = func(context.Context) (func() error, error) {
 				checks++
-				return &resourceguard.DeferredError{Reason: "memory pressure critical"}
+				return func() error { return tc.commit }, tc.checkErr
 			}
 			e.exec = func(_ context.Context, c command) (string, error) {
 				if c.Args[0] == "info" {
 					tap := "homebrew/core"
-					if kind == "cask" {
+					if tc.kind == "cask" {
 						tap = "homebrew/cask"
 					}
-					return brewJSON(kind, "2.0.0", tap, false), nil
+					return brewJSON(tc.kind, "2.0.0", tap, false), nil
 				}
 				if c.Path == path {
 					return "codex 2.0.0", nil
@@ -242,14 +248,17 @@ func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
 				return "", nil
 			}
 			r := e.brewBinary(context.Background(), Entry{ID: "codex"}, "2.0.0", Update, path, binarySpecs()["codex"], ItemResult{Installed: "1.0.0"})
-			if kind == "formula" && !scheduled {
-				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, "memory pressure critical") || !strings.Contains(r.Detail, "dot ai update --tool codex") || !strings.Contains(r.Detail, "dot admit status") || checks != 1 || mutations != 0 {
-					t.Fatalf("formula under load: %+v checks=%d mutations=%d", r, checks, mutations)
+			if wantChecks := map[bool]int{true: 1, false: 0}[tc.check]; checks != wantChecks {
+				t.Fatalf("checks=%d, want %d", checks, wantChecks)
+			}
+			if tc.want != "" {
+				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, tc.want) || !strings.Contains(r.Detail, "dot ai update --tool codex") || mutations != 0 {
+					t.Fatalf("%+v mutations=%d", r, mutations)
 				}
 				return
 			}
-			if r.Status != "updated" || checks != 0 || mutations != 1 {
-				t.Fatalf("%s under load: %+v checks=%d mutations=%d", kind, r, checks, mutations)
+			if r.Status != "updated" || mutations != 1 {
+				t.Fatalf("%+v mutations=%d", r, mutations)
 			}
 		})
 	}

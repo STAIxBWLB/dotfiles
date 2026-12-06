@@ -50,7 +50,7 @@ type Engine struct {
 	http        *http.Client
 	acquire     func(context.Context, resourceguard.Options) (func(), error)
 	waitAcquire func(context.Context, resourceguard.Options, time.Duration) (func(), error)
-	checkHost   func(context.Context) error
+	checkHost   func(context.Context) (func() error, error)
 	receipts    map[string]receipt
 	// processes reads the process table for drain-aware activation; tests replace it.
 	processes func(context.Context) (string, error)

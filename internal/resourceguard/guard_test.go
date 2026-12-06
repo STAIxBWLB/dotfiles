@@ -245,16 +245,16 @@ func TestCheckHostGatesAndScansWithoutASlot(t *testing.T) {
 		hostWide = maintenance
 		return jobs, nil
 	}
-	if err := a.checkHost(context.Background()); err != nil || !hostWide {
+	if _, err := a.checkHost(context.Background()); err != nil || !hostWide {
 		t.Fatalf("quiet host = %v (host-wide scan %v), want admitted after a host-wide scan", err, hostWide)
 	}
 	jobs = []string{"cargo(pid=88,parent=1,repo=/a/.git)"}
-	if err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") {
+	if _, err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") {
 		t.Fatalf("uncovered work = %v, want a deferral", err)
 	}
 	jobs = nil
 	snap.MemoryLevel = admission.MemoryCritical
-	if err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "memory pressure critical") {
+	if _, err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "memory pressure critical") {
 		t.Fatalf("critical pressure = %v, want a deferral", err)
 	}
 	if leases, err := store.ListLeases(); err != nil || len(leases) != 0 {
@@ -276,12 +276,18 @@ func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 		t.Fatalf("seeding the override: %v", err)
 	}
 	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+	if _, err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
 		t.Fatalf("err = %v, want the defer because the override ended before the commit", err)
 	}
 	a.now = nil
-	if err := a.checkHost(context.Background()); err != nil {
+	commit, err := a.checkHost(context.Background())
+	if err != nil {
 		t.Fatalf("check with the override still live = %v", err)
+	}
+	// The override ends after the check but before the step: commit defers.
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+		t.Fatalf("commit = %v, want the defer because the override ended before the step", err)
 	}
 }
 
