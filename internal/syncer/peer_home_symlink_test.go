@@ -791,3 +791,44 @@ func TestPeerInventoryArgsItemizeDeviceWithRealRsync(t *testing.T) {
 		}
 	}
 }
+
+// #533: both Macs rewrite .claude/skills/synced from the Claude account, so no
+// host-path pass may compare, move or tombstone it.
+func TestPeerHomeTrackedSkipsSyncedClaudeSkills(t *testing.T) {
+	cfg, _, local, peer := peerHomeTrackedFixture(t, ".claude/skills\n")
+	writePeerHomeFile(t, local, ".claude/skills/keep/SKILL.md", "keep", peerHomeFixedTime)
+	writePeerHomeFile(t, peer, ".claude/skills/keep/SKILL.md", "keep", peerHomeFixedTime)
+	writePeerHomeFile(t, local, ".claude/skills/synced/a/.last-complete-round", "here", peerHomeFixedTime)
+	writePeerHomeFile(t, peer, ".claude/skills/synced/a/.last-complete-round", "peer", peerHomeFixedTime.Add(time.Hour))
+	writePeerHomeFile(t, peer, ".claude/skills/synced/b/SKILL.md", "peer only", peerHomeFixedTime)
+	seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{
+		".claude/skills/keep/SKILL.md":                 peerHomeFP(t, local, ".claude/skills/keep/SKILL.md"),
+		".claude/skills/synced/gone/SKILL.md":          {Size: 1},
+		".claude/skills/synced/a/.last-complete-round": {Size: 1},
+	})
+	tp, err := planPeerHomeTracked(context.Background(), peerScheduleRunner(false), cfg, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel := range tp.local {
+		if skippedPeerHomeRel(rel) {
+			t.Errorf("local inventory has %s", rel)
+		}
+	}
+	for rel := range tp.plan.RemoteBefore {
+		if skippedPeerHomeRel(rel) {
+			t.Errorf("remote inventory has %s", rel)
+		}
+	}
+	if tp.plan.HasChanges() || tp.plan.HasConflicts() {
+		t.Fatalf("plan touches synced skills: %+v", tp.plan)
+	}
+	tombs, err := computeHomeTombstones(tp.local, tp.baseline, tp.entries)
+	if err != nil || len(tombs) != 0 {
+		t.Fatalf("tombstones=%v, %v", tombs, err)
+	}
+	args := strings.Join(peerHomeAdditiveArgs(cfg, "list", false, false), " ")
+	if !strings.Contains(args, "--exclude=/.claude/skills/synced") {
+		t.Fatalf("additive args miss the exclude: %s", args)
+	}
+}

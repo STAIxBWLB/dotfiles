@@ -32,6 +32,26 @@ const (
 	homeConflictSubFromPeer = "from-peer"
 )
 
+// peerHomeSkippedRels are host paths no pass carries even when a listed
+// entry covers them. Each Mac downloads ~/.claude/skills/synced from the
+// Claude account on its own, so both copies change independently and every
+// download quarantined as a conflict (#533).
+var peerHomeSkippedRels = []string{".claude/skills/synced"}
+
+func skippedPeerHomeRel(rel string) bool {
+	return underTrackedEntry(rel, peerHomeSkippedRels)
+}
+
+// peerHomeSkipExcludes spells peerHomeSkippedRels as rsync excludes anchored
+// at the home transfer root.
+func peerHomeSkipExcludes() []string {
+	out := make([]string, 0, len(peerHomeSkippedRels))
+	for _, rel := range peerHomeSkippedRels {
+		out = append(out, "--exclude=/"+rel)
+	}
+	return out
+}
+
 // peerHomeBaselineFile is the tracked-home baseline inside the peer store,
 // kept separate from the workspace baseline so a host-path failure can never
 // retire workspace evidence or vice versa.
@@ -134,6 +154,9 @@ func inventoryPeerHomeTracked(home string, entries []string) (PeerSnapshot, erro
 		return nil
 	}
 	for _, entry := range entries {
+		if skippedPeerHomeRel(entry) {
+			continue
+		}
 		if err := validatePeerHomeAncestors(home, []string{entry}); err != nil {
 			return nil, err
 		}
@@ -169,7 +192,7 @@ func inventoryPeerHomeTracked(home string, entries []string) (PeerSnapshot, erro
 			rel = normalizeRel(rel)
 			// The quarantine root lives under home; syncing it would quarantine
 			// the quarantine on every run.
-			if rel == homeConflictDirName || strings.HasPrefix(rel, homeConflictDirName+"/") {
+			if rel == homeConflictDirName || strings.HasPrefix(rel, homeConflictDirName+"/") || skippedPeerHomeRel(rel) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -475,8 +498,8 @@ func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Conf
 	}
 	defer os.RemoveAll(root)
 
-	args := peerInventoryArgs("--ignore-missing-args", "--from0",
-		"--out-format=@@%i\t%l\t%M\t%n\t%L", "--files-from="+listFile)
+	args := peerInventoryArgs(append(peerHomeSkipExcludes(), "--ignore-missing-args", "--from0",
+		"--out-format=@@%i\t%l\t%M\t%n\t%L", "--files-from="+listFile)...)
 	remoteRsync := cfg.RemoteRsyncPath
 	if remoteRsync == "" {
 		remoteRsync = "rsync"
@@ -998,6 +1021,11 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	retiring := map[string]bool{}
 	var baselineRels []string
 	for rel, fp := range full {
+		// Dropped, not tombstoned: a skipped path retires from the baseline
+		// at the next commit without deleting either Mac's copy.
+		if skippedPeerHomeRel(rel) {
+			continue
+		}
 		if link := localLinkAncestor(rel, local); link != "" {
 			retiring[link] = true
 			continue

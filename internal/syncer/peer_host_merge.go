@@ -18,10 +18,9 @@ import (
 )
 
 // hotHostPaths are host files both Macs rewrite on their own (#181):
-// Claude Code rewrites ~/.claude.json whenever it starts, and the skills
-// sync rewrites its manifests. Newest-wins then drops whatever only the
-// losing copy had.
-var hotHostPaths = []string{".claude.json", ".claude/skills/synced/*/manifest.json"}
+// Claude Code rewrites ~/.claude.json whenever it starts. Newest-wins then
+// drops whatever only the losing copy had.
+var hotHostPaths = []string{".claude.json"}
 
 // defaultHotKeys are the top-level keys compared for a hot JSON file with no
 // host_merge policy: losing one of these entries loses an MCP server or a
