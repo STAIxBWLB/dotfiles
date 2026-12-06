@@ -300,6 +300,18 @@ func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
 		t.Fatalf("commit = %v, want the defer because the override ended before the step", err)
 	}
+	// The override ends during the commit's own scan: still deferred.
+	a.now = nil
+	if commit, err = a.checkHost(context.Background()); err != nil {
+		t.Fatalf("check with the override still live = %v", err)
+	}
+	a.uncovered = func(context.Context, string, bool, []int, admission.UncoveredSettings) ([]string, error) {
+		a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+		return jobs, nil
+	}
+	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+		t.Fatalf("commit = %v, want the defer because the override ended during the final scan", err)
+	}
 }
 
 // #515: a light acquisition acts on the slot settings alone, so an override

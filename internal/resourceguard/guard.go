@@ -339,15 +339,16 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 	// At the step, the override the gate and the scan acted on must still be
 	// in force and no uncovered work may have started since the scan.
 	commit := func() error {
-		if err := a.commitCheck(&watch); err != nil {
-			return &DeferredError{Reason: err.Error()}
-		}
 		jobs, err := a.scanUncovered(ctx, dir, true, store, policy)
 		if err != nil {
 			return &DeferredError{Reason: "heavy-work inventory unavailable: " + err.Error()}
 		}
 		if len(jobs) > 0 {
 			return &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
+		}
+		// Last, so an override that ended during the scan is caught.
+		if err := a.commitCheck(&watch); err != nil {
+			return &DeferredError{Reason: err.Error()}
 		}
 		return nil
 	}
