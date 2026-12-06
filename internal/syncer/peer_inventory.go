@@ -487,9 +487,11 @@ const peerSkippedPrefix = "skipping non-regular file "
 // split only when it ends in a complete quoted warning and the next line that
 // is not a complete warning is a continuation: neither a full record of the
 // given field count nor the text after the final newline. The warning is then
-// kept as its own line and the record halves are rejoined. Without a
-// continuation the line is an ordinary record whose name holds warning text.
-func peerInventoryLines(stdout string, fields int) []string {
+// kept as its own line and the record halves are rejoined. With nothing
+// interleaved after it the line is an ordinary record whose name holds
+// warning text. With warning lines between it and the next record, one of
+// them could be the name's own suffix: that stream is refused.
+func peerInventoryLines(stdout string, fields int) ([]string, error) {
 	lines := strings.Split(stdout, "\n")
 	isRecord := func(line string) bool {
 		return strings.HasPrefix(line, "@@") && len(strings.SplitN(line, "\t", fields)) == fields
@@ -507,6 +509,9 @@ func peerInventoryLines(stdout string, fields int) []string {
 			j++
 		}
 		if j >= len(lines)-1 || isRecord(lines[j]) {
+			if j > i+1 {
+				return nil, fmt.Errorf("peer inventory: cannot tell an rsync warning from the name in %q; run the peer command again, and rename the file if this repeats", line)
+			}
 			out = append(out, line)
 			continue
 		}
@@ -516,7 +521,7 @@ func peerInventoryLines(stdout string, fields int) []string {
 		lines[j] = line[:at] + lines[j]
 		i = j - 1
 	}
-	return out
+	return out, nil
 }
 
 // embeddedPeerSkippedWarning returns where a complete warning that ends line
@@ -546,8 +551,12 @@ func isPeerSkippedWarning(line string) bool {
 }
 
 func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline map[string]Fingerprint, requireNFD bool) (PeerSnapshot, error) {
+	lines, err := peerInventoryLines(stdout, 3)
+	if err != nil {
+		return nil, err
+	}
 	out := PeerSnapshot{}
-	for _, raw := range peerInventoryLines(stdout, 3) {
+	for _, raw := range lines {
 		if raw == "" {
 			continue
 		}

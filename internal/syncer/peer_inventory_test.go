@@ -95,6 +95,12 @@ func TestParsePeerRemoteInventoryRejoinsRecordSplitByWarning(t *testing.T) {
 	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tdocs/"+warnings+"@@draft.txt\n", time.UTC, nil, false); err != nil || !got["docs/@@draft.txt"].Present {
 		t.Fatalf("continuation starting with @@: got=%v err=%v", got, err)
 	}
+	// A name ending in a quoted warning, split right before that suffix with
+	// a warning interleaved, reads two ways: refuse it.
+	ambiguous := "@@1\t2026/08/10-12:34:56\tdocs/skipping non-regular file \"fifo\"\nskipping non-regular file \"draft\"\n@@2\t2026/08/10-12:34:56\tnext.txt\n"
+	if _, err := parsePeerRemoteInventory(ambiguous, time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "run the peer command again") {
+		t.Fatalf("ambiguous split accepted: %v", err)
+	}
 	// The warning phrase inside an ordinary name is not a split.
 	for _, name := range []string{"notes skipping non-regular file examples.txt", `a skipping non-regular file "b`, `notes skipping non-regular file "draft"`} {
 		for _, next := range []string{"", "@@2\t2026/08/10-12:34:56\tnext.txt\n"} {
