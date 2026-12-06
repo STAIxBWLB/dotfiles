@@ -4,12 +4,12 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ## v2.91.1
 
-`dot peer sync` no longer gets stuck after a tracked host directory becomes a link, or when the peer holds links, FIFOs or devices.
+`dot peer sync` no longer gets stuck after a tracked host directory becomes a link, or when rsync's warnings about links, FIFOs or devices on the peer break its file listing.
 
 ### Fixed
 
 - `dot peer sync` failed on every run once a tracked host directory (an agent skills directory, for example) was replaced by a link. When both Macs made the same change, the old files under it are now dropped from the baseline; when only one Mac did, the sync holds the tracked host paths with a warning instead of failing. (#525)
-- `dot peer sync` and `dot peer diff` could stop with a malformed inventory when the peer's workspace or tracked host paths held links, FIFOs, sockets or devices. Those entries are now listed and set aside. A damaged listing still stops the run, and the message now tells you to run `dot peer doctor` and retry `dot peer diff`. (#529)
+- `dot peer sync` and `dot peer diff` could stop with a malformed inventory when the peer held links, FIFOs, sockets or devices, because rsync's warnings about them landed inside the file listing. rsync now lists those entries as records: new links, FIFOs, sockets and devices in the workspace, and new FIFOs, sockets and devices in the tracked host paths, are left out of the sync, while links in the tracked host paths sync as before. A path that was synced earlier and is now one of these types still stops the run with a non-regular-path error. A damaged listing also stops the run, and the message names `dot peer doctor`; to recheck the tracked host paths afterwards, run `dot peer diff --list`, since a plain `dot peer diff` checks only the workspace. (#529)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.91.0...v2.91.1
 
