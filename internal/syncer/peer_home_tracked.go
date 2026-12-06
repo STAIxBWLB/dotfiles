@@ -46,6 +46,17 @@ func skippedPeerHomeRel(rel string) bool {
 	return underTrackedEntry(strings.ToLower(path.Clean(filepath.ToSlash(rel))), peerHomeSkippedRels)
 }
 
+// coversPeerHomeSkipped reports whether rel is an ancestor of a skipped path.
+func coversPeerHomeSkipped(rel string) bool {
+	rel = strings.ToLower(rel)
+	for _, s := range peerHomeSkippedRels {
+		if rel == "." || strings.HasPrefix(s, rel+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // peerHomeSkipExcludes spells peerHomeSkippedRels as rsync excludes anchored
 // at the home transfer root: the exact path, whatever its type, and every
 // descendant, since a path listed directly in --files-from is not reached
@@ -461,16 +472,15 @@ func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(
 // of a tracked entry (e.g. `.claude` over `.claude/projects/x/memory`) would
 // re-sync the tracked subtree with --update semantics, and an untracked
 // descendant of a tracked directory is already walked by the tracked pass.
-// Entries under peerHomeSkippedRels are dropped too, and a "." segment is
-// cleaned away: rsync reads "/./" as a transfer-root marker, which would
-// move the entry outside the anchored excludes.
+// Entries reaching peerHomeSkippedRels are dropped too. An entry is never
+// rewritten: rsync reads "/./" as a transfer-root marker, which moves what
+// follows outside the anchored excludes, so a spelled-out "." that covers
+// the skipped tree drops the entry instead.
 func filterUntrackedHomeEntries(additive, tracked []string) (kept []string, changed bool) {
 	for _, entry := range additive {
 		normalized := strings.TrimSuffix(filepath.ToSlash(entry), "/")
-		if clean := path.Clean(normalized); clean != normalized {
-			entry, normalized, changed = clean, clean, true
-		}
-		if skippedPeerHomeRel(normalized) {
+		clean := path.Clean(normalized)
+		if skippedPeerHomeRel(clean) || (clean != normalized && coversPeerHomeSkipped(clean)) {
 			changed = true
 			continue
 		}

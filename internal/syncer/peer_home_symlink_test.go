@@ -872,7 +872,7 @@ func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join(t.TempDir(), "list")
-	if err := os.WriteFile(src, []byte(".claude/./skills\n.claude/skills/./Synced\n"), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(".claude/skills\n.claude/./skills\n.claude/skills/./Synced\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	list, cleanup, err := peerHomeUntrackedList(cfg, src, true)
@@ -892,6 +892,12 @@ func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
 			t.Errorf("additive pass copied %s: %v", rel, err)
 		}
+	}
+	// Nothing is rewritten: a "/./" elsewhere keeps its rsync meaning, and a
+	// ";" comment never becomes a path.
+	other := []string{"parent/./child", "; old/../.claude/x"}
+	if kept, changed := filterUntrackedHomeEntries(other, nil); changed || len(kept) != 2 || kept[0] != other[0] || kept[1] != other[1] {
+		t.Errorf("filterUntrackedHomeEntries(%q) = %q, %v", other, kept, changed)
 	}
 	for _, rel := range []string{".Claude/Skills/SYNCED/x", ".claude/skills/./synced"} {
 		if !skippedPeerHomeRel(rel) {
