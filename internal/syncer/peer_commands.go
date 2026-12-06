@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -460,7 +461,9 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		items := newPeerRunPlan(cfg)
 		items.addPlan(plan, PlanScopeWorkspace, planRun{authorized: authorized, evidence: evidence})
 		tracked, err := planPeerHomeTracked(ctx, opts.Probe, cfg, nil, true)
-		if err != nil {
+		if errors.Is(err, errPeerHomeTransition) {
+			items.HostTrackedHeld = err.Error()
+		} else if err != nil {
 			return nil, err
 		}
 		if tracked != nil {

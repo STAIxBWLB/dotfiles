@@ -99,7 +99,15 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 			out = append(out, entry)
 		}
 	}
-	return out, nil
+	// An entry under another entry is already covered by it; kept, its own
+	// ancestor check would refuse a covering entry that became a link.
+	var kept []string
+	for _, entry := range out {
+		if i := strings.LastIndex(entry, "/"); i < 0 || !underTrackedEntry(entry[:i], out) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept, nil
 }
 
 // inventoryPeerHomeTracked walks only the tracked entries under home and
@@ -938,14 +946,19 @@ func (tp *homeTrackedPlan) run(pushOnly, pullOnly bool) (planRun, error) {
 // while planning, it holds the tracked pass instead of failing the run (#522).
 var errPeerHomeTransition = errors.New("tracked host path changed between directory and link")
 
-// underLocalLink reports whether a proper ancestor of rel is a link in local.
-func underLocalLink(rel string, local PeerSnapshot) bool {
+func isPeerHomeLink(f PeerFile, ok bool) bool {
+	return ok && f.Present && strings.HasPrefix(f.FP.Sha, "link:")
+}
+
+// localLinkAncestor returns the proper ancestor of rel that is a link in
+// local, or "".
+func localLinkAncestor(rel string, local PeerSnapshot) string {
 	for i := strings.LastIndex(rel, "/"); i > 0; i = strings.LastIndex(rel[:i], "/") {
-		if f, ok := local[rel[:i]]; ok && f.Present && strings.HasPrefix(f.FP.Sha, "link:") {
-			return true
+		if f, ok := local[rel[:i]]; isPeerHomeLink(f, ok) {
+			return rel[:i]
 		}
 	}
-	return false
+	return ""
 }
 
 // planPeerHomeTracked builds the tracked host-path plan without moving
@@ -982,14 +995,15 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 		return nil, err
 	}
 	// #522: baseline files under a path that is now a link here are gone on
-	// this side. Dropped from the baseline, they are gone on both sides when
-	// the peer made the same change; otherwise the peer still lists them and
-	// the topology check holds the pass.
+	// this side. They retire only when the peer has a link at the same path;
+	// any other peer state holds the pass below.
 	full := baseline
 	baseline = make(map[string]Fingerprint, len(full))
+	retiring := map[string]bool{}
 	var baselineRels []string
 	for rel, fp := range full {
-		if underLocalLink(rel, local) {
+		if link := localLinkAncestor(rel, local); link != "" {
+			retiring[link] = true
 			continue
 		}
 		baseline[rel] = fp
@@ -1006,6 +1020,11 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	}
 	if err := validatePeerHomeTopology(baseline, local, remote); err != nil {
 		return nil, err
+	}
+	for link := range retiring {
+		if f, ok := remote[link]; !isPeerHomeLink(f, ok) {
+			return nil, fmt.Errorf("%w: peer home path %q is a link here but not on the peer", errPeerHomeTransition, link)
+		}
 	}
 	plan, err := PlanPeerReconcile(baseline, local, remote)
 	if err != nil {

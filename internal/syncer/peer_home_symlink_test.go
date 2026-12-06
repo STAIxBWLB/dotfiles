@@ -593,10 +593,18 @@ func TestPeerHomeTopologyBaselineLinkVersusDescendants(t *testing.T) {
 func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
+		list                string
 		localLink, peerLink bool
-	}{{"both", true, true}, {"local-only", true, false}, {"peer-only", false, true}} {
+		peerEmptyDir        bool
+	}{
+		{name: "both", list: "skills\n", localLink: true, peerLink: true},
+		{name: "both-nested-entries", list: "skills\nskills/tool\n", localLink: true, peerLink: true},
+		{name: "local-only", list: "skills\n", localLink: true},
+		{name: "local-only-peer-emptied", list: "skills\n", localLink: true, peerEmptyDir: true},
+		{name: "peer-only", list: "skills\n", peerLink: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _, local, peer := peerHomeTrackedFixture(t, "skills\n")
+			cfg, _, local, peer := peerHomeTrackedFixture(t, tc.list)
 			for _, home := range []string{local, peer} {
 				writePeerHomeFile(t, home, "skills/tool/SKILL.md", "v1", peerHomeFixedTime)
 			}
@@ -607,6 +615,17 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 						t.Fatal(err)
 					}
 					writePeerHomeLink(t, home, "skills/tool", "../pkg/tool")
+				}
+			}
+			if tc.peerEmptyDir {
+				if err := os.Remove(filepath.Join(peer, "skills/tool/SKILL.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.localLink && !tc.peerLink {
+				res, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false), Itemize: true})
+				if err != nil || res.Items == nil || res.Items.HostTrackedHeld == "" {
+					t.Fatalf("diff preview did not hold the tracked pass: res=%+v err=%v", res, err)
 				}
 			}
 			var held error
@@ -645,8 +664,13 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 			if !tc.localLink {
 				dirHome = local
 			}
-			if body, err := os.ReadFile(filepath.Join(dirHome, "skills/tool/SKILL.md")); err != nil || string(body) != "v1" {
-				t.Fatalf("held pass touched the directory side: %q, %v", body, err)
+			if info, err := os.Lstat(filepath.Join(dirHome, "skills/tool")); err != nil || !info.IsDir() {
+				t.Fatalf("held pass replaced the directory side: %v, %v", info, err)
+			}
+			if !tc.peerEmptyDir {
+				if body, err := os.ReadFile(filepath.Join(dirHome, "skills/tool/SKILL.md")); err != nil || string(body) != "v1" {
+					t.Fatalf("held pass touched the directory side: %q, %v", body, err)
+				}
 			}
 		})
 	}
