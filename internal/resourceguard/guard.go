@@ -307,22 +307,23 @@ func relaxSetsSlot(p admission.Policy) bool {
 	return err != nil || set.Slot
 }
 
-// relaxOnlySlots reports whether the active override changes nothing but slot
-// settings, which a slotless check does not act on.
-func relaxOnlySlots(p admission.Policy) bool {
+// relaxSetsHostCheck reports whether the active override changes what
+// CheckHost acts on: the pressure thresholds, the uncovered-work settings, or
+// their bypasses. Resolved keys are canonical, so a prefix match holds.
+func relaxSetsHostCheck(p admission.Policy) bool {
 	if p.Relax == nil {
 		return false
 	}
 	set, err := p.Relax.IgnoreSet()
-	if err != nil || set.Pressure || set.Uncovered || set.RemoteLoad {
-		return false
+	if err != nil || set.Pressure || set.Uncovered {
+		return true
 	}
 	for key, source := range p.Sources {
-		if source == admission.SourceRelax && key != admission.KeyMaintenanceSlots && key != admission.KeyHeavyPerRepo {
-			return false
+		if source == admission.SourceRelax && (strings.HasPrefix(key, admission.SectionThresholds+".") || strings.HasPrefix(key, admission.SectionUncovered+".")) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // CheckHost runs the host-pressure gate and the host-wide uncovered-work scan
@@ -345,9 +346,9 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	if relaxOnlySlots(policy) {
-		// The check takes no slot, so neither the gate's sample deadline nor the
-		// commit watches an override that changes only slot settings.
+	if !relaxSetsHostCheck(policy) {
+		// Neither the gate's sample deadline nor the commit watches an override
+		// that changes nothing the check acts on (slots, prebuilt.*).
 		policy.Relax = nil
 	}
 	var watch admission.RelaxWatch
