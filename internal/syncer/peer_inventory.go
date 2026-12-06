@@ -509,6 +509,9 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 	return out, nil
 }
 
+// peerInventoryNextStep ends every refusal of a damaged listing.
+const peerInventoryNextStep = "run dot peer doctor to compare both machines' rsync, then retry dot peer diff"
+
 // splitPeerInventoryRecord splits one itemized --out-format record into its
 // tab-separated fields, the %i item first. The listing itemizes every entry
 // type (-l -D), so rsync prints no "skipping non-regular file" warning that
@@ -517,12 +520,14 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 // an incomplete inventory and fails closed.
 func splitPeerInventoryRecord(raw string, fields int) ([]string, error) {
 	if !strings.HasPrefix(raw, "@@") {
-		return nil, fmt.Errorf("peer inventory: unexpected rsync output %q; run dot peer doctor to compare both machines' rsync, then retry dot peer diff", raw)
+		return nil, fmt.Errorf("peer inventory: unexpected rsync output %q; %s", raw, peerInventoryNextStep)
 	}
 	parts := strings.SplitN(strings.TrimPrefix(raw, "@@"), "\t", fields)
-	// %i's second byte is the entry type: file, directory, link, device, special.
-	if len(parts) != fields || len(parts[0]) < 2 || !strings.ContainsRune("fdLDS", rune(parts[0][1])) {
-		return nil, fmt.Errorf("peer inventory: malformed rsync record %q", raw)
+	// %i is the update type (<>ch.) then the entry type: file, directory,
+	// link, device, special. A directory, and only a directory, ends in "/".
+	if len(parts) != fields || len(parts[0]) < 2 || !strings.ContainsRune("<>ch.", rune(parts[0][0])) ||
+		!strings.ContainsRune("fdLDS", rune(parts[0][1])) || (parts[0][1] == 'd') != strings.HasSuffix(parts[3], "/") {
+		return nil, fmt.Errorf("peer inventory: malformed rsync record %q; %s", raw, peerInventoryNextStep)
 	}
 	return parts, nil
 }

@@ -59,9 +59,13 @@ func TestParsePeerRemoteInventoryIgnoresUnknownNonRegularButRejectsBaselineTrans
 	if _, err := parsePeerRemoteInventory(escaped, time.UTC, map[string]Fingerprint{`links/a\#123`: {Size: 1}}, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
 		t.Fatalf("escaped baseline transition error = %v", err)
 	}
-	// An unknown entry type is a damaged record, not an absent file.
-	if _, err := parsePeerRemoteInventory("@@cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt\n", time.UTC, nil, false); err == nil || !strings.Contains(err.Error(), "malformed rsync record") {
-		t.Fatalf("unknown entry type accepted: %v", err)
+	// An unknown item code, or a type that disagrees with the trailing "/",
+	// is a damaged record, not an absent file.
+	baseline := map[string]Fingerprint{"docs/a": {Size: 1}}
+	for _, record := range []string{"cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt", "?S+++++++++\t7\t2026/08/10-12:34:56\tdocs/a", ">f+++++++++\t7\t2026/08/10-12:34:56\tdocs/a/", "cd+++++++++\t0\t2026/08/10-12:34:56\tdocs"} {
+		if _, err := parsePeerRemoteInventory("@@"+record+"\n", time.UTC, baseline, false); err == nil || !strings.Contains(err.Error(), "malformed rsync record") || !strings.Contains(err.Error(), "dot peer doctor") {
+			t.Fatalf("%q accepted: %v", record, err)
+		}
 	}
 	if _, err := parsePeerHomeRemoteInventory("@@cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt\t\n", nil); err == nil || !strings.Contains(err.Error(), "malformed rsync record") {
 		t.Fatalf("tracked-home unknown entry type accepted: %v", err)
