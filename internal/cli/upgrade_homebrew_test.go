@@ -168,7 +168,7 @@ func TestRunUpgradeHomebrew(t *testing.T) {
 		if f.acquired != wantAcquired {
 			t.Fatalf("%s: maintenance slot acquired %d times, want %d", mode, f.acquired, wantAcquired)
 		}
-		if mode == "check" && !strings.Contains(out.String(), "Update path: full maintenance gate, because ") {
+		if mode == "check" && !strings.Contains(out.String(), "Update path: standard Homebrew upgrade, because ") {
 			t.Fatalf("--check must name the update path and why the prebuilt path is skipped, got %q", out.String())
 		}
 		wantRequests := 1

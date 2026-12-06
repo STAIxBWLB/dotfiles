@@ -170,7 +170,7 @@ admission:              # optional resource-admission overrides (dot admit)
     ws_grace: 30m
     mem_avail_warn_pct: 10      # Linux MemAvailable percent
     mem_avail_critical_pct: 5
-  prebuilt:             # verified prebuilt dot update
+  prebuilt:             # no longer read: dot update is not gated on load
     idle_defer_below: 30
     idle_recover_at: 30
     load_defer_frac: 0.7

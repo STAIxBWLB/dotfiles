@@ -12,9 +12,11 @@ the previous binary without downloading. Homebrew owns its versions, so
 
 A Homebrew install, cask or formula, is upgraded through the brew that owns it
 instead: when the installed tap recipe matches the verified native release, dot
-uses its bounded prebuilt update policy. Stale or changed tap metadata uses the
-full maintenance gate before brew update; a formula install that brew update
-moves to the cask is then updated as the cask. A pinned formula is left alone.
+verifies the release before brew upgrade. Stale or changed tap metadata takes
+the standard Homebrew upgrade, after brew update; a formula install that brew
+update moves to the cask is then updated as the cask. A pinned formula is left
+alone. Updates take the host-wide maintenance slot but are not deferred for host
+load.
 Use --homebrew to target an existing Homebrew install from a standalone dot
 binary. --check only reports the latest version and which path an update would
 take, and why the verified-prebuilt path is skipped when it is. --wait 30m

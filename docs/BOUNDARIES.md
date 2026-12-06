@@ -174,7 +174,7 @@ Dot-owned state trees:
   stable-update job, owned by `dot ai update schedule enable|disable`
 - `dot admit`, the selected-tooling updates and `dot ai update schedule
   enable` hold their slots in the admission state root below (the same slots
-  and pressure history as `dot admit`, #162). The former
+  as `dot admit`, #162; only `dot admit` reads the pressure history, #515). The former
   `/tmp/dotfiles-resource-<uid>/` store is no longer written.
 
 Third-party files dot edits (each entry states what dot writes there and
@@ -325,7 +325,8 @@ tool):
   higher indexes add a `-N` suffix, for the configured capacity up to eight and
   the overflow slots a `slot` bypass takes past it), the heavy-work pressure
   history (`history.json`), the verified
-  native dot-update pressure and quiet-swap history (`history-prebuilt.json`),
+  native dot-update pressure and quiet-swap history (`history-prebuilt.json`,
+  no longer written since #515; an existing file is left in place),
   the temporary override (`override.json`, written atomically under the root
   lock only by `dot admit relax` with `set_at`, `expires_at`, `ignore` and
   `set`, read by every gate

@@ -36,8 +36,8 @@ user action; setup does not copy credentials or approve hooks. A saved selection
 that still lists the retired `claude-mem` add-on is read without it.
 
 `dot ai family` delegates install, update, rollback and status to asuite.
-Changes use the host-wide maintenance admission gate. Status and dry runs
-leave that slot free. asuite owns the family catalog.
+Changes take the host-wide maintenance slot; host load does not defer them.
+Status and dry runs leave that slot free. asuite owns the family catalog.
 Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
 `~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.3. Set

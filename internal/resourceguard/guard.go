@@ -1,8 +1,10 @@
 // Package resourceguard admits one heavyweight job per repository, across all
 // worktrees and agent profiles, while enforcing shared host-pressure recovery.
 // It is a thin adapter over internal/admission, the engine behind `dot admit`,
-// so tooling updates and `dot admit` contend for the same
-// slots and read the same pressure history (#162).
+// so tooling updates and `dot admit` contend for the same slots (#162).
+// dot's own installs and updates (the "tooling" scope) are light: they take the
+// host-wide maintenance slot so they never overlap, but skip the pressure gate
+// and the uncovered-work scan (#515).
 package resourceguard
 
 import (
@@ -32,31 +34,13 @@ type Options struct {
 
 // DeferredError reports that admission deferred the job; callers retry later.
 type DeferredError struct {
-	Reason              string
-	prebuiltSampleRetry bool
+	Reason string
 }
 
 func (e *DeferredError) Error() string { return "deferred-resource-pressure: " + e.Reason }
 
 // sampleInterval paces WaitAcquire's retries.
 const sampleInterval = 15 * time.Second
-
-// guardProfile selects which gate an acquire runs: the standard pressure gate
-// or the verified prebuilt update profile. Both read the same resolved policy,
-// so a config key or a bypass reaches each of them.
-type guardProfile int
-
-const (
-	profileStandard guardProfile = iota
-	profilePrebuilt
-)
-
-// prebuiltSeams lets a test replace the verified prebuilt profile's probes and
-// evaluator; real callers pass the zero value.
-type prebuiltSeams struct {
-	Snapshot func(context.Context) admission.PressureSnapshot
-	Evaluate func(admission.PressureSnapshot, admission.Thresholds, admission.History, time.Time) admission.Decision
-}
 
 type adapter struct {
 	root        func() (string, error)
@@ -103,39 +87,6 @@ func Acquire(ctx context.Context, opts Options) (func(), error) {
 	return native().acquire(ctx, opts)
 }
 
-// AcquireVerifiedPrebuiltUpdate reserves the host maintenance slot for the
-// single bounded, checksum-verified native dot release update operation.
-func AcquireVerifiedPrebuiltUpdate(ctx context.Context) (func(), error) {
-	a := native()
-	monitor := a.monitor()
-	opts := Options{Purpose: "verified prebuilt dot update", ScopeKey: "tooling"}
-	budget, err := a.prebuiltRetryBudget()
-	if err != nil {
-		return nil, err
-	}
-	return retryPrebuiltAcquire(ctx, budget, sampleInterval, func(waitCtx context.Context) (func(), error) {
-		return a.acquireProfile(waitCtx, opts, profilePrebuilt, prebuiltSeams{}, monitor)
-	})
-}
-
-// prebuiltRetryBudget is how long the sample warmup may take. A cold history
-// needs three samples about sampleInterval apart before the safety window can
-// be judged, so a short or zero safety_window must not shrink the budget below
-// the default window's: the samples never fit and a healthy host defers. The
-// budget is only a cap, so a shorter window still admits as soon as its samples
-// pass, and a longer one gets the time its window needs.
-func (a *adapter) prebuiltRetryBudget() (time.Duration, error) {
-	policy, err := a.policy()
-	if err != nil {
-		return 0, err
-	}
-	window := policy.Prebuilt.SafetyWindow
-	if window < admission.PrebuiltSafetyWindow {
-		window = admission.PrebuiltSafetyWindow
-	}
-	return window + sampleInterval, nil
-}
-
 // policy resolves the effective admission policy from the real user's config
 // and any active relax override.
 func (a *adapter) policy() (admission.Policy, error) {
@@ -148,13 +99,6 @@ func (a *adapter) policy() (admission.Policy, error) {
 		configPath = a.configPath()
 	}
 	return admission.NewStore(root, a.runner).ResolvePolicy(admission.ResolveOptions{ConfigPath: configPath})
-}
-
-func retryPrebuiltAcquire(ctx context.Context, maxWait, delay time.Duration, attempt func(context.Context) (func(), error)) (func(), error) {
-	return retryAcquire(ctx, maxWait, delay, attempt, func(err error) bool {
-		var deferred *DeferredError
-		return errors.As(err, &deferred) && deferred.prebuiltSampleRetry
-	}, "sample window wait ended")
 }
 
 func retryAcquire(ctx context.Context, maxWait, delay time.Duration, attempt func(context.Context) (func(), error), retryable func(error) bool, timeoutLabel string) (func(), error) {
@@ -193,10 +137,6 @@ func (a *adapter) waitAcquire(ctx context.Context, opts Options, maxWait time.Du
 }
 
 func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
-	return a.acquireProfile(ctx, opts, profileStandard, prebuiltSeams{}, nil)
-}
-
-func (a *adapter) acquireProfile(ctx context.Context, opts Options, kind guardProfile, seams prebuiltSeams, selectedMonitor *admission.Monitor) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -224,9 +164,13 @@ func (a *adapter) acquireProfile(ctx context.Context, opts Options, kind guardPr
 	default:
 		return nil, fmt.Errorf("unknown shared resource scope %q", opts.ScopeKey)
 	}
+	// dot's own installs and updates are light (#515): they take the slot so they
+	// never overlap, but neither the pressure gate nor the uncovered scan can
+	// defer them.
+	light := class == admission.ClassMaintenance
 	// A child of a job that already holds this slot runs inside it.
 	nested := admission.NestedScope(os.Getenv(admission.NestedEnv), scope, class)
-	if kind == profileStandard && nested && class != admission.ClassMaintenance {
+	if nested && !light {
 		return func() {}, nil
 	}
 	root, err := a.root()
@@ -234,10 +178,6 @@ func (a *adapter) acquireProfile(ctx context.Context, opts Options, kind guardPr
 		return nil, err
 	}
 	store := admission.NewStore(root, a.runner)
-	monitor := a.monitor()
-	if selectedMonitor != nil {
-		monitor = selectedMonitor
-	}
 	configPath := ""
 	if a.configPath != nil {
 		configPath = a.configPath()
@@ -252,61 +192,14 @@ func (a *adapter) acquireProfile(ctx context.Context, opts Options, kind guardPr
 	var watch admission.RelaxWatch
 	watch.Note(policy)
 
-	gate := admission.GatePolicy{Thresholds: policy.Thresholds}
-	if kind == profilePrebuilt {
-		gate = admission.PrebuiltGate(policy)
-	}
-	gate.Ignore, gate.IgnoreSource = policy.Ignore, policy.IgnoreSource
-	if policy.Relax != nil {
-		// The probe runs after this read, so an override that ends during it must
-		// not judge the sample it produced.
-		gate.ValidUntil = policy.Relax.ExpiresAt
-	}
-	if seams.Snapshot != nil {
-		gate.Snapshot = seams.Snapshot
-	} else if kind == profilePrebuilt {
-		gate.Snapshot = func(ctx context.Context) admission.PressureSnapshot {
-			return admission.SnapshotPrebuilt(ctx, monitor)
-		}
-	}
-	if seams.Evaluate != nil {
-		gate.Evaluate = seams.Evaluate
-	}
-	// The Linux MemAvailable mapping reads the level the gate it feeds judges
-	// against, so each profile maps with its own memory thresholds.
-	monitor.Thresholds = &gate.Thresholds
-	// The probes are bounded on their own; a caller canceling mid-probe must
-	// not record failed telemetry into the shared history.
-	d, err := store.GateWithPolicy(context.WithoutCancel(ctx), monitor, gate)
-	if err != nil {
-		return nil, err
-	}
-	if d.PressureIgnored {
-		admission.NoteIgnoredPressure(os.Stderr, d)
-	}
-	if !d.Admit {
-		return nil, &DeferredError{Reason: strings.Join(d.Reasons, "; "), prebuiltSampleRetry: d.ProfileRetry}
-	}
-	if ctx.Err() != nil {
-		// The wait ended during the gate; report it as a deferral, not as a
-		// later identity-probe failure.
-		return nil, &DeferredError{Reason: "the gate outlived the wait"}
-	}
-	if nested && class == admission.ClassMaintenance && a.parentLease != nil && a.parentLease(ctx, store, scope, class, os.Getpid()) {
-		// A verified ancestor owns this exact slot. Re-scan after our gate and
-		// immediately before reuse because uncovered work may have started while
-		// the quiet-window samples were collected.
-		jobs, scanErr := a.scanUncovered(ctx, dir, true, store, policy)
-		if scanErr != nil {
-			return nil, &DeferredError{Reason: "heavy-work inventory unavailable: " + scanErr.Error()}
-		}
-		if len(jobs) > 0 {
-			return nil, &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
-		}
-		if err := a.commitCheck(&watch); err != nil {
-			return nil, &DeferredError{Reason: err.Error()}
-		}
+	if nested && a.parentLease != nil && a.parentLease(ctx, store, scope, class, os.Getpid()) {
+		// A verified ancestor owns this exact maintenance slot; run inside it.
 		return func() {}, nil
+	}
+	if !light {
+		if err := a.gate(ctx, store, policy); err != nil {
+			return nil, err
+		}
 	}
 	lease, err := a.lease(ctx, a.runner, dir)
 	if err != nil {
@@ -335,13 +228,15 @@ func (a *adapter) acquireProfile(ctx context.Context, opts Options, kind guardPr
 	admission.NoteOverflowSlot(os.Stderr, slot.Lease(), capacity, policy.IgnoreSource)
 	// Scan with the slot held, so the job that owned it is never mistaken for
 	// uncovered work; release it again on defer.
-	jobs, err := a.scanUncovered(ctx, dir, class == admission.ClassMaintenance, store, policy)
-	if err != nil || len(jobs) > 0 {
-		_ = slot.Release()
-		if err != nil {
-			return nil, &DeferredError{Reason: "heavy-work inventory unavailable: " + err.Error()}
+	if !light {
+		jobs, err := a.scanUncovered(ctx, dir, false, store, policy)
+		if err != nil || len(jobs) > 0 {
+			_ = slot.Release()
+			if err != nil {
+				return nil, &DeferredError{Reason: "heavy-work inventory unavailable: " + err.Error()}
+			}
+			return nil, &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
 		}
-		return nil, &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
 	}
 	// Commit point: everything above acted on the policy resolved at the top, and
 	// the gate, the slot take and the scan each ran after that read. An override
@@ -370,6 +265,38 @@ func (a *adapter) acquireProfile(ctx context.Context, opts Options, kind guardPr
 			_ = slot.Release()
 		})
 	}, nil
+}
+
+// gate runs the host-pressure gate for a heavy acquisition.
+func (a *adapter) gate(ctx context.Context, store *admission.Store, policy admission.Policy) error {
+	monitor := a.monitor()
+	gate := admission.GatePolicy{Thresholds: policy.Thresholds}
+	gate.Ignore, gate.IgnoreSource = policy.Ignore, policy.IgnoreSource
+	if policy.Relax != nil {
+		// The probe runs after this read, so an override that ends during it must
+		// not judge the sample it produced.
+		gate.ValidUntil = policy.Relax.ExpiresAt
+	}
+	// The Linux MemAvailable mapping reads the level the gate judges against.
+	monitor.Thresholds = &gate.Thresholds
+	// The probes are bounded on their own; a caller canceling mid-probe must
+	// not record failed telemetry into the shared history.
+	d, err := store.GateWithPolicy(context.WithoutCancel(ctx), monitor, gate)
+	if err != nil {
+		return err
+	}
+	if d.PressureIgnored {
+		admission.NoteIgnoredPressure(os.Stderr, d)
+	}
+	if !d.Admit {
+		return &DeferredError{Reason: strings.Join(d.Reasons, "; ")}
+	}
+	if ctx.Err() != nil {
+		// The wait ended during the gate; report it as a deferral, not as a
+		// later identity-probe failure.
+		return &DeferredError{Reason: "the gate outlived the wait"}
+	}
+	return nil
 }
 
 // scanUncovered runs the uncovered-work scan under the resolved settings. A
