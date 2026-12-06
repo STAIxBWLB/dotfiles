@@ -293,22 +293,6 @@ func CheckHost(ctx context.Context) error {
 	return native().checkHost(ctx)
 }
 
-// WaitCheckHost retries CheckHost's deferrals for up to maxWait, sampling
-// often enough for a pressure recovery window to complete.
-func WaitCheckHost(ctx context.Context, maxWait time.Duration) error {
-	return native().waitCheckHost(ctx, maxWait)
-}
-
-func (a *adapter) waitCheckHost(ctx context.Context, maxWait time.Duration) error {
-	_, err := retryAcquire(ctx, maxWait, sampleInterval, func(ctx context.Context) (func(), error) {
-		return func() {}, a.checkHost(ctx)
-	}, func(err error) bool {
-		var deferred *DeferredError
-		return errors.As(err, &deferred)
-	}, "wait ended")
-	return err
-}
-
 func (a *adapter) checkHost(ctx context.Context) error {
 	root, err := a.root()
 	if err != nil {

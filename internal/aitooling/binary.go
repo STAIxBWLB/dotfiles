@@ -502,19 +502,10 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 		r.Detail = "installed version changed outside dot; inspect and re-adopt before updating"
 		return r
 	}
-	// Recheck immediately before mutation; do not silently install a moved target.
-	fresh, err := e.brewPackage(ctx, path, s)
-	if err != nil || fresh.pinned || fresh.version != target {
-		r.Status = "deferred-provider"
-		r.Detail = "Homebrew metadata or pin changed before installation; inspect and retry"
-		if err != nil {
-			r.Detail = err.Error()
-		}
-		return r
-	}
-	if fresh.kind == "formula" {
+	if p.kind == "formula" && !e.opts.Scheduled {
 		// A formula upgrade builds from source when no bottle fits the host, so it
-		// keeps the host-load check the other updates skip (#515).
+		// keeps the host-load check the other updates skip (#515). The scheduled
+		// pass already passed the full gate. The recheck below follows the check.
 		if err := e.checkHost(ctx); err != nil {
 			var deferred *resourceguard.DeferredError
 			if !errors.As(err, &deferred) {
@@ -524,6 +515,16 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; rerun dot ai update --tool "+en.ID+" once the host is quiet (dot admit status shows why)"
 			return r
 		}
+	}
+	// Recheck immediately before mutation; do not silently install a moved target.
+	fresh, err := e.brewPackage(ctx, path, s)
+	if err != nil || fresh.pinned || fresh.version != target {
+		r.Status = "deferred-provider"
+		r.Detail = "Homebrew metadata or pin changed before installation; inspect and retry"
+		if err != nil {
+			r.Detail = err.Error()
+		}
+		return r
 	}
 	live := ""
 	if path != "" {

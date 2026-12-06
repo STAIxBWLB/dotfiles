@@ -285,17 +285,6 @@ func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	}
 }
 
-// The scheduled pass's wait stops at its deadline with the last reason.
-func TestWaitCheckHostStopsAtDeadline(t *testing.T) {
-	snap, jobs := healthySnapshot(), []string{"cargo(pid=9,parent=1,repo=)"}
-	a, _ := testAdapter(t, &snap, &jobs)
-	start := time.Now()
-	err := a.waitCheckHost(context.Background(), 50*time.Millisecond)
-	if !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") || !strings.Contains(err.Error(), "wait ended") || time.Since(start) > 5*time.Second {
-		t.Fatalf("wait = %v after %v", err, time.Since(start))
-	}
-}
-
 // AC4 (#412): DOT_ADMISSION_IGNORE=slot admits a second job in a busy repo, in
 // an overflow slot that status lists, never without a lease.
 func TestAdapterIgnoreSlotTakesOverflowLease(t *testing.T) {

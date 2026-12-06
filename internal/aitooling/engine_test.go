@@ -528,6 +528,10 @@ func TestMaintenanceAdmissionUsesSharedToolingScope(t *testing.T) {
 				if opts.HomeDir != e.opts.HomeDir {
 					t.Fatalf("admission home mismatch: %+v", opts)
 				}
+				// #515: only the unattended pass keeps the full gate.
+				if opts.Unbounded != scheduled {
+					t.Fatalf("Unbounded=%v for scheduled=%v", opts.Unbounded, scheduled)
+				}
 				return func() { released = true }, nil
 			}
 			e.acquire = func(ctx context.Context, opts resourceguard.Options) (func(), error) {

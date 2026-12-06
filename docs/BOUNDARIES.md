@@ -175,8 +175,9 @@ Dot-owned state trees:
 - `dot admit`, the selected-tooling updates and `dot ai update schedule
   enable` hold their slots in the admission state root below (the same slots
   as `dot admit`, #162). Since #515 dot's own installs and updates read and
-  write the pressure history only in the `dot update` full maintenance gate
-  and the host check before a Homebrew formula upgrade in `dot ai update`;
+  write the pressure history only in the `dot update` full maintenance gate,
+  the scheduled `dot ai update` pass and the host check before a Homebrew
+  formula upgrade in an interactive `dot ai update`;
   `dot admit` still does on every run. The former
   `/tmp/dotfiles-resource-<uid>/` store is no longer written.
 

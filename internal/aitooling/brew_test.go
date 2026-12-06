@@ -210,12 +210,18 @@ func TestBrewSelectedInstallAndFailure(t *testing.T) {
 }
 
 // #515: a formula upgrade can build from source, so it defers under host load
-// without mutating; a cask upgrade never consults the host check.
+// without mutating; a cask upgrade never consults the host check, and neither
+// does the scheduled pass, which already passed the full gate.
 func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
-	for _, kind := range []string{"formula", "cask"} {
+	for _, kind := range []string{"formula", "cask", "scheduled-formula"} {
 		t.Run(kind, func(t *testing.T) {
+			scheduled := kind == "scheduled-formula"
+			if scheduled {
+				kind = "formula"
+			}
 			e, path, _ := brewFixture(t, kind)
 			e.opts.ExplicitHome = false
+			e.opts.Scheduled = scheduled
 			checks, mutations := 0, 0
 			e.checkHost = func(context.Context) error {
 				checks++
@@ -236,14 +242,14 @@ func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
 				return "", nil
 			}
 			r := e.brewBinary(context.Background(), Entry{ID: "codex"}, "2.0.0", Update, path, binarySpecs()["codex"], ItemResult{Installed: "1.0.0"})
-			if kind == "formula" {
+			if kind == "formula" && !scheduled {
 				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, "memory pressure critical") || !strings.Contains(r.Detail, "dot ai update --tool codex") || !strings.Contains(r.Detail, "dot admit status") || checks != 1 || mutations != 0 {
 					t.Fatalf("formula under load: %+v checks=%d mutations=%d", r, checks, mutations)
 				}
 				return
 			}
 			if r.Status != "updated" || checks != 0 || mutations != 1 {
-				t.Fatalf("cask under load: %+v checks=%d mutations=%d", r, checks, mutations)
+				t.Fatalf("%s under load: %+v checks=%d mutations=%d", kind, r, checks, mutations)
 			}
 		})
 	}
