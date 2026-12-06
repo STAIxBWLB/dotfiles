@@ -862,26 +862,40 @@ func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
 	}
 }
 
-// .claude/skills/synced as a symlink, not a directory, is excluded too.
-func TestPeerHomeSkipsSyncedSkillLeaf(t *testing.T) {
-	cfg, _, local, _ := peerHomeTrackedFixture(t, ".claude/skills\n")
+// .claude/skills/synced is excluded whatever its type, its letter case, or
+// a "/./" rsync would read as a transfer-root marker.
+func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
+	cfg, _, local, _ := peerHomeTrackedFixture(t, ".unrelated\n")
 	writePeerHomeFile(t, local, ".claude/skills/a/SKILL.md", "a", peerHomeFixedTime)
-	if err := os.Symlink("a", filepath.Join(local, ".claude/skills/synced")); err != nil {
+	writePeerHomeFile(t, local, ".claude/skills/Synced/b/SKILL.md", "b", peerHomeFixedTime)
+	if err := os.Symlink("a", filepath.Join(local, ".claude/skills/synced")); err != nil && !os.IsExist(err) {
 		t.Fatal(err)
 	}
-	list := filepath.Join(t.TempDir(), "list")
-	if err := os.WriteFile(list, []byte(".claude/skills\n"), 0o644); err != nil {
+	src := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(src, []byte(".claude/./skills\n.claude/skills/./Synced\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	list, cleanup, err := peerHomeUntrackedList(cfg, src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
 	dst := t.TempDir()
 	args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
 	if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
 		t.Fatalf("additive rsync: %v\n%s", err, out)
 	}
 	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/a/SKILL.md")); err != nil {
-		t.Fatalf("listed sibling not copied: %v", err)
+		t.Fatalf("listed sibling not copied in place: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/synced")); !os.IsNotExist(err) {
-		t.Fatalf("additive pass copied the synced leaf: %v", err)
+	for _, rel := range []string{".claude/skills/synced", ".claude/skills/Synced", "skills", "Synced"} {
+		if _, err := os.Lstat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
+			t.Errorf("additive pass copied %s: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{".Claude/Skills/SYNCED/x", ".claude/skills/./synced"} {
+		if !skippedPeerHomeRel(rel) {
+			t.Errorf("skippedPeerHomeRel(%q) = false", rel)
+		}
 	}
 }

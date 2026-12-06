@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
@@ -38,18 +40,28 @@ const (
 // download quarantined as a conflict (#533).
 var peerHomeSkippedRels = []string{".claude/skills/synced"}
 
+// skippedPeerHomeRel compares case-folded, since a Mac home is usually
+// case-insensitive and .claude/skills/Synced is the same directory there.
 func skippedPeerHomeRel(rel string) bool {
-	return underTrackedEntry(rel, peerHomeSkippedRels)
+	return underTrackedEntry(strings.ToLower(path.Clean(filepath.ToSlash(rel))), peerHomeSkippedRels)
 }
 
 // peerHomeSkipExcludes spells peerHomeSkippedRels as rsync excludes anchored
 // at the home transfer root: the exact path, whatever its type, and every
 // descendant, since a path listed directly in --files-from is not reached
-// through its parent.
+// through its parent. Each letter matches either case, as above.
 func peerHomeSkipExcludes() []string {
 	out := make([]string, 0, 2*len(peerHomeSkippedRels))
 	for _, rel := range peerHomeSkippedRels {
-		out = append(out, "--exclude=/"+rel, "--exclude=/"+rel+"/**")
+		var b strings.Builder
+		for _, r := range rel {
+			if u, l := unicode.ToUpper(r), unicode.ToLower(r); u != l {
+				b.WriteString("[" + string(l) + string(u) + "]")
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		out = append(out, "--exclude=/"+b.String(), "--exclude=/"+b.String()+"/**")
 	}
 	return out
 }
@@ -406,10 +418,7 @@ func writePeerHomeList(cfg *Config, name string, rels []string, dryRun bool) (st
 func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(), error) {
 	noop := func() {}
 	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths))
-	if os.IsNotExist(err) || len(tracked) == 0 {
-		return list, noop, nil
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return "", nil, err
 	}
 	body, err := os.ReadFile(list)
@@ -452,9 +461,19 @@ func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(
 // of a tracked entry (e.g. `.claude` over `.claude/projects/x/memory`) would
 // re-sync the tracked subtree with --update semantics, and an untracked
 // descendant of a tracked directory is already walked by the tracked pass.
+// Entries under peerHomeSkippedRels are dropped too, and a "." segment is
+// cleaned away: rsync reads "/./" as a transfer-root marker, which would
+// move the entry outside the anchored excludes.
 func filterUntrackedHomeEntries(additive, tracked []string) (kept []string, changed bool) {
 	for _, entry := range additive {
 		normalized := strings.TrimSuffix(filepath.ToSlash(entry), "/")
+		if clean := path.Clean(normalized); clean != normalized {
+			entry, normalized, changed = clean, clean, true
+		}
+		if skippedPeerHomeRel(normalized) {
+			changed = true
+			continue
+		}
 		owned := false
 		for _, t := range tracked {
 			if normalized == t || strings.HasPrefix(normalized, t+"/") || strings.HasPrefix(t, normalized+"/") {
