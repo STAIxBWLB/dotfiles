@@ -81,19 +81,27 @@ func TestParsePeerRemoteInventoryRejoinsRecordSplitByWarning(t *testing.T) {
 	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+warnings+"\n", time.UTC, nil, false); err != nil || !got["ab"].Present {
 		t.Fatalf("split before newline: got=%v err=%v", got, err)
 	}
-	// Without a continuation line there is nothing to rejoin: fail closed.
-	if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+warnings+"@@2\t2026/08/10-12:34:56\tnext.txt\n", time.UTC, nil, false); err == nil {
-		t.Fatal("accepted a record with an embedded warning and no continuation")
+	// A warning whose path holds the phrase is still split out whole and
+	// still guards the baseline.
+	inner := "skipping non-regular file \"dir/skipping non-regular file notes\"\n"
+	if _, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tab"+inner+"\n", time.UTC, map[string]Fingerprint{"dir/skipping non-regular file notes": {Size: 1}}, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+		t.Fatalf("warning with the phrase in its path: %v", err)
+	}
+	// A continuation may itself start with the phrase.
+	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tdocs/"+warnings+"skipping non-regular file notes.txt\n@@2\t2026/08/10-12:34:56\tnext.txt\n", time.UTC, nil, false); err != nil || !got["docs/skipping non-regular file notes.txt"].Present {
+		t.Fatalf("continuation starting with the phrase: got=%v err=%v", got, err)
 	}
 	// A split before an "@@" in the name leaves a continuation that is not a record.
 	if got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\tdocs/"+warnings+"@@draft.txt\n", time.UTC, nil, false); err != nil || !got["docs/@@draft.txt"].Present {
 		t.Fatalf("continuation starting with @@: got=%v err=%v", got, err)
 	}
 	// The warning phrase inside an ordinary name is not a split.
-	for _, name := range []string{"notes skipping non-regular file examples.txt", `a skipping non-regular file "b`} {
-		got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\t"+name+"\n", time.UTC, nil, false)
-		if err != nil || !got[name].Present {
-			t.Fatalf("ordinary name %q: got=%v err=%v", name, got, err)
+	for _, name := range []string{"notes skipping non-regular file examples.txt", `a skipping non-regular file "b`, `notes skipping non-regular file "draft"`} {
+		for _, next := range []string{"", "@@2\t2026/08/10-12:34:56\tnext.txt\n"} {
+			got, err := parsePeerRemoteInventory("@@1\t2026/08/10-12:34:56\t"+name+"\n"+next, time.UTC, nil, false)
+			if err != nil || !got[name].Present {
+				t.Fatalf("ordinary name %q: got=%v err=%v", name, got, err)
+			}
 		}
 	}
 }

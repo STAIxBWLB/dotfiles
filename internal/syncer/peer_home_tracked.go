@@ -484,12 +484,8 @@ func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Conf
 // Decode target escapes once; the advertised link byte length verifies that
 // the parser hashes the target rather than rsync's display spelling.
 func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint) (PeerSnapshot, error) {
-	lines, err := peerInventoryLines(stdout, 5)
-	if err != nil {
-		return nil, err
-	}
 	out := PeerSnapshot{}
-	for _, raw := range lines {
+	for _, raw := range peerInventoryLines(stdout, 5) {
 		if raw == "" {
 			continue
 		}
