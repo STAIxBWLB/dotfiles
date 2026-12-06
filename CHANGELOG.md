@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Improved
 
-- `dot update`, `dot rollback`, `dot ai update`, `dot ai tools apply`, the AI module of `dot apply`, `dot ai suite install`, `dot ai family` and `dot ai update schedule enable` no longer defer because of high CPU load, low memory or other heavy work on the host. They still take the maintenance slot, so only one runs at a time, and a busy slot still names the command holding it. A Homebrew `dot update` whose recipe is stale or changed, and the scheduled `dot ai update` run, still wait for host load as before. (#516)
+- `dot update`, `dot rollback`, `dot ai update`, `dot ai tools apply`, the AI module of `dot apply`, `dot ai suite install`, `dot ai family` and `dot ai update schedule enable` no longer defer because of high CPU load, low memory or other heavy work on the host. They still take the maintenance slot (one at a time by default, set by `admission.slots.maintenance`), and a busy slot still defers with the holder's owner and PID. A Homebrew `dot update` that cannot use the verified prebuilt path (for example a stale or changed recipe, or `HOMEBREW_*` settings that override Homebrew's defaults) and the scheduled `dot ai update` run still wait for host load as before. (#516)
 - An interactive Homebrew formula upgrade, which can build from source, still checks host load first; on a busy host only that tool is deferred, and dot prints the command to rerun it. (#516)
 
 ### Action needed
