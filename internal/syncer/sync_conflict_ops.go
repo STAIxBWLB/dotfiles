@@ -66,6 +66,7 @@ type ConflictListing struct {
 	IsRemote bool
 	Entries  []ConflictEntry       // set when IsRemote is false
 	Remotes  []RemoteConflictEntry // set when IsRemote is true
+	Skipped  []string              // remote directories that are not managed timestamps
 }
 
 // ConflictsList walks the local and remote conflict trees, handing each one to
@@ -85,12 +86,12 @@ func ConflictsList(ctx context.Context, runner *exec.Runner, cfg *Config, emit f
 		return err
 	}
 	for _, tree := range remoteTrees {
-		confs, err := ListRemoteConflicts(ctx, runner, cfg.Target, tree[1])
+		confs, skipped, err := ListRemoteConflicts(ctx, runner, cfg.Target, tree[1])
 		if err != nil {
 			return err
 		}
 		if emit != nil {
-			emit(ConflictListing{Label: tree[0], Root: tree[1], IsRemote: true, Remotes: confs})
+			emit(ConflictListing{Label: tree[0], Root: tree[1], IsRemote: true, Remotes: confs, Skipped: skipped})
 		}
 	}
 	return nil

@@ -70,6 +70,9 @@ func printConflictListing(p *Printer, now time.Time, l syncer.ConflictListing) {
 	if l.IsRemote {
 		suffix = "/"
 	}
+	for _, name := range l.Skipped {
+		p.Warn("Skipped %s%s%s: not a dot conflict backup, never pruned", l.Root, suffix, name)
+	}
 	if len(l.Entries) == 0 && len(l.Remotes) == 0 {
 		p.Line("No conflict backups under %s%s (%s)", l.Root, suffix, l.Label)
 		return
