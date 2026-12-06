@@ -214,6 +214,7 @@ const (
 	PeerEventHostMergeHeld                              // a one-way run leaves a differing host_merge file alone; Path names it
 	PeerEventOwnerAliasesRetired                        // both machines record the renamed owner; Path lists the profiles cleared
 	PeerEventOwnerRenamePending                         // the peer still records this Mac's earlier name; Path is the command to run there
+	PeerEventHomeTrackedHeld                            // the tracked host-path pass is held on a directory/link transition; Err carries it
 )
 
 // PeerEvent is one step outcome. Only the fields its kind documents are set.

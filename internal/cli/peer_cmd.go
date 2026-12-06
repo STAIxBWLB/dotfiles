@@ -159,6 +159,8 @@ func renderPeerEvent(p *Printer) func(syncer.PeerEvent) {
 			p.Section("host paths")
 		case syncer.PeerEventHomeTrackedStart:
 			p.Section("tracked host paths")
+		case syncer.PeerEventHomeTrackedHeld:
+			p.Warn("tracked host paths held: %v; make the same change on both machines, then sync again", e.Err)
 		case syncer.PeerEventHostPathsMissing:
 			p.Warn("no host-path list at %s; skipping", e.Path)
 		case syncer.PeerEventPartialTransfer:

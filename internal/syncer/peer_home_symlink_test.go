@@ -485,8 +485,15 @@ func TestPeerHomeTopologyConflictsRefusedBeforeEffects(t *testing.T) {
 			writePeerHomeFile(t, dirHome, "skills/tool/keep", "must survive", peerHomeFixedTime)
 			// A nearby sortable sibling must not hide the descendant search.
 			writePeerHomeFile(t, local, "skills/tool.", "nearby", peerHomeFixedTime)
-			if _, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, nil, false, false, false); err == nil || !strings.Contains(err.Error(), "topology") {
-				t.Fatalf("topology conflict not refused: %v", err)
+			var held error
+			progress := func(e PeerEvent) {
+				if e.Kind == PeerEventHomeTrackedHeld {
+					held = e.Err
+				}
+			}
+			complete, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, progress, false, false, false)
+			if err != nil || complete || held == nil || !strings.Contains(held.Error(), "topology") {
+				t.Fatalf("topology conflict not held: complete=%v err=%v held=%v", complete, err, held)
 			}
 			if body, err := os.ReadFile(filepath.Join(dirHome, "skills/tool/keep")); err != nil || string(body) != "must survive" {
 				t.Fatalf("populated directory mutated=%q, %v", body, err)
@@ -578,5 +585,69 @@ func TestPeerHomeTopologyBaselineLinkVersusDescendants(t *testing.T) {
 	snapshot := PeerSnapshot{"skills/tool/keep": {Present: true, FP: Fingerprint{Size: 4, Mtime: peerHomeFixedTime}}}
 	if err := validatePeerHomeTopology(baseline, snapshot); err == nil {
 		t.Fatal("baseline link versus populated directory transition accepted")
+	}
+}
+
+// #522: a tracked directory replaced by a link on both machines retires its
+// baseline files; on one machine only, the pass is held without effects.
+func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		localLink, peerLink bool
+	}{{"both", true, true}, {"local-only", true, false}, {"peer-only", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, local, peer := peerHomeTrackedFixture(t, "skills\n")
+			for _, home := range []string{local, peer} {
+				writePeerHomeFile(t, home, "skills/tool/SKILL.md", "v1", peerHomeFixedTime)
+			}
+			seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{"skills/tool/SKILL.md": peerHomeFP(t, local, "skills/tool/SKILL.md")})
+			for home, link := range map[string]bool{local: tc.localLink, peer: tc.peerLink} {
+				if link {
+					if err := os.RemoveAll(filepath.Join(home, "skills/tool")); err != nil {
+						t.Fatal(err)
+					}
+					writePeerHomeLink(t, home, "skills/tool", "../pkg/tool")
+				}
+			}
+			var held error
+			progress := func(e PeerEvent) {
+				if e.Kind == PeerEventHomeTrackedHeld {
+					held = e.Err
+				}
+			}
+			complete, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, progress, false, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseline, lerr := LoadBaselineManifest(peerHomeBaselineFile(cfg.LocalPaths))
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			if tc.localLink && tc.peerLink {
+				if !complete || held != nil {
+					t.Fatalf("converged transition: complete=%v held=%v", complete, held)
+				}
+				if _, ok := baseline["skills/tool/SKILL.md"]; ok {
+					t.Error("baseline kept a file under the converged link")
+				}
+				if fp, ok := baseline["skills/tool"]; !ok || !strings.HasPrefix(fp.Sha, "link:") {
+					t.Errorf("baseline lacks the converged link: %v", baseline)
+				}
+				return
+			}
+			if complete || held == nil {
+				t.Fatalf("one-sided transition not held: complete=%v held=%v", complete, held)
+			}
+			if _, ok := baseline["skills/tool/SKILL.md"]; !ok {
+				t.Error("a held pass rewrote the baseline")
+			}
+			dirHome := peer
+			if !tc.localLink {
+				dirHome = local
+			}
+			if body, err := os.ReadFile(filepath.Join(dirHome, "skills/tool/SKILL.md")); err != nil || string(body) != "v1" {
+				t.Fatalf("held pass touched the directory side: %q, %v", body, err)
+			}
+		})
 	}
 }
