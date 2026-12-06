@@ -260,6 +260,17 @@ func TestCheckHostGatesAndScansWithoutASlot(t *testing.T) {
 	if leases, err := store.ListLeases(); err != nil || len(leases) != 0 {
 		t.Fatalf("CheckHost took a slot: leases=%+v err=%v", leases, err)
 	}
+	// Work that starts after the check is caught by the commit.
+	quiet, later := healthySnapshot(), []string(nil)
+	fresh, _ := testAdapter(t, &quiet, &later)
+	commit, err := fresh.checkHost(context.Background())
+	if err != nil {
+		t.Fatalf("quiet host = %v", err)
+	}
+	later = []string{"cargo(pid=89,parent=1,repo=)"}
+	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") {
+		t.Fatalf("commit after new work = %v, want a deferral", err)
+	}
 }
 
 // CheckHost does not admit on an override that ended while it scanned: the

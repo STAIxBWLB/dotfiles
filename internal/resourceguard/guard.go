@@ -306,8 +306,9 @@ func relaxSetsSlot(p admission.Policy) bool {
 // without taking a slot. A light maintenance job calls it, inside its slot,
 // before a step that may turn heavy, such as a Homebrew formula upgrade that
 // builds from source when no bottle fits the host (#515). On admission it
-// returns commit, a cheap check the caller runs right before the step: it
-// defers when an override the check relied on has since ended or changed.
+// returns commit, which the caller runs right before the step: it defers when
+// an override the check relied on has since ended or changed, or uncovered
+// work has started since the scan.
 func CheckHost(ctx context.Context) (commit func() error, err error) {
 	return native().checkHost(ctx)
 }
@@ -335,15 +336,23 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 	if len(jobs) > 0 {
 		return nil, &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
 	}
-	// The override the gate and the scan acted on must still be in force.
+	// At the step, the override the gate and the scan acted on must still be
+	// in force and no uncovered work may have started since the scan.
 	commit := func() error {
 		if err := a.commitCheck(&watch); err != nil {
 			return &DeferredError{Reason: err.Error()}
 		}
+		jobs, err := a.scanUncovered(ctx, dir, true, store, policy)
+		if err != nil {
+			return &DeferredError{Reason: "heavy-work inventory unavailable: " + err.Error()}
+		}
+		if len(jobs) > 0 {
+			return &DeferredError{Reason: "uncovered heavyweight work: " + strings.Join(jobs, ", ")}
+		}
 		return nil
 	}
-	if err := commit(); err != nil {
-		return nil, err
+	if err := a.commitCheck(&watch); err != nil {
+		return nil, &DeferredError{Reason: err.Error()}
 	}
 	return commit, nil
 }

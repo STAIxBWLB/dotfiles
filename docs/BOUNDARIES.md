@@ -337,14 +337,11 @@ tool):
   evaluation and by status, and removed by `dot admit relax --clear` or by the
   gate that first sees it expired), and the per-scope notify dedup marks
   (`notify/`). `history.json` is written
-  by `dot admit` gate evaluations and tooling updates
-  through the same controller; slot acquire/heartbeat/release and defer
-  notification also update this state. A completed `dot update` prebuilt-gate
-  evaluation writes `history-prebuilt.json` atomically whether it admits or
-  defers. This file is separate from `history.json`; prebuilt evaluations use
-  the same host history lock, and admitted updates use the shared maintenance
-  slot, without overwriting heavy history. `dot admit status` reads pressure
-  history without changing it.
+  by `dot admit` gate evaluations and, through the same controller, by the
+  `dot update` full maintenance gate, the scheduled `dot ai update` pass and
+  the host check before an interactive Homebrew formula upgrade; slot
+  acquire/heartbeat/release and defer notification also update this state.
+  `dot admit status` reads pressure history without changing it.
   The root is the real user's (`$HOME`), never a `--home` or CODEX_HOME
   override, so one repository has one slot per user. Slots are removed by
   their owner's release or by stale-owner recovery; both pressure-history
