@@ -178,8 +178,7 @@ func TestAdapterDefersOnPressure(t *testing.T) {
 }
 
 // AC4 (#412): DOT_ADMISSION_IGNORE=pressure lets a resourceguard caller step
-// past the pressure deferral for one run, but never past a busy slot, and the
-// variable reaches the verified prebuilt profile too.
+// past the pressure deferral for one run, but never past a busy slot.
 func TestAdapterIgnorePressurePassesPressureNotBusySlot(t *testing.T) {
 	t.Setenv(admission.IgnoreEnv, "pressure")
 	snap, none := healthySnapshot(), []string(nil)
@@ -206,25 +205,153 @@ func TestAdapterIgnorePressurePassesPressureNotBusySlot(t *testing.T) {
 	}
 }
 
-// AC4 (#412): the same bypass reaches the verified prebuilt profile's gate, so
-// `dot update` can step past it for one run.
-func TestAdapterIgnorePressurePassesPrebuiltGate(t *testing.T) {
-	t.Setenv(admission.IgnoreEnv, "pressure")
-	snap, none := healthySnapshot(), []string(nil)
-	snap.MemoryLevel = admission.MemoryCritical
-	a, _ := testAdapter(t, &snap, &none)
-	seams := prebuiltSeams{
-		Snapshot: func(context.Context) admission.PressureSnapshot { return snap },
-		Evaluate: func(snap admission.PressureSnapshot, th admission.Thresholds, hist admission.History, now time.Time) admission.Decision {
-			return admission.EvaluatePrebuiltPressureWithWindow(snap, th, hist, now, time.Second)
-		},
+// #515: dot's own installs and updates take the maintenance slot whatever the
+// host load: no pressure probe and no uncovered-work scan run for them.
+func TestAdapterToolingIgnoresPressureAndUncoveredWork(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "") // a shell with the bypass exported must not flip this
+	snap, jobs := healthySnapshot(), []string{"cargo(pid=88,parent=1,repo=/a/.git)"}
+	a, store := testAdapter(t, &snap, &jobs)
+	a.monitor = criticalMonitor(t)
+	scans := 0
+	a.uncovered = func(context.Context, string, bool, []int, admission.UncoveredSettings) ([]string, error) {
+		scans++
+		return jobs, nil
 	}
-	release, err := a.acquireProfile(context.Background(),
-		Options{Purpose: "verified prebuilt dot update", ScopeKey: "tooling"}, profilePrebuilt, seams, nil)
+	release, err := a.acquire(context.Background(), Options{Purpose: "dot update", ScopeKey: "tooling"})
 	if err != nil {
-		t.Fatalf("ignored pressure did not admit the prebuilt profile: %v", err)
+		t.Fatalf("tooling acquire under pressure and uncovered work = %v, want admitted", err)
+	}
+	leases, err := store.ListLeases()
+	if err != nil || len(leases) != 1 || leases[0].Scope != admission.MaintenanceScope || leases[0].Session != "dot update" {
+		t.Fatalf("tooling acquire did not hold the maintenance slot: leases=%+v err=%v", leases, err)
+	}
+	// Its children may reuse the slot, but a nested dot admit must not skip the gate.
+	if mark := os.Getenv(admission.NestedEnv); admission.NestedScope(mark, admission.MaintenanceScope, admission.ClassMaintenance) || !admission.NestedSlot(mark, admission.MaintenanceScope, admission.ClassMaintenance) {
+		t.Fatalf("light acquire exported %q, want a slot-only marker", mark)
 	}
 	release()
+	if scans != 0 {
+		t.Fatalf("uncovered scans = %d, want none for maintenance work", scans)
+	}
+	if _, err := os.Stat(store.HistoryPath()); !os.IsNotExist(err) {
+		t.Fatalf("maintenance acquire recorded pressure history: %v", err)
+	}
+}
+
+// #515: CheckHost runs the gate and the host-wide scan, takes no slot, and
+// admits a quiet host.
+func TestCheckHostGatesAndScansWithoutASlot(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "") // a shell with the bypass exported must not flip this
+	snap, jobs := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &jobs)
+	var hostWide bool
+	a.uncovered = func(_ context.Context, _ string, maintenance bool, _ []int, _ admission.UncoveredSettings) ([]string, error) {
+		hostWide = maintenance
+		return jobs, nil
+	}
+	if _, err := a.checkHost(context.Background()); err != nil || !hostWide {
+		t.Fatalf("quiet host = %v (host-wide scan %v), want admitted after a host-wide scan", err, hostWide)
+	}
+	jobs = []string{"cargo(pid=88,parent=1,repo=/a/.git)"}
+	if _, err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "uncovered heavyweight work") {
+		t.Fatalf("uncovered work = %v, want a deferral", err)
+	}
+	jobs = nil
+	snap.MemoryLevel = admission.MemoryCritical
+	if _, err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "memory pressure critical") {
+		t.Fatalf("critical pressure = %v, want a deferral", err)
+	}
+	if leases, err := store.ListLeases(); err != nil || len(leases) != 0 {
+		t.Fatalf("CheckHost took a slot: leases=%+v err=%v", leases, err)
+	}
+}
+
+// CheckHost does not admit on an override that ended while it scanned: the
+// uncovered bypass it acted on is no longer in force.
+func TestCheckHostOverrideEndingBeforeTheCommitDefers(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "")
+	snap, jobs := healthySnapshot(), []string{"cargo(pid=88,parent=1,repo=/a/.git)"}
+	a, store := testAdapter(t, &snap, &jobs)
+	if err := store.SaveRelaxOverride(admission.RelaxOverride{
+		SetAt:     time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+		Ignore:    []string{"uncovered"},
+	}); err != nil {
+		t.Fatalf("seeding the override: %v", err)
+	}
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if _, err := a.checkHost(context.Background()); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+		t.Fatalf("err = %v, want the defer because the override ended before the commit", err)
+	}
+	a.now = nil
+	commit, err := a.checkHost(context.Background())
+	if err != nil {
+		t.Fatalf("check with the override still live = %v", err)
+	}
+	// The override ends after the check but before the step: commit defers.
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if err := commit(); !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+		t.Fatalf("commit = %v, want the defer because the override ended before the step", err)
+	}
+}
+
+// An override that changes nothing CheckHost acts on (slots, prebuilt.*)
+// ending before the step does not defer it.
+func TestCheckHostIgnoresSlotOnlyOverride(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "")
+	snap, jobs := healthySnapshot(), []string(nil)
+	a, store := testAdapter(t, &snap, &jobs)
+	if err := store.SaveRelaxOverride(admission.RelaxOverride{
+		SetAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+		Ignore: []string{"slot"}, Set: map[string]string{admission.KeyMaintenanceSlots: "2", admission.KeyPrebuiltSafetyWindow: "10m"},
+	}); err != nil {
+		t.Fatalf("seeding the override: %v", err)
+	}
+	commit, err := a.checkHost(context.Background())
+	if err != nil {
+		t.Fatalf("check = %v", err)
+	}
+	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	if err := commit(); err != nil {
+		t.Fatalf("commit = %v, want admitted: the ended override set nothing the check uses", err)
+	}
+}
+
+// #515: a light acquisition acts on the slot settings alone, so an override
+// that only bypassed pressure ending mid-acquire does not defer it, while one
+// that set the slot capacity it used still does.
+func TestLightAcquireRechecksOnlySlotOverrides(t *testing.T) {
+	t.Setenv(admission.IgnoreEnv, "")
+	for _, tc := range []struct {
+		name      string
+		override  admission.RelaxOverride
+		wantDefer bool
+	}{
+		{"pressure only", admission.RelaxOverride{Ignore: []string{"pressure"}}, false},
+		{"slot bypass", admission.RelaxOverride{Ignore: []string{"slot"}}, true},
+		{"slot capacity", admission.RelaxOverride{Set: map[string]string{admission.KeyMaintenanceSlots: "2"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, none := healthySnapshot(), []string(nil)
+			a, store := testAdapter(t, &snap, &none)
+			tc.override.SetAt, tc.override.ExpiresAt = time.Now(), time.Now().Add(time.Minute)
+			if err := store.SaveRelaxOverride(tc.override); err != nil {
+				t.Fatalf("seeding the override: %v", err)
+			}
+			a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+			release, err := a.acquire(context.Background(), Options{Purpose: "dot rollback", ScopeKey: "tooling"})
+			if tc.wantDefer {
+				if !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
+					t.Fatalf("err = %v, want the defer because the slot override ended", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want admitted: the ended override did not set the slot", err)
+			}
+			release()
+		})
+	}
 }
 
 // AC4 (#412): DOT_ADMISSION_IGNORE=slot admits a second job in a busy repo, in
@@ -340,7 +467,7 @@ func TestAdapterOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	release()
 }
 
-// An ended override also frees a nested maintenance reuse that found nothing,
+// An ended override also frees an unbounded nested maintenance reuse that found nothing,
 // because the parent lease and the scan were both judged on the same policy the
 // commit point re-reads.
 func TestAdapterNestedReuseOverrideEndingBeforeTheCommitDefers(t *testing.T) {
@@ -357,7 +484,7 @@ func TestAdapterNestedReuseOverrideEndingBeforeTheCommitDefers(t *testing.T) {
 	}
 	a.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
 
-	release, err := a.acquire(context.Background(), Options{ScopeKey: "tooling", ProjectDir: t.TempDir()})
+	release, err := a.acquire(context.Background(), Options{ScopeKey: "tooling", ProjectDir: t.TempDir(), Unbounded: true})
 	if !deferred(err) || !strings.Contains(err.Error(), "ended during admission") {
 		if release != nil {
 			release()
@@ -494,29 +621,6 @@ func TestAdapterNestedMarker(t *testing.T) {
 	release()
 	if got := os.Getenv(admission.NestedEnv); got != "" {
 		t.Fatalf("nested marker not restored: %q", got)
-	}
-}
-
-func TestVerifiedPrebuiltPolicyDoesNotTrustNestedMarker(t *testing.T) {
-	t.Setenv(admission.IgnoreEnv, "") // a shell with the bypass exported must not flip this
-	snap, none := healthySnapshot(), []string(nil)
-	snap.VMActivityAvailable = true
-	snap.SwapInAvailable = true
-	snap.SwapOutAvailable = true
-	snap.SwapInBytes = 4096
-	snap.SwapOutBytes = 8192
-	a, store := testAdapter(t, &snap, &none)
-	t.Setenv(admission.NestedEnv, admission.NestedEnvValue(admission.MaintenanceScope, admission.ClassMaintenance))
-	seams := prebuiltSeams{Snapshot: func(context.Context) admission.PressureSnapshot { return snap }}
-	_, err := a.acquireProfile(context.Background(), Options{Purpose: "verified prebuilt dot update", ScopeKey: "tooling"}, profilePrebuilt, seams, nil)
-	if !deferred(err) || !strings.Contains(err.Error(), "prebuilt safety window") {
-		t.Fatalf("nested marker bypassed the verified prebuilt gate: %v", err)
-	}
-	if _, err := os.Stat(store.HistoryPath()); !os.IsNotExist(err) {
-		t.Fatalf("prebuilt gate changed heavy history: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(store.Root, admission.PrebuiltHistoryFile)); err != nil {
-		t.Fatalf("prebuilt gate did not persist separate history: %v", err)
 	}
 }
 

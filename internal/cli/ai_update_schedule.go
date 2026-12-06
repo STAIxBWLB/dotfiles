@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -22,7 +23,7 @@ func newAIUpdateScheduleCmd() *cobra.Command {
 		action := spec[0]
 		c := &cobra.Command{Use: action, Short: spec[1], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return runAIUpdateSchedule(cmd, action) }}
 		c.Flags().Bool("json", false, "emit scheduler status as JSON")
-		c.Flags().Duration("wait", 6*time.Minute, "maximum time to wait for the maintenance slot and host recovery when enabling (at most 10m)")
+		c.Flags().Duration("wait", 6*time.Minute, "maximum time to wait for a busy maintenance slot when enabling (at most 10m)")
 		cmd.AddCommand(c)
 	}
 	return cmd
@@ -58,6 +59,10 @@ func runAIUpdateSchedule(cmd *cobra.Command, action string) error {
 			}
 			release, e := resourceguard.WaitAcquire(cmd.Context(), resourceguard.Options{HomeDir: home, Purpose: "enable weekly AI maintenance", ScopeKey: "tooling"}, wait)
 			if e != nil {
+				var deferred *resourceguard.DeferredError
+				if errors.As(e, &deferred) {
+					return fmt.Errorf("%w; rerun dot ai update schedule enable later (dot admit status shows the slot owner and any override), or raise --wait (at most 10m)", e)
+				}
 				return e
 			}
 			release()

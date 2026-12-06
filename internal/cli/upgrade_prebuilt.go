@@ -34,7 +34,11 @@ var errPrebuiltExpansionLimit = errors.New("release archive exceeds expanded siz
 
 var stableReleaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
-var upgradeAcquirePrebuilt = resourceguard.AcquireVerifiedPrebuiltUpdate
+// upgradeAcquirePrebuilt takes the maintenance slot for a verified prebuilt
+// update. The update is a bounded download, so host load does not defer it (#515).
+var upgradeAcquirePrebuilt = func(ctx context.Context) (func(), error) {
+	return resourceguard.Acquire(ctx, resourceguard.Options{Purpose: "verified prebuilt dot update", ScopeKey: "tooling"})
+}
 
 type verifiedPrebuiltPlan struct {
 	Version      string

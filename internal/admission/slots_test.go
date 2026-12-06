@@ -249,6 +249,14 @@ func TestNestedScope(t *testing.T) {
 	if NestedScope("{garbage", "/repo/a/.git", ClassHeavy) || NestedScope("", "/repo/a/.git", ClassHeavy) {
 		t.Error("garbage/empty env detected as nested")
 	}
+	// #515: a slot-only holder lends its slot but not a skipped gate.
+	slotOnly := NestedSlotOnlyEnvValue(MaintenanceScope, ClassMaintenance)
+	if NestedScope(slotOnly, MaintenanceScope, ClassMaintenance) || !NestedSlot(slotOnly, MaintenanceScope, ClassMaintenance) {
+		t.Error("slot-only marker must hold the slot without counting as admitted")
+	}
+	if !NestedSlot(NestedEnvValue(MaintenanceScope, ClassMaintenance), MaintenanceScope, ClassMaintenance) {
+		t.Error("an admitted parent must also hold the slot")
+	}
 }
 
 func TestHistoryRoundTripAndGate(t *testing.T) {

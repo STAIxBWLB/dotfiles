@@ -7,9 +7,12 @@ Update explicitly selected agent CLIs and development tools
 Update only the saved nine-agent/four-addon allowlist.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
-Heavy work is serialized by the host resource guard. Unavailable metadata,
-unsupported adapters, resource pressure, authentication and trust remain
-explicitly pending; no blanket plugin, marketplace, or skill update runs.
+Updates take the host-wide maintenance slot one at a time and are not deferred
+for host load, except a Homebrew formula upgrade: it can build from source, so
+it defers on a busy host. The unattended weekly pass keeps the full host-load
+gate. Unavailable metadata, unsupported adapters, a busy maintenance slot,
+authentication and trust remain explicitly pending; no blanket plugin,
+marketplace, or skill update runs.
 
 ```
 dot ai update [flags]

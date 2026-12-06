@@ -18,13 +18,16 @@ func newAIUpdateCmd() *cobra.Command {
 	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs and development tools", Long: `Update only the saved nine-agent/four-addon allowlist.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
-Heavy work is serialized by the host resource guard. Unavailable metadata,
-unsupported adapters, resource pressure, authentication and trust remain
-explicitly pending; no blanket plugin, marketplace, or skill update runs.`, Args: cobra.NoArgs, RunE: runAIUpdate}
+Updates take the host-wide maintenance slot one at a time and are not deferred
+for host load, except a Homebrew formula upgrade: it can build from source, so
+it defers on a busy host. The unattended weekly pass keeps the full host-load
+gate. Unavailable metadata, unsupported adapters, a busy maintenance slot,
+authentication and trust remain explicitly pending; no blanket plugin,
+marketplace, or skill update runs.`, Args: cobra.NoArgs, RunE: runAIUpdate}
 	c.Flags().Bool("check", false, "inspect installed and available versions without mutation")
 	c.Flags().StringSlice("tool", nil, "limit to saved selections ("+strings.Join(updateTools, ",")+")")
 	c.Flags().Bool("json", false, "emit machine-readable JSON")
-	c.Flags().Bool("scheduled", false, "run due weekly maintenance with resource recovery admission")
+	c.Flags().Bool("scheduled", false, "run due weekly maintenance under the full host-load gate")
 	_ = c.Flags().MarkHidden("scheduled")
 	c.AddCommand(newAIUpdateScheduleCmd())
 	return c

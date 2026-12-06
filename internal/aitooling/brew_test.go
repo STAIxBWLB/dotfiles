@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
 )
 
 func brewFixture(t *testing.T, kind string) (*Engine, string, string) {
@@ -204,5 +206,60 @@ func TestBrewSelectedInstallAndFailure(t *testing.T) {
 	}
 	if err := e.applyBrew(context.Background(), p, "2.0.0", false); err == nil {
 		t.Fatal("installation failure hidden")
+	}
+}
+
+// #515: a formula upgrade can build from source, so it defers under host load,
+// or when the check's commit fails at the mutation boundary, without mutating;
+// a cask upgrade and the scheduled pass (already fully gated) never check.
+func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind       string
+		scheduled, check bool
+		checkErr, commit error
+		want             string
+	}{
+		{name: "formula under load", kind: "formula", check: true, checkErr: &resourceguard.DeferredError{Reason: "memory pressure critical"}, want: "memory pressure critical"},
+		{name: "override ends before mutation", kind: "formula", check: true, commit: &resourceguard.DeferredError{Reason: "override ended during admission"}, want: "override ended"},
+		{name: "cask", kind: "cask"},
+		{name: "scheduled formula", kind: "formula", scheduled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, path, _ := brewFixture(t, tc.kind)
+			e.opts.ExplicitHome = false
+			e.opts.Scheduled = tc.scheduled
+			checks, mutations := 0, 0
+			e.checkHost = func(context.Context) (func() error, error) {
+				checks++
+				return func() error { return tc.commit }, tc.checkErr
+			}
+			e.exec = func(_ context.Context, c command) (string, error) {
+				if c.Args[0] == "info" {
+					tap := "homebrew/core"
+					if tc.kind == "cask" {
+						tap = "homebrew/cask"
+					}
+					return brewJSON(tc.kind, "2.0.0", tap, false), nil
+				}
+				if c.Path == path {
+					return "codex 2.0.0", nil
+				}
+				mutations++
+				return "", nil
+			}
+			r := e.brewBinary(context.Background(), Entry{ID: "codex"}, "2.0.0", Update, path, binarySpecs()["codex"], ItemResult{Installed: "1.0.0"})
+			if wantChecks := map[bool]int{true: 1, false: 0}[tc.check]; checks != wantChecks {
+				t.Fatalf("checks=%d, want %d", checks, wantChecks)
+			}
+			if tc.want != "" {
+				if r.Status != "deferred-resource-pressure" || !strings.Contains(r.Detail, tc.want) || !strings.Contains(r.Detail, "dot ai update --tool codex") || mutations != 0 {
+					t.Fatalf("%+v mutations=%d", r, mutations)
+				}
+				return
+			}
+			if r.Status != "updated" || mutations != 1 {
+				t.Fatalf("%+v mutations=%d", r, mutations)
+			}
+		})
 	}
 }

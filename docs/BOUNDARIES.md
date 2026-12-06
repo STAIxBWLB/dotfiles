@@ -174,7 +174,11 @@ Dot-owned state trees:
   stable-update job, owned by `dot ai update schedule enable|disable`
 - `dot admit`, the selected-tooling updates and `dot ai update schedule
   enable` hold their slots in the admission state root below (the same slots
-  and pressure history as `dot admit`, #162). The former
+  as `dot admit`, #162). Since #515 dot's own installs and updates read and
+  write the pressure history only in the `dot update` full maintenance gate,
+  the scheduled `dot ai update` pass and the host check before a Homebrew
+  formula upgrade in an interactive `dot ai update`;
+  `dot admit` still does on every run. The former
   `/tmp/dotfiles-resource-<uid>/` store is no longer written.
 
 Third-party files dot edits (each entry states what dot writes there and
@@ -325,21 +329,19 @@ tool):
   higher indexes add a `-N` suffix, for the configured capacity up to eight and
   the overflow slots a `slot` bypass takes past it), the heavy-work pressure
   history (`history.json`), the verified
-  native dot-update pressure and quiet-swap history (`history-prebuilt.json`),
+  native dot-update pressure and quiet-swap history (`history-prebuilt.json`,
+  no longer written since #515; an existing file is left in place),
   the temporary override (`override.json`, written atomically under the root
   lock only by `dot admit relax` with `set_at`, `expires_at`, `ignore` and
   `set`, read by every gate
   evaluation and by status, and removed by `dot admit relax --clear` or by the
   gate that first sees it expired), and the per-scope notify dedup marks
   (`notify/`). `history.json` is written
-  by `dot admit` gate evaluations and tooling updates
-  through the same controller; slot acquire/heartbeat/release and defer
-  notification also update this state. A completed `dot update` prebuilt-gate
-  evaluation writes `history-prebuilt.json` atomically whether it admits or
-  defers. This file is separate from `history.json`; prebuilt evaluations use
-  the same host history lock, and admitted updates use the shared maintenance
-  slot, without overwriting heavy history. `dot admit status` reads pressure
-  history without changing it.
+  by `dot admit` gate evaluations and, through the same controller, by the
+  `dot update` full maintenance gate, the scheduled `dot ai update` pass and
+  the host check before an interactive Homebrew formula upgrade; slot
+  acquire/heartbeat/release and defer notification also update this state.
+  `dot admit status` reads pressure history without changing it.
   The root is the real user's (`$HOME`), never a `--home` or CODEX_HOME
   override, so one repository has one slot per user. Slots are removed by
   their owner's release or by stale-owner recovery; both pressure-history

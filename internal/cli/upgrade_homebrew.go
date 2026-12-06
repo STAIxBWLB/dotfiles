@@ -110,7 +110,7 @@ func upgradeHomebrew(ctx context.Context, p *Printer, h homebrewDot, current, la
 	}
 	if !dryRun {
 		release, err := acquireMaintenanceSlot(ctx, p, wait, func(ctx context.Context) (func(), error) {
-			return upgradeAcquire(ctx, resourceguard.Options{Purpose: "dot update", ScopeKey: "tooling"})
+			return upgradeAcquire(ctx, resourceguard.Options{Purpose: "dot update", ScopeKey: "tooling", Unbounded: true})
 		})
 		if err != nil {
 			return fmt.Errorf("the Homebrew upgrade needs the maintenance slot: %w; %s", err, retrySlotHint(wait))

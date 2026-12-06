@@ -28,10 +28,9 @@ var prebuiltHomebrewEnvironment = []string{
 
 var portableRubyVersionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(_[0-9]+)?$`)
 
-// upgradeHomebrewPrebuilt uses the warning-tolerant profile only when the
-// current Homebrew tap contains the exact GoReleaser-generated native-only
-// formula or cask for this verified release. Any drift returns to the
-// full-gate path.
+// upgradeHomebrewPrebuilt takes the verified path only when the current
+// Homebrew tap contains the exact GoReleaser-generated native-only formula or
+// cask for this verified release. Any drift returns to the full-gate path.
 func upgradeHomebrewPrebuilt(ctx context.Context, p *Printer, h homebrewDot, current, version string, checksums []byte, dryRun bool, wait time.Duration) error {
 	if os.Geteuid() == 0 {
 		return fmt.Errorf("this dot binary belongs to Homebrew, which does not run as root; run dot update as the user who owns %s", h.prefix)

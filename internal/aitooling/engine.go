@@ -50,6 +50,7 @@ type Engine struct {
 	http        *http.Client
 	acquire     func(context.Context, resourceguard.Options) (func(), error)
 	waitAcquire func(context.Context, resourceguard.Options, time.Duration) (func(), error)
+	checkHost   func(context.Context) (func() error, error)
 	receipts    map[string]receipt
 	// processes reads the process table for drain-aware activation; tests replace it.
 	processes func(context.Context) (string, error)
@@ -67,7 +68,7 @@ func New(o Options) *Engine {
 	if o.HomeDir == "" {
 		o.HomeDir, _ = os.UserHomeDir()
 	}
-	return &Engine{opts: o, exec: execute, http: &http.Client{Timeout: 20 * time.Second}, acquire: resourceguard.Acquire, waitAcquire: resourceguard.WaitAcquire, receipts: map[string]receipt{}, processes: listProcesses}
+	return &Engine{opts: o, exec: execute, http: &http.Client{Timeout: 20 * time.Second}, acquire: resourceguard.Acquire, waitAcquire: resourceguard.WaitAcquire, checkHost: resourceguard.CheckHost, receipts: map[string]receipt{}, processes: listProcesses}
 }
 func (e *Engine) Run(ctx context.Context, s config.AIToolingConfig, op Operation) (Report, error) {
 	r := Report{Items: []ItemResult{}}
@@ -93,7 +94,9 @@ func (e *Engine) Run(ctx context.Context, s config.AIToolingConfig, op Operation
 		var release func()
 		var err error
 		if e.opts.Scheduled {
-			release, err = e.waitAcquire(ctx, resourceguard.Options{HomeDir: e.opts.HomeDir, Purpose: "selected AI tooling", ScopeKey: "tooling"}, 6*time.Minute)
+			// The unattended weekly pass keeps the full gate: it waits for a quiet
+			// host before it takes the slot, so nothing in it needs a later check.
+			release, err = e.waitAcquire(ctx, resourceguard.Options{HomeDir: e.opts.HomeDir, Purpose: "selected AI tooling", ScopeKey: "tooling", Unbounded: true}, 6*time.Minute)
 		} else {
 			release, err = e.acquire(ctx, resourceguard.Options{HomeDir: e.opts.HomeDir, Purpose: "selected AI tooling", ScopeKey: "tooling"})
 		}
