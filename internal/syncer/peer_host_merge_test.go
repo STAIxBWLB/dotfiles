@@ -458,6 +458,23 @@ func TestHostMergePlanMatchesWhatTheRunDid(t *testing.T) {
 	})
 }
 
+// An unclean home-paths.txt entry stops the run before anything moves, with
+// or without host_merge.
+func TestPeerSyncRefusesUncleanHomePathsBeforeTransfer(t *testing.T) {
+	cfg, _, _ := claudeJSONFixture(t, `{}`, `{}`)
+	cfg.HostMerge = nil
+	if err := os.WriteFile(PeerHomePathsFile(cfg.LocalPaths), []byte("./.claude\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := peerScheduleRunner(false)
+	if _, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: r, Probe: r}); err == nil || !strings.Contains(err.Error(), "not a clean home-relative path") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), "peer-only.txt")); !os.IsNotExist(err) {
+		t.Fatalf("the workspace pass ran before the refusal: %v", err)
+	}
+}
+
 // An app saving ~/.claude.json while the merge step reads it: the merge is
 // decided again from the new copy, so the peer-only entries survive on both
 // machines. One that keeps saving stops the run before the additive pass,

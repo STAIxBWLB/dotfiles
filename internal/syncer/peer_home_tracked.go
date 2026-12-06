@@ -109,15 +109,15 @@ func commitPeerHomeBaseline(cfg *Config, snapshot PeerSnapshot) error {
 	return nil
 }
 
-// peerHomeListEntries splits a home-path list into its entries: records end
-// at LF or CR, as in rsync's --files-from, and blanks and "#" or ";"
-// comments are skipped.
+// peerHomeListEntries splits a home-path list into its entries, untrimmed:
+// records end at LF or CR, as in rsync's --files-from, and blanks and "#"
+// or ";" comments are skipped.
 func peerHomeListEntries(body []byte) []string {
 	var out []string
 	for _, line := range strings.FieldsFunc(string(body), func(r rune) bool { return r == '\n' || r == '\r' }) {
 		entry := strings.TrimSpace(line)
 		if entry != "" && !strings.HasPrefix(entry, "#") && !strings.HasPrefix(entry, ";") {
-			out = append(out, entry)
+			out = append(out, line)
 		}
 	}
 	return out
@@ -126,8 +126,8 @@ func peerHomeListEntries(body []byte) []string {
 // validatePeerHomeListRel refuses a list entry that is not a clean
 // home-relative path, naming the list to edit.
 func validatePeerHomeListRel(list, rel string) error {
-	if validateTombstoneRel(rel) != nil {
-		return fmt.Errorf("%s: %q is not a clean home-relative path; edit the list to spell it like .claude/skills (no leading /, no . or .. segment, no //)", list, rel)
+	if validateTombstoneRel(rel) != nil || rel != strings.TrimSpace(rel) {
+		return fmt.Errorf("%s: %q is not a clean home-relative path; edit the list to spell it like .claude/skills (no leading /, no . or .. segment, no //, no leading or trailing space)", list, rel)
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, entry := range peerHomeListEntries(body) {
-		entry = strings.TrimSuffix(filepath.ToSlash(entry), "/")
+		entry = strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(entry)), "/")
 		if err := validatePeerHomeListRel(path, entry); err != nil {
 			return nil, err
 		}

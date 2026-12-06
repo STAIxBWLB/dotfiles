@@ -872,7 +872,7 @@ func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join(t.TempDir(), "list")
-	for _, bad := range []string{".claude/./skills", "../.claude/./skills", ".claude//skills", "./.claude", "# c\r.claude/./skills"} {
+	for _, bad := range []string{".claude/./skills", "../.claude/./skills", ".claude//skills", "./.claude", "# c\r.claude/./skills", "notes ", " .claude"} {
 		if err := os.WriteFile(src, []byte(".claude/skills\n"+bad+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
