@@ -39,7 +39,7 @@ func TestListAndPruneRemoteConflictsUsesValidatedInventory(t *testing.T) {
 	tree := t.TempDir()
 	root := filepath.Join(tree, conflictsDirName)
 	old := filepath.Join(root, "2026-01-01T00-00-00Z")
-	keep := filepath.Join(root, "2026-08-01T00-00-00Z")
+	keep := filepath.Join(root, "2026-08-01T00-00-00.123456Z")
 	for _, dir := range []string{old, keep} {
 		if err := os.MkdirAll(filepath.Join(dir, "from-workspace"), 0o755); err != nil {
 			t.Fatal(err)
@@ -66,9 +66,23 @@ func TestListAndPruneRemoteConflictsUsesValidatedInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := dotexec.NewRunner(true, slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	entries, err := ListRemoteConflicts(context.Background(), runner, target, remoteRoot)
+	manual := filepath.Join(root, "manual-261206")
+	oneDigit := filepath.Join(root, "2026-01-01T00-00-00.1Z")
+	manualTime := time.Now().Add(-60 * 24 * time.Hour).Truncate(time.Second)
+	for _, dir := range []string{manual, oneDigit} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, manualTime, manualTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, skipped, err := ListRemoteConflicts(context.Background(), runner, target, remoteRoot)
 	if err != nil {
 		t.Fatalf("ListRemoteConflicts: %v", err)
+	}
+	if len(skipped) != 2 || skipped[0] != "2026-01-01T00-00-00.1Z" || skipped[1] != "manual-261206" {
+		t.Fatalf("skipped = %v, want the hand-made directories", skipped)
 	}
 	if len(entries) != 2 || entries[0].Timestamp != filepath.Base(old) || entries[1].Timestamp != filepath.Base(keep) {
 		t.Fatalf("entries = %+v, want oldest-first old/keep", entries)
@@ -114,6 +128,11 @@ func TestListAndPruneRemoteConflictsUsesValidatedInventory(t *testing.T) {
 	if _, err := os.Stat(late); err != nil {
 		t.Errorf("unconfirmed late conflict should survive exact prune: %v", err)
 	}
+	for _, dir := range []string{manual, oneDigit} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("hand-made directory must never be pruned: %v", err)
+		}
+	}
 }
 
 func TestRemoteConflictValidationRefusesSymlinksAndNonDirectories(t *testing.T) {
@@ -130,7 +149,7 @@ func TestRemoteConflictValidationRefusesSymlinksAndNonDirectories(t *testing.T) 
 		t.Fatal(err)
 	}
 	runner := dotexec.NewRunner(false, slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	if _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
+	if _, _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
 		t.Fatal("symlinked conflict root was accepted")
 	}
 	if err := os.Remove(filepath.Join(targetRoot, conflictsDirName)); err != nil {
@@ -142,7 +161,7 @@ func TestRemoteConflictValidationRefusesSymlinksAndNonDirectories(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(root, "stray"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
+	if _, _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
 		t.Fatal("non-directory conflict child was accepted")
 	}
 	if err := os.Remove(filepath.Join(root, "stray")); err != nil {
@@ -154,17 +173,11 @@ func TestRemoteConflictValidationRefusesSymlinksAndNonDirectories(t *testing.T) 
 	if err := os.Symlink(outside, filepath.Join(root, "safe-link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
+	if _, _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
 		t.Fatal("symlinked timestamp was accepted")
 	}
 	if err := os.Remove(filepath.Join(root, "safe-link")); err != nil {
 		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(root, "not-a-timestamp"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ListRemoteConflicts(context.Background(), runner, target, root); err == nil {
-		t.Fatal("non-timestamp conflict directory was accepted")
 	}
 }
 
@@ -200,15 +213,21 @@ func TestParseRemoteConflictListRejectsMalformedRecords(t *testing.T) {
 	for _, body := range []string{
 		"bad\n",
 		"DOTFILES_CONFLICT_V1\t../escape\t1\t1\n",
-		"DOTFILES_CONFLICT_V1\tgood\t-1\t1\n",
-		"DOTFILES_CONFLICT_V1\tgood\t1\t-1\n",
+		"DOTFILES_CONFLICT_V1\t2026-01-01T00-00-00Z\t-1\t1\n",
+		"DOTFILES_CONFLICT_V1\t2026-01-01T00-00-00Z\t1\t-1\n",
+		"DOTFILES_CONFLICT_V1\tmanual-261206\t-1\t1\n",
+		"DOTFILES_CONFLICT_V1\tmanual-261206\t1\t-1\n",
 	} {
-		if _, err := parseRemoteConflictList(body, root); err == nil {
+		if _, _, err := parseRemoteConflictList(body, root); err == nil {
 			t.Errorf("parseRemoteConflictList accepted malformed body %q", body)
 		}
 	}
-	if _, err := parseRemoteConflictList("DOTFILES_CONFLICT_V1\tgood\t1\t2\nDOTFILES_CONFLICT_V1\tgood\t1\t2\n", root); err == nil {
+	if _, _, err := parseRemoteConflictList("DOTFILES_CONFLICT_V1\tgood\t1\t2\nDOTFILES_CONFLICT_V1\tgood\t1\t2\n", root); err == nil {
 		t.Fatal("duplicate remote conflict timestamp was accepted")
+	}
+	entries, skipped, err := parseRemoteConflictList("DOTFILES_CONFLICT_V1\t2026-01-01T00-00-00Z\t1\t2\nDOTFILES_CONFLICT_V1\tmanual-261206\t1\t2\n", root)
+	if err != nil || len(entries) != 1 || len(skipped) != 1 || skipped[0] != "manual-261206" {
+		t.Fatalf("entries=%v skipped=%v err=%v, want one entry and one skipped name", entries, skipped, err)
 	}
 	if !strings.HasSuffix(root, "/.sync-conflicts") {
 		t.Fatal("test root malformed")

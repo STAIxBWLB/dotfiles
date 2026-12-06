@@ -45,26 +45,29 @@ func RemoteTargetConflictRoot(target Target) (string, error) {
 // ListRemoteConflicts inventories one exact remote conflict root. The command
 // is read-only and uses RunQuery so it still executes when the caller passed
 // --dry-run; dry-run output therefore reflects the real remote store.
-func ListRemoteConflicts(ctx context.Context, runner *exec.Runner, target Target, root string) ([]RemoteConflictEntry, error) {
+//
+// skipped names safe directories that are not managed timestamps, such as a
+// backup made by hand (#532). They are reported, never pruned.
+func ListRemoteConflicts(ctx context.Context, runner *exec.Runner, target Target, root string) (entries []RemoteConflictEntry, skipped []string, err error) {
 	if !target.IsSSH() {
-		return nil, fmt.Errorf("remote conflict listing requires an SSH target")
+		return nil, nil, fmt.Errorf("remote conflict listing requires an SSH target")
 	}
 	if err := validateRemoteConflictRoot(root); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	command, err := remoteConflictListCommand(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result, err := runner.RunQuery(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target.Host, command)
 	if err != nil {
-		return nil, fmt.Errorf("listing remote conflicts under %s: %w", root, err)
+		return nil, nil, fmt.Errorf("listing remote conflicts under %s: %w", root, err)
 	}
-	entries, err := parseRemoteConflictList(result.Stdout, root)
+	entries, skipped, err = parseRemoteConflictList(result.Stdout, root)
 	if err != nil {
-		return nil, fmt.Errorf("parsing remote conflicts under %s: %w", root, err)
+		return nil, nil, fmt.Errorf("parsing remote conflicts under %s: %w", root, err)
 	}
-	return entries, nil
+	return entries, skipped, nil
 }
 
 // PruneRemoteConflicts computes and, when dryRun is false, applies a prune
@@ -72,7 +75,7 @@ func ListRemoteConflicts(ctx context.Context, runner *exec.Runner, target Target
 // validated timestamp names from the inventory pass; it never accepts a
 // wildcard or recursively removes the conflict root.
 func PruneRemoteConflicts(ctx context.Context, runner *exec.Runner, target Target, root string, olderThan time.Time, dryRun bool) (*PruneResult, error) {
-	entries, err := ListRemoteConflicts(ctx, runner, target, root)
+	entries, _, err := ListRemoteConflicts(ctx, runner, target, root)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +102,7 @@ func ApplyRemoteConflictPrune(ctx context.Context, runner *exec.Runner, target T
 	if len(planned) == 0 {
 		return res, nil
 	}
-	current, err := ListRemoteConflicts(ctx, runner, target, root)
+	current, _, err := ListRemoteConflicts(ctx, runner, target, root)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +161,18 @@ func validateRemoteConflictRoot(root string) error {
 }
 
 func validateRemoteConflictTimestamp(stamp string) error {
+	if err := validateRemoteConflictName(stamp); err != nil {
+		return err
+	}
+	if !isManagedConflictTimestamp(stamp) {
+		return fmt.Errorf("unsafe remote conflict timestamp %q: not a managed timestamp", stamp)
+	}
+	return nil
+}
+
+// validateRemoteConflictName is the safety half of the timestamp check: the
+// same character rules the remote scripts enforce.
+func validateRemoteConflictName(stamp string) error {
 	if stamp == "" || stamp == "." || stamp == ".." {
 		return fmt.Errorf("unsafe remote conflict timestamp %q", stamp)
 	}
@@ -173,25 +188,27 @@ func validateRemoteConflictTimestamp(stamp string) error {
 		}
 		return fmt.Errorf("unsafe remote conflict timestamp %q", stamp)
 	}
-	validTimestamp := false
+	return nil
+}
+
+func isManagedConflictTimestamp(stamp string) bool {
 	for _, layout := range []string{"2006-01-02T15-04-05Z", "2006-01-02T15-04-05.000000Z"} {
-		if _, err := time.Parse(layout, stamp); err == nil {
-			validTimestamp = true
-			break
+		// time.Parse accepts fractional seconds the layout omits, so only a
+		// name that formats back to itself is one dot wrote.
+		if t, err := time.Parse(layout, stamp); err == nil && t.Format(layout) == stamp {
+			return true
 		}
 	}
-	if !validTimestamp {
-		return fmt.Errorf("unsafe remote conflict timestamp %q: not a managed timestamp", stamp)
-	}
-	return nil
+	return false
 }
 
 func isASCIIAlphaNumeric(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-func parseRemoteConflictList(stdout, root string) ([]RemoteConflictEntry, error) {
+func parseRemoteConflictList(stdout, root string) ([]RemoteConflictEntry, []string, error) {
 	var out []RemoteConflictEntry
+	var skipped []string
 	seen := make(map[string]struct{})
 	for _, line := range strings.Split(stdout, "\n") {
 		if line == "" {
@@ -199,23 +216,27 @@ func parseRemoteConflictList(stdout, root string) ([]RemoteConflictEntry, error)
 		}
 		fields := strings.Split(line, "\t")
 		if len(fields) != 4 || fields[0] != remoteConflictRecordMarker {
-			return nil, fmt.Errorf("unexpected inventory record %q", line)
+			return nil, nil, fmt.Errorf("unexpected inventory record %q", line)
 		}
 		stamp := fields[1]
-		if err := validateRemoteConflictTimestamp(stamp); err != nil {
-			return nil, err
+		if err := validateRemoteConflictName(stamp); err != nil {
+			return nil, nil, err
 		}
 		if _, ok := seen[stamp]; ok {
-			return nil, fmt.Errorf("duplicate remote conflict timestamp %q", stamp)
+			return nil, nil, fmt.Errorf("duplicate remote conflict timestamp %q", stamp)
 		}
 		seen[stamp] = struct{}{}
 		unix, err := strconv.ParseInt(fields[2], 10, 64)
 		if err != nil || unix < 0 {
-			return nil, fmt.Errorf("invalid mtime for %q: %q", stamp, fields[2])
+			return nil, nil, fmt.Errorf("invalid mtime for %q: %q", stamp, fields[2])
 		}
 		size, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil || size < 0 {
-			return nil, fmt.Errorf("invalid size for %q: %q", stamp, fields[3])
+			return nil, nil, fmt.Errorf("invalid size for %q: %q", stamp, fields[3])
+		}
+		if !isManagedConflictTimestamp(stamp) {
+			skipped = append(skipped, stamp)
+			continue
 		}
 		out = append(out, RemoteConflictEntry{
 			ConflictEntry: ConflictEntry{
@@ -232,7 +253,8 @@ func parseRemoteConflictList(stdout, root string) ([]RemoteConflictEntry, error)
 		}
 		return out[i].ModTime.Before(out[j].ModTime)
 	})
-	return out, nil
+	sort.Strings(skipped)
+	return out, skipped, nil
 }
 
 const remoteConflictRecordMarker = "DOTFILES_CONFLICT_V1"
