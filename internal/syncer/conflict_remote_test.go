@@ -39,7 +39,7 @@ func TestListAndPruneRemoteConflictsUsesValidatedInventory(t *testing.T) {
 	tree := t.TempDir()
 	root := filepath.Join(tree, conflictsDirName)
 	old := filepath.Join(root, "2026-01-01T00-00-00Z")
-	keep := filepath.Join(root, "2026-08-01T00-00-00Z")
+	keep := filepath.Join(root, "2026-08-01T00-00-00.123456Z")
 	for _, dir := range []string{old, keep} {
 		if err := os.MkdirAll(filepath.Join(dir, "from-workspace"), 0o755); err != nil {
 			t.Fatal(err)
