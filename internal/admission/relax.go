@@ -151,7 +151,7 @@ func (r RelaxOverride) Overrides() (PolicyOverrides, error) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if err := overrides.SetKey(key, r.Set[key]); err != nil {
+		if err := overrides.SetKey(key, r.Set[key]); err != nil && !errors.Is(err, ErrRetiredKey) {
 			return PolicyOverrides{}, fmt.Errorf("admission relax override: %w (clear it with `dot admit relax --clear`)", err)
 		}
 	}

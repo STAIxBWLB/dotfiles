@@ -2,6 +2,7 @@ package admission
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -17,25 +18,20 @@ import (
 // the relax override file and the flags, so a key cannot mean one thing in one
 // place and another in the next.
 const (
-	KeyIdleDeferBelow          = "thresholds.idle_defer_below"
-	KeyIdleRecoverAt           = "thresholds.idle_recover_at"
-	KeyLoadDeferFrac           = "thresholds.load_defer_frac"
-	KeyLoadRecoverFrac         = "thresholds.load_recover_frac"
-	KeyDeferSustain            = "thresholds.defer_sustain"
-	KeyRecoverSustain          = "thresholds.recover_sustain"
-	KeyWSGrace                 = "thresholds.ws_grace"
-	KeyMemAvailWarnPct         = "thresholds.mem_avail_warn_pct"
-	KeyMemAvailCriticalPct     = "thresholds.mem_avail_critical_pct"
-	KeyPrebuiltIdleDeferBelow  = "prebuilt.idle_defer_below"
-	KeyPrebuiltIdleRecoverAt   = "prebuilt.idle_recover_at"
-	KeyPrebuiltLoadDeferFrac   = "prebuilt.load_defer_frac"
-	KeyPrebuiltLoadRecoverFrac = "prebuilt.load_recover_frac"
-	KeyPrebuiltSafetyWindow    = "prebuilt.safety_window"
-	KeyHeavyPerRepo            = "slots.heavy_per_repo"
-	KeyMaintenanceSlots        = "slots.maintenance"
-	KeyUncoveredEnabled        = "uncovered.enabled"
-	KeyUncoveredCPUPercent     = "uncovered.cpu_percent"
-	KeyUncoveredIgnoreNames    = "uncovered.ignore_names"
+	KeyIdleDeferBelow       = "thresholds.idle_defer_below"
+	KeyIdleRecoverAt        = "thresholds.idle_recover_at"
+	KeyLoadDeferFrac        = "thresholds.load_defer_frac"
+	KeyLoadRecoverFrac      = "thresholds.load_recover_frac"
+	KeyDeferSustain         = "thresholds.defer_sustain"
+	KeyRecoverSustain       = "thresholds.recover_sustain"
+	KeyWSGrace              = "thresholds.ws_grace"
+	KeyMemAvailWarnPct      = "thresholds.mem_avail_warn_pct"
+	KeyMemAvailCriticalPct  = "thresholds.mem_avail_critical_pct"
+	KeyHeavyPerRepo         = "slots.heavy_per_repo"
+	KeyMaintenanceSlots     = "slots.maintenance"
+	KeyUncoveredEnabled     = "uncovered.enabled"
+	KeyUncoveredCPUPercent  = "uncovered.cpu_percent"
+	KeyUncoveredIgnoreNames = "uncovered.ignore_names"
 )
 
 // Policy key prefix and section names: every validation error names the path a
@@ -43,10 +39,16 @@ const (
 const (
 	policyKeyPrefix   = "admission."
 	SectionThresholds = "thresholds"
-	SectionPrebuilt   = "prebuilt"
 	SectionSlots      = "slots"
 	SectionUncovered  = "uncovered"
+	// retiredSection held the verified-prebuilt update profile (#515). Its keys
+	// are skipped when read from config.yaml or a stored override and refused
+	// from --set.
+	retiredSection = "prebuilt"
 )
+
+// ErrRetiredKey marks a key of a removed policy section.
+var ErrRetiredKey = errors.New("admission policy key was removed")
 
 // Slot capacity bounds. An upper bound is a ceiling because each concurrent
 // lease is another heavy job on the host; docs/CEILINGS.md records it.
@@ -62,15 +64,13 @@ const (
 // Uncovered-scan defaults. CPUPercent 0 turns the CPU-only rule off.
 const DefaultUncoveredCPUPercent = 100
 
-// KeyOrder lists every policy key in reporting order: thresholds, prebuilt,
-// slots, uncovered.
+// KeyOrder lists every policy key in reporting order: thresholds, slots,
+// uncovered.
 func KeyOrder() []string {
 	return []string{
 		KeyIdleDeferBelow, KeyIdleRecoverAt, KeyLoadDeferFrac, KeyLoadRecoverFrac,
 		KeyDeferSustain, KeyRecoverSustain, KeyWSGrace,
 		KeyMemAvailWarnPct, KeyMemAvailCriticalPct,
-		KeyPrebuiltIdleDeferBelow, KeyPrebuiltIdleRecoverAt,
-		KeyPrebuiltLoadDeferFrac, KeyPrebuiltLoadRecoverFrac, KeyPrebuiltSafetyWindow,
 		KeyHeavyPerRepo, KeyMaintenanceSlots,
 		KeyUncoveredEnabled, KeyUncoveredCPUPercent, KeyUncoveredIgnoreNames,
 	}
@@ -164,25 +164,20 @@ func parseFlexDuration(text string) (FlexDuration, error) {
 // the layer below it, and a meaningful zero (`defer_sustain: 0`,
 // `uncovered.cpu_percent: 0`) stays distinct from "unset".
 type PolicyOverrides struct {
-	IdleDeferBelow          *float64
-	IdleRecoverAt           *float64
-	LoadDeferFrac           *float64
-	LoadRecoverFrac         *float64
-	DeferSustain            *FlexDuration
-	RecoverSustain          *FlexDuration
-	WSGrace                 *FlexDuration
-	MemAvailWarnPct         *float64
-	MemAvailCriticalPct     *float64
-	PrebuiltIdleDeferBelow  *float64
-	PrebuiltIdleRecoverAt   *float64
-	PrebuiltLoadDeferFrac   *float64
-	PrebuiltLoadRecoverFrac *float64
-	PrebuiltSafetyWindow    *FlexDuration
-	HeavyPerRepo            *int
-	MaintenanceSlots        *int
-	UncoveredEnabled        *bool
-	UncoveredCPUPercent     *float64
-	UncoveredIgnoreNames    *[]string
+	IdleDeferBelow       *float64
+	IdleRecoverAt        *float64
+	LoadDeferFrac        *float64
+	LoadRecoverFrac      *float64
+	DeferSustain         *FlexDuration
+	RecoverSustain       *FlexDuration
+	WSGrace              *FlexDuration
+	MemAvailWarnPct      *float64
+	MemAvailCriticalPct  *float64
+	HeavyPerRepo         *int
+	MaintenanceSlots     *int
+	UncoveredEnabled     *bool
+	UncoveredCPUPercent  *float64
+	UncoveredIgnoreNames *[]string
 }
 
 // IsZero reports whether this layer sets nothing.
@@ -191,9 +186,6 @@ func (o PolicyOverrides) IsZero() bool {
 		o.LoadDeferFrac == nil && o.LoadRecoverFrac == nil &&
 		o.DeferSustain == nil && o.RecoverSustain == nil && o.WSGrace == nil &&
 		o.MemAvailWarnPct == nil && o.MemAvailCriticalPct == nil &&
-		o.PrebuiltIdleDeferBelow == nil && o.PrebuiltIdleRecoverAt == nil &&
-		o.PrebuiltLoadDeferFrac == nil && o.PrebuiltLoadRecoverFrac == nil &&
-		o.PrebuiltSafetyWindow == nil &&
 		o.HeavyPerRepo == nil && o.MaintenanceSlots == nil &&
 		o.UncoveredEnabled == nil && o.UncoveredCPUPercent == nil &&
 		o.UncoveredIgnoreNames == nil
@@ -274,16 +266,6 @@ func (o *PolicyOverrides) SetKey(key, value string) error {
 		return setFloat(&o.MemAvailWarnPct)
 	case KeyMemAvailCriticalPct:
 		return setFloat(&o.MemAvailCriticalPct)
-	case KeyPrebuiltIdleDeferBelow:
-		return setFloat(&o.PrebuiltIdleDeferBelow)
-	case KeyPrebuiltIdleRecoverAt:
-		return setFloat(&o.PrebuiltIdleRecoverAt)
-	case KeyPrebuiltLoadDeferFrac:
-		return setFloat(&o.PrebuiltLoadDeferFrac)
-	case KeyPrebuiltLoadRecoverFrac:
-		return setFloat(&o.PrebuiltLoadRecoverFrac)
-	case KeyPrebuiltSafetyWindow:
-		return setDuration(&o.PrebuiltSafetyWindow)
 	case KeyHeavyPerRepo:
 		return setInt(&o.HeavyPerRepo)
 	case KeyMaintenanceSlots:
@@ -294,6 +276,9 @@ func (o *PolicyOverrides) SetKey(key, value string) error {
 		return setFloat(&o.UncoveredCPUPercent)
 	case KeyUncoveredIgnoreNames:
 		return setNames(&o.UncoveredIgnoreNames)
+	}
+	if strings.HasPrefix(key, retiredSection+".") {
+		return fmt.Errorf("%w: %s%s; drop this assignment (verified dot updates no longer wait for host load; `dot admit relax --help` lists the supported keys)", ErrRetiredKey, policyKeyPrefix, key)
 	}
 	return fmt.Errorf("unknown admission policy key %q (known keys: %s)",
 		policyKeyPrefix+key, strings.Join(KeyOrder(), ", "))
@@ -343,26 +328,6 @@ func (o PolicyOverrides) apply(p Policy, source string, sources map[string]strin
 		p.Thresholds.MemAvailCriticalPct = *o.MemAvailCriticalPct
 		set(KeyMemAvailCriticalPct)
 	}
-	if o.PrebuiltIdleDeferBelow != nil {
-		p.Prebuilt.Thresholds.IdleDeferBelow = *o.PrebuiltIdleDeferBelow
-		set(KeyPrebuiltIdleDeferBelow)
-	}
-	if o.PrebuiltIdleRecoverAt != nil {
-		p.Prebuilt.Thresholds.IdleRecoverAt = *o.PrebuiltIdleRecoverAt
-		set(KeyPrebuiltIdleRecoverAt)
-	}
-	if o.PrebuiltLoadDeferFrac != nil {
-		p.Prebuilt.Thresholds.LoadDeferFrac = *o.PrebuiltLoadDeferFrac
-		set(KeyPrebuiltLoadDeferFrac)
-	}
-	if o.PrebuiltLoadRecoverFrac != nil {
-		p.Prebuilt.Thresholds.LoadRecoverFrac = *o.PrebuiltLoadRecoverFrac
-		set(KeyPrebuiltLoadRecoverFrac)
-	}
-	if o.PrebuiltSafetyWindow != nil {
-		p.Prebuilt.SafetyWindow = o.PrebuiltSafetyWindow.Std()
-		set(KeyPrebuiltSafetyWindow)
-	}
 	if o.HeavyPerRepo != nil {
 		p.Slots.HeavyPerRepo = *o.HeavyPerRepo
 		set(KeyHeavyPerRepo)
@@ -401,8 +366,6 @@ func (o PolicyOverrides) Validate() error {
 		{KeyIdleRecoverAt, o.IdleRecoverAt},
 		{KeyMemAvailWarnPct, o.MemAvailWarnPct},
 		{KeyMemAvailCriticalPct, o.MemAvailCriticalPct},
-		{KeyPrebuiltIdleDeferBelow, o.PrebuiltIdleDeferBelow},
-		{KeyPrebuiltIdleRecoverAt, o.PrebuiltIdleRecoverAt},
 	}
 	for _, p := range percents {
 		if p.value == nil {
@@ -418,8 +381,6 @@ func (o PolicyOverrides) Validate() error {
 	}{
 		{KeyLoadDeferFrac, o.LoadDeferFrac},
 		{KeyLoadRecoverFrac, o.LoadRecoverFrac},
-		{KeyPrebuiltLoadDeferFrac, o.PrebuiltLoadDeferFrac},
-		{KeyPrebuiltLoadRecoverFrac, o.PrebuiltLoadRecoverFrac},
 	}
 	for _, f := range fractions {
 		if f.value == nil {
@@ -436,7 +397,6 @@ func (o PolicyOverrides) Validate() error {
 		{KeyDeferSustain, o.DeferSustain},
 		{KeyRecoverSustain, o.RecoverSustain},
 		{KeyWSGrace, o.WSGrace},
-		{KeyPrebuiltSafetyWindow, o.PrebuiltSafetyWindow},
 	}
 	for _, d := range durations {
 		if d.value == nil {
@@ -489,8 +449,6 @@ func validatePolicy(p Policy) error {
 		{KeyIdleRecoverAt, KeyIdleDeferBelow, p.Thresholds.IdleRecoverAt, p.Thresholds.IdleDeferBelow, false},
 		{KeyLoadRecoverFrac, KeyLoadDeferFrac, p.Thresholds.LoadRecoverFrac, p.Thresholds.LoadDeferFrac, true},
 		{KeyMemAvailCriticalPct, KeyMemAvailWarnPct, p.Thresholds.MemAvailCriticalPct, p.Thresholds.MemAvailWarnPct, true},
-		{KeyPrebuiltIdleRecoverAt, KeyPrebuiltIdleDeferBelow, p.Prebuilt.Thresholds.IdleRecoverAt, p.Prebuilt.Thresholds.IdleDeferBelow, false},
-		{KeyPrebuiltLoadRecoverFrac, KeyPrebuiltLoadDeferFrac, p.Prebuilt.Thresholds.LoadRecoverFrac, p.Prebuilt.Thresholds.LoadDeferFrac, true},
 	}
 	for _, c := range checks {
 		bad, relation := c.recoverValue < c.deferValue, "at least"
@@ -510,7 +468,6 @@ func validatePolicy(p Policy) error {
 // enforces, plus the one-off bypasses and where each value came from.
 type Policy struct {
 	Thresholds Thresholds
-	Prebuilt   PrebuiltPolicy
 	Slots      SlotCapacity
 	Uncovered  UncoveredSettings
 	// Ignore holds the active bypasses, from the one-off flag, the
@@ -529,7 +486,6 @@ type Policy struct {
 func DefaultPolicy() Policy {
 	return Policy{
 		Thresholds: DefaultThresholds(),
-		Prebuilt:   DefaultPrebuiltPolicy(),
 		Slots:      SlotCapacity{HeavyPerRepo: DefaultHeavyPerRepo, Maintenance: DefaultMaintenanceSlots},
 		Uncovered:  DefaultUncoveredSettings(),
 	}
@@ -575,16 +531,6 @@ func (p Policy) value(key string) string {
 		return percent(p.Thresholds.MemAvailWarnPct)
 	case KeyMemAvailCriticalPct:
 		return percent(p.Thresholds.MemAvailCriticalPct)
-	case KeyPrebuiltIdleDeferBelow:
-		return percent(p.Prebuilt.Thresholds.IdleDeferBelow)
-	case KeyPrebuiltIdleRecoverAt:
-		return percent(p.Prebuilt.Thresholds.IdleRecoverAt)
-	case KeyPrebuiltLoadDeferFrac:
-		return fraction(p.Prebuilt.Thresholds.LoadDeferFrac)
-	case KeyPrebuiltLoadRecoverFrac:
-		return fraction(p.Prebuilt.Thresholds.LoadRecoverFrac)
-	case KeyPrebuiltSafetyWindow:
-		return p.Prebuilt.SafetyWindow.String()
 	case KeyHeavyPerRepo:
 		return strconv.Itoa(p.Slots.HeavyPerRepo)
 	case KeyMaintenanceSlots:
@@ -753,6 +699,5 @@ func ApplyIgnore(d Decision, ignore IgnoreSet, source string) Decision {
 	d.Reasons = nil
 	d.RetryAfter = 0
 	d.Recovering = false
-	d.ProfileRetry = false
 	return d
 }

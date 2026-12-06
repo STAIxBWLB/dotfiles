@@ -25,8 +25,6 @@ func TestUserStateAdmissionBlockRoundTrips(t *testing.T) {
 	deferSustain := config.OptionalDuration(30 * time.Second)
 	recoverSustain := config.OptionalDuration(2 * time.Minute)
 	wsGrace := config.OptionalDuration(15 * time.Minute)
-	prebuiltIdle, prebuiltRecover := 40.0, 45.0
-	prebuiltWindow := config.OptionalDuration(45 * time.Second)
 	heavySlots, maintenanceSlots := 2, 3
 	scanDisabled := false
 	cpuPercent := 0.0
@@ -46,11 +44,6 @@ func TestUserStateAdmissionBlockRoundTrips(t *testing.T) {
 				WSGrace:             &wsGrace,
 				MemAvailWarnPct:     &memWarn,
 				MemAvailCriticalPct: &memCritical,
-			},
-			Prebuilt: config.UserAdmissionPrebuilt{
-				IdleDeferBelow: &prebuiltIdle,
-				IdleRecoverAt:  &prebuiltRecover,
-				SafetyWindow:   &prebuiltWindow,
 			},
 			Slots: config.UserAdmissionSlots{
 				HeavyPerRepo: &heavySlots,
@@ -103,8 +96,6 @@ func TestUserStateAdmissionBlockRoundTrips(t *testing.T) {
 		{admission.KeyWSGrace, "15m0s"},
 		{admission.KeyMemAvailWarnPct, "12%"},
 		{admission.KeyMemAvailCriticalPct, "6%"},
-		{admission.KeyPrebuiltIdleDeferBelow, "40%"},
-		{admission.KeyPrebuiltSafetyWindow, "45s"},
 		{admission.KeyHeavyPerRepo, "2"},
 		{admission.KeyMaintenanceSlots, "3"},
 		{admission.KeyUncoveredEnabled, "false"},
@@ -146,7 +137,6 @@ func TestUserStateAdmissionZeroDurationsSurviveSave(t *testing.T) {
 				RecoverSustain: &zero,
 				WSGrace:        &zero,
 			},
-			Prebuilt: config.UserAdmissionPrebuilt{SafetyWindow: &zero},
 		},
 	}
 	if err := config.SaveStateForHome(home, state); err != nil {
@@ -163,7 +153,6 @@ func TestUserStateAdmissionZeroDurationsSurviveSave(t *testing.T) {
 		{admission.KeyDeferSustain, loaded.Admission.Thresholds.DeferSustain},
 		{admission.KeyRecoverSustain, loaded.Admission.Thresholds.RecoverSustain},
 		{admission.KeyWSGrace, loaded.Admission.Thresholds.WSGrace},
-		{admission.KeyPrebuiltSafetyWindow, loaded.Admission.Prebuilt.SafetyWindow},
 	}
 	for _, check := range zeros {
 		if check.value == nil {
@@ -182,10 +171,10 @@ func TestUserStateAdmissionZeroDurationsSurviveSave(t *testing.T) {
 		t.Fatalf("resolving from the saved state: %v", err)
 	}
 	if policy.Thresholds.DeferSustain != 0 || policy.Thresholds.RecoverSustain != 0 ||
-		policy.Thresholds.WSGrace != 0 || policy.Prebuilt.SafetyWindow != 0 {
-		t.Errorf("resolved durations = %s/%s/%s window %s, want all 0s",
+		policy.Thresholds.WSGrace != 0 {
+		t.Errorf("resolved durations = %s/%s/%s, want all 0s",
 			policy.Thresholds.DeferSustain, policy.Thresholds.RecoverSustain,
-			policy.Thresholds.WSGrace, policy.Prebuilt.SafetyWindow)
+			policy.Thresholds.WSGrace)
 	}
 	for _, row := range policy.Rows() {
 		for _, check := range zeros {

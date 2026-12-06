@@ -348,7 +348,7 @@ func (a *adapter) checkHost(ctx context.Context) (func() error, error) {
 	}
 	if !relaxSetsHostCheck(policy) {
 		// Neither the gate's sample deadline nor the commit watches an override
-		// that changes nothing the check acts on (slots, prebuilt.*).
+		// that changes nothing the check acts on (slots).
 		policy.Relax = nil
 	}
 	var watch admission.RelaxWatch
@@ -434,7 +434,7 @@ func (a *adapter) scanUncovered(ctx context.Context, dir string, maintenance boo
 // not admit this job. The judgment uses this read's clock, not the resolver's,
 // because the resolver prunes on its own clock and can still report an ended
 // override as live; a failure is a deferral, and the caller's retry loop
-// (WaitAcquire, the prebuilt budget) starts over on the limits now in force.
+// (WaitAcquire, dot update --wait) starts over on the limits now in force.
 func (a *adapter) commitCheck(watch *admission.RelaxWatch) error {
 	fresh, err := a.policy()
 	if err != nil {

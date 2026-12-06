@@ -170,12 +170,6 @@ admission:              # optional resource-admission overrides (dot admit)
     ws_grace: 30m
     mem_avail_warn_pct: 10      # Linux MemAvailable percent
     mem_avail_critical_pct: 5
-  prebuilt:             # still validated; no longer gates dot update
-    idle_defer_below: 30
-    idle_recover_at: 30
-    load_defer_frac: 0.7
-    load_recover_frac: 0.7
-    safety_window: 30s          # quiet telemetry required before admitting
   slots:                # concurrent leases per scope, 1-8
     heavy_per_repo: 1
     maintenance: 1

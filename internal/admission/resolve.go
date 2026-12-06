@@ -66,6 +66,11 @@ func (s *Store) ResolvePolicy(opts ResolveOptions) (Policy, error) {
 		if relaxIgnore, err = relax.IgnoreSet(); err != nil {
 			return Policy{}, err
 		}
+		if relaxOverrides.IsZero() && !relaxIgnore.Any() {
+			// Only retired keys: the override changes nothing, so it must not
+			// bound the gate's validity or be rechecked at commit.
+			relax = nil
+		}
 	}
 	policy, sources, err := resolvePolicy(configOverrides, relaxOverrides)
 	if err != nil {
@@ -185,12 +190,15 @@ func policyOverridesFromNode(root *yaml.Node) (PolicyOverrides, error) {
 		return overrides, nil // a bare `admission:` with nothing under it
 	}
 	if admission.Kind != yaml.MappingNode {
-		return overrides, fmt.Errorf("admission: must be a mapping of %s, %s, %s and %s",
-			SectionThresholds, SectionPrebuilt, SectionSlots, SectionUncovered)
+		return overrides, fmt.Errorf("admission: must be a mapping of %s, %s and %s",
+			SectionThresholds, SectionSlots, SectionUncovered)
 	}
 	for i := 0; i+1 < len(admission.Content); i += 2 {
 		section := admission.Content[i].Value
 		block := admission.Content[i+1]
+		if section == retiredSection {
+			continue // removed with the prebuilt update profile (#515); not an error
+		}
 		if block.Kind == yaml.ScalarNode && block.Tag == "!!null" {
 			continue
 		}

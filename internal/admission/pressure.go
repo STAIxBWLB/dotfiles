@@ -115,14 +115,11 @@ type PressureSnapshot struct {
 // excursion began (the 60-second sustain), and when the current all-normal
 // streak began (the 5-minute recovery window).
 type History struct {
-	DeferActive          bool      `json:"defer_active,omitempty"`
-	DeferSince           time.Time `json:"defer_since,omitempty"`
-	OverSince            time.Time `json:"over_since,omitempty"`
-	RecoverSince         time.Time `json:"recover_since,omitempty"`
-	LastSampleAt         time.Time `json:"last_sample_at,omitempty"`
-	PrebuiltSwapOutBytes uint64    `json:"prebuilt_swap_out_bytes,omitempty"`
-	PrebuiltSwapInBytes  uint64    `json:"prebuilt_swap_in_bytes,omitempty"`
-	PrebuiltSwapAt       time.Time `json:"prebuilt_swap_at,omitempty"`
+	DeferActive  bool      `json:"defer_active,omitempty"`
+	DeferSince   time.Time `json:"defer_since,omitempty"`
+	OverSince    time.Time `json:"over_since,omitempty"`
+	RecoverSince time.Time `json:"recover_since,omitempty"`
+	LastSampleAt time.Time `json:"last_sample_at,omitempty"`
 }
 
 // MarshalJSON omits newly-added sample metadata when it has not been set,
@@ -130,18 +127,14 @@ type History struct {
 // shape. This keeps empty-history diagnostic goldens stable.
 func (h History) MarshalJSON() ([]byte, error) {
 	type historyAlias History
-	var lastSampleAt, prebuiltSwapAt *time.Time
+	var lastSampleAt *time.Time
 	if !h.LastSampleAt.IsZero() {
 		lastSampleAt = &h.LastSampleAt
 	}
-	if !h.PrebuiltSwapAt.IsZero() {
-		prebuiltSwapAt = &h.PrebuiltSwapAt
-	}
 	return json.Marshal(struct {
 		historyAlias
-		LastSampleAt   *time.Time `json:"last_sample_at,omitempty"`
-		PrebuiltSwapAt *time.Time `json:"prebuilt_swap_at,omitempty"`
-	}{historyAlias: historyAlias(h), LastSampleAt: lastSampleAt, PrebuiltSwapAt: prebuiltSwapAt})
+		LastSampleAt *time.Time `json:"last_sample_at,omitempty"`
+	}{historyAlias: historyAlias(h), LastSampleAt: lastSampleAt})
 }
 
 // Decision is the gate verdict plus the history the caller must persist.
@@ -150,9 +143,6 @@ type Decision struct {
 	Admit      bool
 	Reasons    []string
 	RetryAfter time.Duration
-	// ProfileRetry marks a warning-tolerant profile window defer that is safe
-	// to resample. Hard pressure and telemetry blockers never set it.
-	ProfileRetry bool
 	// Recovering marks the recovery countdown: telemetry is normal and only
 	// more continuous samples are needed, so waiting callers should resample.
 	Recovering bool

@@ -211,7 +211,7 @@ func TestAuthenticatedNestedMaintenanceRunsFullGateAndFreshInventory(t *testing.
 	if _, err := os.Stat(store.HistoryPath()); err != nil {
 		t.Fatalf("default full-gate history missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(store.Root, admission.PrebuiltHistoryFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(store.Root, "history-prebuilt.json")); !os.IsNotExist(err) {
 		t.Fatalf("full gate wrote prebuilt history: %v", err)
 	}
 }

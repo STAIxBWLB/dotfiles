@@ -2,6 +2,7 @@ package admission
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -33,15 +34,10 @@ func TestPolicyOverridesValidate(t *testing.T) {
 		{"idle percent negative", PolicyOverrides{IdleRecoverAt: floatPtr(-1)}, KeyIdleRecoverAt},
 		{"warn percent too high", PolicyOverrides{MemAvailWarnPct: floatPtr(101)}, KeyMemAvailWarnPct},
 		{"critical percent too high", PolicyOverrides{MemAvailCriticalPct: floatPtr(120)}, KeyMemAvailCriticalPct},
-		{"prebuilt idle percent too high", PolicyOverrides{PrebuiltIdleDeferBelow: floatPtr(101)}, KeyPrebuiltIdleDeferBelow},
-		{"prebuilt recover percent negative", PolicyOverrides{PrebuiltIdleRecoverAt: floatPtr(-0.5)}, KeyPrebuiltIdleRecoverAt},
 		{"zero load fraction", PolicyOverrides{LoadDeferFrac: floatPtr(0)}, KeyLoadDeferFrac},
 		{"negative recover fraction", PolicyOverrides{LoadRecoverFrac: floatPtr(-0.5)}, KeyLoadRecoverFrac},
-		{"prebuilt zero defer fraction", PolicyOverrides{PrebuiltLoadDeferFrac: floatPtr(0)}, KeyPrebuiltLoadDeferFrac},
-		{"prebuilt negative recover fraction", PolicyOverrides{PrebuiltLoadRecoverFrac: floatPtr(-1)}, KeyPrebuiltLoadRecoverFrac},
 		{"negative duration", PolicyOverrides{RecoverSustain: flexPtr(-time.Minute)}, KeyRecoverSustain},
 		{"negative grace", PolicyOverrides{WSGrace: flexPtr(-time.Second)}, KeyWSGrace},
-		{"negative safety window", PolicyOverrides{PrebuiltSafetyWindow: flexPtr(-time.Second)}, KeyPrebuiltSafetyWindow},
 		{"zero heavy slots", PolicyOverrides{HeavyPerRepo: intPtr(0)}, KeyHeavyPerRepo},
 		{"nine maintenance slots", PolicyOverrides{MaintenanceSlots: intPtr(9)}, KeyMaintenanceSlots},
 		{"negative cpu percent", PolicyOverrides{UncoveredCPUPercent: floatPtr(-1)}, KeyUncoveredCPUPercent},
@@ -70,7 +66,6 @@ func TestPolicyOverridesValidateAcceptsEdgeValues(t *testing.T) {
 		value PolicyOverrides
 	}{
 		{"zero defer sustain", PolicyOverrides{DeferSustain: flexPtr(0)}},
-		{"zero safety window", PolicyOverrides{PrebuiltSafetyWindow: flexPtr(0)}},
 		{"cpu rule off", PolicyOverrides{UncoveredCPUPercent: floatPtr(0)}},
 		{"cpu rule above one core", PolicyOverrides{UncoveredCPUPercent: floatPtr(200)}},
 		{"scan disabled", PolicyOverrides{UncoveredEnabled: boolPtr(false)}},
@@ -96,7 +91,6 @@ func TestPolicyOverridesSetKeyParsesWrittenForms(t *testing.T) {
 		{KeyIdleDeferBelow, "15"},
 		{KeyLoadRecoverFrac, "0.7"},
 		{KeyRecoverSustain, "1m"},
-		{KeyPrebuiltSafetyWindow, "45"}, // seconds
 		{KeyHeavyPerRepo, "2"},
 		{KeyUncoveredEnabled, "false"},
 		{KeyUncoveredCPUPercent, "150"},
@@ -114,9 +108,6 @@ func TestPolicyOverridesSetKeyParsesWrittenForms(t *testing.T) {
 	}
 	if policy.Thresholds.RecoverSustain != time.Minute || policy.Thresholds.WSGrace != 20*time.Minute {
 		t.Errorf("durations = %s / %s, want 1m0s / 20m0s", policy.Thresholds.RecoverSustain, policy.Thresholds.WSGrace)
-	}
-	if policy.Prebuilt.SafetyWindow != 45*time.Second {
-		t.Errorf("safety window = %s, want 45s", policy.Prebuilt.SafetyWindow)
 	}
 	if policy.Slots.HeavyPerRepo != 2 {
 		t.Errorf("heavy_per_repo = %d, want 2", policy.Slots.HeavyPerRepo)
@@ -165,45 +156,28 @@ func TestValidatePolicyOrdering(t *testing.T) {
 	cases := []struct {
 		name string
 		th   Thresholds
-		pre  PrebuiltPolicy
 		want string
 	}{
 		{
 			"recover below defer",
 			func() Thresholds { th := DefaultThresholds(); th.IdleRecoverAt = 10; return th }(),
-			DefaultPrebuiltPolicy(),
 			KeyIdleRecoverAt,
 		},
 		{
 			"recover fraction above defer fraction",
 			func() Thresholds { th := DefaultThresholds(); th.LoadRecoverFrac = 1.2; return th }(),
-			DefaultPrebuiltPolicy(),
 			KeyLoadRecoverFrac,
 		},
 		{
 			"critical above warn",
 			func() Thresholds { th := DefaultThresholds(); th.MemAvailCriticalPct = 20; return th }(),
-			DefaultPrebuiltPolicy(),
 			KeyMemAvailCriticalPct,
-		},
-		{
-			"prebuilt recover below defer",
-			DefaultThresholds(),
-			func() PrebuiltPolicy { p := DefaultPrebuiltPolicy(); p.Thresholds.IdleRecoverAt = 10; return p }(),
-			KeyPrebuiltIdleRecoverAt,
-		},
-		{
-			"prebuilt recover fraction above defer fraction",
-			DefaultThresholds(),
-			func() PrebuiltPolicy { p := DefaultPrebuiltPolicy(); p.Thresholds.LoadRecoverFrac = 0.9; return p }(),
-			KeyPrebuiltLoadRecoverFrac,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			policy := DefaultPolicy()
 			policy.Thresholds = tc.th
-			policy.Prebuilt = tc.pre
 			err := validatePolicy(policy)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("validatePolicy = %v, want an error naming %s", err, tc.want)
@@ -215,23 +189,16 @@ func TestValidatePolicyOrdering(t *testing.T) {
 	}
 }
 
-// A prebuilt block is its own set: raising the standard idle threshold must not
-// move the prebuilt one, and vice versa.
-func TestPrebuiltBlockIsIndependentOfThresholds(t *testing.T) {
+// The prebuilt section was removed (#515): --set refuses its keys by name, and
+// the error is ErrRetiredKey so stored copies can be skipped instead.
+func TestRetiredPrebuiltKeyIsRefused(t *testing.T) {
 	var overrides PolicyOverrides
-	if err := overrides.SetKey(KeyIdleDeferBelow, "5"); err != nil {
-		t.Fatal(err)
+	err := overrides.SetKey("prebuilt.safety_window", "10s")
+	if !errors.Is(err, ErrRetiredKey) || !strings.Contains(err.Error(), "admission.prebuilt.safety_window") {
+		t.Fatalf("SetKey(prebuilt.safety_window) = %v, want ErrRetiredKey naming the key", err)
 	}
-	if err := overrides.SetKey(KeyPrebuiltIdleDeferBelow, "50"); err != nil {
-		t.Fatal(err)
-	}
-	policy := overrides.apply(DefaultPolicy(), SourceConfig, nil)
-	if policy.Thresholds.IdleDeferBelow != 5 || policy.Prebuilt.Thresholds.IdleDeferBelow != 50 {
-		t.Fatalf("thresholds = %g prebuilt = %g, want 5 and 50",
-			policy.Thresholds.IdleDeferBelow, policy.Prebuilt.Thresholds.IdleDeferBelow)
-	}
-	if policy.Prebuilt.Thresholds.IdleRecoverAt != 30 {
-		t.Errorf("prebuilt idle_recover_at = %g, want its own default 30", policy.Prebuilt.Thresholds.IdleRecoverAt)
+	if err := overrides.SetKey("prebuilts.safety_window", "10s"); errors.Is(err, ErrRetiredKey) || err == nil {
+		t.Fatalf("an unknown section = %v, want the unknown-key error", err)
 	}
 }
 
@@ -309,8 +276,8 @@ func TestPolicyRowsCoverEveryKeyWithItsSource(t *testing.T) {
 	if row := byKey[KeyUncoveredIgnoreNames]; row.Value != "(none)" {
 		t.Errorf("ignore_names row = %+v, want (none) for an unset list", row)
 	}
-	if row := byKey[KeyPrebuiltSafetyWindow]; row.Value != "30s" || row.Source != SourceDefault {
-		t.Errorf("safety_window row = %+v, want 30s (default)", row)
+	if _, ok := byKey["prebuilt.safety_window"]; ok {
+		t.Error("the removed prebuilt.safety_window key is still reported")
 	}
 }
 

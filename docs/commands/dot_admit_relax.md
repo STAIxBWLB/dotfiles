@@ -16,7 +16,6 @@ override is ignored and removed by the next evaluation.
 
 --set keys and examples:
   thresholds.recover_sustain=1m      thresholds.idle_defer_below=5
-  prebuilt.idle_defer_below=10       prebuilt.safety_window=10s
   slots.heavy_per_repo=2             slots.maintenance=2
   uncovered.enabled=false            uncovered.cpu_percent=0
   uncovered.ignore_names=node,rustc

@@ -777,12 +777,14 @@ func TestAdmitConfigPolicyReachesGateAndStatus(t *testing.T) {
 		`thresholds.defer_sustain:\s+1m0s \(default\)`,
 		`slots.heavy_per_repo:\s+2 \(config\)`,
 		`uncovered.ignore_names:\s+node \(config\)`,
-		`prebuilt.safety_window:\s+30s \(default\)`,
 	}
 	for _, want := range checks {
 		if !regexp.MustCompile(want).MatchString(out) {
 			t.Errorf("status does not show %s:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "prebuilt.") {
+		t.Errorf("status still shows a removed prebuilt key:\n%s", out)
 	}
 }
 
