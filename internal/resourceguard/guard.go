@@ -194,7 +194,7 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	// records the override all three acted on; the commit point below requires it
 	// to still be the active one.
 	var watch admission.RelaxWatch
-	if !light || relaxSetsSlots(policy.Relax) {
+	if !light || relaxSetsSlot(policy) {
 		// A light acquisition acts on the slot settings alone, so only an
 		// override of those must still be in force at the commit point.
 		watch.Note(policy)
@@ -289,21 +289,17 @@ func (a *adapter) acquire(ctx context.Context, opts Options) (func(), error) {
 	}, nil
 }
 
-// relaxSetsSlots reports whether an override changes the slot settings: a slot
-// bypass or a slots.* key.
-func relaxSetsSlots(r *admission.RelaxOverride) bool {
-	if r == nil {
+// relaxSetsSlot reports whether the active override set what a light
+// acquisition acts on: the maintenance slot capacity or a slot bypass.
+func relaxSetsSlot(p admission.Policy) bool {
+	if p.Relax == nil {
 		return false
 	}
-	if set, err := r.IgnoreSet(); err != nil || set.Slot {
+	if p.Source(admission.KeyMaintenanceSlots) == admission.SourceRelax {
 		return true
 	}
-	for key := range r.Set {
-		if strings.HasPrefix(key, admission.SectionSlots+".") {
-			return true
-		}
-	}
-	return false
+	set, err := p.Relax.IgnoreSet()
+	return err != nil || set.Slot
 }
 
 // CheckHost runs the host-pressure gate and the host-wide uncovered-work scan

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -253,53 +252,5 @@ func TestBrewFormulaUpgradeChecksHostLoad(t *testing.T) {
 				t.Fatalf("%s under load: %+v checks=%d mutations=%d", kind, r, checks, mutations)
 			}
 		})
-	}
-}
-
-// #515: the host check judged the first lookup's kind, so a package that turns
-// from a cask into a formula before the upgrade is refused, not upgraded
-// unchecked.
-func TestBrewKindChangeBeforeUpgradeIsRefused(t *testing.T) {
-	e, caskBinary, _ := brewFixture(t, "cask")
-	e.opts.ExplicitHome = false
-	formulaBinary := strings.Replace(caskBinary, "/Caskroom/", "/Cellar/", 1)
-	if err := os.MkdirAll(filepath.Dir(formulaBinary), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(formulaBinary, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(t.TempDir(), "codex")
-	if err := os.Symlink(caskBinary, link); err != nil {
-		t.Fatal(err)
-	}
-	infos, checks, mutations := 0, 0, 0
-	e.checkHost = func(context.Context) error { checks++; return nil }
-	e.exec = func(_ context.Context, c command) (string, error) {
-		if c.Args[0] == "info" {
-			infos++
-			if infos == 1 {
-				// The executable moves to a formula keg between the two lookups.
-				if err := os.Remove(link); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(formulaBinary, link); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if slices.Contains(c.Args, "--cask") {
-				return brewJSON("cask", "2.0.0", "homebrew/cask", false), nil
-			}
-			return brewJSON("formula", "2.0.0", "homebrew/core", false), nil
-		}
-		if c.Path == link {
-			return "codex 2.0.0", nil
-		}
-		mutations++
-		return "", nil
-	}
-	r := e.brewBinary(context.Background(), Entry{ID: "codex"}, "2.0.0", Update, link, binarySpecs()["codex"], ItemResult{Installed: "1.0.0"})
-	if r.Status != "deferred-provider" || !strings.Contains(r.Detail, "changed from cask codex to formula codex") || mutations != 0 || infos != 2 {
-		t.Fatalf("kind change: %+v infos=%d checks=%d mutations=%d", r, infos, checks, mutations)
 	}
 }

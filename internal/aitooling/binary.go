@@ -502,27 +502,8 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 		r.Detail = "installed version changed outside dot; inspect and re-adopt before updating"
 		return r
 	}
-	if p.kind == "formula" && !e.opts.Scheduled {
-		// A formula upgrade builds from source when no bottle fits the host, so it
-		// keeps the host-load check the other updates skip (#515). The scheduled
-		// pass already passed the full gate. The recheck below follows the check.
-		if err := e.checkHost(ctx); err != nil {
-			var deferred *resourceguard.DeferredError
-			if !errors.As(err, &deferred) {
-				r.Status, r.Detail = "failed", err.Error()
-				return r
-			}
-			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; rerun dot ai update --tool "+en.ID+" once the host is quiet (dot admit status shows why)"
-			return r
-		}
-	}
 	// Recheck immediately before mutation; do not silently install a moved target.
 	fresh, err := e.brewPackage(ctx, path, s)
-	// The host check above judged p's kind; a package that changed kind or name
-	// is a different plan.
-	if err == nil && (fresh.kind != p.kind || fresh.name != p.name) {
-		err = fmt.Errorf("homebrew package changed from %s %s to %s %s before installation; inspect and retry", p.kind, p.name, fresh.kind, fresh.name)
-	}
 	if err != nil || fresh.pinned || fresh.version != target {
 		r.Status = "deferred-provider"
 		r.Detail = "Homebrew metadata or pin changed before installation; inspect and retry"
@@ -534,6 +515,21 @@ func (e *Engine) brewBinary(ctx context.Context, en Entry, pin string, op Operat
 	live := ""
 	if path != "" {
 		live = drainNote(e.liveProcesses(ctx, en.Binary, path, "", s))
+	}
+	if fresh.kind == "formula" && !e.opts.Scheduled {
+		// A formula upgrade builds from source when no bottle fits the host, so it
+		// keeps the host-load check the other updates skip (#515). The scheduled
+		// pass already passed the full gate.
+		// Last before the mutation, so its decision holds at the boundary.
+		if err := e.checkHost(ctx); err != nil {
+			var deferred *resourceguard.DeferredError
+			if !errors.As(err, &deferred) {
+				r.Status, r.Detail = "failed", err.Error()
+				return r
+			}
+			r.Status, r.Detail = "deferred-resource-pressure", "a Homebrew formula upgrade may build from source: "+deferred.Reason+"; rerun dot ai update --tool "+en.ID+" once the host is quiet (dot admit status shows why)"
+			return r
+		}
 	}
 	if err = e.applyBrew(ctx, fresh, target, path != ""); err != nil {
 		r.Status = "failed"

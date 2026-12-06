@@ -10,9 +10,9 @@ Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred
 for host load, except a Homebrew formula upgrade: it can build from source, so
 it defers on a busy host. The unattended weekly pass keeps the full host-load
-gate. Unavailable metadata, unsupported adapters, a busy
-maintenance slot, authentication and trust remain explicitly pending; no
-blanket plugin, marketplace, or skill update runs.
+gate. Unavailable metadata, unsupported adapters, a busy maintenance slot,
+authentication and trust remain explicitly pending; no blanket plugin,
+marketplace, or skill update runs.
 
 ```
 dot ai update [flags]
