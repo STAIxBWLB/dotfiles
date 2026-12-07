@@ -18,10 +18,9 @@ import (
 )
 
 // hotHostPaths are host files both Macs rewrite on their own (#181):
-// Claude Code rewrites ~/.claude.json whenever it starts, and the skills
-// sync rewrites its manifests. Newest-wins then drops whatever only the
-// losing copy had.
-var hotHostPaths = []string{".claude.json", ".claude/skills/synced/*/manifest.json"}
+// Claude Code rewrites ~/.claude.json whenever it starts. Newest-wins then
+// drops whatever only the losing copy had.
+var hotHostPaths = []string{".claude.json"}
 
 // defaultHotKeys are the top-level keys compared for a hot JSON file with no
 // host_merge policy: losing one of these entries loses an MCP server or a
@@ -397,19 +396,12 @@ func hostMergeRefusal(merges []hostMerge, where string) error {
 // additiveHomeEntries is the additive pass's list: home-paths.txt without
 // the entries the tracked pass owns (peerHomeUntrackedList's rule).
 func additiveHomeEntries(cfg *Config) ([]string, error) {
-	body, err := os.ReadFile(PeerHomePathsFile(cfg.LocalPaths))
+	active, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
-	}
-	var active []string
-	for _, line := range strings.Split(string(body), "\n") {
-		entry := strings.TrimSpace(line)
-		if entry != "" && !strings.HasPrefix(entry, "#") {
-			active = append(active, entry)
-		}
 	}
 	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths))
 	if err != nil && !os.IsNotExist(err) {

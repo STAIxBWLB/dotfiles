@@ -451,10 +451,10 @@ func TestPeerHomeTransferArgs_NoUpdateScopedNulList(t *testing.T) {
 
 // TestPeerHomeSync_StripsTrackedEntries pins the split: an entry the tracked
 // pass owns — by exact match or by nesting in either direction — is removed
-// from the additive pass's --files-from, and with no overlap the original
-// list is used byte-identically.
+// from the additive pass's --files-from, and rsync never reads home-paths.txt
+// itself, even with no tracked list.
 func TestPeerHomeSync_StripsTrackedEntries(t *testing.T) {
-	_, target, cfg := homeFlagSandbox(t)
+	_, _, cfg := homeFlagSandbox(t)
 	if err := os.MkdirAll(cfg.LocalPaths.StoreDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestPeerHomeSync_StripsTrackedEntries(t *testing.T) {
 		t.Errorf("filtered list = %q, want only .ssh kept; tracked mem and ancestor .claude removed", dynBody)
 	}
 
-	// Non-vacuity: with no tracked list, the pass reads the original file.
+	// With no tracked list the pass still reads a generated list.
 	if err := os.Remove(PeerHomeTrackedFile(cfg.LocalPaths)); err != nil {
 		t.Fatal(err)
 	}
@@ -514,11 +514,12 @@ func TestPeerHomeSync_StripsTrackedEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(logged), "--files-from="+original) {
-		t.Errorf("without a tracked list the additive pass must read the original file:\n%s", logged)
+	if strings.Contains(string(logged), "--files-from="+original) {
+		t.Errorf("rsync read home-paths.txt directly:\n%s", logged)
 	}
-	if strings.Contains(string(logged), target+"/.dotfiles") && strings.Contains(string(logged), "untracked.dyn") {
-		t.Errorf("without overlap a filtered list was still materialized:\n%s", logged)
+	dynPath = strings.Fields(string(logged)[strings.Index(string(logged), marker)+len(marker):])[0]
+	if dynBody, err = os.ReadFile(dynPath); err != nil || !strings.Contains(string(dynBody), "mem\n.claude\n") {
+		t.Errorf("generated list = %q (%v), want every entry kept", dynBody, err)
 	}
 }
 

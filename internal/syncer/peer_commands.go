@@ -66,6 +66,9 @@ const peerHomePathsHeader = `# dot peer home-paths.txt — host-local paths carr
 # per-machine trust state, merging it is meaningless, and overwriting it with the
 # peer's copy deletes the host key for the channel this sync runs over. That is
 # not hypothetical - it happened on the first real run and broke the next ssh.
+#
+# .claude/skills/synced is excluded in code too: each Mac downloads it from
+# the Claude account, so the copies diverge on every download.
 .ssh
 .gitconfig
 .config/git
@@ -675,6 +678,11 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	direction := runDirection(opts.PushOnly, opts.PullOnly)
 	var merges []hostMerge
 	if !opts.SkipHome {
+		// A home-paths.txt the additive pass would refuse stops the run
+		// before anything moves.
+		if _, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths)); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
 		m, err := planHostMerges(ctx, probe, cfg)
 		if err != nil {
 			return nil, err
@@ -1358,6 +1366,7 @@ func peerHomeAdditiveArgs(cfg *Config, list string, report, createOnly bool) []s
 		"--exclude=agent", "--exclude=agent/**", "--exclude=*.sock",
 		"--exclude=/.codex/config.toml",
 		"--exclude=.DS_Store")
+	args = append(args, peerHomeSkipExcludes()...)
 	// A host_merge file is never newest-wins input, by config rather than by
 	// who has a copy when: a stale save by a running app stays on its own
 	// Mac, and the next two-way run's merge restores it there (#181).

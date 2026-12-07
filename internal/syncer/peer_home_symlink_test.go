@@ -791,3 +791,119 @@ func TestPeerInventoryArgsItemizeDeviceWithRealRsync(t *testing.T) {
 		}
 	}
 }
+
+// #533: both Macs rewrite .claude/skills/synced from the Claude account, so no
+// host-path pass may compare, move or tombstone it.
+func TestPeerHomeTrackedSkipsSyncedClaudeSkills(t *testing.T) {
+	cfg, _, local, peer := peerHomeTrackedFixture(t, ".claude/skills\n")
+	writePeerHomeFile(t, local, ".claude/skills/keep/SKILL.md", "keep", peerHomeFixedTime)
+	writePeerHomeFile(t, peer, ".claude/skills/keep/SKILL.md", "keep", peerHomeFixedTime)
+	writePeerHomeFile(t, local, ".claude/skills/synced/a/.last-complete-round", "here", peerHomeFixedTime)
+	writePeerHomeFile(t, peer, ".claude/skills/synced/a/.last-complete-round", "peer", peerHomeFixedTime.Add(time.Hour))
+	writePeerHomeFile(t, peer, ".claude/skills/synced/b/SKILL.md", "peer only", peerHomeFixedTime)
+	seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{
+		".claude/skills/keep/SKILL.md":                 peerHomeFP(t, local, ".claude/skills/keep/SKILL.md"),
+		".claude/skills/synced/gone/SKILL.md":          {Size: 1},
+		".claude/skills/synced/a/.last-complete-round": {Size: 1},
+	})
+	tp, err := planPeerHomeTracked(context.Background(), peerScheduleRunner(false), cfg, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel := range tp.local {
+		if skippedPeerHomeRel(rel) {
+			t.Errorf("local inventory has %s", rel)
+		}
+	}
+	for rel := range tp.plan.RemoteBefore {
+		if skippedPeerHomeRel(rel) {
+			t.Errorf("remote inventory has %s", rel)
+		}
+	}
+	if tp.plan.HasChanges() || tp.plan.HasConflicts() {
+		t.Fatalf("plan touches synced skills: %+v", tp.plan)
+	}
+	tombs, err := computeHomeTombstones(tp.local, tp.baseline, tp.entries)
+	if err != nil || len(tombs) != 0 {
+		t.Fatalf("tombstones=%v, %v", tombs, err)
+	}
+}
+
+// A path below .claude/skills/synced listed directly is not reached through
+// its parent, so the rsync rule has to match descendants too.
+func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
+	const rel = ".claude/skills/synced/b/SKILL.md"
+	cfg, _, local, peer := peerHomeTrackedFixture(t, rel+"\n")
+	writePeerHomeFile(t, local, rel, "here", peerHomeFixedTime)
+	writePeerHomeFile(t, peer, rel, "peer", peerHomeFixedTime.Add(time.Hour))
+	if tp, err := planPeerHomeTracked(context.Background(), peerScheduleRunner(false), cfg, nil, false); err != nil || tp != nil {
+		t.Fatalf("tracked plan for a skipped-only list = %+v, %v", tp, err)
+	}
+	if snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{rel}, nil, false); err != nil || len(snap) != 0 {
+		t.Fatalf("remote inventory = %+v, %v", snap, err)
+	}
+	if err := os.WriteFile(PeerHomePathsFile(cfg.LocalPaths), []byte(".claude/skills\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := additiveHomeEntries(cfg); err != nil || len(got) != 1 || got[0] != ".claude/skills" {
+		t.Fatalf("additive entries = %v, %v; the skipped tracked entry must not take .claude/skills", got, err)
+	}
+	list := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(list, []byte(rel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
+	if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+		t.Fatalf("additive rsync: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
+		t.Fatalf("additive pass copied %s: %v", rel, err)
+	}
+}
+
+// .claude/skills/synced is excluded whatever its type or letter case, and an
+// additive entry rsync could read with a transfer-root marker is refused.
+func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
+	cfg, _, local, _ := peerHomeTrackedFixture(t, ".unrelated\n")
+	writePeerHomeFile(t, local, ".claude/skills/a/SKILL.md", "a", peerHomeFixedTime)
+	writePeerHomeFile(t, local, ".claude/skills/Synced/b/SKILL.md", "b", peerHomeFixedTime)
+	if err := os.Symlink("a", filepath.Join(local, ".claude/skills/synced")); err != nil && !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "list")
+	for _, bad := range []string{".claude/./skills", "../.claude/./skills", ".claude//skills", "./.claude", "# c\r.claude/./skills", "notes ", " .claude"} {
+		if err := os.WriteFile(src, []byte(".claude/skills\n"+bad+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := peerHomeUntrackedList(cfg, src, true); err == nil {
+			t.Errorf("unclean additive entry %q was accepted", bad)
+		}
+	}
+	if err := os.WriteFile(src, []byte(".claude/skills\n; old/../.claude\n.claude/skills/Synced\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, cleanup, err := peerHomeUntrackedList(cfg, src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	dst := t.TempDir()
+	args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
+	if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+		t.Fatalf("additive rsync: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".claude/skills/a/SKILL.md")); err != nil {
+		t.Fatalf("listed sibling not copied in place: %v", err)
+	}
+	for _, rel := range []string{".claude/skills/synced", ".claude/skills/Synced", "skills", "Synced"} {
+		if _, err := os.Lstat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
+			t.Errorf("additive pass copied %s: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{".Claude/Skills/SYNCED/x", ".claude/skills/synced"} {
+		if !skippedPeerHomeRel(rel) {
+			t.Errorf("skippedPeerHomeRel(%q) = false", rel)
+		}
+	}
+}
