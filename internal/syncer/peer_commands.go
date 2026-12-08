@@ -627,6 +627,11 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 		if err := validateHostMerge(cfg.HostMerge); err != nil {
 			return nil, err
 		}
+		// A host-path list either pass would refuse stops the run here,
+		// before the workspace names normalize or anything moves (#538).
+		if err := validatePeerHomeLists(cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	// The linked-worktree exclude is a sticky union of the stored list, local
@@ -678,11 +683,6 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	direction := runDirection(opts.PushOnly, opts.PullOnly)
 	var merges []hostMerge
 	if !opts.SkipHome {
-		// A home-paths.txt the additive pass would refuse stops the run
-		// before anything moves.
-		if _, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths)); err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
 		m, err := planHostMerges(ctx, probe, cfg)
 		if err != nil {
 			return nil, err

@@ -123,15 +123,17 @@ func runPeerHomePathsGetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) 
 
 func runPeerHomePathsSet(cmd *cobra.Command, _ []string) error {
 	return runPeerHomePathsSetAt(cmd, syncer.PeerHomePathsFile,
-		"peer home-path list", "peer host paths updated")
+		"peer home-path list", "peer host paths updated", false)
 }
 
 func runPeerHomeTrackedSet(cmd *cobra.Command, _ []string) error {
 	return runPeerHomePathsSetAt(cmd, syncer.PeerHomeTrackedFile,
-		"peer tracked home-path list", "peer tracked host paths updated")
+		"peer tracked home-path list", "peer tracked host paths updated", true)
 }
 
-func runPeerHomePathsSetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) string, label, success string) error {
+// refuseCR is set for the tracked list, whose records end at LF only: a
+// bare CR would otherwise sit inside an entry (#538).
+func runPeerHomePathsSetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) string, label, success string, refuseCR bool) error {
 	bs, err := syncer.Bootstrap(peerBootstrapOptions(cmd))
 	if err != nil {
 		return err
@@ -146,6 +148,9 @@ func runPeerHomePathsSetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) 
 	content := strings.ReplaceAll(string(body), "\r\n", "\n")
 	if strings.ContainsRune(content, '\x00') {
 		return fmt.Errorf("%s contains a NUL byte", label)
+	}
+	if refuseCR && strings.ContainsRune(content, '\r') {
+		return fmt.Errorf("%s contains a carriage return outside a CRLF line ending; put each path on its own line", label)
 	}
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
