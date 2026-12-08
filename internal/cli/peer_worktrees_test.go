@@ -113,3 +113,42 @@ func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
 		t.Fatalf("skippedHomePaths = %v, want [%s]", status.SkippedHomePaths, excluded)
 	}
 }
+
+func TestPeerStatusChecksSelectionsForOutsideHomeExclusion(t *testing.T) {
+	home, _ := goldenSyncFixture(t)
+	external := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(external, "skills", "synced"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{".claude", "alias"} {
+		if err := os.Symlink(external, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, err := runDotForTest("peer", "status", "--json")
+	if err != nil {
+		t.Fatalf("peer status --json: %v\nstderr=%s", err, stderr)
+	}
+	var status struct {
+		SkippedHomePaths     []string `json:"skippedHomePaths"`
+		HomeSelectionsNeeded bool     `json:"homeSelectionsNeeded"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.HomeSelectionsNeeded || len(status.SkippedHomePaths) != 0 {
+		t.Fatalf("unexpected status exclusions: %+v", status)
+	}
+	t.Setenv(syncer.PeerStatusHomeSelectionsEnv, `["alias/skills/","other"]`)
+	out, stderr, err = runDotForTest("peer", "status", "--json")
+	if err != nil {
+		t.Fatalf("peer selection check: %v\nstderr=%s", err, stderr)
+	}
+	var aliases []string
+	if err := json.Unmarshal([]byte(out), &aliases); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(aliases, []string{"alias/skills/synced"}) {
+		t.Fatalf("peer selection aliases = %v", aliases)
+	}
+}
