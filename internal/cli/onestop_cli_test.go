@@ -206,6 +206,42 @@ func TestOnestopRestoreCrossHost(t *testing.T) {
 	}
 }
 
+func TestOnestopRestoreScopesKiroWarningToExplicitHome(t *testing.T) {
+	f := newOnestopFixture(t)
+	if _, stderr, err := runDotForTest("backup", "--yes", "--to", f.root, "--scope", "ai"); err != nil {
+		t.Fatalf("backup: %v\n%s", err, stderr)
+	}
+	aiHost := filepath.Join(f.root, "ai-config", f.host)
+	snapshot := filepath.Join(aiHost, latestVersion(t, aiHost))
+	const kiroPath = ".kiro/settings/mcp.json"
+	writeCLITestFile(t, filepath.Join(snapshot, "home", kiroPath), `{"mcpServers":{}}`)
+
+	for _, mode := range []string{"flag", "environment"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			args := []string{"restore", "--yes", "--from", f.root, "--scope", "ai"}
+			if mode == "flag" {
+				args = append(args, "--home", home)
+			} else {
+				t.Setenv("DOTFILES_HOME", home)
+			}
+			_, stderr, err := runDotForTest(args...)
+			if err != nil {
+				t.Fatalf("restore: %v\n%s", err, stderr)
+			}
+			prefix := "/usr/bin/env -i HOME='" + home + "' PATH="
+			if strings.Count(stderr, prefix) != 2 ||
+				!strings.Contains(stderr, kiroPath+" was not restored") ||
+				!strings.Contains(stderr, "asuite sync --hosts kiro --apply") {
+				t.Fatalf("expected both Kiro commands to target %s, got %q", home, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(home, kiroPath)); !os.IsNotExist(err) {
+				t.Fatalf("archived Kiro config should not be restored: %v", err)
+			}
+		})
+	}
+}
+
 func TestOnestopRestoreProfileFailureAborts(t *testing.T) {
 	f := newOnestopFixture(t)
 	// Only an AI snapshot exists — no profile tree.

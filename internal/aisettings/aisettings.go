@@ -41,6 +41,7 @@ var (
 const (
 	claudeStateRelPath = ".claude.json"
 	codexConfigRelPath = ".codex/config.toml"
+	kiroMCPRelPath     = ".kiro/settings/mcp.json"
 )
 
 // Entry describes one home-relative path managed by the AI config archive.
@@ -113,11 +114,12 @@ type Status struct {
 
 // Engine executes AI config backup/restore/export/import operations.
 type Engine struct {
-	Runner   *exec.Runner
-	HomeDir  string
-	Root     string
-	Hostname string
-	User     string
+	Runner       *exec.Runner
+	HomeDir      string
+	ExplicitHome bool
+	Root         string
+	Hostname     string
+	User         string
 }
 
 // Entries returns the static AI config manifest.
@@ -138,7 +140,6 @@ func Entries(includeAuth bool) []Entry {
 		{Tool: "codex", Path: ".codex/rules", Description: "Codex rules"},
 		{Tool: "agents", Path: AgentsSSOTRelPath, Description: "AI agents SSOT"},
 		{Tool: "kiro", Path: ".kiro/steering/AGENTS.md", Description: "Kiro global steering instructions"},
-		{Tool: "kiro", Path: ".kiro/settings/mcp.json", Description: "Kiro CLI MCP servers"},
 		{Tool: "kimi", Path: ".kimi-code/AGENTS.md", Description: "Kimi Code global instructions"},
 		{Tool: "kimi", Path: ".kimi-code/mcp.json", Description: "Kimi Code MCP servers"},
 		// Unlike .codex/config.toml this needs no restore guard: kimi stores
@@ -1151,6 +1152,9 @@ func (e *Engine) restoreFromSnapshotRoot(root string, includeAuth bool) (*Summar
 	if err != nil {
 		return nil, err
 	}
+	if info, err := os.Lstat(filepath.Join(root, homePrefix, kiroMCPRelPath)); err == nil && info.Mode().IsRegular() {
+		e.Runner.Logger.Warn(kiroMCPRelPath + " was not restored because agent-suite owns Kiro MCP settings. Run " + kiroMCPSyncSteps(e.HomeDir, e.ExplicitHome))
+	}
 	// One pre-restore dir per restore run, so the user gets a single
 	// "previous files" location instead of one fragment per entry.
 	preRoot := e.preRestoreDir(time.Now())
@@ -1306,6 +1310,7 @@ func validatedRestoreEntries(root string, includeAuth bool) ([]validatedRestoreE
 	// list them, so they are recognized and skipped rather than rejected as
 	// unknown.
 	retiredSources := map[string]bool{
+		kiroMCPRelPath:      true, // agent-suite owns Kiro MCP settings
 		".cursor/AGENTS.md": true,
 		".grok/AGENTS.md":   true,
 	}

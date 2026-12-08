@@ -2,6 +2,7 @@ package aisettings
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"log/slog"
@@ -757,17 +758,22 @@ func TestRestoreMigratesLegacyCopilotPath(t *testing.T) {
 	}
 }
 
-// Snapshots written while Cursor was in the agents registry carry a
-// .cursor/AGENTS.md manifest entry — recorded even when the file was absent.
-// The retired entry must not fail the restore; it is skipped, not restored.
-func TestRestoreSkipsRetiredCursorEntry(t *testing.T) {
+// Older snapshots can carry paths removed from the archive inventory.
+func TestRestoreSkipsRetiredEntries(t *testing.T) {
 	eng, home, _ := testEngine(t)
-	version := "retired-cursor"
+	var warnings bytes.Buffer
+	eng.Runner.Logger = slog.New(slog.NewTextHandler(&warnings, nil))
+	version := "retired-entries"
 	root := eng.VersionPath(version)
 	mustWrite(t, filepath.Join(root, homePrefix, ".cursor", "AGENTS.md"), []byte("# instructions\n"))
 	mustWrite(t, filepath.Join(root, homePrefix, ".grok", "AGENTS.md"), []byte("# instructions\n"))
 	mustWrite(t, filepath.Join(root, homePrefix, ".codex", "config.toml"), []byte("model = \"gpt\"\n"))
+	const kiroMCP = ".kiro/settings/mcp.json"
+	const liveKiro = `{"mcpServers":{"kept":{"command":"live"}}}`
+	mustWrite(t, filepath.Join(root, homePrefix, kiroMCP), []byte(`{"mcpServers":{}}`))
+	mustWrite(t, filepath.Join(home, kiroMCP), []byte(liveKiro))
 	manifest, err := yaml.Marshal(ArchiveManifest{Schema: archiveVersion, Entries: []EntrySummary{
+		{Tool: "kiro", Path: kiroMCP},
 		{Tool: "cursor", Path: ".cursor/AGENTS.md"},
 		{Tool: "grok", Path: ".grok/AGENTS.md"},
 		{Tool: "codex", Path: ".codex/config.toml"},
@@ -777,13 +783,20 @@ func TestRestoreSkipsRetiredCursorEntry(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(root, "manifest.yaml"), manifest)
 	if _, err := eng.Restore(RestoreOptions{Version: version}); err != nil {
-		t.Fatalf("restore snapshot with retired cursor entry: %v", err)
+		t.Fatalf("restore snapshot with retired entries: %v", err)
+	}
+	const kiroWarning = ".kiro/settings/mcp.json was not restored because agent-suite owns Kiro MCP settings. Run asuite sync --hosts kiro (preview), then asuite sync --hosts kiro --apply"
+	if strings.Count(warnings.String(), kiroWarning) != 1 {
+		t.Fatalf("expected one Kiro migration warning, got %q", warnings.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".cursor", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("retired cursor target should not be restored: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".grok", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("retired grok target should not be restored: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(home, kiroMCP)); err != nil || string(got) != liveKiro {
+		t.Fatalf("live Kiro MCP config changed: %q, %v", got, err)
 	}
 	got, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
 	if err != nil {

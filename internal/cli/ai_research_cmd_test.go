@@ -50,7 +50,7 @@ func TestResearchInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %s", err, errOut)
 	}
-	for _, want := range []string{"would write " + files["kiro"], "would write " + files["copilot"], "ares setup all --apply", "ares setup agy --apply"} {
+	for _, want := range []string{"would write " + files["copilot"], "ares setup all --apply", "ares setup agy --apply"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("dry run output misses %q:\n%s", want, out)
 		}
@@ -60,45 +60,49 @@ func TestResearchInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	}
 }
 
-// AC1/AC2: install registers `ares mcp` for Kiro and Copilot, and a second run changes nothing.
-func TestResearchInstallRegistersKiroAndCopilotIdempotently(t *testing.T) {
+// AC1/AC2: install registers `ares mcp` for Copilot, and a second run changes nothing.
+func TestResearchInstallRegistersCopilotIdempotently(t *testing.T) {
 	ares := fakeAres(t, "0.1.0")
 	home, files := researchFixture(t)
 	ssotBefore := readFile(t, ssotFor(t, home))
 	existingBlock := "\n<!-- dotfiles:ares:start -->\ntext from asuite\n<!-- dotfiles:ares:end -->\n"
 	writeCLITestFile(t, ssotFor(t, home), ssotBefore+existingBlock)
-	claudeBefore, codexBefore := readFile(t, files["claude"]), readFile(t, files["codex"])
+	before := snapshotFiles(t, files)
 	cfg := writeAgentsConfig(t, home, "kiro", "copilot")
 	for i := 0; i < 2; i++ {
 		if _, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "mcp", "install", "ares"); err != nil {
 			t.Fatalf("%v %s", err, errOut)
 		}
 	}
-	var kiro struct {
-		Servers map[string]map[string]any `json:"mcpServers"`
-		Keep    bool                      `json:"keep"`
+	var copilot struct {
+		Servers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Type    string   `json:"type"`
+			Tools   []string `json:"tools"`
+		} `json:"mcpServers"`
 	}
-	if err := json.Unmarshal([]byte(readFile(t, files["kiro"])), &kiro); err != nil {
+	if err := json.Unmarshal([]byte(readFile(t, files["copilot"])), &copilot); err != nil {
 		t.Fatal(err)
 	}
-	if kiro.Servers["ares"]["command"] != ares || kiro.Servers["other"] == nil || !kiro.Keep {
-		t.Fatalf("kiro config: %+v", kiro)
-	}
-	if copilot := readFile(t, files["copilot"]); !strings.Contains(copilot, `"ares"`) || !strings.Contains(copilot, `"tools": [`) {
-		t.Fatalf("copilot entry shape:\n%s", copilot)
+	entry := copilot.Servers["ares"]
+	if entry.Command != ares || strings.Join(entry.Args, ",") != "mcp" || entry.Type != "local" || strings.Join(entry.Tools, ",") != "*" {
+		t.Fatalf("Copilot entry: %+v", entry)
 	}
 	if got := readFile(t, ssotFor(t, home)); got != ssotBefore+existingBlock {
 		t.Fatalf("MCP registration changed family instructions:\n%s", got)
 	}
-	if readFile(t, files["claude"]) != claudeBefore || readFile(t, files["codex"]) != codexBefore {
-		t.Fatal("install touched a file dot does not own")
+	for _, host := range []string{"kiro", "claude", "codex"} {
+		if readFile(t, files[host]) != before[host] {
+			t.Errorf("install changed %s", host)
+		}
 	}
 	out, _, err := runDotForTest("--home", home, "--config", cfg, "--dry-run", "ai", "mcp", "install", "ares")
 	if err != nil || !strings.Contains(out, "Nothing to change") {
 		t.Fatalf("not idempotent: %v\n%s", err, out)
 	}
 	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "mcp", "status", "ares")
-	if err != nil || strings.Count(out, "ready") != 3 || !strings.Contains(out, "0.1.0 (supported "+aisettings.AresSupportedRange+", compiled fallback)") || strings.Contains(out+errOut, "outside the supported range") {
+	if err != nil || strings.Count(out, "ready") != 2 || !strings.Contains(out, "0.1.0 (supported "+aisettings.AresSupportedRange+", compiled fallback)") || strings.Contains(out+errOut, "outside the supported range") {
 		t.Fatalf("status after install: %v\n%s%s", err, out, errOut)
 	}
 }

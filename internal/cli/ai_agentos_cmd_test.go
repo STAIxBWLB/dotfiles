@@ -147,7 +147,7 @@ func TestAIMemoryStatusAndDryRunAreReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("memory status: %v\nstderr=%s", err, errOut)
 	}
-	for _, want := range []string{"amem Status", "kimi", "qwen", "agy", "kiro", "copilot", "pi", "instructions", "0.14.0"} {
+	for _, want := range []string{"amem Status", "kimi", "qwen", "agy", "copilot", "pi", "instructions", "0.14.0"} {
 		if !strings.Contains(status, want) {
 			t.Fatalf("memory status missing %q:\n%s", want, status)
 		}

@@ -16,9 +16,9 @@ func newAIVaultCmd() *cobra.Command {
 		Use:   "vault",
 		RunE:  runAIGroupHelp,
 		Short: "Register vmem as the agents' vault server",
-		Long: `Register vmem (@staix/vault-mem) as the agents' vault server for Kiro and
-GitHub Copilot, and print the 'vmem setup' lines for Claude Code, Codex, Kimi,
-Qwen, pi, jcode and Antigravity, which vmem registers itself.
+		Long: `Register vmem (@staix/vault-mem) as the agents' vault server for GitHub
+Copilot, and print the 'vmem setup' lines for Claude Code, Codex, Kimi, Qwen,
+pi, jcode and Antigravity, which vmem registers itself.
 
 dot runs no vault process and installs vmem only on request: install the exact
 version yourself or with 'dot ai family install vmem', then run
@@ -57,14 +57,16 @@ func newVmemManagerFromCmd(cmd *cobra.Command) (*aisettings.VmemManager, error) 
 func newAIVaultInstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "install",
-		Short: "Register vmem's MCP server for Kiro and Copilot",
-		Long: `Add the vmem MCP server ('vmem mcp') to the Kiro and Copilot configs when
-those agents are selected and print the 'vmem setup' lines for other agents.
+		Short: "Register vmem's MCP server for Copilot",
+		Long: `Add the vmem MCP server ('vmem mcp') to the Copilot config when
+Copilot is selected and print the 'vmem setup' lines for other agents.
 Every other server and key is preserved. Use 'dot ai agents apply' to refresh
 family instructions. Re-running changes nothing.
 
 vmem must already be installed (an @staix/vault-mem release inside the range
-'dot ai mcp status vmem' names) and on PATH. With --dry-run nothing is written.`,
+'dot ai mcp status vmem' names) and on PATH. With --dry-run nothing is written.
+For Kiro, preview agent-suite changes with 'asuite sync --hosts kiro', then
+run 'asuite sync --hosts kiro --apply'.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -94,7 +96,7 @@ vmem must already be installed (an @staix/vault-mem release inside the range
 				verb = "would write"
 			}
 			if len(result.ConfigPaths) == 0 {
-				p.Line("Nothing to change: Kiro and Copilot already register vmem or are not selected")
+				p.Line("Nothing to change: Copilot already registers vmem or is not selected")
 			}
 			for _, path := range result.ConfigPaths {
 				p.Line("%s %s", verb, path)
@@ -130,7 +132,7 @@ func newAIVaultStatusCmd() *cobra.Command {
 			for _, row := range []struct {
 				label, id string
 				ok        bool
-			}{{"kiro", "kiro", status.KiroMCP}, {"copilot", "copilot", status.CopilotMCP}} {
+			}{{"copilot", "copilot", status.CopilotMCP}} {
 				if !status.Selected[row.id] {
 					p.Bullet(ui.StyleHint.Render(ui.MarkAbsent), fmt.Sprintf("%-13s %-12s %s", ui.StyleValue.Render(row.label), "not selected", "dot manages no config for it"))
 					continue

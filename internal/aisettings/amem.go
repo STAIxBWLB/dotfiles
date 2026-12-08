@@ -3,9 +3,7 @@ package aisettings
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/toolversion"
 )
 
@@ -54,7 +53,6 @@ type AmemInstallResult struct {
 
 // AmemStatus is the read-only health of the amem integration.
 type AmemStatus struct {
-	KiroMCP    bool
 	CopilotMCP bool
 	// PiAgents reports pi's instructions target. `amem setup pi` registers its
 	// MCP server and capture extension.
@@ -91,8 +89,8 @@ func supportedRange(m toolversion.Manifest, fallback string) string {
 	return fallback
 }
 
-// AmemManager registers amem's MCP stdio server for Kiro and Copilot, the agents
-// `amem setup` does not cover. It writes no launchd agent and starts no process.
+// AmemManager registers amem's MCP stdio server for Copilot, which
+// `amem setup` does not configure. It writes no launchd agent and starts no process.
 type AmemManager struct {
 	HomeDir string
 	// AmemPath is the absolute path of the amem executable. Required to install.
@@ -135,35 +133,18 @@ func (m *AmemManager) PiAgentsPath() string {
 	return filepath.Join(m.HomeDir, ".pi", "agent", "AGENTS.md")
 }
 
-func (m *AmemManager) KiroMCPPath() string {
-	return filepath.Join(m.HomeDir, ".kiro", "settings", "mcp.json")
-}
-
 func (m *AmemManager) CopilotMCPPath() string {
 	return filepath.Join(m.HomeDir, ".copilot", "mcp-config.json")
 }
 
-type mcpEntryVariant int
-
-const (
-	mcpVariantKiro    mcpEntryVariant = iota // kiro: command + args, plus "disabled": false
-	mcpVariantCopilot                        // copilot: adds "type": "local", "tools": ["*"]
-)
-
-type mcpTarget struct {
-	agent   string
-	path    string
-	variant mcpEntryVariant
+func kiroMCPSyncSteps(home string, explicit bool) string {
+	engine := aitooling.New(aitooling.Options{HomeDir: home, ExplicitHome: explicit})
+	command := engine.SuiteCommandPrefix() + "asuite sync --hosts kiro"
+	return command + " (preview), then " + command + " --apply"
 }
 
-// targets are the MCP configs dot writes. Kimi, Qwen and Antigravity are left to
-// `amem setup`, which keeps undo receipts a second writer would break and sets
-// Antigravity up per repository, never in the global config.
-func (m *AmemManager) targets() []mcpTarget {
-	return []mcpTarget{
-		{"kiro", m.KiroMCPPath(), mcpVariantKiro},
-		{"copilot", m.CopilotMCPPath(), mcpVariantCopilot},
-	}
+func kiroMCPSetup(home string, explicit bool) string {
+	return "Kiro (agent-suite v0.1.15+, in the intended Kiro profile): " + kiroMCPSyncSteps(home, explicit)
 }
 
 func (m *AmemManager) selected(agent string) bool {
@@ -193,7 +174,7 @@ func (m *AmemManager) manualLines() []string {
 // Plan returns what Install would change, writing nothing.
 func (m *AmemManager) Plan() (AmemInstallResult, error) { return m.install(true) }
 
-// Install registers amem as an MCP server for Kiro and Copilot when selected,
+// Install registers amem as an MCP server for Copilot when selected,
 // and returns the `amem setup` lines for the rest. It never starts
 // a process and writes no launchd agent.
 func (m *AmemManager) Install() (AmemInstallResult, error) { return m.install(false) }
@@ -208,116 +189,12 @@ func (m *AmemManager) install(dryRun bool) (AmemInstallResult, error) {
 		return AmemInstallResult{}, errors.New("--home or DOTFILES_HOME requires an explicit agent selection; select agents with dot ai setup --agents <ids> for that home, or pass --config with modules.ai.tooling.agents")
 	}
 	result := AmemInstallResult{Manual: m.manualLines()}
-	for _, target := range m.targets() {
-		if !m.selected(target.agent) {
-			continue
-		}
-		changed, err := ensureAmemEntry(target.path, m.AmemPath, target.variant, dryRun)
-		if err != nil {
-			return result, err
-		}
-		if changed {
-			result.ConfigPaths = append(result.ConfigPaths, target.path)
-		}
+	if m.selected("kiro") {
+		result.Manual = append(result.Manual, kiroMCPSetup(m.HomeDir, m.ExplicitHome))
 	}
-	return result, nil
-}
-
-func amemEntry(amemPath string, variant mcpEntryVariant) map[string]any {
-	entry := map[string]any{"command": amemPath, "args": []string{"mcp"}}
-	switch variant {
-	case mcpVariantKiro:
-		entry["disabled"] = false
-	case mcpVariantCopilot:
-		entry["type"] = "local"
-		entry["tools"] = []string{"*"}
-	}
-	return entry
-}
-
-// ensureAmemEntry merges the amem server into a config's mcpServers, preserving
-// every other server and top-level key. It reports whether the file changed.
-func ensureAmemEntry(path, amemPath string, variant mcpEntryVariant, dryRun bool) (bool, error) {
-	doc := map[string]json.RawMessage{}
-	raw, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return false, err
-	}
-	// agy ships its MCP config as an empty file; treat that as no servers.
-	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return false, fmt.Errorf("parse MCP config %s: %w", path, err)
-		}
-		if doc == nil { // the file holds a JSON null
-			doc = map[string]json.RawMessage{}
-		}
-	}
-	// "mcpServers": null unmarshals to a nil map, which cannot be assigned to: start from an empty one.
-	servers := map[string]json.RawMessage{}
-	if current := doc["mcpServers"]; len(current) > 0 && string(bytes.TrimSpace(current)) != "null" {
-		if err := json.Unmarshal(current, &servers); err != nil {
-			return false, fmt.Errorf("parse mcpServers in %s: %w", path, err)
-		}
-		if servers == nil {
-			servers = map[string]json.RawMessage{}
-		}
-	}
-	entryRaw, _ := marshalNoEscape(amemEntry(amemPath, variant))
-	var existing map[string]any
-	if json.Unmarshal(servers[AmemServerName], &existing) == nil && existing != nil {
-		existingRaw, _ := marshalNoEscape(existing)
-		if bytes.Equal(existingRaw, entryRaw) {
-			return false, nil
-		}
-	}
-	if dryRun {
-		return true, nil
-	}
-	servers[AmemServerName] = entryRaw
-	serversRaw, err := marshalNoEscape(servers)
-	if err != nil {
-		return false, err
-	}
-	doc["mcpServers"] = serversRaw
-	out, err := marshalIndentNoEscape(doc)
-	if err != nil {
-		return false, err
-	}
-	return true, atomicWriteFile(path, out, fileModeOrDefault(path, 0o600))
-}
-
-// hasAmemEntry reports whether a config registers amem as `<amem> mcp`, in the
-// shape the agent expects (kiro not disabled, copilot local with all tools). A
-// configured command counts only when it is the same file as amemPath, never by
-// resolving a bare name through PATH.
-func hasAmemEntry(path, amemPath string, variant mcpEntryVariant) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var doc struct {
-		Servers map[string]struct {
-			Command  string   `json:"command"`
-			Args     []string `json:"args"`
-			Disabled bool     `json:"disabled"`
-			Type     string   `json:"type"`
-			Tools    []string `json:"tools"`
-		} `json:"mcpServers"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return false
-	}
-	server, ok := doc.Servers[AmemServerName]
-	if !ok || len(server.Args) != 1 || server.Args[0] != "mcp" || !sameExecutable(server.Command, amemPath) {
-		return false
-	}
-	switch variant {
-	case mcpVariantKiro:
-		return !server.Disabled
-	case mcpVariantCopilot:
-		return server.Type == "local" && len(server.Tools) == 1 && server.Tools[0] == "*"
-	}
-	return true
+	var err error
+	result.ConfigPaths, err = registerCopilotMCP(m.selected("copilot"), m.CopilotMCPPath(), AmemServerName, m.AmemPath, dryRun)
+	return result, err
 }
 
 // sameExecutable accepts an exact match, or two absolute paths that exist and
@@ -340,11 +217,10 @@ func sameExecutable(configured, want string) bool {
 // Status reads the integration without writing or starting anything.
 func (m *AmemManager) Status(ctx context.Context, ssotPath string) AmemStatus {
 	status := AmemStatus{
-		KiroMCP:    hasAmemEntry(m.KiroMCPPath(), m.AmemPath, mcpVariantKiro),
-		CopilotMCP: hasAmemEntry(m.CopilotMCPPath(), m.AmemPath, mcpVariantCopilot),
+		CopilotMCP: hasMCPServer(m.CopilotMCPPath(), AmemServerName, m.AmemPath),
 		AmemPath:   m.AmemPath,
 		Selected: map[string]bool{
-			"kiro": m.selected("kiro"), "copilot": m.selected("copilot"), "pi": m.selected("pi"),
+			"copilot": m.selected("copilot"), "pi": m.selected("pi"),
 		},
 	}
 	if info, err := os.Stat(m.PiAgentsPath()); err == nil && !info.IsDir() {

@@ -15,9 +15,9 @@ func TestAIHomeOverrideScopesFamilyStatusAndInstallPlan(t *testing.T) {
 	t.Setenv("DOTFILES_HOME", selected)
 	t.Setenv("PATH", t.TempDir())
 	for _, home := range []string{actual, selected} {
-		agents := "copilot"
+		agents := "kiro"
 		if home == selected {
-			agents = "kiro"
+			agents = "copilot"
 		}
 		writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "modules:\n  ai:\n    tooling:\n      agents: ["+agents+"]\n")
 	}
@@ -33,16 +33,16 @@ func TestAIHomeOverrideScopesFamilyStatusAndInstallPlan(t *testing.T) {
 		}
 	}
 	writeCLITestFile(t, ssotFor(t, selected), "<!-- dotfiles:amem:start -->\nM\n<!-- dotfiles:amem:end -->\n<!-- dotfiles:vmem:start -->\nV\n<!-- dotfiles:vmem:end -->\n<!-- dotfiles:ares:start -->\nR\n<!-- dotfiles:ares:end -->\n")
-	path := filepath.Join(selected, ".kiro/settings/mcp.json")
+	path := filepath.Join(selected, ".copilot/mcp-config.json")
 	entries := []string{}
 	for _, tool := range []string{"amem", "ares", "vmem"} {
-		entries = append(entries, fmt.Sprintf("%q:{\"command\":%q,\"args\":[\"mcp\"],\"disabled\":false}", tool, filepath.Join(selected, ".local/bin", tool)))
+		entries = append(entries, fmt.Sprintf("%q:{\"command\":%q,\"args\":[\"mcp\"],\"type\":\"local\",\"tools\":[\"*\"]}", tool, filepath.Join(selected, ".local/bin", tool)))
 	}
 	writeCLITestFile(t, path, "{\"mcpServers\":{"+strings.Join(entries, ",")+"}}")
 	before := treeOf(t, actual)
 	for _, tc := range []struct{ command, version string }{{"amem", "0.45.0"}, {"ares", "0.7.0"}, {"vmem", "0.18.0"}} {
 		out, stderr, err := runDotForTest("ai", "mcp", "status", tc.command)
-		if err != nil || !strings.Contains(out, tc.version) || strings.Count(out, "ready") != 2 || !strings.Contains(out, "not selected") {
+		if err != nil || !strings.Contains(out, tc.version) || strings.Count(out, "ready") != 2 {
 			t.Fatalf("%s status = %q %q, %v", tc.command, out, stderr, err)
 		}
 	}
@@ -50,7 +50,7 @@ func TestAIHomeOverrideScopesFamilyStatusAndInstallPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, stderr, err := runDotForTest("--dry-run", "ai", "mcp", "install", "amem")
-	if err != nil || !strings.Contains(out, path) || strings.Contains(out, filepath.Join(actual, ".copilot")) {
+	if err != nil || !strings.Contains(out, path) || strings.Contains(out, filepath.Join(actual, ".kiro")) {
 		t.Fatalf("install plan = %q %q, %v", out, stderr, err)
 	}
 	if !equalMaps(before, treeOf(t, actual)) {

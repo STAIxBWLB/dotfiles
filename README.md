@@ -80,6 +80,10 @@ enables the module.
 | gpg | full | GPG agent and commit signing |
 | secrets | full | age-encrypted SSH keys and shell secrets |
 
+For Kiro MCP, use agent-suite v0.1.15 or later. Run `asuite sync --hosts kiro`
+to preview and `asuite sync --hosts kiro --apply` to register installed family
+tools. See the [agents guide](docs/guides/agents.md) for the per-client setup.
+
 ## Profiles
 
 `full` and `server` extend `minimal`.

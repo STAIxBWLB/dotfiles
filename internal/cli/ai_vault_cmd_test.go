@@ -59,7 +59,7 @@ func TestVaultInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %s", err, errOut)
 	}
-	for _, want := range []string{"would write " + files["kiro"], "would write " + files["copilot"], "vmem setup all --apply", "vmem setup agy --apply"} {
+	for _, want := range []string{"would write " + files["copilot"], "vmem setup all --apply", "vmem setup agy --apply"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("dry run output misses %q:\n%s", want, out)
 		}
@@ -69,37 +69,41 @@ func TestVaultInstallDryRunListsEveryFileAndWritesNothing(t *testing.T) {
 	}
 }
 
-func TestVaultInstallRegistersKiroAndCopilotIdempotently(t *testing.T) {
+func TestVaultInstallRegistersCopilotIdempotently(t *testing.T) {
 	vmem := fakeVmem(t)
 	home, files := vaultFixture(t)
 	ssotBefore := readFile(t, ssotFor(t, home))
 	existingBlock := "\n<!-- dotfiles:vmem:start -->\ntext from asuite\n<!-- dotfiles:vmem:end -->\n"
 	writeCLITestFile(t, ssotFor(t, home), ssotBefore+existingBlock)
-	claudeBefore, codexBefore := readFile(t, files["claude"]), readFile(t, files["codex"])
+	before := snapshotFiles(t, files)
 	cfg := writeAgentsConfig(t, home, "kiro", "copilot")
 	for i := 0; i < 2; i++ {
 		if _, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "mcp", "install", "vmem"); err != nil {
 			t.Fatalf("%v %s", err, errOut)
 		}
 	}
-	var kiro struct {
-		Servers map[string]map[string]any `json:"mcpServers"`
-		Keep    bool                      `json:"keep"`
+	var copilot struct {
+		Servers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Type    string   `json:"type"`
+			Tools   []string `json:"tools"`
+		} `json:"mcpServers"`
 	}
-	if err := json.Unmarshal([]byte(readFile(t, files["kiro"])), &kiro); err != nil {
+	if err := json.Unmarshal([]byte(readFile(t, files["copilot"])), &copilot); err != nil {
 		t.Fatal(err)
 	}
-	if kiro.Servers["vmem"]["command"] != vmem || kiro.Servers["other"] == nil || !kiro.Keep || kiro.Servers["legacy"] == nil {
-		t.Fatalf("kiro config: %+v", kiro)
-	}
-	if !strings.Contains(readFile(t, files["copilot"]), `"tools": [`) {
-		t.Fatal("copilot entry shape")
+	entry := copilot.Servers["vmem"]
+	if entry.Command != vmem || strings.Join(entry.Args, ",") != "mcp" || entry.Type != "local" || strings.Join(entry.Tools, ",") != "*" {
+		t.Fatalf("Copilot entry: %+v", entry)
 	}
 	if got := readFile(t, ssotFor(t, home)); got != ssotBefore+existingBlock {
 		t.Fatalf("MCP registration changed family instructions:\n%s", got)
 	}
-	if readFile(t, files["claude"]) != claudeBefore || readFile(t, files["codex"]) != codexBefore {
-		t.Fatal("install touched a file dot does not own")
+	for _, host := range []string{"kiro", "claude", "codex"} {
+		if readFile(t, files[host]) != before[host] {
+			t.Errorf("install changed %s", host)
+		}
 	}
 	out, _, err := runDotForTest("--home", home, "--config", cfg, "--dry-run", "ai", "mcp", "install", "vmem")
 	if err != nil || !strings.Contains(out, "Nothing to change") {

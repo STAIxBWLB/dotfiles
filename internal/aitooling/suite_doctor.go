@@ -51,6 +51,14 @@ func doctorShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
+// SuiteCommandPrefix isolates shell commands that target an explicitly selected home.
+func (e *Engine) SuiteCommandPrefix() string {
+	if e.opts.ExplicitHome {
+		return "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " "
+	}
+	return ""
+}
+
 func (e *Engine) doctorDotCommand(command string) string {
 	if e.opts.ExplicitHome {
 		return command + " --home " + doctorShellQuote(e.opts.HomeDir)
@@ -329,10 +337,7 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	var syncCommand string
 	if bin := e.SuiteBinary(); bin != "" {
 		if abs, err := filepath.Abs(bin); err == nil {
-			syncCommand = doctorShellQuote(abs) + " sync --tools "
-			if e.opts.ExplicitHome {
-				syncCommand = "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " " + syncCommand
-			}
+			syncCommand = e.SuiteCommandPrefix() + doctorShellQuote(abs) + " sync"
 		}
 	}
 	for _, path := range paths {
@@ -374,12 +379,20 @@ func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Rege
 			adopt := e.doctorDotCommand("dot ai family install "+id+" --adopt") + ", then "
 			next := "run " + e.doctorDotCommand(suiteInstallHint) + ", then rerun " + e.doctorDotCommand("dot ai suite doctor")
 			if syncCommand != "" {
-				next = adopt + syncCommand + id + " (preview), then " + syncCommand + id + " --apply"
+				sync := syncCommand + " --tools " + id
+				next = adopt + sync + " (preview), then " + sync + " --apply"
 			}
 			switch path {
 			case "OPENCODE_CONFIG_CONTENT":
 				next = adopt + "update or unset OPENCODE_CONFIG_CONTENT, then rerun " + e.doctorDotCommand("dot ai suite doctor")
-			case filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), filepath.Join(e.opts.HomeDir, ".copilot", "mcp-config.json"):
+			case filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"):
+				if syncCommand == "" {
+					next = "run " + e.doctorDotCommand(suiteInstallHint) + " (agent-suite v0.1.15+ required for Kiro), then rerun " + e.doctorDotCommand("dot ai suite doctor")
+				} else {
+					sync := syncCommand + " --hosts kiro --tools " + id
+					next = adopt + sync + " (preview), then " + sync + " --apply"
+				}
+			case filepath.Join(e.opts.HomeDir, ".copilot", "mcp-config.json"):
 				switch id {
 				case "amem", "vmem", "ares":
 					next = adopt + e.doctorDotCommand("dot ai mcp install "+id)

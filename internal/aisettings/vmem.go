@@ -46,7 +46,6 @@ type VmemInstallResult struct {
 
 // VmemStatus is the read-only health of the vmem integration.
 type VmemStatus struct {
-	KiroMCP             bool
 	CopilotMCP          bool
 	InstructionsEnabled bool
 	Selected            map[string]bool
@@ -62,8 +61,8 @@ func (s VmemStatus) Installed() string { return installedVersion(s.Manifest, s.V
 // Range is the supported range: the manifest's when it publishes one, else VmemSupportedRange.
 func (s VmemStatus) Range() string { return supportedRange(s.Manifest, VmemSupportedRange) }
 
-// VmemManager registers vmem's MCP stdio server for Kiro and Copilot, the agents `vmem setup` does not
-// cover, and retires the obsidian server from the files dot owns. It never starts a process.
+// VmemManager registers vmem's MCP stdio server for Copilot, which `vmem setup` does not
+// configure. It never starts a process.
 type VmemManager struct {
 	HomeDir        string
 	VmemPath       string
@@ -83,9 +82,6 @@ func NewVmemManager(homeDir, vmemPath string) *VmemManager {
 	return &VmemManager{HomeDir: homeDir, VmemPath: vmemPath}
 }
 
-func (m *VmemManager) KiroMCPPath() string {
-	return filepath.Join(m.HomeDir, ".kiro", "settings", "mcp.json")
-}
 func (m *VmemManager) CopilotMCPPath() string {
 	return filepath.Join(m.HomeDir, ".copilot", "mcp-config.json")
 }
@@ -118,11 +114,6 @@ func (m *VmemManager) selected(agent string) bool {
 	return false
 }
 
-// ownedTargets are the MCP configs dot writes for vmem and may retire obsidian from.
-func (m *VmemManager) ownedTargets() []mcpTarget {
-	return []mcpTarget{{"kiro", m.KiroMCPPath(), mcpVariantKiro}, {"copilot", m.CopilotMCPPath(), mcpVariantCopilot}}
-}
-
 // manualLines are the person's (or an agent's) steps for the hosts vmem registers itself.
 func (m *VmemManager) manualLines() []string {
 	return []string{
@@ -138,7 +129,7 @@ func (m *VmemManager) Plan() (VmemInstallResult, error) {
 	return m.install(true)
 }
 
-// Install registers MCP for selected Kiro and Copilot clients and returns setup guidance.
+// Install registers MCP for Copilot when selected and returns setup guidance.
 func (m *VmemManager) Install() (VmemInstallResult, error) {
 	return m.install(false)
 }
@@ -151,40 +142,25 @@ func (m *VmemManager) install(dryRun bool) (VmemInstallResult, error) {
 		return VmemInstallResult{}, errors.New("--home or DOTFILES_HOME requires an explicit agent selection; select agents with dot ai setup --agents <ids> for that home, or pass --config with modules.ai.tooling.agents")
 	}
 	result := VmemInstallResult{Manual: m.manualLines()}
+	if m.selected("kiro") {
+		result.Manual = append(result.Manual, kiroMCPSetup(m.HomeDir, m.ExplicitHome))
+	}
 	var err error
-	result.ConfigPaths, err = registerSelectedMCP(m.ownedTargets(), m.selected, VmemServerName, m.VmemPath, dryRun)
+	result.ConfigPaths, err = registerCopilotMCP(m.selected("copilot"), m.CopilotMCPPath(), VmemServerName, m.VmemPath, dryRun)
 	return result, err
 }
 
-// registerSelectedMCP updates only the selected MCP configs dot owns.
-func registerSelectedMCP(targets []mcpTarget, selected func(string) bool, server, command string, dryRun bool) ([]string, error) {
-	var paths []string
-	for _, target := range targets {
-		if !selected(target.agent) {
-			continue
-		}
-		changed, err := ensureMCPServer(target.path, server, mcpServerEntry(command, target.variant), dryRun)
-		if err != nil {
-			return paths, err
-		}
-		if changed {
-			paths = append(paths, target.path)
-		}
+// registerCopilotMCP updates one Copilot server when Copilot is selected.
+func registerCopilotMCP(selected bool, path, server, command string, dryRun bool) ([]string, error) {
+	if !selected {
+		return nil, nil
 	}
-	return paths, nil
-}
-
-// mcpServerEntry is `<command> mcp` in the agent's shape (kiro enabled, copilot local with all tools).
-func mcpServerEntry(command string, variant mcpEntryVariant) map[string]any {
-	entry := map[string]any{"command": command, "args": []string{"mcp"}}
-	switch variant {
-	case mcpVariantKiro:
-		entry["disabled"] = false
-	case mcpVariantCopilot:
-		entry["type"] = "local"
-		entry["tools"] = []string{"*"}
+	entry := map[string]any{"command": command, "args": []string{"mcp"}, "type": "local", "tools": []string{"*"}}
+	changed, err := ensureMCPServer(path, server, entry, dryRun)
+	if err != nil || !changed {
+		return nil, err
 	}
-	return entry
+	return []string{path}, nil
 }
 
 // readMCPServers parses a JSON MCP config into its top-level document and mcpServers map.
@@ -246,18 +222,17 @@ func ensureMCPServer(path, name string, entry map[string]any, dryRun bool) (bool
 }
 
 // hasMCPServer reports whether a JSON config registers name as `<command> mcp` in the agent's shape.
-func hasMCPServer(path, name, command string, variant mcpEntryVariant) bool {
+func hasMCPServer(path, name, command string) bool {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	var doc struct {
 		Servers map[string]struct {
-			Command  string   `json:"command"`
-			Args     []string `json:"args"`
-			Disabled bool     `json:"disabled"`
-			Type     string   `json:"type"`
-			Tools    []string `json:"tools"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+			Type    string   `json:"type"`
+			Tools   []string `json:"tools"`
 		} `json:"mcpServers"`
 	}
 	if json.Unmarshal(raw, &doc) != nil {
@@ -267,22 +242,15 @@ func hasMCPServer(path, name, command string, variant mcpEntryVariant) bool {
 	if !ok || len(server.Args) != 1 || server.Args[0] != "mcp" || !sameExecutable(server.Command, command) {
 		return false
 	}
-	switch variant {
-	case mcpVariantKiro:
-		return !server.Disabled
-	case mcpVariantCopilot:
-		return server.Type == "local" && len(server.Tools) == 1 && server.Tools[0] == "*"
-	}
-	return true
+	return server.Type == "local" && len(server.Tools) == 1 && server.Tools[0] == "*"
 }
 
 // Status reads the integration without writing or starting anything.
 func (m *VmemManager) Status(ctx context.Context, ssotPath string) VmemStatus {
 	status := VmemStatus{
-		KiroMCP:    hasMCPServer(m.KiroMCPPath(), VmemServerName, m.VmemPath, mcpVariantKiro),
-		CopilotMCP: hasMCPServer(m.CopilotMCPPath(), VmemServerName, m.VmemPath, mcpVariantCopilot),
+		CopilotMCP: hasMCPServer(m.CopilotMCPPath(), VmemServerName, m.VmemPath),
 		VmemPath:   m.VmemPath,
-		Selected:   map[string]bool{"kiro": m.selected("kiro"), "copilot": m.selected("copilot")},
+		Selected:   map[string]bool{"copilot": m.selected("copilot")},
 	}
 	raw, err := os.ReadFile(ssotPath)
 	status.InstructionsEnabled = err == nil && bytes.Contains(raw, []byte(vaultBlockStart)) && bytes.Contains(raw, []byte(vaultBlockEnd))

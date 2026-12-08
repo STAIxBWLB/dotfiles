@@ -10,7 +10,7 @@ The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
 OpenCode, Genspark Gencode, pi and Antigravity. The automatic add-on catalog
 is limited to ripwire, Open Code Review, GSD and ponytail. Project memory is
 amem. Dot delegates its installation to asuite and manages registration as
-described under `~/.kiro/settings/mcp.json` below. claude-mem is retired, and dot neither
+described under `~/.copilot/mcp-config.json` below. claude-mem is retired, and dot neither
 reads nor writes what is left of it.
 Selection limits managed writes; it does not hide existing globally
 discoverable skills from unselected agents. Gencode and pi install through
@@ -368,12 +368,6 @@ tool):
   `~/.qwen/projects/**/chats/**`, `~/.qwen/memories/**`, and
   `~/.qwen/usage_record.jsonl` are machine state dot neither backs up
   nor restores
-- `~/.kiro/settings/mcp.json` — the `amem` entry under
-  `mcpServers` plus `"disabled": false`, written by
-  `dot ai mcp install amem`, and the same shape of `vmem` and `ares` entries
-  (`<bin> mcp`),
-  written by `dot ai mcp install vmem` and `dot ai mcp install ares`; every
-  other server entry is preserved
 - `~/.copilot/mcp-config.json` — the `amem` entry under
   `mcpServers` plus `"type": "local"` and `"tools": ["*"]`, written by
   `dot ai mcp install amem`, and the same shape of `vmem` and `ares` entries,
@@ -625,9 +619,10 @@ name is documented below.
 - `~/.local/bin/<bin>` entries for family tools. The `asuite` entry is shared
   with `dot ai suite install`, which creates it only when it is missing and
   accepts asuite's store launcher there. Dot owns the `ast` link.
-- Host MCP entries for family tools in host configs, except the Kiro and
-  Copilot entries `dot ai mcp install` still writes until asuite syncs those
-  hosts.
+- Host MCP entries for family tools in host configs, except the Copilot
+  entries `dot ai mcp install` writes. Agent-suite owns
+  `~/.kiro/settings/mcp.json`; dot's AI settings archives exclude it and
+  restoration skips the entry in older archives.
 - Console plugin manifests for family tools.
 
 The agents source (`~/.config/dotfiles/agents`) and its fan-out files stay

@@ -50,34 +50,55 @@ func TestAIGroupMCPOwnership(t *testing.T) {
 			binary := spec.fake(t)
 			home, files := researchFixture(t)
 			cfg := writeAgentsConfig(t, home, "kiro", "copilot")
+			writeCLITestFile(t, files["kiro"], "{\n  \"mcpServers\": {\""+spec.id+"\": {\"command\": \"/legacy/"+spec.id+"\"}}\n}\n")
+			writeCLITestFile(t, files["copilot"], `{"mcpServers":{"other":{"command":"x"}}}`)
 			before := treeDigest(t, home)
 			prefix := []string{"--home", home, "--config", cfg}
-			_, warning, err := runDotForTest(append(append([]string{}, prefix...), "ai", "mcp", "status", spec.id)...)
-			if err != nil || strings.Contains(warning, "deprecated") {
-				t.Fatalf("status: %v\n%s", err, warning)
+			status, warning, err := runDotForTest(append(append([]string{}, prefix...), "ai", "mcp", "status", spec.id)...)
+			if err != nil || strings.Contains(warning, "deprecated") || strings.Contains(status, "kiro") {
+				t.Fatalf("status: %v\n%s%s", err, status, warning)
 			}
 			args := append(append([]string{}, prefix...), "--dry-run", "ai", "mcp", "install", spec.id)
 			plan, _, planErr := runDotForTest(args...)
-			if planErr != nil || !strings.Contains(plan, "would write") {
+			if planErr != nil || !strings.Contains(plan, "would write "+files["copilot"]) {
 				t.Fatalf("dry run: %v\n%s", planErr, plan)
 			}
 			if treeDigest(t, home) != before {
 				t.Fatal("status or dry run wrote to the fixture")
 			}
-			protected := map[string]string{"claude": readFile(t, files["claude"]), "codex": readFile(t, files["codex"])}
-			if _, stderr, err := runDotForTest(append(append([]string{}, prefix...), "ai", "mcp", "install", spec.id)...); err != nil {
+			protected := map[string]string{
+				"claude": readFile(t, files["claude"]),
+				"codex":  readFile(t, files["codex"]),
+				"kiro":   readFile(t, files["kiro"]),
+			}
+			out, stderr, err := runDotForTest(append(append([]string{}, prefix...), "ai", "mcp", "install", spec.id)...)
+			if err != nil {
 				t.Fatalf("install: %v\n%s", err, stderr)
 			}
-			var kiro struct {
+			for _, output := range []string{plan, out} {
+				const preview = "asuite sync --hosts kiro"
+				prefix := "/usr/bin/env -i HOME='" + home + "' PATH="
+				if strings.Count(output, preview) != 2 || strings.Count(output, prefix) != 2 ||
+					!strings.Contains(output, preview+" (preview), then "+prefix) || !strings.Contains(output, preview+" --apply") ||
+					strings.Contains(output, files["kiro"]) {
+					t.Fatalf("want one Kiro setup line and no Kiro write:\n%s", output)
+				}
+			}
+			var copilot struct {
 				Servers map[string]struct {
-					Command string `json:"command"`
+					Command string   `json:"command"`
+					Args    []string `json:"args"`
+					Type    string   `json:"type"`
+					Tools   []string `json:"tools"`
 				} `json:"mcpServers"`
 			}
-			if err := json.Unmarshal([]byte(readFile(t, files["kiro"])), &kiro); err != nil {
+			if err := json.Unmarshal([]byte(readFile(t, files["copilot"])), &copilot); err != nil {
 				t.Fatal(err)
 			}
-			if kiro.Servers[spec.id].Command != binary || kiro.Servers["other"].Command != "x" {
-				t.Fatalf("registration changed the provider or a foreign entry: %+v", kiro.Servers)
+			entry := copilot.Servers[spec.id]
+			if entry.Command != binary || strings.Join(entry.Args, ",") != "mcp" || entry.Type != "local" ||
+				strings.Join(entry.Tools, ",") != "*" || copilot.Servers["other"].Command != "x" {
+				t.Fatalf("registration changed the provider or a foreign entry: %+v", copilot.Servers)
 			}
 			for id, content := range protected {
 				if readFile(t, files[id]) != content {

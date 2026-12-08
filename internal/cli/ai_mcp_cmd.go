@@ -20,8 +20,10 @@ func newAIMCPCmd() *cobra.Command {
 		Long: `Register an installed family tool's MCP integration or inspect its health.
 
 Install the binary first with 'dot ai family install <id>'. Registration uses
-only the selected agents and the files dot owns. Other agents still use the
-printed native setup commands. No MCP service or LaunchAgent is started.
+the Copilot config when Copilot is selected. For Kiro, preview agent-suite
+changes with 'asuite sync --hosts kiro', then run
+'asuite sync --hosts kiro --apply'. Other agents still use the printed native
+setup commands. No MCP service or LaunchAgent is started.
 Memory audit/archive and legacy retirement stay under 'dot ai memory' and
 'dot ai vault'.`,
 	}

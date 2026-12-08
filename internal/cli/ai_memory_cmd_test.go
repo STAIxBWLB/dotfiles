@@ -173,7 +173,7 @@ func TestAgentsApplyDryRunWritesNeitherTheSSOTNorTargets(t *testing.T) {
 	}
 }
 
-// AC2: `dot ai mcp install amem` on a clean HOME registers amem for Kiro and Copilot, writes no launchd
+// AC2: `dot ai mcp install amem` on a clean HOME registers amem for Copilot, writes no launchd
 // agent, leaves the `amem setup` clients alone, and prints the `amem setup` lines.
 func fakeAmem(t *testing.T) string {
 	t.Helper()
@@ -187,7 +187,7 @@ func fakeAmem(t *testing.T) string {
 	return path
 }
 
-func TestMemoryInstallOnCleanHomeRegistersKiroAndCopilotWithNoLaunchAgent(t *testing.T) {
+func TestMemoryInstallOnCleanHomeRegistersCopilotWithNoLaunchAgent(t *testing.T) {
 	home := t.TempDir()
 	amem := fakeAmem(t)
 	cfg := writeAgentsConfig(t, home, "kimi", "qwen", "antigravity", "kiro", "copilot")
@@ -195,7 +195,7 @@ func TestMemoryInstallOnCleanHomeRegistersKiroAndCopilotWithNoLaunchAgent(t *tes
 	if err != nil {
 		t.Fatalf("install: %v\nstderr=%s", err, errOut)
 	}
-	for _, path := range []string{filepath.Join(home, ".kiro", "settings", "mcp.json"), filepath.Join(home, ".copilot", "mcp-config.json")} {
+	for _, path := range []string{filepath.Join(home, ".copilot", "mcp-config.json")} {
 		var doc struct {
 			Servers map[string]struct {
 				Command string   `json:"command"`
@@ -241,14 +241,14 @@ func TestMemoryInstallDryRunWritesNothingAndSaysWhatItWould(t *testing.T) {
 			t.Errorf("dry run created %s", p)
 		}
 	}
-	// AC: the dry run lists only the Kiro and Copilot config paths.
+	// AC: the dry run lists only the Copilot config paths.
 	var listed []string
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, "would write ") {
 			listed = append(listed, strings.TrimSpace(line[strings.Index(line, "would write ")+len("would write "):]))
 		}
 	}
-	want := []string{filepath.Join(home, ".kiro", "settings", "mcp.json"), filepath.Join(home, ".copilot", "mcp-config.json")}
+	want := []string{filepath.Join(home, ".copilot", "mcp-config.json")}
 	if strings.Join(listed, ",") != strings.Join(want, ",") {
 		t.Fatalf("dry run listed %v, want %v:\n%s", listed, want, out)
 	}
@@ -263,7 +263,7 @@ func TestMemoryInstallWithOnlyAmemSetupClientsSaysWhyNothingIsWritten(t *testing
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errOut)
 	}
-	if !strings.Contains(out, "or are not selected") || strings.Contains(out, "wrote ") {
+	if !strings.Contains(out, "or is not selected") || strings.Contains(out, "wrote ") {
 		t.Fatalf("unclear or wrong output:\n%s", out)
 	}
 	for _, p := range []string{".kimi-code", ".qwen", ".kiro", ".copilot"} {
@@ -304,7 +304,7 @@ func TestMemoryStatusSaysWhichAgentsAreReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, agent := range []string{"kiro", "copilot"} {
+	for _, agent := range []string{"copilot"} {
 		line := lineWith(out, agent)
 		if !strings.Contains(line, "ready") {
 			t.Errorf("%s not ready after install:\n%s", agent, out)
@@ -384,8 +384,8 @@ func TestMemoryStatusDoesNotCallAnUnselectedAgentMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if line := lineWith(out, "kiro"); !strings.Contains(line, "missing") {
-		t.Errorf("a selected agent without amem must read missing:\n%s", out)
+	if line := lineWith(out, "kiro"); line != "" {
+		t.Errorf("Kiro should have no MCP status row:\n%s", out)
 	}
 	for _, agent := range []string{"copilot"} {
 		if line := lineWith(out, agent); !strings.Contains(line, "not selected") || strings.Contains(line, "missing") {

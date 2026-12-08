@@ -17,9 +17,9 @@ func newAIMemoryCmd() *cobra.Command {
 		Use:   "memory",
 		RunE:  runAIGroupHelp,
 		Short: "Audit and archive native agent memory",
-		Long: `Register amem (@staix/agent-mem) as the project memory for Kiro and
-GitHub Copilot, and print the 'amem setup' lines for Claude Code, Codex, Kimi,
-Qwen, pi and Antigravity, which amem registers itself.
+		Long: `Register amem (@staix/agent-mem) as the project memory for GitHub
+Copilot, and print the 'amem setup' lines for Claude Code, Codex, Kimi, Qwen,
+pi and Antigravity, which amem registers itself.
 
 dot runs no memory process and installs amem only on request: install the exact
 version yourself or with 'dot ai family install amem', then run
@@ -62,14 +62,16 @@ func newAmemManagerFromCmd(cmd *cobra.Command) (*aisettings.AmemManager, error) 
 func newAIMemoryInstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "install",
-		Short: "Register amem's MCP server for Kiro and Copilot",
-		Long: `Add the amem MCP server ('amem mcp') to the Kiro and Copilot configs when
-those agents are selected, and print the 'amem setup' lines for the other
+		Short: "Register amem's MCP server for Copilot",
+		Long: `Add the amem MCP server ('amem mcp') to the Copilot config when
+Copilot is selected, and print the 'amem setup' lines for the other
 agents. dot leaves the Kimi, Qwen and Antigravity configs untouched: 'amem setup'
 owns them. Every other server and key is preserved. Re-running changes nothing.
 
 amem must already be installed (an @staix/agent-mem release inside the range
-'dot ai mcp status amem' names) and on PATH. With --dry-run nothing is written.`,
+'dot ai mcp status amem' names) and on PATH. With --dry-run nothing is written.
+For Kiro, preview agent-suite changes with 'asuite sync --hosts kiro', then
+run 'asuite sync --hosts kiro --apply'.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -99,7 +101,7 @@ amem must already be installed (an @staix/agent-mem release inside the range
 				verb = "would write"
 			}
 			if len(result.ConfigPaths) == 0 {
-				p.Line("Nothing to %s: Kiro and Copilot already register amem or are not selected", map[bool]string{true: "write", false: "change"}[dryRun])
+				p.Line("Nothing to %s: Copilot already registers amem or is not selected", map[bool]string{true: "write", false: "change"}[dryRun])
 			}
 			for _, path := range result.ConfigPaths {
 				p.Line("%s %s", verb, path)
@@ -136,7 +138,6 @@ func newAIMemoryStatusCmd() *cobra.Command {
 				label, id, detail string
 				ok                bool
 			}{
-				{"kiro", "kiro", "MCP", status.KiroMCP},
 				{"copilot", "copilot", "MCP", status.CopilotMCP},
 				{"pi", "pi", "instructions; MCP and capture through `amem setup pi`", status.PiAgents},
 			} {

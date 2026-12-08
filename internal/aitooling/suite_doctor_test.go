@@ -291,8 +291,10 @@ func TestSuiteDoctorReportsUnreadablePATHDirectory(t *testing.T) {
 	}
 }
 
-func TestSuiteDoctorGuidesKiroAndCopilotThroughDotMCP(t *testing.T) {
+func TestSuiteDoctorGuidesKiroThroughSuiteAndCopilotThroughDotMCP(t *testing.T) {
 	e := testEngine(t)
+	bin := filepath.Join(e.opts.HomeDir, suiteBinaryRel)
+	writeDoctorFile(t, bin, "#!/bin/sh\n", 0o700)
 	for _, file := range []string{".kiro/settings/mcp.json", ".copilot/mcp-config.json"} {
 		writeDoctorFile(t, filepath.Join(e.opts.HomeDir, file), `{"command":"~/.local/share/dotfiles/tools/vmem/bin/vmem"}`, 0o600)
 	}
@@ -301,8 +303,14 @@ func TestSuiteDoctorGuidesKiroAndCopilotThroughDotMCP(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 	for _, finding := range got {
-		if finding.Next != e.doctorDotCommand("dot ai family install vmem --adopt")+", then "+e.doctorDotCommand("dot ai mcp install vmem") {
-			t.Errorf("next step = %q", finding.Next)
+		adopt := e.doctorDotCommand("dot ai family install vmem --adopt") + ", then "
+		want := adopt + e.doctorDotCommand("dot ai mcp install vmem")
+		if strings.HasSuffix(finding.Path, "/.kiro/settings/mcp.json") {
+			kiro := "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " " + doctorShellQuote(bin) + " sync --hosts kiro --tools vmem"
+			want = adopt + kiro + " (preview), then " + kiro + " --apply"
+		}
+		if finding.Next != want {
+			t.Errorf("%s next step = %q, want %q", finding.Path, finding.Next, want)
 		}
 	}
 }
@@ -408,17 +416,17 @@ func TestSuiteDoctorFollowsSymlinkChains(t *testing.T) {
 	}
 }
 
-// #91 item 3: host-specific next steps keep the adopt step first.
-func TestSuiteDoctorHostSpecificStepsKeepAdoptFirst(t *testing.T) {
+func TestSuiteDoctorKiroWithoutSuiteAndOpenCodeAdoption(t *testing.T) {
 	e := testEngine(t)
 	e.opts.ExplicitHome = false
+	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("OPENCODE_CONFIG", "")
 	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"command":"~/.local/share/dotfiles/tools/vmem/bin/vmem"}`)
 	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), `{"command":"~/.local/share/dotfiles/tools/atex/bin/atex"}`, 0o600)
 	got := e.legacyHostEntryFindings()
 	want := map[string]string{
 		"OPENCODE_CONFIG_CONTENT":                                      "dot ai family install vmem --adopt, then update or unset OPENCODE_CONFIG_CONTENT",
-		filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"): "dot ai family install atex --adopt, then update the legacy command",
+		filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"): "run dot ai suite install (agent-suite v0.1.15+ required for Kiro), then rerun dot ai suite doctor",
 	}
 	seen := 0
 	for _, f := range got {
@@ -473,15 +481,13 @@ func TestSuiteDoctorRemediationStaysInExplicitHome(t *testing.T) {
 		if !strings.Contains(finding.Next, "dot ai family install amem --adopt"+flag) {
 			t.Fatalf("adopt hint = %q", finding.Next)
 		}
+		sync := " sync --tools amem"
 		if strings.HasSuffix(finding.Path, "mcp.json") {
-			if !strings.HasSuffix(finding.Next, "dot ai mcp install amem"+flag) {
-				t.Fatalf("MCP hint = %q", finding.Next)
-			}
-			continue
+			sync = " sync --hosts kiro --tools amem"
 		}
 		args := strings.Split(finding.Next, ", then ")
 		if len(args) != 3 || !strings.HasPrefix(args[2], "/usr/bin/env -i HOME="+doctorShellQuote(e.opts.HomeDir)) ||
-			!strings.HasSuffix(args[2], " sync --tools amem --apply") {
+			!strings.HasSuffix(args[1], sync+" (preview)") || !strings.HasSuffix(args[2], sync+" --apply") {
 			t.Fatalf("sync hint = %q", finding.Next)
 		}
 		out, err := osexec.Command("/bin/sh", "-c", args[2]).CombinedOutput()

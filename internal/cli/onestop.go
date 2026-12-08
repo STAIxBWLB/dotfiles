@@ -23,21 +23,22 @@ import (
 // when a restored config.yaml carries another machine's backup_root, the
 // session keeps operating on the root the user confirmed.
 type onestopCtx struct {
-	cmd    *cobra.Command
-	p      *Printer
-	state  *config.UserState
-	home   string
-	host   string // engine host scope (the source host during restore)
-	root   string // pinned backup root for the whole session
-	runner *exec.Runner
-	yes    bool
-	dryRun bool
+	cmd          *cobra.Command
+	p            *Printer
+	state        *config.UserState
+	home         string
+	explicitHome bool
+	host         string // engine host scope (the source host during restore)
+	root         string // pinned backup root for the whole session
+	runner       *exec.Runner
+	yes          bool
+	dryRun       bool
 }
 
 func newOnestopCtx(cmd *cobra.Command) (*onestopCtx, error) {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	yes, _ := cmd.Flags().GetBool("yes")
-	homeOverride, _ := cmd.Flags().GetString("home")
+	homeOverride := homeOverrideFrom(cmd)
 
 	var state *config.UserState
 	var err error
@@ -57,23 +58,24 @@ func newOnestopCtx(cmd *cobra.Command) (*onestopCtx, error) {
 	if idx := strings.Index(hostname, "."); idx > 0 {
 		hostname = hostname[:idx]
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
 	return &onestopCtx{
-		cmd:    cmd,
-		p:      printerFrom(cmd),
-		state:  state,
-		home:   home,
-		host:   hostname,
-		root:   resolveBackupRoot(cmd, state, home),
-		runner: exec.NewRunner(dryRun, logger),
-		yes:    yes,
-		dryRun: dryRun,
+		cmd:          cmd,
+		p:            printerFrom(cmd),
+		state:        state,
+		home:         home,
+		explicitHome: homeOverride != "",
+		host:         hostname,
+		root:         resolveBackupRoot(cmd, state, home),
+		runner:       exec.NewRunner(dryRun, logger),
+		yes:          yes,
+		dryRun:       dryRun,
 	}, nil
 }
 
 func (o *onestopCtx) statePath() string {
-	if over, _ := o.cmd.Flags().GetString("home"); over != "" {
-		return config.StatePathForHome(over)
+	if o.explicitHome {
+		return config.StatePathForHome(o.home)
 	}
 	return config.StatePath()
 }
@@ -83,8 +85,8 @@ func (o *onestopCtx) statePath() string {
 func (o *onestopCtx) reloadState() error {
 	var state *config.UserState
 	var err error
-	if over, _ := o.cmd.Flags().GetString("home"); over != "" {
-		state, err = config.LoadStateForHome(over)
+	if o.explicitHome {
+		state, err = config.LoadStateForHome(o.home)
 	} else {
 		state, err = config.LoadState()
 	}
@@ -141,11 +143,12 @@ func (o *onestopCtx) appsEngine() (*appsettings.Engine, error) {
 
 func (o *onestopCtx) aiEngine() *aisettings.Engine {
 	return &aisettings.Engine{
-		Runner:   o.runner,
-		HomeDir:  o.home,
-		Root:     o.root,
-		Hostname: o.host,
-		User:     os.Getenv("USER"),
+		ExplicitHome: o.explicitHome,
+		Runner:       o.runner,
+		HomeDir:      o.home,
+		Root:         o.root,
+		Hostname:     o.host,
+		User:         os.Getenv("USER"),
 	}
 }
 
