@@ -76,6 +76,10 @@ Agent-suite v0.1.15 or later manages Kiro MCP registration for amem, vmem and
 ares. Preview with `asuite sync --hosts kiro`, then run
 `asuite sync --hosts kiro --apply` in the intended Kiro profile. Existing Kiro
 MCP entries remain in place until you apply a change through agent-suite.
+AI settings backups capture `~/.kiro/settings/mcp.json`. During restore or
+import, dot leaves the live file alone and points to the archived copy so
+you can merge your own server entries by hand. The warning also shows how
+to preview and apply registration for the agent-suite tools.
 
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
 (`@staix/agent-mem`), which dot registers but installs only through
