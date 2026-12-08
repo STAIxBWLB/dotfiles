@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -176,11 +177,11 @@ func peerHomeExcludedAncestorAdvice(home, rel string) string {
 // PeerSkippedHomePaths reports physical roots that can be used as filters.
 // The second result indicates that the listed selections need checking.
 func PeerSkippedHomePaths(home string) ([]string, bool) {
-	paths, unresolved, err := peerHomeExclusionRoots(home)
-	return paths, len(unresolved) != 0 || err != nil
+	paths, roots, err := peerHomeExclusionRoots(home)
+	return paths, len(roots) != 0 || err != nil
 }
 
-func peerHomeExclusionRoots(home string) (paths, unresolved []string, err error) {
+func peerHomeExclusionRoots(home string) (paths, roots []string, err error) {
 	physicalHome, err := resolvePeerHomeSelectionChecked(home)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot resolve the home directory for synced skills exclusions: %w; check the home path and its permissions, then retry", err)
@@ -188,31 +189,35 @@ func peerHomeExclusionRoots(home string) (paths, unresolved []string, err error)
 	for _, excluded := range peerHomeSkippedRels {
 		root, err := resolvePeerHomeSelectionChecked(filepath.Join(home, excluded))
 		if err != nil {
-			return paths, unresolved, fmt.Errorf("cannot resolve the synced skills root %q: %w; check its links and permissions, then retry", excluded, err)
+			return paths, roots, fmt.Errorf("cannot resolve the synced skills root %q: %w; check its links and permissions, then retry", excluded, err)
 		}
 		rel, err := filepath.Rel(physicalHome, root)
-		switch {
-		case err != nil || !utf8.ValidString(rel):
-			unresolved = append(unresolved, root)
-		case skippedPeerHomeRel(rel):
-		default:
-			if _, err := literalRsyncPattern(rel); err != nil {
-				unresolved = append(unresolved, root)
-			} else {
+		if err == nil && rel == excluded {
+			// Without the top-level directory no alternate spelling can
+			// traverse it. Check even when skills/synced does not exist:
+			// a push could create it through another spelling of .claude.
+			top, _, _ := strings.Cut(excluded, "/")
+			if _, err := os.Lstat(filepath.Join(home, top)); os.IsNotExist(err) {
+				continue
+			}
+		}
+		roots = append(roots, root)
+		if err == nil && utf8.ValidString(rel) && !skippedPeerHomeRel(rel) {
+			if _, err := literalRsyncPattern(rel); err == nil {
 				paths = append(paths, rel)
 			}
 		}
 	}
-	return paths, unresolved, nil
+	return paths, roots, nil
 }
 
-// PeerHomeSelectionSkips translates an otherwise unrepresentable root into
-// filters relative to the selected paths on this machine.
+// PeerHomeSelectionSkips translates resolved skills roots into filters
+// relative to the selected paths on this machine.
 func PeerHomeSelectionSkips(home string, entries []string) ([]string, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	_, roots, err := peerHomeExclusionRoots(home)
+	paths, roots, err := peerHomeExclusionRoots(home)
 	if err != nil || len(roots) == 0 {
 		return nil, err
 	}
@@ -223,6 +228,11 @@ func PeerHomeSelectionSkips(home string, entries []string) ([]string, error) {
 			return nil, fmt.Errorf("invalid peer home selection: %w; check the home-path lists and retry", err)
 		}
 		selected, err := resolvePeerHomeSelectionChecked(filepath.Join(home, rel))
+		if errors.Is(err, syscall.ENOTDIR) {
+			// A non-directory parent cannot lead into the skills tree.
+			// Leave the selection in place so rsync reports the conflict.
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("cannot resolve listed entry %q: %w; check its links and permissions, or list sibling paths individually, then retry", rel, err)
 		}
@@ -242,6 +252,9 @@ func PeerHomeSelectionSkips(home string, entries []string) ([]string, error) {
 					suffix = filepath.Join(filepath.Base(path), suffix)
 				}
 				alias = filepath.Join(rel, suffix)
+			}
+			if peerHomePathSkipped(alias, paths) {
+				continue
 			}
 			if !utf8.ValidString(alias) {
 				return nil, fmt.Errorf("synced skills exclusion alias %q is not valid UTF-8; rename the path or list sibling paths individually", alias)
