@@ -568,7 +568,7 @@ func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint
 		if raw == "" {
 			continue
 		}
-		parts, err := splitPeerInventoryRecord(raw, 5)
+		parts, err := splitPeerHomeInventoryRecord(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -597,6 +597,23 @@ func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint
 		out[rel] = file
 	}
 	return out, nil
+}
+
+// splitPeerHomeInventoryRecord splits @@%i\t%l\t%M\t%n\t%L. Every type but a
+// link has an empty %L, so the record ends in the separator before it: split
+// that off from the right first so a tab inside %n stays in the name, and the
+// name check refuses it as unsafe instead of a cut name matching a baseline
+// path (#530). Links keep the left-to-right split; their %n is followed by
+// " -> target" and a tab in the name fails the target check.
+func splitPeerHomeInventoryRecord(raw string) ([]string, error) {
+	if len(raw) > 3 && strings.HasPrefix(raw, "@@") && raw[3] != 'L' && strings.HasSuffix(raw, "\t") {
+		parts, err := splitPeerInventoryRecord(strings.TrimSuffix(raw, "\t"), 4)
+		if err != nil {
+			return nil, err
+		}
+		return append(parts, ""), nil
+	}
+	return splitPeerInventoryRecord(raw, 5)
 }
 
 // rsync log.c filtered_fwrite escapes control bytes (except TAB) and a
