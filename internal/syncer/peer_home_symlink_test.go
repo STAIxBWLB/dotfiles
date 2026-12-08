@@ -1000,3 +1000,53 @@ func TestPeerHomeSkipsSyncedSkillSpellings(t *testing.T) {
 		}
 	}
 }
+
+// #538: a tracked list holding only skipped entries has no plan, so no plan
+// commits the baseline. A complete two-way run still retires the skipped
+// keys and keeps the others; one-way runs and previews leave it unchanged.
+func TestPeerHomeTrackedRetiresSkippedKeysWithEmptyList(t *testing.T) {
+	cfg, _, _, _ := peerHomeTrackedFixture(t, ".claude/skills/synced\n")
+	seed := map[string]Fingerprint{
+		".claude/skills/synced/a/SKILL.md": {Size: 1, Sha: "a"},
+		".claude/skills/Synced/b/SKILL.md": {Size: 1, Sha: "b"},
+		".claude/keep.md":                  {Size: 2, Sha: "k"},
+	}
+	seedPeerHomeBaseline(t, cfg, seed)
+	file := peerHomeBaselineFile(cfg.LocalPaths)
+	for _, run := range []struct{ dry, push, pull bool }{{true, false, false}, {false, true, false}, {false, false, true}} {
+		if complete, tp, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, nil, run.dry, run.push, run.pull); err != nil || !complete || tp != nil {
+			t.Fatalf("%+v: complete=%v tp=%v err=%v", run, complete, tp, err)
+		}
+		if got, err := LoadBaselineManifest(file); err != nil || len(got) != len(seed) {
+			t.Fatalf("%+v changed the baseline: %v, %v", run, got, err)
+		}
+	}
+	if _, _, err := peerHomeTrackedSync(context.Background(), peerScheduleRunner(false), peerScheduleRunner(false), cfg, nil, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadBaselineManifest(file)
+	if err != nil || len(got) != 1 || got[".claude/keep.md"].Sha != "k" {
+		t.Fatalf("two-way baseline = %v, %v", got, err)
+	}
+	if ready, err := peerHomeBaselineReady(cfg); err != nil || !ready {
+		t.Fatalf("target marker lost: %v, %v", ready, err)
+	}
+}
+
+// #538: the tracked list ends records at LF only, so a CR never splits one
+// entry into two; a CR inside an entry is refused, a CRLF ending is not.
+func TestPeerHomeTrackedListCarriageReturn(t *testing.T) {
+	list := filepath.Join(t.TempDir(), "tracked")
+	if err := os.WriteFile(list, []byte("report\rnotes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readPeerHomeTrackedEntries(list); err == nil || !strings.Contains(err.Error(), "carriage return") {
+		t.Fatalf("report<CR>notes = %v, %v", got, err)
+	}
+	if err := os.WriteFile(list, []byte("report\r\n  notes \r\n# c\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readPeerHomeTrackedEntries(list); err != nil || strings.Join(got, ",") != "report,notes" {
+		t.Fatalf("CRLF list = %v, %v", got, err)
+	}
+}
