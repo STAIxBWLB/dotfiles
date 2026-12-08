@@ -140,6 +140,7 @@ func Entries(includeAuth bool) []Entry {
 		{Tool: "codex", Path: ".codex/rules", Description: "Codex rules"},
 		{Tool: "agents", Path: AgentsSSOTRelPath, Description: "AI agents SSOT"},
 		{Tool: "kiro", Path: ".kiro/steering/AGENTS.md", Description: "Kiro global steering instructions"},
+		{Tool: "kiro", Path: kiroMCPRelPath, Description: "Kiro MCP settings (backup only)"},
 		{Tool: "kimi", Path: ".kimi-code/AGENTS.md", Description: "Kimi Code global instructions"},
 		{Tool: "kimi", Path: ".kimi-code/mcp.json", Description: "Kimi Code MCP servers"},
 		// Unlike .codex/config.toml this needs no restore guard: kimi stores
@@ -291,6 +292,7 @@ func (e *Engine) Restore(opts RestoreOptions) (*Summary, error) {
 	}
 	sum.Version = version
 	sum.Path = src
+	e.warnSkippedKiroMCP(src, "")
 	return sum, nil
 }
 
@@ -899,6 +901,7 @@ func (e *Engine) Import(path string, opts RestoreOptions) (*Summary, error) {
 		return nil, err
 	}
 	sum.Path = path
+	e.warnSkippedKiroMCP(tmp, path)
 	if meta, _ := readMeta(filepath.Join(tmp, "meta.yaml")); meta != nil {
 		sum.Version = meta.Version
 	}
@@ -1140,6 +1143,21 @@ func (e *Engine) addHomeToTar(tw *tar.Writer, includeAuth bool) (*Summary, error
 	return sum, nil
 }
 
+// warnSkippedKiroMCP points to the retained copy, even after import cleans up its staging directory.
+func (e *Engine) warnSkippedKiroMCP(root, archive string) {
+	member := filepath.ToSlash(filepath.Join(homePrefix, kiroMCPRelPath))
+	copyPath := filepath.Join(root, member)
+	if info, err := os.Lstat(copyPath); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	message := kiroMCPRelPath + " was not restored because agent-suite owns Kiro MCP settings. Run " + kiroMCPSyncSteps(e.HomeDir, e.ExplicitHome)
+	if archive != "" {
+		e.Runner.Logger.Warn(message, "archive", archive, "archived_copy", member)
+		return
+	}
+	e.Runner.Logger.Warn(message, "archived_copy", copyPath)
+}
+
 func (e *Engine) restoreFromSnapshotRoot(root string, includeAuth bool) (*Summary, error) {
 	rootInfo, err := os.Lstat(root)
 	if err != nil {
@@ -1152,16 +1170,13 @@ func (e *Engine) restoreFromSnapshotRoot(root string, includeAuth bool) (*Summar
 	if err != nil {
 		return nil, err
 	}
-	if info, err := os.Lstat(filepath.Join(root, homePrefix, kiroMCPRelPath)); err == nil && info.Mode().IsRegular() {
-		e.Runner.Logger.Warn(kiroMCPRelPath + " was not restored because agent-suite owns Kiro MCP settings. Run " + kiroMCPSyncSteps(e.HomeDir, e.ExplicitHome))
-	}
 	// One pre-restore dir per restore run, so the user gets a single
 	// "previous files" location instead of one fragment per entry.
 	preRoot := e.preRestoreDir(time.Now())
 	preUsed := false
 	sum := &Summary{}
 	for _, restore := range entries {
-		if restore.target.Auth && !includeAuth {
+		if restore.target.Path == kiroMCPRelPath || (restore.target.Auth && !includeAuth) {
 			continue
 		}
 		src := filepath.Join(root, homePrefix, restore.sourcePath)
@@ -1310,7 +1325,6 @@ func validatedRestoreEntries(root string, includeAuth bool) ([]validatedRestoreE
 	// list them, so they are recognized and skipped rather than rejected as
 	// unknown.
 	retiredSources := map[string]bool{
-		kiroMCPRelPath:      true, // agent-suite owns Kiro MCP settings
 		".cursor/AGENTS.md": true,
 		".grok/AGENTS.md":   true,
 	}

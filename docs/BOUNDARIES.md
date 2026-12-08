@@ -621,8 +621,8 @@ name is documented below.
   accepts asuite's store launcher there. Dot owns the `ast` link.
 - Host MCP entries for family tools in host configs, except the Copilot
   entries `dot ai mcp install` writes. Agent-suite owns
-  `~/.kiro/settings/mcp.json`; dot's AI settings archives exclude it and
-  restoration skips the entry in older archives.
+  `~/.kiro/settings/mcp.json`. Dot reads it for AI settings backups. Restore
+  and import skip the live write and report where to find the archived copy.
 - Console plugin manifests for family tools.
 
 The agents source (`~/.config/dotfiles/agents`) and its fan-out files stay

@@ -758,6 +758,63 @@ func TestRestoreMigratesLegacyCopilotPath(t *testing.T) {
 	}
 }
 
+func TestKiroMCPBackupAndRestore(t *testing.T) {
+	eng, home, _ := testEngine(t)
+	const saved = "{\n  \"mcpServers\": {\"custom\": {\"command\": \"user-tool\"}}\n}\n"
+	source := filepath.Join(home, kiroMCPRelPath)
+	mustWrite(t, source, []byte(saved))
+	snapshot, err := eng.Backup(BackupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := filepath.Join(snapshot.Path, homePrefix, kiroMCPRelPath)
+	for _, file := range []string{source, archived} {
+		if got, err := os.ReadFile(file); err != nil || string(got) != saved {
+			t.Fatalf("%s = %q, %v", file, got, err)
+		}
+	}
+	for _, tc := range []struct{ name, live string }{
+		{name: "present", live: `{"mcpServers":{"local":{"command":"keep"}}}`},
+		{name: "absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := *eng
+			restore.HomeDir = t.TempDir()
+			restore.ExplicitHome = true
+			var warnings bytes.Buffer
+			restore.Runner = exec.NewRunner(false, slog.New(slog.NewTextHandler(&warnings, nil)))
+			live := filepath.Join(restore.HomeDir, kiroMCPRelPath)
+			if tc.live != "" {
+				mustWrite(t, live, []byte(tc.live))
+			}
+			sum, err := restore.Restore(RestoreOptions{Version: snapshot.Version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum.Files != 0 || sum.Bytes != 0 || sum.PreBackupPath != "" {
+				t.Fatalf("Kiro was counted or overwritten: %+v", sum)
+			}
+			got, err := os.ReadFile(live)
+			if tc.live == "" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("restore created the Kiro config: %q, %v", got, err)
+				}
+			} else if err != nil || string(got) != tc.live {
+				t.Fatalf("restore changed the Kiro config: %q, %v", got, err)
+			}
+			line := warnings.String()
+			prefix := "/usr/bin/env -i HOME='" + restore.HomeDir + "' PATH="
+			if strings.Count(line, "\n") != 1 || strings.Count(line, prefix) != 2 ||
+				!strings.Contains(line, "agent-suite owns Kiro MCP settings") ||
+				!strings.Contains(line, "archived_copy="+archived) ||
+				!strings.Contains(line, "asuite sync --hosts kiro (preview)") ||
+				!strings.Contains(line, "asuite sync --hosts kiro --apply") {
+				t.Fatalf("unexpected restore warning: %q", line)
+			}
+		})
+	}
+}
+
 // Older snapshots can carry paths removed from the archive inventory.
 func TestRestoreSkipsRetiredEntries(t *testing.T) {
 	eng, home, _ := testEngine(t)
