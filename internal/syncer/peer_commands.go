@@ -429,9 +429,10 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	// status cannot be read, and the stored ∪ local union still covers every
 	// worktree any earlier complete run has seen. `peer diff` is always a
 	// preview, so the union is never persisted here.
-	var remoteWorktrees, remoteUnscanned []string
-	if wt, unscanned, err := fetchRemotePeerWorktrees(ctx, opts.Probe, cfg); err == nil {
-		remoteWorktrees, remoteUnscanned = wt, unscanned
+	var remoteWorktrees, remoteUnscanned, remoteSkipped []string
+	if status, err := fetchRemotePeerStatus(ctx, opts.Probe, cfg); err == nil {
+		remoteWorktrees, remoteUnscanned = status.Worktrees, status.UnscannedWorktreeDirs
+		remoteSkipped = status.SkippedHomePaths
 	}
 	worktrees, err := MergePeerWorktreesChecked(cfg, remoteWorktrees, remoteUnscanned, false)
 	if err != nil {
@@ -444,6 +445,8 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		return nil, fmt.Errorf("another sync is already running: %w", err)
 	}
 	defer release()
+
+	defer cfg.usePeerSkippedHomePaths(remoteSkipped)()
 
 	// peer diff is always a preview: the filters materialize outside the store.
 	plan, err := peerPlanForRun(ctx, opts.Probe, cfg, true)
@@ -599,6 +602,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	if err != nil {
 		return nil, err
 	}
+	defer cfg.usePeerSkippedHomePaths(remoteStatus.SkippedHomePaths)()
 	demote, err := peerFence(cfg, remoteStatus)
 	if err != nil {
 		return nil, err
@@ -1368,7 +1372,7 @@ func peerHomeAdditiveArgs(cfg *Config, list string, report, createOnly bool) []s
 		"--exclude=agent", "--exclude=agent/**", "--exclude=*.sock",
 		"--exclude=/.codex/config.toml",
 		"--exclude=.DS_Store")
-	args = append(args, peerHomeSkipExcludes()...)
+	args = append(args, peerHomeSkipExcludes(cfg.peerSkippedHomePaths)...)
 	// A host_merge file is never newest-wins input, by config rather than by
 	// who has a copy when: a stale save by a running app stays on its own
 	// Mac, and the next two-way run's merge restores it there (#181).

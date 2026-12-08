@@ -94,6 +94,9 @@ type Config struct {
 	// read it so the rsync argv and the Go walk agree layer for layer.
 	WorktreeExcludes []string
 
+	// peerSkippedHomePaths holds the physical exclusion roots of both homes for this run.
+	peerSkippedHomePaths []string
+
 	// ExtraExcludes are the coordinator's excludes-file and ignore.txt lines,
 	// set only by the remote `dot sync names normalize` from
 	// PeerNormalizeExcludesEnv in place of this Mac's files (#279).

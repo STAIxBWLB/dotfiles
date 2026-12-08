@@ -29,14 +29,15 @@ type peerSchedulerSnapshot struct {
 }
 
 type peerStatusJSON struct {
-	SchemaVersion int            `json:"schemaVersion"`
-	Kind          string         `json:"kind"`
-	Profile       syncStatusJSON `json:"profile"`
-	Job           syncJobJSON    `json:"job"`
-	LastExitCode  *int           `json:"lastExitCode"`
-	RunCount      *int           `json:"runCount"`
-	LastHeldAt    *string        `json:"lastHeldAt"`
-	HomePathsPath string         `json:"homePathsPath"`
+	SchemaVersion    int            `json:"schemaVersion"`
+	Kind             string         `json:"kind"`
+	Profile          syncStatusJSON `json:"profile"`
+	Job              syncJobJSON    `json:"job"`
+	LastExitCode     *int           `json:"lastExitCode"`
+	RunCount         *int           `json:"runCount"`
+	LastHeldAt       *string        `json:"lastHeldAt"`
+	HomePathsPath    string         `json:"homePathsPath"`
+	SkippedHomePaths []string       `json:"skippedHomePaths,omitempty"`
 	// Worktrees lists the linked-worktree roots detected in the workspace.
 	// Optional and omitted when empty: the schema stays at version 1 and a
 	// peer on a previous release simply sends nothing, which decodes as the
@@ -143,6 +144,7 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 			RunCount:              snapshot.RunCount,
 			LastHeldAt:            timeJSON(st.LastHeld),
 			HomePathsPath:         syncer.PeerHomePathsFile(cfg.LocalPaths),
+			SkippedHomePaths:      syncer.PeerSkippedHomePaths(cfg.HomeDir()),
 			Worktrees:             worktrees,
 			UnscannedWorktreeDirs: unscanned,
 			OwnerEpoch:            cfg.OwnerEpoch,
