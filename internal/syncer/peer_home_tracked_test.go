@@ -530,7 +530,7 @@ func TestReadPeerHomeTrackedEntries(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := readPeerHomeTrackedEntries(path)
+	entries, err := readPeerHomeTrackedEntries(path, filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,7 @@ func TestReadPeerHomeTrackedEntries(t *testing.T) {
 		if err := os.WriteFile(path, []byte(bad+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readPeerHomeTrackedEntries(path); err == nil {
+		if _, err := readPeerHomeTrackedEntries(path, filepath.Dir(path)); err == nil {
 			t.Errorf("accepted unsafe tracked entry %q", bad)
 		}
 	}

@@ -35,3 +35,44 @@ func TestPeerHomeTrackedSetRefusesCarriageReturn(t *testing.T) {
 		t.Fatalf("refused set replaced the list: %q, %v", body, err)
 	}
 }
+
+func TestPeerHomeSetRefusesExcludedAliases(t *testing.T) {
+	home, root := goldenSyncFixture(t)
+	canonical := filepath.Join(home, ".claude", "skills", "synced")
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	excluded, err := os.Stat(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{".claude/skills/ſynced", ".claude/sKills/synced", ".CLAUDE/Skills/SyNcEd"} {
+		t.Run(alias, func(t *testing.T) {
+			if info, err := os.Stat(filepath.Join(home, alias)); err != nil || !os.SameFile(excluded, info) {
+				t.Skip("fixture volume does not resolve this spelling as an alias")
+			}
+			for _, tracked := range []bool{false, true} {
+				args := []string{"peer", "home-paths"}
+				listName := "home-paths.txt"
+				if tracked {
+					args = append(args, "tracked")
+					listName = "home-paths-tracked.txt"
+				}
+				list := filepath.Join(root, ".dotfiles", "peer", listName)
+				writeCLITestFile(t, list, ".claude/keep\n")
+				cmd := NewRootCmd("dev", "test")
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetErr(&out)
+				cmd.SetIn(strings.NewReader(alias + "/missing.md\n"))
+				cmd.SetArgs(append(args, "set", "--json"))
+				if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "excluded account-managed skills") {
+					t.Fatalf("%s accepted %s: %v", listName, alias, err)
+				}
+				if got, err := os.ReadFile(list); err != nil || string(got) != ".claude/keep\n" {
+					t.Fatalf("%s changed: %q, %v", listName, got, err)
+				}
+			}
+		})
+	}
+}

@@ -39,10 +39,51 @@ const (
 // download quarantined as a conflict (#533).
 var peerHomeSkippedRels = []string{".claude/skills/synced"}
 
-// skippedPeerHomeRel compares case-folded, since a Mac home is usually
-// case-insensitive and .claude/skills/Synced is the same directory there.
+// skippedPeerHomeRel matches the portable ASCII rules used by rsync.
 func skippedPeerHomeRel(rel string) bool {
-	return underTrackedEntry(strings.ToLower(rel), peerHomeSkippedRels)
+	asciiLower := strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return unicode.ToLower(r)
+		}
+		return r
+	}, rel)
+	return underTrackedEntry(asciiLower, peerHomeSkippedRels)
+}
+
+// peerHomeSelectionExclusion resolves the directory prefix rather than a
+// leaf that may not exist yet. An unresolvable prefix with an equivalent
+// case-folded spelling is withheld in case it resolves on the other Mac.
+func peerHomeSelectionExclusion(home string) func(rel string) bool {
+	cache := map[[2]string]bool{}
+	return func(rel string) bool {
+		if skippedPeerHomeRel(rel) {
+			return true
+		}
+		for _, excluded := range peerHomeSkippedRels {
+			depth := strings.Count(excluded, "/") + 1
+			parts := strings.SplitN(rel, "/", depth+1)
+			if len(parts) < depth {
+				continue
+			}
+			prefix := strings.Join(parts[:depth], "/")
+			key := [2]string{excluded, prefix}
+			skipped, checked := cache[key]
+			if !checked {
+				candidate, err := os.Stat(filepath.Join(home, prefix))
+				if err != nil {
+					skipped = strings.EqualFold(prefix, excluded)
+				} else if candidate.IsDir() {
+					canonical, err := os.Stat(filepath.Join(home, excluded))
+					skipped = err == nil && os.SameFile(candidate, canonical)
+				}
+				cache[key] = skipped
+			}
+			if skipped {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // peerHomeSkipExcludes spells peerHomeSkippedRels as rsync excludes anchored
@@ -130,10 +171,10 @@ func validatePeerHomeLists(cfg *Config) error {
 	if cfg.LocalPaths == nil {
 		return fmt.Errorf("peer host paths: local paths unresolved")
 	}
-	if _, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths)); err != nil && !os.IsNotExist(err) {
+	if _, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths), cfg.HomeDir()); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if _, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths)); err != nil && !os.IsNotExist(err) {
+	if _, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir()); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
@@ -148,62 +189,78 @@ func validatePeerHomeListRel(list, rel string) error {
 	return nil
 }
 
-// readPeerHomeAdditiveEntries reads home-paths.txt and refuses an entry that
-// is not a clean home-relative path.
-func readPeerHomeAdditiveEntries(path string) ([]string, error) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+// ValidatePeerHomePathSelection rejects excluded entries before a setter saves them.
+func ValidatePeerHomePathSelection(home, path, content string, tracked bool) error {
+	_, err := parsePeerHomeSelection(home, path, content, tracked, true)
+	return err
+}
+
+func parsePeerHomeSelection(home, path, content string, tracked, rejectExcluded bool) ([]string, error) {
+	var lines []string
+	if tracked {
+		// LF alone ends a tracked record. TrimSpace handles CRLF without
+		// treating an interior CR as a separator (#538).
+		lines = strings.Split(content, "\n")
+	} else {
+		lines = peerHomeListEntries([]byte(content))
 	}
-	entries := peerHomeListEntries(body)
-	for _, entry := range entries {
-		if err := validatePeerHomeListRel(path, strings.TrimSuffix(filepath.ToSlash(entry), "/")); err != nil {
+	skip := peerHomeSelectionExclusion(home)
+	var entries []string
+	for _, line := range lines {
+		if tracked {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+				continue
+			}
+			if strings.ContainsRune(line, '\r') {
+				return nil, fmt.Errorf("%s: %q contains a carriage return; edit the list to put each path on its own line", path, line)
+			}
+		}
+		rel := strings.TrimSuffix(filepath.ToSlash(line), "/")
+		if err := validatePeerHomeListRel(path, rel); err != nil {
 			return nil, err
 		}
+		if skip(rel) {
+			if rejectExcluded {
+				return nil, fmt.Errorf("%s: %q selects excluded account-managed skills; remove it and list only paths outside .claude/skills/synced", path, rel)
+			}
+			continue
+		}
+		if tracked {
+			line = rel
+		}
+		entries = append(entries, line)
 	}
 	return entries, nil
 }
 
-// readPeerHomeTrackedEntries parses a tracked list file: one home-relative
-// path per LF-ended line, surrounding whitespace trimmed, comments and blanks
-// skipped, duplicates removed. Entries
-// under peerHomeSkippedRels are dropped, so neither the tracked plan nor
-// the additive ownership filter ever sees them.
-func readPeerHomeTrackedEntries(path string) ([]string, error) {
+func readPeerHomeAdditiveEntries(path, home string) ([]string, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	var out []string
-	// Records end at LF only (#538): no rsync reads this file, and a CR
-	// splitting report<CR>notes would select two unrelated paths. TrimSpace
-	// drops the CR of a CRLF ending; a CR left inside an entry is refused.
-	for _, entry := range strings.Split(string(body), "\n") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" || strings.HasPrefix(entry, "#") || strings.HasPrefix(entry, ";") {
-			continue
-		}
-		if strings.ContainsRune(entry, '\r') {
-			return nil, fmt.Errorf("%s: %q contains a carriage return; edit the list to put each path on its own line", path, entry)
-		}
-		entry = strings.TrimSuffix(filepath.ToSlash(entry), "/")
-		if err := validatePeerHomeListRel(path, entry); err != nil {
-			return nil, err
-		}
-		if skippedPeerHomeRel(entry) {
-			continue
-		}
-		if !seen[entry] {
-			seen[entry] = true
-			out = append(out, entry)
-		}
+	return parsePeerHomeSelection(home, path, string(body), false, false)
+}
+
+func readPeerHomeTrackedEntries(path, home string) ([]string, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := parsePeerHomeSelection(home, path, string(body), true, false)
+	if err != nil {
+		return nil, err
 	}
 	// An entry under another entry is already covered by it; kept, its own
 	// ancestor check would refuse a covering entry that became a link.
+	seen := map[string]bool{}
 	var kept []string
-	for _, entry := range out {
-		if i := strings.LastIndex(entry, "/"); i < 0 || !underTrackedEntry(entry[:i], out) {
+	for _, entry := range entries {
+		if seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		if i := strings.LastIndex(entry, "/"); i < 0 || !underTrackedEntry(entry[:i], entries) {
 			kept = append(kept, entry)
 		}
 	}
@@ -480,11 +537,11 @@ func writePeerHomeList(cfg *Config, name string, rels []string, dryRun bool) (st
 // so the additive --update pass never touches them. rsync never reads
 // home-paths.txt itself: Go is the only parser of what is transferred.
 func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(), error) {
-	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths))
+	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir())
 	if err != nil && !os.IsNotExist(err) {
 		return "", nil, err
 	}
-	active, err := readPeerHomeAdditiveEntries(list)
+	active, err := readPeerHomeAdditiveEntries(list, cfg.HomeDir())
 	if err != nil {
 		return "", nil, err
 	}
@@ -1101,7 +1158,7 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 		return nil, fmt.Errorf("peer tracked home: local paths unresolved")
 	}
 	list := PeerHomeTrackedFile(cfg.LocalPaths)
-	entries, err := readPeerHomeTrackedEntries(list)
+	entries, err := readPeerHomeTrackedEntries(list, cfg.HomeDir())
 	if os.IsNotExist(err) {
 		emitPeer(progress, PeerEvent{Kind: PeerEventHostPathsMissing, Path: list})
 		return nil, nil
@@ -1135,10 +1192,11 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	baseline = make(map[string]Fingerprint, len(full))
 	retiring := map[string]bool{}
 	var baselineRels []string
+	skip := peerHomeSelectionExclusion(cfg.HomeDir())
 	for rel, fp := range full {
 		// Dropped, not tombstoned: a skipped path retires from the baseline
 		// at the next commit without deleting either Mac's copy.
-		if skippedPeerHomeRel(rel) {
+		if skip(rel) {
 			continue
 		}
 		if link := localLinkAncestor(rel, local); link != "" {
@@ -1205,8 +1263,9 @@ func retireSkippedPeerHomeBaseline(cfg *Config) error {
 		return fmt.Errorf("peer tracked home: loading baseline: %w", err)
 	}
 	kept := make(map[string]Fingerprint, len(baseline))
+	skip := peerHomeSelectionExclusion(cfg.HomeDir())
 	for rel, fp := range baseline {
-		if !skippedPeerHomeRel(rel) {
+		if !skip(rel) {
 			kept[rel] = fp
 		}
 	}
