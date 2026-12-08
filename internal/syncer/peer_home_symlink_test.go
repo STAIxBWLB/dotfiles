@@ -8,6 +8,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1403,11 +1404,11 @@ func TestPeerHomeSelectionProbeProcess(t *testing.T) {
 }
 
 func TestPeerHomeExclusionAliases(t *testing.T) {
-	for _, name := range []string{"outside-home", "line-separator", "unrelated-selection", "in-home", "canonical-root", "unrelated-in-home"} {
+	for _, name := range []string{"outside-home", "line-separator", "unrelated-selection", "in-home", "in-home-tracked", "canonical-root", "unrelated-in-home"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, paths, local, peer := peerHomeTrackedFixture(t, "")
 			root := t.TempDir()
-			inHome := name == "in-home" || name == "canonical-root" || name == "unrelated-in-home"
+			inHome := name == "in-home" || name == "in-home-tracked" || name == "canonical-root" || name == "unrelated-in-home"
 			if inHome {
 				root = filepath.Join(peer, "real")
 			}
@@ -1426,7 +1427,7 @@ func TestPeerHomeExclusionAliases(t *testing.T) {
 			if !inHome {
 				listed += "/"
 			}
-			trackedExcluded := !inHome && name != "unrelated-selection"
+			trackedExcluded := name == "in-home-tracked" || (!inHome && name != "unrelated-selection")
 			switch name {
 			case "unrelated-selection":
 				listed = "other"
@@ -1445,7 +1446,12 @@ func TestPeerHomeExclusionAliases(t *testing.T) {
 				trackedEntries += excluded + "\n"
 			}
 			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomeTrackedFile(paths)), trackedEntries, peerHomeFixedTime)
-			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomePathsFile(paths)), listed+"\n", peerHomeFixedTime)
+			additiveEntries := listed + "\n"
+			if name == "unrelated-in-home" {
+				writePeerHomeFile(t, peer, "regular-file", "not a directory", peerHomeFixedTime)
+				additiveEntries += "regular-file/child\n"
+			}
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomePathsFile(paths)), additiveEntries, peerHomeFixedTime)
 			listed = strings.TrimSuffix(listed, "/")
 			writePeerHomeFile(t, local, listed+"/local.md", "local sibling", peerHomeFixedTime)
 			writePeerHomeFile(t, peer, listed+"/peer.md", "peer sibling", peerHomeFixedTime)
@@ -1458,8 +1464,12 @@ func TestPeerHomeExclusionAliases(t *testing.T) {
 			}
 
 			skips, needed := PeerSkippedHomePaths(peer)
-			if !needed {
-				t.Fatalf("status roots = %q, selection query needed = %v", skips, needed)
+			var wantSkips []string
+			if inHome && name != "canonical-root" {
+				wantSkips = []string{"real/skills/synced"}
+			}
+			if !needed || !slices.Equal(skips, wantSkips) {
+				t.Fatalf("status roots = %q, want %q; selection query needed = %v", skips, wantSkips, needed)
 			}
 			binary, err := os.Executable()
 			if err != nil {
@@ -1559,9 +1569,10 @@ func TestPeerHomeSelectionResolutionIdentifiesFailingPath(t *testing.T) {
 	writePeerHomeFile(t, external, "skills/synced/SKILL.md", "skills", peerHomeFixedTime)
 	writePeerHomeLink(t, home, ".claude", external)
 	writePeerHomeFile(t, home, "file", "not a directory", peerHomeFixedTime)
-	entry := "file/child"
-	_, err := PeerHomeSelectionSkips(home, []string{entry})
-	if err == nil || !strings.Contains(err.Error(), "cannot resolve listed entry \"file/child\"") || !errors.Is(err, unix.ENOTDIR) {
+	writePeerHomeLink(t, home, "cycle", "cycle")
+	_, err := PeerHomeSelectionSkips(home, []string{"cycle/child"})
+	if err == nil || !strings.Contains(err.Error(), "cannot resolve listed entry \"cycle/child\"") ||
+		!strings.Contains(err.Error(), "too many links") {
 		t.Fatalf("expected listed entry resolution error, got %v", err)
 	}
 	writePeerHomeLink(t, home, ".claude", filepath.Join(home, "file"))
