@@ -1200,3 +1200,91 @@ func TestPeerHomeExcludedAncestorAliasRefusesBothPasses(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerHomeExcludedDirectoryThroughSymlinks(t *testing.T) {
+	for _, tc := range []struct {
+		name, link, target, covering, excluded string
+	}{
+		{"claude target at a different depth", ".claude", "dotfiles/claude", "dotfiles", "dotfiles/claude/skills/synced"},
+		{"skills is a leaf link", ".claude/skills", "../dev/skills", "dev/skills", "dev/skills/synced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sibling := filepath.Join(filepath.Dir(tc.excluded), "keep", "SKILL.md")
+			cfg, paths, local, peer := peerHomeTrackedFixture(t, tc.covering+"\n")
+			pinned := PeerHomeTrackedFile(paths)
+			additive := PeerHomePathsFile(paths)
+			for _, home := range []string{local, peer} {
+				writePeerHomeFile(t, home, tc.excluded+"/SKILL.md", "account-managed", peerHomeFixedTime)
+				writePeerHomeFile(t, home, sibling, "keep", peerHomeFixedTime)
+				writePeerHomeLink(t, home, tc.link, tc.target)
+			}
+			ctx := context.Background()
+			probe := peerScheduleRunner(false)
+			tp, err := planPeerHomeTracked(ctx, probe, cfg, nil, false)
+			if tp != nil || err == nil || !strings.Contains(err.Error(), "list the sibling paths you want to sync individually, outside "+fmt.Sprintf("%q", tc.excluded)) ||
+				strings.Contains(err.Error(), "replace that entry with") {
+				t.Fatalf("expected usable sibling advice with no tracked plan, got %+v, %v", tp, err)
+			}
+			if _, err := os.Stat(peerHomeBaselineFile(paths)); !os.IsNotExist(err) {
+				t.Fatalf("refused plan wrote a baseline: %v", err)
+			}
+
+			// Follow the advice and keep a sibling. Existing direct entries
+			// and baseline aliases of the excluded subtree must still retire.
+			direct := tc.excluded + "/SKILL.md"
+			if err := ValidatePeerHomePathSelection(local, pinned, direct+"\n", true); err == nil {
+				t.Fatal("setter accepted the resolved excluded path")
+			}
+			alias := "alternate"
+			writePeerHomeLink(t, local, alias, tc.excluded)
+			seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{
+				direct: peerHomeFP(t, local, direct),
+			})
+			body := sibling + "\n" + direct + "\n" + alias + "/SKILL.md\n"
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(pinned), body, peerHomeFixedTime)
+			tp, err = planPeerHomeTracked(ctx, probe, cfg, nil, false)
+			if err != nil || tp == nil {
+				t.Fatalf("sibling tracked plan: %+v, %v", tp, err)
+			}
+			for _, snapshot := range []PeerSnapshot{tp.local, tp.plan.RemoteBefore, tp.plan.NextBaseline} {
+				if len(snapshot) != 1 || !snapshot[sibling].Present {
+					t.Fatalf("tracked snapshot must hold only the sibling: %v", snapshot)
+				}
+			}
+			if complete, _, err := peerHomeTrackedSync(ctx, probe, probe, cfg, nil, false, false, false); err != nil || !complete {
+				t.Fatalf("tracked sync after following advice: complete=%v, err=%v", complete, err)
+			}
+			if baseline, err := LoadBaselineManifest(peerHomeBaselineFile(paths)); err != nil || len(baseline) != 1 || baseline[sibling].Size == 0 {
+				t.Fatalf("tracked baseline = %v, %v", baseline, err)
+			}
+
+			if err := os.Remove(pinned); err != nil {
+				t.Fatal(err)
+			}
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(additive), tc.covering+"\n", peerHomeFixedTime)
+			if list, _, err := peerHomeUntrackedList(cfg, additive, true); list != "" || err == nil ||
+				!strings.Contains(err.Error(), "list the sibling paths you want to sync individually") {
+				t.Fatalf("covering alias reached additive input: %q, %v", list, err)
+			}
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(additive), body, peerHomeFixedTime)
+			list, cleanup, err := peerHomeUntrackedList(cfg, additive, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			dst := t.TempDir()
+			args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
+			if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+				t.Fatalf("additive rsync: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(dst, sibling)); err != nil {
+				t.Fatalf("sibling did not transfer: %v", err)
+			}
+			for _, rel := range []string{direct, alias + "/SKILL.md"} {
+				if _, err := os.Stat(filepath.Join(dst, rel)); !os.IsNotExist(err) {
+					t.Fatalf("excluded entry %s transferred: %v", rel, err)
+				}
+			}
+		})
+	}
+}

@@ -53,11 +53,62 @@ func peerHomeASCIILower(rel string) string {
 	}, rel)
 }
 
-// peerHomeSelectionExclusion resolves the directory prefix rather than a
-// leaf that may not exist yet. Withhold fold-equivalent spellings even
-// when the local volume does not resolve them together: the peer may.
+// resolvePeerHomeSelection follows the existing part of a selection even
+// when a leaf is missing. The remaining components stay relative to the
+// resolved directory, which may have a different depth from the selection.
+func resolvePeerHomeSelection(abs string) string {
+	var missing []string
+	for {
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(abs)
+		if !os.IsNotExist(err) || parent == abs {
+			return ""
+		}
+		missing = append(missing, filepath.Base(abs))
+		abs = parent
+	}
+}
+
+// peerHomePathWithin compares resolved paths and also checks directory
+// identity, since resolving a symlink need not change the spelling of a
+// case or Unicode alias on the local volume.
+func peerHomePathWithin(path, root string) bool {
+	if path == "" || root == "" {
+		return false
+	}
+	if rel, err := filepath.Rel(root, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return true
+	}
+	target, err := os.Stat(root)
+	if err != nil || !target.IsDir() {
+		return false
+	}
+	for {
+		if info, err := os.Stat(path); err == nil && info.IsDir() && os.SameFile(info, target) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
+}
+
+// peerHomeSelectionExclusion protects direct aliases and selections inside
+// an excluded directory. Fold-equivalent names also stay excluded when
+// they might resolve together on the peer only.
 func peerHomeSelectionExclusion(home string) func(rel string) bool {
-	cache := map[[2]string]bool{}
+	resolved := make(map[string]string, len(peerHomeSkippedRels))
+	for _, excluded := range peerHomeSkippedRels {
+		resolved[excluded] = resolvePeerHomeSelection(filepath.Join(home, excluded))
+	}
 	return func(rel string) bool {
 		if skippedPeerHomeRel(rel) {
 			return true
@@ -65,17 +116,13 @@ func peerHomeSelectionExclusion(home string) func(rel string) bool {
 		for _, excluded := range peerHomeSkippedRels {
 			depth := strings.Count(excluded, "/") + 1
 			parts := strings.SplitN(rel, "/", depth+1)
-			if len(parts) < depth {
-				continue
+			if len(parts) >= depth && strings.EqualFold(strings.Join(parts[:depth], "/"), excluded) {
+				return true
 			}
-			prefix := strings.Join(parts[:depth], "/")
-			key := [2]string{excluded, prefix}
-			skipped, checked := cache[key]
-			if !checked {
-				skipped = peerHomeDirectoryAlias(home, prefix, excluded)
-				cache[key] = skipped
-			}
-			if skipped {
+		}
+		path := resolvePeerHomeSelection(filepath.Join(home, rel))
+		for _, root := range resolved {
+			if peerHomePathWithin(path, root) {
 				return true
 			}
 		}
@@ -83,32 +130,37 @@ func peerHomeSelectionExclusion(home string) func(rel string) bool {
 	}
 }
 
-// peerHomeDirectoryAlias checks identity first and protects equivalent
-// Unicode spellings on a peer whose filesystem may fold them differently.
-func peerHomeDirectoryAlias(home, rel, canonical string) bool {
-	candidate, err := os.Stat(filepath.Join(home, rel))
-	if err == nil && candidate.IsDir() {
-		target, err := os.Stat(filepath.Join(home, canonical))
-		if err == nil && os.SameFile(candidate, target) {
-			return true
-		}
-	}
-	return strings.EqualFold(rel, canonical)
-}
-
-// An alias for a covering directory can change the prefix rsync sees when
-// walking the excluded subtree. The portable filters already cover pure
-// ASCII case variations; other aliases require the canonical spelling.
-func peerHomeExcludedAncestorSpelling(home, rel string) string {
-	depth := strings.Count(rel, "/") + 1
+// peerHomeExcludedAncestorAdvice refuses a covering alias that can change
+// the prefix rsync sees. A canonical directory is a safe replacement only
+// if neither it nor any of its parents is a symlink.
+func peerHomeExcludedAncestorAdvice(home, rel string) string {
+	selected := resolvePeerHomeSelection(filepath.Join(home, rel))
 	for _, excluded := range peerHomeSkippedRels {
-		parts := strings.SplitN(excluded, "/", depth+1)
-		if len(parts) <= depth {
-			continue
+		root := resolvePeerHomeSelection(filepath.Join(home, excluded))
+		covers := peerHomePathWithin(root, selected)
+		for ancestor := filepath.Dir(excluded); ancestor != "."; ancestor = filepath.Dir(ancestor) {
+			if peerHomeASCIILower(rel) == ancestor {
+				// The portable filters already cover this spelling.
+				return ""
+			}
+			canonical := filepath.Join(home, ancestor)
+			if !strings.EqualFold(rel, ancestor) && !peerHomePathWithin(resolvePeerHomeSelection(canonical), selected) {
+				continue
+			}
+			covers = true
+			info, err := os.Lstat(canonical)
+			if (os.IsNotExist(err) || (err == nil && info.IsDir())) &&
+				validatePeerHomeAncestors(home, []string{ancestor}) == nil &&
+				(strings.EqualFold(rel, ancestor) || peerHomePathWithin(selected, resolvePeerHomeSelection(canonical))) {
+				return fmt.Sprintf("replace that entry with %q to sync the other paths safely", ancestor)
+			}
 		}
-		ancestor := strings.Join(parts[:depth], "/")
-		if peerHomeASCIILower(rel) != ancestor && peerHomeDirectoryAlias(home, rel, ancestor) {
-			return ancestor
+		if covers {
+			if physical, err := filepath.Rel(resolvePeerHomeSelection(home), root); err == nil &&
+				physical != "." && physical != ".." && !strings.HasPrefix(physical, "../") {
+				return fmt.Sprintf("list the sibling paths you want to sync individually, outside %q", physical)
+			}
+			return "list the sibling paths you want to sync individually, outside the excluded directory"
 		}
 	}
 	return ""
@@ -291,14 +343,14 @@ func parsePeerHomeSelection(home, path, content string, tracked, rejectExcluded 
 		if err := validatePeerHomeListRel(path, rel); err != nil {
 			return nil, err
 		}
-		if ancestor := peerHomeExcludedAncestorSpelling(home, rel); ancestor != "" {
-			return nil, fmt.Errorf("%s: %q aliases %q, which contains excluded account-managed skills; replace that entry with %q to sync the other paths safely", path, rel, ancestor, ancestor)
-		}
 		if skip(rel) {
 			if rejectExcluded {
 				return nil, fmt.Errorf("%s: %q selects excluded account-managed skills; remove it and list only paths outside .claude/skills/synced", path, rel)
 			}
 			continue
+		}
+		if advice := peerHomeExcludedAncestorAdvice(home, rel); advice != "" {
+			return nil, fmt.Errorf("%s: %q contains excluded account-managed skills through an alias; %s", path, rel, advice)
 		}
 		if tracked {
 			line = rel
