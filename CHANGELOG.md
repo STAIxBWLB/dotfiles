@@ -2,6 +2,20 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.92.1
+
+`dot peer sync` now keeps `~/.claude/skills/synced` out of host transfers when a peer's skills folder links outside its home.
+
+### Fixed
+
+- `dot peer sync` no longer copies `~/.claude/skills/synced` through a listed path when the peer's skills folder resolves outside its home or has a line break in its path. A listed path that cannot be checked, or whose name is not valid UTF-8, stops the run before the host passes and names that path, and unrelated paths keep syncing. (#552)
+
+### Action needed
+
+- Upgrade both Macs with `dot update` or `brew upgrade dotfiles` so each side can check the other's selections. (#552)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.92.0...v2.92.1
+
 ## v2.92.0
 
 `dot ai mcp install` no longer edits Kiro's MCP settings, which agent-suite now manages, and `dot peer sync` handles more host-path cases safely.
