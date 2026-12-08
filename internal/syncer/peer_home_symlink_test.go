@@ -1321,7 +1321,7 @@ func TestPeerOnlyExcludedAliasesStayOutOfHostPasses(t *testing.T) {
 				writePeerHomeLink(t, peer, tc.link, tc.target)
 				skipped, peerNeedsSelections := PeerSkippedHomePaths(peer)
 				localSkipped, localNeedsSelections := PeerSkippedHomePaths(local)
-				if len(skipped) != 1 || skipped[0] != tc.excluded || len(localSkipped) != 0 || peerNeedsSelections || localNeedsSelections {
+				if len(skipped) != 1 || skipped[0] != tc.excluded || len(localSkipped) != 0 || !peerNeedsSelections || localNeedsSelections {
 					t.Fatalf("unexpected local/peer physical exclusion: %v / %v", localSkipped, skipped)
 				}
 				status := fmt.Sprintf(
@@ -1402,28 +1402,46 @@ func TestPeerHomeSelectionProbeProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestPeerUnrepresentableHomeExclusion(t *testing.T) {
-	for _, name := range []string{"outside-home", "line-separator", "unrelated-selection"} {
+func TestPeerHomeExclusionAliases(t *testing.T) {
+	for _, name := range []string{"outside-home", "line-separator", "unrelated-selection", "in-home", "canonical-root", "unrelated-in-home"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, paths, local, peer := peerHomeTrackedFixture(t, "")
-			external := t.TempDir()
-			if name == "line-separator" {
-				external = filepath.Join(peer, "dir", "with\nseparator")
+			root := t.TempDir()
+			inHome := name == "in-home" || name == "canonical-root" || name == "unrelated-in-home"
+			if inHome {
+				root = filepath.Join(peer, "real")
 			}
-			writePeerHomeFile(t, external, "skills/synced/peer-only.md", "peer skills", peerHomeFixedTime)
-			writePeerHomeLink(t, peer, ".claude", external)
+			if name == "line-separator" {
+				root = filepath.Join(peer, "dir", "with\nseparator")
+			}
+			if name == "canonical-root" {
+				root = filepath.Join(peer, ".claude")
+			}
+			writePeerHomeFile(t, root, "skills/synced/peer-only.md", "peer skills", peerHomeFixedTime)
+			if name != "canonical-root" {
+				writePeerHomeLink(t, peer, ".claude", root)
+			}
 			const excluded = "alias/skills/synced"
-			listed := "alias/skills/"
-			if name == "unrelated-selection" {
+			listed := "alias/skills"
+			if !inHome {
+				listed += "/"
+			}
+			trackedExcluded := !inHome && name != "unrelated-selection"
+			switch name {
+			case "unrelated-selection":
 				listed = "other"
-			} else {
-				writePeerHomeLink(t, peer, "alias", external)
+			case "unrelated-in-home":
+				listed = "other/skills"
+				writePeerHomeFile(t, peer, "unrelated/skills/peer.md", "peer sibling", peerHomeFixedTime)
+				writePeerHomeLink(t, peer, "other", "unrelated")
+			default:
+				writePeerHomeLink(t, peer, "alias", root)
 			}
 			// Keep tracked siblings in a separate selection so both host
 			// passes run without the tracked symlink-ancestor hold.
 			const tracked = "tracked/sibling"
 			trackedEntries := tracked + "\n"
-			if name != "unrelated-selection" {
+			if trackedExcluded {
 				trackedEntries += excluded + "\n"
 			}
 			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomeTrackedFile(paths)), trackedEntries, peerHomeFixedTime)
@@ -1433,14 +1451,14 @@ func TestPeerUnrepresentableHomeExclusion(t *testing.T) {
 			writePeerHomeFile(t, peer, listed+"/peer.md", "peer sibling", peerHomeFixedTime)
 			writePeerHomeFile(t, local, tracked, "tracked sibling", peerHomeFixedTime)
 			writePeerHomeFile(t, local, excluded+"/local-only.md", "local skills", peerHomeFixedTime)
-			if name != "unrelated-selection" {
+			if trackedExcluded {
 				seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{
 					excluded + "/local-only.md": peerHomeFP(t, local, excluded+"/local-only.md"),
 				})
 			}
 
 			skips, needed := PeerSkippedHomePaths(peer)
-			if len(skips) != 0 || !needed {
+			if !needed {
 				t.Fatalf("status roots = %q, selection query needed = %v", skips, needed)
 			}
 			binary, err := os.Executable()
@@ -1448,9 +1466,13 @@ func TestPeerUnrepresentableHomeExclusion(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("DOT_TEST_PEER_PROBE_BINARY", binary)
+			skipJSON, err := json.Marshal(skips)
+			if err != nil {
+				t.Fatal(err)
+			}
 			status := fmt.Sprintf(
-				`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","homeSelectionsNeeded":true,"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
-				PeerStatusSchemaVersion, cfg.Owner, cfg.Target.Path, strings.TrimRight(cfg.LocalPath, "/"))
+				`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","homeSelectionsNeeded":%t,"skippedHomePaths":%s,"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+				PeerStatusSchemaVersion, needed, skipJSON, cfg.Owner, cfg.Target.Path, strings.TrimRight(cfg.LocalPath, "/"))
 			installFakePeerHomeSSH(t, status, peer)
 			runner := peerScheduleRunner(false)
 			ctx := context.Background()
@@ -1460,7 +1482,7 @@ func TestPeerUnrepresentableHomeExclusion(t *testing.T) {
 			}
 			for _, item := range diff.Items.Items {
 				if underTrackedEntry(item.Path, []string{excluded}) {
-					t.Fatalf("excluded path reached the diff plan: %+v", item)
+					t.Errorf("excluded path reached the diff plan: %+v", item)
 				}
 			}
 			res, err := PeerSync(ctx, PeerSyncOptions{Config: cfg, Runner: runner, Probe: runner, Itemize: true})
@@ -1479,10 +1501,10 @@ func TestPeerUnrepresentableHomeExclusion(t *testing.T) {
 			for _, absent := range []string{
 				filepath.Join(local, excluded, "peer-only.md"),
 				filepath.Join(peer, excluded, "local-only.md"),
-				filepath.Join(external, "skills/synced/local-only.md"),
+				filepath.Join(root, "skills/synced/local-only.md"),
 			} {
 				if _, err := os.Lstat(absent); !os.IsNotExist(err) {
-					t.Fatalf("excluded file %q transferred: %v", absent, err)
+					t.Errorf("excluded file %q transferred: %v", absent, err)
 				}
 			}
 			baseline, err := LoadBaselineManifest(peerHomeBaselineFile(paths))

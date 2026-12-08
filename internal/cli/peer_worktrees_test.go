@@ -104,13 +104,14 @@ func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
 		t.Fatalf("peer status --json: %v\n%s", err, stderr)
 	}
 	var status struct {
-		SkippedHomePaths []string `json:"skippedHomePaths"`
+		SkippedHomePaths     []string `json:"skippedHomePaths"`
+		HomeSelectionsNeeded bool     `json:"homeSelectionsNeeded"`
 	}
 	if err := json.Unmarshal([]byte(out), &status); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(status.SkippedHomePaths, []string{excluded}) {
-		t.Fatalf("skippedHomePaths = %v, want [%s]", status.SkippedHomePaths, excluded)
+	if !status.HomeSelectionsNeeded || !slices.Equal(status.SkippedHomePaths, []string{excluded}) {
+		t.Fatalf("status exclusions = %+v, want [%s] and a selection check", status, excluded)
 	}
 }
 
