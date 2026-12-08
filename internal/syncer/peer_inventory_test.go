@@ -119,3 +119,19 @@ func TestRemotePeerCommandsResolveLocalAndHomebrewInstalls(t *testing.T) {
 		}
 	}
 }
+
+func TestRemotePeerStatusRefusesUnsafeSkippedHomePaths(t *testing.T) {
+	const status = `{"schemaVersion":1,"kind":"peer","profile":{"configured":true}`
+	for _, extra := range []string{
+		`,"skippedHomePaths":["../outside"]}`,
+		`,"skippedHomePaths":["/absolute"]}`,
+		`,"skippedHomePaths":["line\nseparator"]}`,
+	} {
+		if _, err := parseRemotePeerStatusDoc(status + extra); err == nil || !strings.Contains(err.Error(), "invalid skipped home path") {
+			t.Fatalf("invalid status exclusion %q: %v", extra, err)
+		}
+	}
+	if doc, err := parseRemotePeerStatusDoc(status + "}"); err != nil || len(doc.SkippedHomePaths) != 0 {
+		t.Fatalf("old status document: %+v, %v", doc, err)
+	}
+}

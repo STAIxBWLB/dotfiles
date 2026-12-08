@@ -89,3 +89,27 @@ func TestPeerStatusJSONReportsUnreadableDirectories(t *testing.T) {
 		t.Fatalf("unscannedWorktreeDirs = %v, want [dev/locked]", doc.Unscanned)
 	}
 }
+
+func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
+	home, _ := goldenSyncFixture(t)
+	const excluded = "dotfiles/claude/skills/synced"
+	if err := os.MkdirAll(filepath.Join(home, excluded), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dotfiles/claude", filepath.Join(home, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runDotForTest("peer", "status", "--json")
+	if err != nil {
+		t.Fatalf("peer status --json: %v\n%s", err, stderr)
+	}
+	var status struct {
+		SkippedHomePaths []string `json:"skippedHomePaths"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(status.SkippedHomePaths, []string{excluded}) {
+		t.Fatalf("skippedHomePaths = %v, want [%s]", status.SkippedHomePaths, excluded)
+	}
+}

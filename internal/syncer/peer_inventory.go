@@ -307,9 +307,10 @@ func remotePeerNormalizeCommand(dot, excludes string) string {
 // yields nil, and the run falls back to the stored ∪ local union. The schema
 // version stays 1; new fields are additive only.
 type remotePeerStatus struct {
-	SchemaVersion int      `json:"schemaVersion"`
-	Kind          string   `json:"kind"`
-	Worktrees     []string `json:"worktrees"`
+	SchemaVersion    int      `json:"schemaVersion"`
+	Kind             string   `json:"kind"`
+	Worktrees        []string `json:"worktrees"`
+	SkippedHomePaths []string `json:"skippedHomePaths"`
 	// UnscannedWorktreeDirs are the directories the remote could not read
 	// during its worktree scan; this Mac's filters judge them (#268).
 	UnscannedWorktreeDirs []string `json:"unscannedWorktreeDirs"`
@@ -394,6 +395,11 @@ func parseRemotePeerStatusDoc(raw string) (*remotePeerStatus, error) {
 	if status.SchemaVersion != PeerStatusSchemaVersion || status.Kind != "peer" || !status.Profile.Configured {
 		return nil, fmt.Errorf("peer coordinator check: remote peer profile is not configured with the supported schema")
 	}
+	for _, rel := range status.SkippedHomePaths {
+		if _, err := literalRsyncPattern(rel); err != nil {
+			return nil, fmt.Errorf("peer coordinator check: invalid skipped home path %q in remote status; check dot peer status --json on the peer: %w", rel, err)
+		}
+	}
 	return &status, nil
 }
 
@@ -411,18 +417,6 @@ func parseRemotePeerStatus(cfg *Config, raw string) (*remotePeerStatus, error) {
 		return nil, err
 	}
 	return status, nil
-}
-
-// fetchRemotePeerWorktrees reads the remote's linked-worktree list from the
-// same status document, without the coordinator validation: `peer diff` runs
-// it on machines where the owner check is not its business. A remote on a
-// previous release answers with no worktrees field and the list is empty.
-func fetchRemotePeerWorktrees(ctx context.Context, runner *exec.Runner, cfg *Config) (worktrees, unscanned []string, err error) {
-	status, err := fetchRemotePeerStatus(ctx, runner, cfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	return status.Worktrees, status.UnscannedWorktreeDirs, nil
 }
 
 // checkRemotePeerTopology proves the remote profile points back at this
