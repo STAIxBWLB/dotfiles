@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Fixed
 
-- `dot peer sync` no longer carries `skills/synced` through a peer-only link inside home that points at the same folder as `~/.claude`, such as a listed `alias/skills` (#555).
+- `dot peer sync` no longer carries `skills/synced` through a listed path such as `alias/skills` when, on the peer only, `alias` is a link inside home that points at the same folder as `~/.claude` (#555).
 
 ### Action needed
 
