@@ -239,6 +239,18 @@ func TestPeerHomeSymlinkRemoteParserRejectsAmbiguity(t *testing.T) {
 	}
 }
 
+func TestPeerHomeRemoteParserKeepsTabNameWhole(t *testing.T) {
+	raw := "@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/fi\tfo\t\n" +
+		"@@>f+++++++++\t4\t2026/02/03-04:05:06\tskills/fi\t\n"
+	_, err := parsePeerHomeRemoteInventory(raw, map[string]Fingerprint{"skills/fi": {Size: 4}})
+	if err == nil || !strings.Contains(err.Error(), "unsafe path") || !strings.Contains(err.Error(), `skills/fi\tfo`) {
+		t.Fatalf("tab-bearing FIFO name: %v", err)
+	}
+	if strings.Contains(err.Error(), "non-regular on the peer") {
+		t.Fatalf("cut name matched baseline: %v", err)
+	}
+}
+
 func TestPeerHomeSymlinkRemoteParserNonRegularRecords(t *testing.T) {
 	warnings := "@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/fifo\t\n@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/socket\t\n"
 	file := "@@>f+++++++++\t4\t2026/02/03-04:05:06\tskills/keep\t\n"
