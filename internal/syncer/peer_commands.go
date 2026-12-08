@@ -561,6 +561,8 @@ type PeerSyncResult struct {
 func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error) {
 	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
 	dryRun := opts.DryRun
+	// The host-path lists this run validated serve only this run.
+	defer func() { cfg.homeLists = nil }()
 	if !cfg.Target.IsSSH() {
 		return nil, fmt.Errorf("peer target is not an ssh target; run: dot peer init --host <user@host>")
 	}
@@ -1280,7 +1282,7 @@ func peerPlanForRun(ctx context.Context, runner *exec.Runner, cfg *Config, dryRu
 // pass touch them too would resurrect tracked deletes via --update.
 func peerHomeSync(ctx context.Context, runner *exec.Runner, cfg *Config, progress func(PeerEvent), dryRun, pushOnly, pullOnly bool) error {
 	list := PeerHomePathsFile(cfg.LocalPaths)
-	if _, err := os.Stat(list); err != nil {
+	if _, err := peerHomeAdditiveList(cfg); os.IsNotExist(err) {
 		emitPeer(progress, PeerEvent{Kind: PeerEventHostPathsMissing, Path: list})
 		return nil
 	}

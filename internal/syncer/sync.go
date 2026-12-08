@@ -123,6 +123,9 @@ type Config struct {
 	RemoteDot string
 	// remoteDot caches the peer's dot binary for one run (resolveRemoteDot).
 	remoteDot *remoteDot
+	// homeLists holds the host-path lists one peer sync run read and
+	// validated, so every host pass uses the same entries (#545).
+	homeLists *peerHomeLists
 
 	// NamesNormalized avoids a second full workspace scan when a CLI caller
 	// already ran the marker-gated NFD preflight under the shared lock.

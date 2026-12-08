@@ -174,7 +174,7 @@ func (p *PeerRunPlan) sortItems() {
 // sending side's size and mtime are known here.
 func peerHomeAdditiveItems(ctx context.Context, probe *exec.Runner, cfg *Config, pushOnly, pullOnly bool) ([]PeerPlanItem, error) {
 	list := PeerHomePathsFile(cfg.LocalPaths)
-	if _, err := os.Stat(list); err != nil {
+	if _, err := peerHomeAdditiveList(cfg); os.IsNotExist(err) {
 		return nil, nil
 	}
 	list, cleanup, err := peerHomeUntrackedList(cfg, list, true)

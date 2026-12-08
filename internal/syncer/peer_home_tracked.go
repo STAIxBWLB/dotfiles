@@ -170,12 +170,24 @@ func commitPeerHomeBaseline(cfg *Config, snapshot PeerSnapshot) error {
 	}
 	baselineFile := peerHomeBaselineFile(cfg.LocalPaths)
 	if err := SaveBaselineManifest(baselineFile, entries); err != nil {
-		return fmt.Errorf("saving peer home baseline: %w", err)
+		return peerHomeBaselineSaveError(baselineFile, err)
 	}
 	if err := markBaselineTarget(baselineFile, homeBaselineTargetName, cfg.Target.RsyncDest()); err != nil {
-		return err
+		return peerHomeBaselineSaveError(baselineFile, err)
 	}
 	return nil
+}
+
+// peerHomeBaselineLoadError names the tracked-home manifest that would not
+// load and what to do about it (#545).
+func peerHomeBaselineLoadError(file string, err error) error {
+	return fmt.Errorf("peer tracked home: loading baseline %s: %w; inspect it with `less %s`, or remove it so the next run re-plans from the current trees on both machines (no deletion propagates until a run records a new baseline)", file, err, shellQuote(file))
+}
+
+// peerHomeBaselineSaveError names the tracked-home manifest that would not
+// be written and what to check (#545).
+func peerHomeBaselineSaveError(file string, err error) error {
+	return fmt.Errorf("peer tracked home: saving baseline %s: %w; check that you can write to %s and that its disk has free space, then run this again", file, err, filepath.Dir(file))
 }
 
 // peerHomeListEntries splits a home-path list into its entries, untrimmed:
@@ -194,18 +206,49 @@ func peerHomeListEntries(body []byte) []string {
 
 // validatePeerHomeLists reads both host-path lists the way their passes do,
 // so an entry either pass would refuse fails before any workspace write. A
-// missing list is not an error.
+// missing list is not an error. The validated entries stay on cfg for the
+// rest of the run: a list replaced while the run goes on changes nothing it
+// transfers (#545).
 func validatePeerHomeLists(cfg *Config) error {
 	if cfg.LocalPaths == nil {
 		return fmt.Errorf("peer host paths: local paths unresolved")
 	}
-	if _, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths), cfg.HomeDir()); err != nil && !os.IsNotExist(err) {
-		return err
+	cfg.homeLists = nil
+	lists := &peerHomeLists{}
+	lists.additive, lists.additiveErr = readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths), cfg.HomeDir())
+	if lists.additiveErr != nil && !os.IsNotExist(lists.additiveErr) {
+		return lists.additiveErr
 	}
-	if _, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir()); err != nil && !os.IsNotExist(err) {
-		return err
+	lists.tracked, lists.trackedErr = readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir())
+	if lists.trackedErr != nil && !os.IsNotExist(lists.trackedErr) {
+		return lists.trackedErr
 	}
+	cfg.homeLists = lists
 	return nil
+}
+
+// peerHomeLists is one run's read of both host-path lists. An error is nil
+// or the list's not-exist error.
+type peerHomeLists struct {
+	additive, tracked       []string
+	additiveErr, trackedErr error
+}
+
+// peerHomeAdditiveList returns home-paths.txt's entries: the run's validated
+// read when there is one, else a fresh read (peer diff, tests).
+func peerHomeAdditiveList(cfg *Config) ([]string, error) {
+	if cfg.homeLists != nil {
+		return cfg.homeLists.additive, cfg.homeLists.additiveErr
+	}
+	return readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths), cfg.HomeDir())
+}
+
+// peerHomeTrackedList is peerHomeAdditiveList for home-paths-tracked.txt.
+func peerHomeTrackedList(cfg *Config) ([]string, error) {
+	if cfg.homeLists != nil {
+		return cfg.homeLists.tracked, cfg.homeLists.trackedErr
+	}
+	return readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir())
 }
 
 // validatePeerHomeListRel refuses a list entry that is not a clean
@@ -568,11 +611,16 @@ func writePeerHomeList(cfg *Config, name string, rels []string, dryRun bool) (st
 // so the additive --update pass never touches them. rsync never reads
 // home-paths.txt itself: Go is the only parser of what is transferred.
 func peerHomeUntrackedList(cfg *Config, list string, dryRun bool) (string, func(), error) {
-	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir())
+	tracked, err := peerHomeTrackedList(cfg)
 	if err != nil && !os.IsNotExist(err) {
 		return "", nil, err
 	}
-	active, err := readPeerHomeAdditiveEntries(list, cfg.HomeDir())
+	var active []string
+	if list == PeerHomePathsFile(cfg.LocalPaths) {
+		active, err = peerHomeAdditiveList(cfg)
+	} else {
+		active, err = readPeerHomeAdditiveEntries(list, cfg.HomeDir())
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -999,7 +1047,7 @@ func propagatePeerHomeDeletes(ctx context.Context, runner *exec.Runner, cfg *Con
 	baselineFile := peerHomeBaselineFile(cfg.LocalPaths)
 	baseline, err := LoadBaselineManifest(baselineFile)
 	if err != nil {
-		return fmt.Errorf("loading home baseline for delete pass: %w", err)
+		return peerHomeBaselineLoadError(baselineFile, err)
 	}
 	for _, rel := range tombstones {
 		if err := validateTombstoneRel(rel); err != nil {
@@ -1189,7 +1237,7 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 		return nil, fmt.Errorf("peer tracked home: local paths unresolved")
 	}
 	list := PeerHomeTrackedFile(cfg.LocalPaths)
-	entries, err := readPeerHomeTrackedEntries(list, cfg.HomeDir())
+	entries, err := peerHomeTrackedList(cfg)
 	if os.IsNotExist(err) {
 		emitPeer(progress, PeerEvent{Kind: PeerEventHostPathsMissing, Path: list})
 		return nil, nil
@@ -1205,7 +1253,7 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	baselineFile := peerHomeBaselineFile(cfg.LocalPaths)
 	baseline, err := LoadBaselineManifest(baselineFile)
 	if err != nil {
-		return nil, fmt.Errorf("peer tracked home: loading baseline: %w", err)
+		return nil, peerHomeBaselineLoadError(baselineFile, err)
 	}
 	ready, err := peerHomeBaselineReady(cfg)
 	if err != nil {
@@ -1291,7 +1339,7 @@ func retireSkippedPeerHomeBaseline(cfg *Config) error {
 	}
 	baseline, err := LoadBaselineManifest(file)
 	if err != nil {
-		return fmt.Errorf("peer tracked home: loading baseline: %w", err)
+		return peerHomeBaselineLoadError(file, err)
 	}
 	kept := make(map[string]Fingerprint, len(baseline))
 	skip := peerHomeSelectionExclusion(cfg.HomeDir())
@@ -1304,7 +1352,7 @@ func retireSkippedPeerHomeBaseline(cfg *Config) error {
 		return nil
 	}
 	if err := SaveBaselineManifest(file, kept); err != nil {
-		return fmt.Errorf("saving peer home baseline: %w", err)
+		return peerHomeBaselineSaveError(file, err)
 	}
 	return nil
 }
