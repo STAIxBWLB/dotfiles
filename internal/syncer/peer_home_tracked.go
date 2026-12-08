@@ -123,6 +123,22 @@ func peerHomeListEntries(body []byte) []string {
 	return out
 }
 
+// validatePeerHomeLists reads both host-path lists the way their passes do,
+// so an entry either pass would refuse fails before any workspace write. A
+// missing list is not an error.
+func validatePeerHomeLists(cfg *Config) error {
+	if cfg.LocalPaths == nil {
+		return fmt.Errorf("peer host paths: local paths unresolved")
+	}
+	if _, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // validatePeerHomeListRel refuses a list entry that is not a clean
 // home-relative path, naming the list to edit.
 func validatePeerHomeListRel(list, rel string) error {
@@ -149,7 +165,8 @@ func readPeerHomeAdditiveEntries(path string) ([]string, error) {
 }
 
 // readPeerHomeTrackedEntries parses a tracked list file: one home-relative
-// path per line, comments and blanks skipped, duplicates removed. Entries
+// path per LF-ended line, surrounding whitespace trimmed, comments and blanks
+// skipped, duplicates removed. Entries
 // under peerHomeSkippedRels are dropped, so neither the tracked plan nor
 // the additive ownership filter ever sees them.
 func readPeerHomeTrackedEntries(path string) ([]string, error) {
@@ -159,8 +176,18 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, entry := range peerHomeListEntries(body) {
-		entry = strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(entry)), "/")
+	// Records end at LF only (#538): no rsync reads this file, and a CR
+	// splitting report<CR>notes would select two unrelated paths. TrimSpace
+	// drops the CR of a CRLF ending; a CR left inside an entry is refused.
+	for _, entry := range strings.Split(string(body), "\n") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || strings.HasPrefix(entry, "#") || strings.HasPrefix(entry, ";") {
+			continue
+		}
+		if strings.ContainsRune(entry, '\r') {
+			return nil, fmt.Errorf("%s: %q contains a carriage return; edit the list to put each path on its own line", path, entry)
+		}
+		entry = strings.TrimSuffix(filepath.ToSlash(entry), "/")
 		if err := validatePeerHomeListRel(path, entry); err != nil {
 			return nil, err
 		}
@@ -1165,6 +1192,33 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	return &homeTrackedPlan{entries: entries, baseline: baseline, ready: ready, local: local, plan: plan}, nil
 }
 
+// retireSkippedPeerHomeBaseline drops baseline keys under
+// peerHomeSkippedRels and keeps every other key and the target marker. A
+// baseline without such keys, or none at all, is left untouched.
+func retireSkippedPeerHomeBaseline(cfg *Config) error {
+	file := peerHomeBaselineFile(cfg.LocalPaths)
+	if _, err := os.Stat(file); os.IsNotExist(err) {
+		return nil
+	}
+	baseline, err := LoadBaselineManifest(file)
+	if err != nil {
+		return fmt.Errorf("peer tracked home: loading baseline: %w", err)
+	}
+	kept := make(map[string]Fingerprint, len(baseline))
+	for rel, fp := range baseline {
+		if !skippedPeerHomeRel(rel) {
+			kept[rel] = fp
+		}
+	}
+	if len(kept) == len(baseline) {
+		return nil
+	}
+	if err := SaveBaselineManifest(file, kept); err != nil {
+		return fmt.Errorf("saving peer home baseline: %w", err)
+	}
+	return nil
+}
+
 func peerHomeTrackedSync(ctx context.Context, runner, probe *exec.Runner, cfg *Config, progress func(PeerEvent), dryRun, pushOnly, pullOnly bool) (bool, *homeTrackedPlan, error) {
 	// A transition refused while planning comes back as a
 	// peerHomeTrackedHold for the caller to hold the pass on.
@@ -1172,8 +1226,19 @@ func peerHomeTrackedSync(ctx context.Context, runner, probe *exec.Runner, cfg *C
 	if errors.Is(err, errPeerHomeTransition) {
 		return false, nil, peerHomeTrackedHold{err}
 	}
-	if err != nil || tp == nil {
-		return err == nil, nil, err
+	if err != nil {
+		return false, nil, err
+	}
+	if tp == nil {
+		// No effective tracked entry, so no plan commits the baseline: a
+		// complete two-way run still retires the keys under skipped host
+		// paths (#538). One-way runs and previews leave it as it is.
+		if !dryRun && !pushOnly && !pullOnly {
+			if err := retireSkippedPeerHomeBaseline(cfg); err != nil {
+				return false, nil, err
+			}
+		}
+		return true, nil, nil
 	}
 	entries, baseline, ready, local, plan := tp.entries, tp.baseline, tp.ready, tp.local, tp.plan
 	if err := ValidatePeerPlanSafety(cfg, plan); err != nil {

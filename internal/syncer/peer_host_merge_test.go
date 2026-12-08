@@ -461,17 +461,50 @@ func TestHostMergePlanMatchesWhatTheRunDid(t *testing.T) {
 // An unclean home-paths.txt entry stops the run before anything moves, with
 // or without host_merge.
 func TestPeerSyncRefusesUncleanHomePathsBeforeTransfer(t *testing.T) {
-	cfg, _, _ := claudeJSONFixture(t, `{}`, `{}`)
-	cfg.HostMerge = nil
-	if err := os.WriteFile(PeerHomePathsFile(cfg.LocalPaths), []byte("./.claude\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r := peerScheduleRunner(false)
-	if _, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: r, Probe: r}); err == nil || !strings.Contains(err.Error(), "not a clean home-relative path") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), "peer-only.txt")); !os.IsNotExist(err) {
-		t.Fatalf("the workspace pass ran before the refusal: %v", err)
+	for _, tc := range []struct {
+		name    string
+		list    func(*LocalPaths) string
+		body    string
+		wantErr string
+	}{
+		{"additive", PeerHomePathsFile, "./.claude\n", "not a clean home-relative path"},
+		{"tracked", PeerHomeTrackedFile, ".claude/./x\n", "not a clean home-relative path"},
+		{"tracked CR", PeerHomeTrackedFile, "report\rnotes\n", "carriage return"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, _ := claudeJSONFixture(t, `{}`, `{}`)
+			cfg.HostMerge = nil
+			if err := os.WriteFile(tc.list(cfg.LocalPaths), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// #538: an opted-in NFD workspace normalizes names before the
+			// workspace pass; the refusal must come first.
+			if err := MarkNFDMigration(cfg.LocalPaths.WorkspaceRoot); err != nil {
+				t.Fatal(err)
+			}
+			nfc := filepath.Join(cfg.LocalPaths.WorkspaceRoot, "caf\u00e9.txt")
+			if err := os.WriteFile(nfc, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := peerScheduleRunner(false)
+			if _, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: r, Probe: r}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), "peer-only.txt")); !os.IsNotExist(err) {
+				t.Fatalf("the workspace pass ran before the refusal: %v", err)
+			}
+			names, err := os.ReadDir(cfg.LocalPaths.WorkspaceRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, e := range names {
+				found = found || e.Name() == "caf\u00e9.txt"
+			}
+			if !found {
+				t.Fatalf("workspace names were normalized before the refusal")
+			}
+		})
 	}
 }
 
