@@ -286,13 +286,13 @@ func (e *Engine) Restore(opts RestoreOptions) (*Summary, error) {
 	if _, err := os.Stat(src); err != nil {
 		return nil, fmt.Errorf("snapshot %s not found at %s", version, src)
 	}
+	defer e.warnSkippedKiroMCP(src, "")
 	sum, err := e.restoreFromSnapshotRoot(src, opts.IncludeAuth)
 	if err != nil {
 		return nil, err
 	}
 	sum.Version = version
 	sum.Path = src
-	e.warnSkippedKiroMCP(src, "")
 	return sum, nil
 }
 
@@ -896,12 +896,12 @@ func (e *Engine) Import(path string, opts RestoreOptions) (*Summary, error) {
 	if err := extractTarGz(path, tmp); err != nil {
 		return nil, err
 	}
+	defer e.warnSkippedKiroMCP(tmp, path)
 	sum, err := e.restoreFromSnapshotRoot(tmp, opts.IncludeAuth)
 	if err != nil {
 		return nil, err
 	}
 	sum.Path = path
-	e.warnSkippedKiroMCP(tmp, path)
 	if meta, _ := readMeta(filepath.Join(tmp, "meta.yaml")); meta != nil {
 		sum.Version = meta.Version
 	}

@@ -815,6 +815,51 @@ func TestKiroMCPBackupAndRestore(t *testing.T) {
 	}
 }
 
+func TestKiroMCPWarningOnRestoreFailure(t *testing.T) {
+	eng, home, _ := testEngine(t)
+	mustWrite(t, filepath.Join(home, kiroMCPRelPath), []byte(`{"mcpServers":{}}`))
+	mustWrite(t, filepath.Join(home, ".claude", "settings.json"), []byte("{}"))
+	snapshot, err := eng.Backup(BackupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "ai.tar.gz")
+	if _, err := eng.Export(archive, BackupOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		run      func(*Engine) (*Summary, error)
+		location string
+	}{
+		{"restore", func(e *Engine) (*Summary, error) {
+			return e.Restore(RestoreOptions{Version: snapshot.Version})
+		}, "archived_copy=" + filepath.Join(snapshot.Path, homePrefix, kiroMCPRelPath)},
+		{"import", func(e *Engine) (*Summary, error) {
+			return e.Import(archive, RestoreOptions{})
+		}, "archive=" + archive + " archived_copy=home/" + kiroMCPRelPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := *eng
+			restore.HomeDir = t.TempDir()
+			// A file where the settings parent directory belongs forces a copy failure.
+			mustWrite(t, filepath.Join(restore.HomeDir, ".claude"), []byte("blocked"))
+			var warnings bytes.Buffer
+			restore.Runner = exec.NewRunner(false, slog.New(slog.NewTextHandler(&warnings, nil)))
+
+			if _, err := tc.run(&restore); err == nil || !strings.Contains(err.Error(), ".claude/settings.json") {
+				t.Fatalf("expected Claude settings restore failure, got %v", err)
+			}
+			line := warnings.String()
+			if strings.Count(line, "was not restored because agent-suite owns Kiro MCP settings") != 1 ||
+				!strings.Contains(line, tc.location) {
+				t.Fatalf("expected Kiro warning with %q despite failure, got %q", tc.location, line)
+			}
+		})
+	}
+}
+
 // Older snapshots can carry paths removed from the archive inventory.
 func TestRestoreSkipsRetiredEntries(t *testing.T) {
 	eng, home, _ := testEngine(t)
