@@ -2,6 +2,20 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.92.2
+
+`dot peer sync` now keeps `~/.claude/skills/synced` out of host transfers when a peer has a second link to its skills folder inside its home.
+
+### Fixed
+
+- `dot peer sync` no longer carries `skills/synced` through a listed path such as `alias/skills` when, on the peer only, `alias` is a link inside home that points at the same folder as `~/.claude` (#555).
+
+### Action needed
+
+- Upgrade both Macs with `dot update` or `brew upgrade dotfiles`, so each side reports the skills paths it excludes (#555).
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.92.1...v2.92.2
+
 ## v2.92.1
 
 `dot peer sync` now keeps `~/.claude/skills/synced` out of host transfers when a peer's skills folder links outside its home.
