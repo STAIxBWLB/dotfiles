@@ -67,7 +67,7 @@ func TestParsePeerRemoteInventoryIgnoresUnknownNonRegularButRejectsBaselineTrans
 			t.Fatalf("%q accepted: %v", record, err)
 		}
 	}
-	if _, err := parsePeerHomeRemoteInventory("@@cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt\t\n", nil); err == nil || !strings.Contains(err.Error(), "malformed rsync record") {
+	if _, err := parsePeerHomeRemoteInventory("@@cX+++++++++\t7\t2026/08/10-12:34:56\tnew.txt\t\n", nil, nil); err == nil || !strings.Contains(err.Error(), "malformed rsync record") {
 		t.Fatalf("tracked-home unknown entry type accepted: %v", err)
 	}
 	// A warning line no longer belongs in the listing, so it fails closed.

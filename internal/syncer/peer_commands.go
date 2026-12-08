@@ -465,7 +465,7 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		items.addPlan(plan, PlanScopeWorkspace, planRun{authorized: authorized, evidence: evidence})
 		tracked, err := planPeerHomeTracked(ctx, opts.Probe, cfg, nil, true)
 		if errors.Is(err, errPeerHomeTransition) {
-			items.HostTrackedHeld = err.Error()
+			items.HostTrackedHeld = (peerHomeTrackedHold{err}).Error()
 		} else if err != nil {
 			return nil, err
 		}

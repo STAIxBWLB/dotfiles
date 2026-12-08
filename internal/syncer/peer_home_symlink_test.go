@@ -31,7 +31,7 @@ func writePeerHomeLink(t *testing.T, home, rel, target string) {
 func TestPeerHomeSymlinkInventory(t *testing.T) {
 	home := t.TempDir()
 	writePeerHomeLink(t, home, "skills/dangling", "missing")
-	snap, err := inventoryPeerHomeTracked(home, []string{"skills"})
+	snap, err := inventoryPeerHomeTracked(home, []string{"skills"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +136,11 @@ func TestPeerHomeSymlinkNoTraversal(t *testing.T) {
 	writePeerHomeFile(t, outside, "keep", "outside", peerHomeFixedTime)
 	writePeerHomeLink(t, home, "skills/directory", outside)
 	writePeerHomeLink(t, home, "direct", outside)
-	snap, err := inventoryPeerHomeTracked(home, []string{"skills", "direct"})
+	snap, err := inventoryPeerHomeTracked(home, []string{"skills", "direct"}, nil)
 	if err != nil || len(snap) != 2 || !snap["direct"].Present || !snap["skills/directory"].Present {
 		t.Fatalf("link inventory=%+v, %v", snap, err)
 	}
-	if _, err := inventoryPeerHomeTracked(home, []string{"skills/directory/keep"}); err == nil {
+	if _, err := inventoryPeerHomeTracked(home, []string{"skills/directory/keep"}, nil); err == nil {
 		t.Fatal("tracked entry traversed symlink parent")
 	}
 	cfg := &Config{Home: home}
@@ -157,7 +157,7 @@ func TestPeerHomeSymlinkRemoteAncestorRefusal(t *testing.T) {
 	outside := t.TempDir()
 	writePeerHomeFile(t, outside, "sub/file", "outside", peerHomeFixedTime)
 	writePeerHomeLink(t, peer, "skills", outside)
-	if _, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills/sub"}, nil, false); err == nil {
+	if _, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills/sub"}, nil, false, nil); err == nil {
 		t.Fatal("remote inventory traversed symlink ancestor")
 	}
 	if err := pushPeerHomePass(context.Background(), peerScheduleRunner(false), cfg, []string{"skills/sub/file"}, "2026-01-02T03-04-05.000000Z", false, false); err == nil {
@@ -233,7 +233,7 @@ func TestPeerHomeSymlinkRemoteParserRejectsAmbiguity(t *testing.T) {
 		"@@cL+++++++++\t7\t2026/02/03-04:05:06\tskills/link\t -> bad\ttarget",
 		"@@cL+++++++++\t7\t2026/02/03-04:05:06\tskills/link\tinvalid",
 	} {
-		if _, err := parsePeerHomeRemoteInventory(raw, nil); err == nil {
+		if _, err := parsePeerHomeRemoteInventory(raw, nil, nil); err == nil {
 			t.Fatalf("ambiguous record accepted: %q", raw)
 		}
 	}
@@ -242,7 +242,7 @@ func TestPeerHomeSymlinkRemoteParserRejectsAmbiguity(t *testing.T) {
 func TestPeerHomeRemoteParserKeepsTabNameWhole(t *testing.T) {
 	raw := "@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/fi\tfo\t\n" +
 		"@@>f+++++++++\t4\t2026/02/03-04:05:06\tskills/fi\t\n"
-	_, err := parsePeerHomeRemoteInventory(raw, map[string]Fingerprint{"skills/fi": {Size: 4}})
+	_, err := parsePeerHomeRemoteInventory(raw, map[string]Fingerprint{"skills/fi": {Size: 4}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "unsafe path") || !strings.Contains(err.Error(), `skills/fi\tfo`) {
 		t.Fatalf("tab-bearing FIFO name: %v", err)
 	}
@@ -254,17 +254,17 @@ func TestPeerHomeRemoteParserKeepsTabNameWhole(t *testing.T) {
 func TestPeerHomeSymlinkRemoteParserNonRegularRecords(t *testing.T) {
 	warnings := "@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/fifo\t\n@@cS+++++++++\t0\t2026/02/03-04:05:06\tskills/socket\t\n"
 	file := "@@>f+++++++++\t4\t2026/02/03-04:05:06\tskills/keep\t\n"
-	snap, err := parsePeerHomeRemoteInventory(warnings+file, nil)
+	snap, err := parsePeerHomeRemoteInventory(warnings+file, nil, nil)
 	if err != nil || len(snap) != 1 || !snap["skills/keep"].Present {
 		t.Fatalf("unknown non-regular inventory=%+v, %v", snap, err)
 	}
 	for _, rel := range []string{"skills/fifo", "skills/socket"} {
-		if _, err := parsePeerHomeRemoteInventory(warnings+file, map[string]Fingerprint{rel: {Size: 4}}); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+		if _, err := parsePeerHomeRemoteInventory(warnings+file, map[string]Fingerprint{rel: {Size: 4}}, nil); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
 			t.Fatalf("baseline transition %q accepted: %v", rel, err)
 		}
 	}
 	for _, bad := range []string{"unexpected stdout\n", "skipping non-regular file \"skills/fifo\"\n"} {
-		if _, err := parsePeerHomeRemoteInventory(bad+file, nil); err == nil {
+		if _, err := parsePeerHomeRemoteInventory(bad+file, nil, nil); err == nil {
 			t.Fatalf("unexpected stdout %q accepted", bad)
 		}
 	}
@@ -277,11 +277,11 @@ func TestPeerHomeSymlinkRemoteInventoryIgnoresUnknownFIFO(t *testing.T) {
 	if err := unix.Mkfifo(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, nil, false)
+	snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, nil, false, nil)
 	if err != nil || len(snap) != 1 || !snap["skills/keep"].Present {
 		t.Fatalf("actual-rsync FIFO inventory=%+v, %v", snap, err)
 	}
-	if _, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, map[string]Fingerprint{"skills/fifo": {Size: 4}}, false); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
+	if _, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, map[string]Fingerprint{"skills/fifo": {Size: 4}}, false, nil); err == nil || !strings.Contains(err.Error(), "non-regular on the peer") {
 		t.Fatalf("actual-rsync baseline FIFO transition accepted: %v", err)
 	}
 }
@@ -345,7 +345,7 @@ func TestPeerHomeAncestorPreflightLargeTrees(t *testing.T) {
 	for i := 0; i < 10000; i++ {
 		baseline[fmt.Sprintf("skills/%s-%05d", strings.Repeat("f", 40), i)] = Fingerprint{Size: 4}
 	}
-	snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, baseline, false)
+	snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, baseline, false, nil)
 	if err != nil || !snap["skills/keep"].Present {
 		t.Fatalf("actual-rsync large flat baseline inventory=%+v, %v", snap, err)
 	}
@@ -547,7 +547,7 @@ func TestPeerHomeEscapedSymlinkTargetsActualRsync(t *testing.T) {
 	for i, target := range targets {
 		writePeerHomeLink(t, peer, fmt.Sprintf("skills/link%d", i), target)
 	}
-	snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, nil, false)
+	snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{"skills"}, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestPeerHomeLinkTargetDecoderRejectsMalformed(t *testing.T) {
 
 func TestPeerHomeRemoteParserStillRejectsFilenameTabs(t *testing.T) {
 	raw := "@@>f+++++++++\t4\t2026/02/03-04:05:06\tskills/has\ttab\t"
-	if _, err := parsePeerHomeRemoteInventory(raw, nil); err == nil {
+	if _, err := parsePeerHomeRemoteInventory(raw, nil, nil); err == nil {
 		t.Fatal("TAB in regular filename accepted as a shortened path")
 	}
 }
@@ -697,6 +697,85 @@ func TestPeerHomeDirectoryToLinkTransition(t *testing.T) {
 	}
 }
 
+func TestPeerHomeEmptyDirectoryVersusLinkHoldsBothDirections(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		pushOnly bool
+	}{
+		{name: "push", pushOnly: true},
+		{name: "pull"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, local, peer := peerHomeTrackedFixture(t, "skills\n")
+			linkHome, dirHome := local, peer
+			if !tc.pushOnly {
+				linkHome, dirHome = peer, local
+			}
+			const rel = "skills/empty"
+			const target = "../tool"
+			if err := os.MkdirAll(filepath.Join(dirHome, rel), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writePeerHomeLink(t, linkHome, rel, target)
+			seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{})
+
+			var held error
+			ctx := context.Background()
+			result, err := PeerSync(ctx, PeerSyncOptions{
+				Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false),
+				Itemize: true, PushOnly: tc.pushOnly, PullOnly: !tc.pushOnly,
+				Progress: func(event PeerEvent) {
+					if event.Kind == PeerEventHomeTrackedHeld {
+						held = event.Err
+					}
+				},
+			})
+			if err != nil || result.Complete || held == nil || result.Plan == nil {
+				t.Fatalf("expected tracked hold: result=%+v, held=%v, err=%v", result, held, err)
+			}
+			if !strings.Contains(held.Error(), "make the same change on both machines") ||
+				!strings.Contains(held.Error(), rel) || result.Plan.HostTrackedHeld != held.Error() {
+				t.Fatalf("unexpected sync hold guidance: %v", held)
+			}
+			diff, err := PeerDiff(ctx, PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false), Itemize: true})
+			if err != nil || diff.Items == nil || diff.Items.HostTrackedHeld != held.Error() {
+				t.Fatalf("diff did not report the same hold: %+v, %v", diff, err)
+			}
+			if entries, err := os.ReadDir(filepath.Join(dirHome, rel)); err != nil || len(entries) != 0 {
+				t.Fatalf("directory changed: entries=%v, err=%v", entries, err)
+			}
+			if got, err := os.Readlink(filepath.Join(linkHome, rel)); err != nil || got != target {
+				t.Fatalf("link changed: target=%q, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestPeerHomeTrackedHoldAdvice(t *testing.T) {
+	baseline := map[string]Fingerprint{"skills/tool": fingerprintLinkTarget("old", peerHomeFixedTime)}
+	topology := validatePeerHomeTopology(baseline, PeerSnapshot{
+		"skills/tool/keep": {Present: true},
+	})
+	home := t.TempDir()
+	writePeerHomeFile(t, home, "skills/tool", "leaf", peerHomeFixedTime)
+	ancestor := validatePeerHomeAncestors(home, []string{"skills/tool/keep"})
+	for _, tc := range []struct {
+		err    error
+		advice string
+	}{
+		{topology, "restore the directory layout or update the tracked selection"},
+		{ancestor, "restore the ancestor as a directory or update the tracked selection"},
+	} {
+		if !errors.Is(tc.err, errPeerHomeTransition) {
+			t.Fatalf("expected planning transition, got %v", tc.err)
+		}
+		message := (peerHomeTrackedHold{tc.err}).Error()
+		if !strings.Contains(message, tc.advice) || strings.Contains(message, "make the same change") {
+			t.Errorf("expected %q, got %q", tc.advice, message)
+		}
+	}
+}
+
 // A held tracked pass leaves the run incomplete, but the workspace exchange
 // that already ran still commits its baseline, and the itemized plan says why
 // the tracked pass is missing.
@@ -789,7 +868,9 @@ func TestPeerInventoryArgsItemizeDeviceWithRealRsync(t *testing.T) {
 		{"@@%i\t%l\t%M\t%n", func(out string, b map[string]Fingerprint) (PeerSnapshot, error) {
 			return parsePeerRemoteInventory(out, time.UTC, b, false)
 		}},
-		{"@@%i\t%l\t%M\t%n\t%L", parsePeerHomeRemoteInventory},
+		{"@@%i\t%l\t%M\t%n\t%L", func(out string, b map[string]Fingerprint) (PeerSnapshot, error) {
+			return parsePeerHomeRemoteInventory(out, b, nil)
+		}},
 	} {
 		out, err := osexec.Command(rsync, peerInventoryArgs("--out-format="+c.format, "/dev/null", t.TempDir()+"/")...).CombinedOutput()
 		if err != nil || !strings.HasPrefix(string(out), "@@cD") {
@@ -851,7 +932,7 @@ func TestPeerHomeSkipsDirectlyListedSyncedSkill(t *testing.T) {
 	if tp, err := planPeerHomeTracked(context.Background(), peerScheduleRunner(false), cfg, nil, false); err != nil || tp != nil {
 		t.Fatalf("tracked plan for a skipped-only list = %+v, %v", tp, err)
 	}
-	if snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{rel}, nil, false); err != nil || len(snap) != 0 {
+	if snap, err := peerHomeRemoteInventory(context.Background(), peerScheduleRunner(false), cfg, []string{rel}, nil, false, nil); err != nil || len(snap) != 0 {
 		t.Fatalf("remote inventory = %+v, %v", snap, err)
 	}
 	if err := os.WriteFile(PeerHomePathsFile(cfg.LocalPaths), []byte(".claude/skills\n"), 0o644); err != nil {
