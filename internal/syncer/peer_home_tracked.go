@@ -212,8 +212,7 @@ func peerHomeExclusionRoots(home string) (paths, roots []string, err error) {
 }
 
 // PeerHomeSelectionSkips translates resolved skills roots into filters
-// relative to the selected paths on this machine. It also excludes selected
-// paths blocked by a non-directory parent so rsync can transfer the others.
+// relative to the selected paths on this machine.
 func PeerHomeSelectionSkips(home string, entries []string) ([]string, error) {
 	if len(entries) == 0 {
 		return nil, nil
@@ -230,10 +229,8 @@ func PeerHomeSelectionSkips(home string, entries []string) ([]string, error) {
 		}
 		selected, err := resolvePeerHomeSelectionChecked(filepath.Join(home, rel))
 		if errors.Is(err, syscall.ENOTDIR) {
-			// This cannot lead into the skills tree. Omit it from both
-			// directions because rsync rejects ENOTDIR even with
-			// --ignore-missing-args.
-			skips = append(skips, rel)
+			// A non-directory parent cannot lead into the skills tree.
+			// Leave the selection in place so rsync reports the conflict.
 			continue
 		}
 		if err != nil {

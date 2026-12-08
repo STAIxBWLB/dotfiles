@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
 func writePeerHomeLink(t *testing.T, home, rel, target string) {
@@ -1404,11 +1406,11 @@ func TestPeerHomeSelectionProbeProcess(t *testing.T) {
 }
 
 func TestPeerHomeExclusionAliases(t *testing.T) {
-	for _, name := range []string{"outside-home", "line-separator", "unrelated-selection", "in-home", "in-home-tracked", "canonical-root", "unrelated-in-home"} {
+	for _, name := range []string{"outside-home", "line-separator", "unrelated-selection", "in-home", "in-home-tracked", "canonical-root", "unrelated-in-home", "non-directory-parent"} {
 		t.Run(name, func(t *testing.T) {
 			cfg, paths, local, peer := peerHomeTrackedFixture(t, "")
 			root := t.TempDir()
-			inHome := name == "in-home" || name == "in-home-tracked" || name == "canonical-root" || name == "unrelated-in-home"
+			inHome := name == "in-home" || name == "in-home-tracked" || name == "canonical-root" || name == "unrelated-in-home" || name == "non-directory-parent"
 			if inHome {
 				root = filepath.Join(peer, "real")
 			}
@@ -1431,7 +1433,7 @@ func TestPeerHomeExclusionAliases(t *testing.T) {
 			switch name {
 			case "unrelated-selection":
 				listed = "other"
-			case "unrelated-in-home":
+			case "unrelated-in-home", "non-directory-parent":
 				listed = "other/skills"
 				writePeerHomeFile(t, peer, "unrelated/skills/peer.md", "peer sibling", peerHomeFixedTime)
 				writePeerHomeLink(t, peer, "other", "unrelated")
@@ -1446,10 +1448,11 @@ func TestPeerHomeExclusionAliases(t *testing.T) {
 				trackedEntries += excluded + "\n"
 			}
 			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomeTrackedFile(paths)), trackedEntries, peerHomeFixedTime)
+			const blocked = "regular-file/child"
 			additiveEntries := listed + "\n"
-			if name == "unrelated-in-home" {
+			if name == "non-directory-parent" {
 				writePeerHomeFile(t, peer, "regular-file", "not a directory", peerHomeFixedTime)
-				additiveEntries += "regular-file/child\n"
+				additiveEntries += blocked + "\n"
 			}
 			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomePathsFile(paths)), additiveEntries, peerHomeFixedTime)
 			listed = strings.TrimSuffix(listed, "/")
@@ -1486,6 +1489,19 @@ func TestPeerHomeExclusionAliases(t *testing.T) {
 			installFakePeerHomeSSH(t, status, peer)
 			runner := peerScheduleRunner(false)
 			ctx := context.Background()
+			if name == "non-directory-parent" {
+				aliases, err := PeerHomeSelectionSkips(peer, []string{listed, blocked})
+				if err != nil || len(aliases) != 0 {
+					t.Fatalf("alias check should leave the conflicting selection alone: %q, %v", aliases, err)
+				}
+				_, err = PeerSync(ctx, PeerSyncOptions{Config: cfg, Runner: runner, Probe: runner})
+				var cmdErr *dotexec.CmdError
+				if !errors.As(err, &cmdErr) || cmdErr.ExitCode != 23 ||
+					!strings.Contains(cmdErr.Details(), blocked) || !strings.Contains(cmdErr.Details(), "Not a directory") {
+					t.Fatalf("expected rsync to report the conflict, got %v", err)
+				}
+				return
+			}
 			diff, err := PeerDiff(ctx, PeerDiffOptions{Config: cfg, Probe: runner, Itemize: true})
 			if err != nil || diff == nil || diff.Items == nil {
 				t.Fatalf("peer diff: %+v, %v", diff, err)
