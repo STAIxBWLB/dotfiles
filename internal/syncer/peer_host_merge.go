@@ -396,14 +396,14 @@ func hostMergeRefusal(merges []hostMerge, where string) error {
 // additiveHomeEntries is the additive pass's list: home-paths.txt without
 // the entries the tracked pass owns (peerHomeUntrackedList's rule).
 func additiveHomeEntries(cfg *Config) ([]string, error) {
-	active, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths))
+	active, err := readPeerHomeAdditiveEntries(PeerHomePathsFile(cfg.LocalPaths), cfg.HomeDir())
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths))
+	tracked, err := readPeerHomeTrackedEntries(PeerHomeTrackedFile(cfg.LocalPaths), cfg.HomeDir())
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}

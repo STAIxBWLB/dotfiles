@@ -1040,13 +1040,163 @@ func TestPeerHomeTrackedListCarriageReturn(t *testing.T) {
 	if err := os.WriteFile(list, []byte("report\rnotes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readPeerHomeTrackedEntries(list); err == nil || !strings.Contains(err.Error(), "carriage return") {
+	if got, err := readPeerHomeTrackedEntries(list, filepath.Dir(list)); err == nil || !strings.Contains(err.Error(), "carriage return") {
 		t.Fatalf("report<CR>notes = %v, %v", got, err)
 	}
 	if err := os.WriteFile(list, []byte("report\r\n  notes \r\n# c\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readPeerHomeTrackedEntries(list); err != nil || strings.Join(got, ",") != "report,notes" {
+	if got, err := readPeerHomeTrackedEntries(list, filepath.Dir(list)); err != nil || strings.Join(got, ",") != "report,notes" {
 		t.Fatalf("CRLF list = %v, %v", got, err)
+	}
+}
+
+func TestPeerHomeExcludedAliasSelectionMatchesRsync(t *testing.T) {
+	for _, alias := range []string{
+		".claude/skills/ſynced",
+		".claude/sKills/synced",
+		".CLAUDE/Skills/SyNcEd",
+	} {
+		t.Run(alias, func(t *testing.T) {
+			cfg, paths, local, peer := peerHomeTrackedFixture(t, "")
+			const canonical = ".claude/skills/synced"
+			const allowed = ".claude/skills/keep/SKILL.md"
+			for _, home := range []string{local, peer} {
+				writePeerHomeFile(t, home, canonical+"/SKILL.md", "account managed", peerHomeFixedTime)
+				writePeerHomeFile(t, home, allowed, "keep", peerHomeFixedTime)
+			}
+			excluded, err := os.Stat(filepath.Join(local, canonical))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(filepath.Join(local, alias)); err != nil || !os.SameFile(excluded, info) {
+				t.Skip("fixture volume does not resolve this spelling as an alias")
+			}
+			skip := peerHomeSelectionExclusion(local)
+			if !skip(alias+"/SKILL.md") || !skip(alias+"/missing.md") || skip(allowed) {
+				t.Fatal("Go selection did not distinguish the excluded ancestor from its sibling")
+			}
+			list := PeerHomeTrackedFile(paths)
+			body := alias + "/SKILL.md\n" + allowed + "\n"
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(list), body, peerHomeFixedTime)
+			seedPeerHomeBaseline(t, cfg, map[string]Fingerprint{
+				alias + "/SKILL.md": peerHomeFP(t, local, alias+"/SKILL.md"),
+				allowed:             peerHomeFP(t, local, allowed),
+			})
+			tp, err := planPeerHomeTracked(context.Background(), peerScheduleRunner(false), cfg, nil, false)
+			if err != nil || tp == nil {
+				t.Fatalf("tracked plan = %+v, %v", tp, err)
+			}
+			remote, next := tp.plan.RemoteBefore, tp.plan.NextBaseline
+			if len(remote) != 1 || !remote[allowed].Present || len(next) != 1 || !next[allowed].Present ||
+				tp.plan.HasChanges() || tp.plan.HasConflicts() {
+				t.Fatalf("excluded alias reached the tracked plan: %+v", tp.plan)
+			}
+			if err := os.Remove(list); err != nil {
+				t.Fatal(err)
+			}
+			list = PeerHomePathsFile(paths)
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(list), body, peerHomeFixedTime)
+			effective, cleanup, err := peerHomeUntrackedList(cfg, list, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			dst := t.TempDir()
+			args := append(peerHomeAdditiveArgs(cfg, effective, false, false), local+"/", dst+"/")
+			if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+				t.Fatalf("additive rsync: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(dst, allowed)); err != nil {
+				t.Fatalf("sibling did not transfer: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dst, alias, "SKILL.md")); !os.IsNotExist(err) {
+				t.Fatalf("excluded alias transferred: %v", err)
+			}
+		})
+	}
+}
+
+func TestPeerHomeSelectionMissingAlias(t *testing.T) {
+	skip := peerHomeSelectionExclusion(t.TempDir())
+	if !skip(".claude/skills/ſynced/missing") || !skip(".claude/sKills/synced/missing") {
+		t.Fatal("unresolved aliases must be withheld before contacting the peer")
+	}
+	if skip(".claude/skills/other/missing") {
+		t.Fatal("an unrelated remote-only path was withheld")
+	}
+}
+
+func TestPeerHomeExcludedAncestorAliasRefusesBothPasses(t *testing.T) {
+	const canonical = ".claude/skills"
+	const excluded = canonical + "/synced/SKILL.md"
+	const sibling = canonical + "/keep/SKILL.md"
+	for _, alias := range []string{".claude/ſkills", ".claude/sKills"} {
+		t.Run(alias, func(t *testing.T) {
+			cfg, paths, local, peer := peerHomeTrackedFixture(t, alias+"\n")
+			for _, home := range []string{local, peer} {
+				writePeerHomeFile(t, home, excluded, "account-managed", peerHomeFixedTime)
+				writePeerHomeFile(t, home, sibling, "keep", peerHomeFixedTime)
+			}
+			runner := peerScheduleRunner(false)
+			ctx := context.Background()
+			expectRefusal := func(err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "contains excluded account-managed skills") ||
+					!strings.Contains(err.Error(), "replace that entry with "+fmt.Sprintf("%q", canonical)) {
+					t.Fatalf("expected actionable ancestor refusal, got %v", err)
+				}
+			}
+			tp, err := planPeerHomeTracked(ctx, runner, cfg, nil, false)
+			expectRefusal(err)
+			if tp != nil {
+				t.Fatalf("alias reached the tracked plan: %+v", tp)
+			}
+			if _, err := os.Stat(peerHomeBaselineFile(paths)); !os.IsNotExist(err) {
+				t.Fatalf("alias wrote a tracked baseline: %v", err)
+			}
+			if err := os.Remove(PeerHomeTrackedFile(paths)); err != nil {
+				t.Fatal(err)
+			}
+			additive := PeerHomePathsFile(paths)
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(additive), alias+"\n", peerHomeFixedTime)
+			list, _, err := peerHomeUntrackedList(cfg, additive, true)
+			expectRefusal(err)
+			if list != "" {
+				t.Fatalf("alias reached the additive rsync list: %q", list)
+			}
+
+			// The suggested spelling keeps the other paths in both passes.
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(PeerHomeTrackedFile(paths)), canonical+"\n", peerHomeFixedTime)
+			tp, err = planPeerHomeTracked(ctx, runner, cfg, nil, false)
+			if err != nil || tp == nil {
+				t.Fatalf("canonical tracked plan: %+v, %v", tp, err)
+			}
+			for _, snapshot := range []PeerSnapshot{tp.local, tp.plan.RemoteBefore, tp.plan.NextBaseline} {
+				if len(snapshot) != 1 || !snapshot[sibling].Present {
+					t.Fatalf("tracked snapshot must hold only the sibling: %v", snapshot)
+				}
+			}
+			if err := os.Remove(PeerHomeTrackedFile(paths)); err != nil {
+				t.Fatal(err)
+			}
+			writePeerHomeFile(t, paths.StoreDir, filepath.Base(additive), canonical+"\n", peerHomeFixedTime)
+			list, cleanup, err := peerHomeUntrackedList(cfg, additive, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			dst := t.TempDir()
+			args := append(peerHomeAdditiveArgs(cfg, list, false, false), local+"/", dst+"/")
+			if out, err := osexec.Command(cfg.rsyncBin(), args...).CombinedOutput(); err != nil {
+				t.Fatalf("additive rsync: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(dst, sibling)); err != nil {
+				t.Fatalf("sibling did not transfer: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dst, excluded)); !os.IsNotExist(err) {
+				t.Fatalf("excluded entry transferred: %v", err)
+			}
+		})
 	}
 }

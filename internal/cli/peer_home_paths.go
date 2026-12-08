@@ -131,9 +131,9 @@ func runPeerHomeTrackedSet(cmd *cobra.Command, _ []string) error {
 		"peer tracked home-path list", "peer tracked host paths updated", true)
 }
 
-// refuseCR is set for the tracked list, whose records end at LF only: a
+// The tracked list uses LF-only records: a
 // bare CR would otherwise sit inside an entry (#538).
-func runPeerHomePathsSetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) string, label, success string, refuseCR bool) error {
+func runPeerHomePathsSetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) string, label, success string, tracked bool) error {
 	bs, err := syncer.Bootstrap(peerBootstrapOptions(cmd))
 	if err != nil {
 		return err
@@ -149,13 +149,16 @@ func runPeerHomePathsSetAt(cmd *cobra.Command, pathFor func(*syncer.LocalPaths) 
 	if strings.ContainsRune(content, '\x00') {
 		return fmt.Errorf("%s contains a NUL byte", label)
 	}
-	if refuseCR && strings.ContainsRune(content, '\r') {
+	if tracked && strings.ContainsRune(content, '\r') {
 		return fmt.Errorf("%s contains a carriage return outside a CRLF line ending; put each path on its own line", label)
 	}
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
 	path := pathFor(bs.Config.LocalPaths)
+	if err := syncer.ValidatePeerHomePathSelection(bs.Config.HomeDir(), path, content, tracked); err != nil {
+		return err
+	}
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if !dryRun {
 		if err := writePatternFileAtomic(path, []byte(content)); err != nil {
