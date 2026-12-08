@@ -1502,3 +1502,49 @@ func TestPeerSelectionCannotSpellExcludedRoot(t *testing.T) {
 		t.Fatalf("expected actionable refusal, got %v", err)
 	}
 }
+
+func TestPeerHomeSelectionQueryRefusals(t *testing.T) {
+	nonUTF8 := "alias-" + string([]byte{255})
+	for _, tc := range []struct {
+		name, entry, script, want string
+	}{
+		{"invalid entry", nonUTF8, "exit 42", "is not valid UTF-8 and cannot be sent to the peer"},
+		{"invalid reply", "alias", "printf '%s' '" + `["` + nonUTF8 + `"]` + "'", "selection report is not valid UTF-8"},
+		{"peer refusal", "alias/skills", "echo 'cannot resolve listed entry: not a directory; list sibling paths individually' >&2; exit 1", "cannot resolve listed entry: not a directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			writeStub(t, filepath.Join(bin, "ssh"), "#!/bin/sh\n"+tc.script+"\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cfg := &Config{
+				Home:      t.TempDir(),
+				Target:    Target{Kind: TargetSSH, Host: "fake-peer"},
+				remoteDot: &remoteDot{Path: "dot"},
+				homeLists: &peerHomeLists{additive: []string{tc.entry}},
+			}
+			err := resolvePeerHomeSelectionSkips(context.Background(), peerScheduleRunner(false), cfg, true)
+			if err == nil || !strings.Contains(err.Error(), tc.want) ||
+				strings.Contains(err.Error(), PeerStatusHomeSelectionsEnv) {
+				t.Fatalf("unexpected query error: %v", err)
+			}
+		})
+	}
+}
+
+func TestPeerHomeSelectionResolutionIdentifiesFailingPath(t *testing.T) {
+	home := t.TempDir()
+	external := t.TempDir()
+	writePeerHomeFile(t, external, "skills/synced/SKILL.md", "skills", peerHomeFixedTime)
+	writePeerHomeLink(t, home, ".claude", external)
+	writePeerHomeFile(t, home, "file", "not a directory", peerHomeFixedTime)
+	entry := "file/child"
+	_, err := PeerHomeSelectionSkips(home, []string{entry})
+	if err == nil || !strings.Contains(err.Error(), "cannot resolve listed entry \"file/child\"") || !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("expected listed entry resolution error, got %v", err)
+	}
+	writePeerHomeLink(t, home, ".claude", filepath.Join(home, "file"))
+	_, err = PeerHomeSelectionSkips(home, []string{"other"})
+	if err == nil || !strings.Contains(err.Error(), "cannot resolve the synced skills root") || !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("expected skills root resolution error, got %v", err)
+	}
+}

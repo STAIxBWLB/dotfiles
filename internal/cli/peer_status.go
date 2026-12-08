@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -104,6 +105,9 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 	jsonOutput, _ := cmd.Flags().GetBool("json")
 	if raw := os.Getenv(syncer.PeerStatusHomeSelectionsEnv); jsonOutput && raw != "" {
 		var entries []string
+		if !utf8.ValidString(raw) {
+			return fmt.Errorf("peer home selections are not valid UTF-8; rename the path or list sibling paths individually")
+		}
 		if err := json.Unmarshal([]byte(raw), &entries); err != nil || entries == nil {
 			return fmt.Errorf("invalid peer home selections; update dot on both machines and retry")
 		}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 )
@@ -316,6 +317,12 @@ func resolvePeerHomeSelectionSkips(ctx context.Context, runner *exec.Runner, cfg
 		return nil
 	}
 
+	for _, entry := range entries {
+		if !utf8.ValidString(entry) {
+			return fmt.Errorf("peer home exclusions: listed entry %q is not valid UTF-8 and cannot be sent to the peer; rename the path or list sibling paths individually", entry)
+		}
+	}
+
 	prefix := PeerStatusHomeSelectionsEnv + "="
 	suffix := " exec " + shellQuote(cfg.remoteDot.Path) + " peer status --json"
 	for len(entries) > 0 {
@@ -344,11 +351,21 @@ func resolvePeerHomeSelectionSkips(ctx context.Context, runner *exec.Runner, cfg
 		res, err := runner.Run(probeCtx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, command)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("peer home exclusions: checking selections against the peer's synced skills directory: %w; check the peer's links and permissions, or list sibling paths individually, then retry", err)
+			var cmdErr *exec.CmdError
+			if errors.As(err, &cmdErr) {
+				if details := cmdErr.Details(); details != "" {
+					return fmt.Errorf("checking home exclusions on the peer: %w: %s", cmdErr.Err, details)
+				}
+				err = cmdErr.Err
+			}
+			return fmt.Errorf("checking home exclusions on the peer: %w; check the SSH connection and dot on the peer, then retry", err)
 		}
 		// A JSON array distinguishes the answer from a normal status
 		// document, including when none of the selections reach the root.
 		var skips []string
+		if !utf8.ValidString(res.Stdout) {
+			return fmt.Errorf("peer home exclusions: the peer's selection report is not valid UTF-8; rename the path or list sibling paths individually")
+		}
 		if err := json.Unmarshal([]byte(res.Stdout), &skips); err != nil || skips == nil {
 			return fmt.Errorf("peer home exclusions: invalid selection report; update dot on both machines and retry")
 		}
