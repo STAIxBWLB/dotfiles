@@ -46,9 +46,26 @@ func TestPeerHomeSetRefusesExcludedAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, alias := range []string{".claude/skills/ſynced", ".claude/sKills/synced", ".CLAUDE/Skills/SyNcEd"} {
-		t.Run(alias, func(t *testing.T) {
-			if info, err := os.Stat(filepath.Join(home, alias)); err != nil || !os.SameFile(excluded, info) {
+	for _, tc := range []struct {
+		alias, leaf string
+		canonical   string
+		cause       string
+	}{
+		{".claude/skills/ſynced", "/missing.md", canonical, "excluded account-managed skills"},
+		{".claude/sKills/synced", "/missing.md", canonical, "excluded account-managed skills"},
+		{".CLAUDE/Skills/SyNcEd", "/missing.md", canonical, "excluded account-managed skills"},
+		{".claude/ſkills", "", filepath.Dir(canonical), "replace that entry with \".claude/skills\""},
+		{".claude/sKills", "", filepath.Dir(canonical), "replace that entry with \".claude/skills\""},
+	} {
+		t.Run(tc.alias, func(t *testing.T) {
+			target := excluded
+			if tc.canonical != canonical {
+				target, err = os.Stat(tc.canonical)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if info, err := os.Stat(filepath.Join(home, tc.alias)); err != nil || !os.SameFile(target, info) {
 				t.Skip("fixture volume does not resolve this spelling as an alias")
 			}
 			for _, tracked := range []bool{false, true} {
@@ -64,10 +81,10 @@ func TestPeerHomeSetRefusesExcludedAliases(t *testing.T) {
 				var out bytes.Buffer
 				cmd.SetOut(&out)
 				cmd.SetErr(&out)
-				cmd.SetIn(strings.NewReader(alias + "/missing.md\n"))
+				cmd.SetIn(strings.NewReader(tc.alias + tc.leaf + "\n"))
 				cmd.SetArgs(append(args, "set", "--json"))
-				if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "excluded account-managed skills") {
-					t.Fatalf("%s accepted %s: %v", listName, alias, err)
+				if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.cause) {
+					t.Fatalf("%s accepted %s: %v", listName, tc.alias, err)
 				}
 				if got, err := os.ReadFile(list); err != nil || string(got) != ".claude/keep\n" {
 					t.Fatalf("%s changed: %q, %v", listName, got, err)
