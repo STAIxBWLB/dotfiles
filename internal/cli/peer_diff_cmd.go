@@ -127,7 +127,7 @@ func printPeerPlanOutput(c *cobra.Command, p *Printer, plan *syncer.PeerRunPlan,
 func printPeerRunPlan(p *Printer, plan *syncer.PeerRunPlan) error {
 	p.Section(fmt.Sprintf("peer plan (%d action(s))", len(plan.Items)))
 	if plan.HostTrackedHeld != "" {
-		p.Warn("tracked host paths held: %s; make the same change on both machines, then run this again", plan.HostTrackedHeld)
+		p.Warn("tracked host paths held: %s", plan.HostTrackedHeld)
 	}
 	scope := ""
 	for _, it := range plan.Items {

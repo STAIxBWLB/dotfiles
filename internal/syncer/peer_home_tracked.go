@@ -188,7 +188,7 @@ func readPeerHomeTrackedEntries(path string) ([]string, error) {
 // tracked list is the entire filter: no workspace filter chain applies to
 // paths outside the workspace. Symlinks are never followed, matching the
 // rsync passes' link-preserving treatment of them.
-func inventoryPeerHomeTracked(home string, entries []string) (PeerSnapshot, error) {
+func inventoryPeerHomeTracked(home string, entries []string, dirs map[string]bool) (PeerSnapshot, error) {
 	home = strings.TrimRight(home, "/")
 	rootInfo, err := os.Lstat(home)
 	if err != nil {
@@ -252,6 +252,9 @@ func inventoryPeerHomeTracked(home string, entries []string) (PeerSnapshot, erro
 				return nil
 			}
 			if d.IsDir() {
+				if dirs != nil {
+					dirs[rel] = true
+				}
 				return nil
 			}
 			info, err := d.Info()
@@ -321,7 +324,7 @@ func validatePeerHomeAncestors(home string, rels []string) error {
 				return err
 			}
 			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				return fmt.Errorf("%w: peer home path %q: unsafe ancestor %s", errPeerHomeTransition, rel, path)
+				return fmt.Errorf("%w: peer home path %q: %w %s", errPeerHomeTransition, rel, errPeerHomeAncestor, path)
 			}
 		}
 	}
@@ -387,7 +390,7 @@ func preflightPeerHomeAncestors(ctx context.Context, runner *exec.Runner, cfg *C
 		if err := runPeerHomePreflight(ctx, runner, cfg, command); err != nil {
 			var cmdErr *exec.CmdError
 			if errors.As(err, &cmdErr) && cmdErr.ExitCode == 43 {
-				return fmt.Errorf("%w: peer home ancestor preflight: %w", errPeerHomeTransition, err)
+				return fmt.Errorf("%w: peer home ancestor preflight: %w: %w", errPeerHomeTransition, errPeerHomeAncestor, err)
 			}
 			return fmt.Errorf("peer home ancestor preflight: %w", err)
 		}
@@ -517,7 +520,7 @@ func filterUntrackedHomeEntries(additive, tracked []string) (kept []string, chan
 // comment line would be inventoried and synced. A sanitized NUL-delimited
 // copy of the parsed entries is materialized per run instead, temp-dir'd
 // under a preview like every other per-run list (#103).
-func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Config, entries []string, baseline map[string]Fingerprint, dryRun bool) (PeerSnapshot, error) {
+func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Config, entries []string, baseline map[string]Fingerprint, dryRun bool, dirs map[string]bool) (PeerSnapshot, error) {
 	if cfg == nil || !cfg.Target.IsSSH() {
 		return nil, fmt.Errorf("peer home inventory: target is not SSH")
 	}
@@ -555,14 +558,14 @@ func peerHomeRemoteInventory(ctx context.Context, runner *exec.Runner, cfg *Conf
 	if err != nil {
 		return nil, fmt.Errorf("peer home inventory: %w", err)
 	}
-	return parsePeerHomeRemoteInventory(res.Stdout, baseline)
+	return parsePeerHomeRemoteInventory(res.Stdout, baseline, dirs)
 }
 
 // Home inventories carry the item type and %L separately from %n. Parsing a
 // "name -> target" string would confuse a legal filename containing " -> ".
 // Decode target escapes once; the advertised link byte length verifies that
 // the parser hashes the target rather than rsync's display spelling.
-func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint) (PeerSnapshot, error) {
+func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint, dirs map[string]bool) (PeerSnapshot, error) {
 	out := PeerSnapshot{}
 	for _, raw := range strings.Split(stdout, "\n") {
 		if raw == "" {
@@ -577,6 +580,15 @@ func parsePeerHomeRemoteInventory(stdout string, baseline map[string]Fingerprint
 			return nil, err
 		}
 		if !ok {
+			if dirs != nil && parts[0][1] == 'd' {
+				dir, err := cleanPeerInventoryRel(decodeRsyncHighBytes(parts[3]), true)
+				if err != nil {
+					return nil, err
+				}
+				if dir != "" {
+					dirs[dir] = true
+				}
+			}
 			continue
 		}
 		if _, duplicate := out[rel]; duplicate {
@@ -747,7 +759,7 @@ func validatePeerHomeTopology(baseline map[string]Fingerprint, snapshots ...Peer
 	for _, rel := range rels {
 		child := sort.SearchStrings(rels, rel+"/")
 		if leaves[rel] && child < len(rels) && strings.HasPrefix(rels[child], rel+"/") {
-			return fmt.Errorf("%w: peer home topology: payload %q conflicts with populated directory descendant %q; refusing scoped effects", errPeerHomeTransition, rel, rels[child])
+			return fmt.Errorf("%w: %w: payload %q conflicts with populated directory descendant %q; refusing scoped effects", errPeerHomeTransition, errPeerHomeTopology, rel, rels[child])
 		}
 	}
 	return nil
@@ -1017,11 +1029,26 @@ func (tp *homeTrackedPlan) run(pushOnly, pullOnly bool) (planRun, error) {
 
 // errPeerHomeTransition marks a refused directory/link transition. Raised
 // while planning, it holds the tracked pass instead of failing the run (#522).
-var errPeerHomeTransition = errors.New("tracked host path changed between directory and link")
+var (
+	errPeerHomeTransition = errors.New("tracked host path transition")
+	errPeerHomeAncestor   = errors.New("unsafe ancestor")
+	errPeerHomeTopology   = errors.New("peer home topology")
+)
 
 // peerHomeTrackedHold wraps a transition refused while planning. Only it
 // holds the tracked pass; the same refusal during the transfer stays fatal.
 type peerHomeTrackedHold struct{ error }
+
+func (h peerHomeTrackedHold) Error() string {
+	advice := "make the same change on both machines, then run this again"
+	switch {
+	case errors.Is(h.error, errPeerHomeAncestor):
+		advice = "restore the ancestor as a directory or update the tracked selection, then run this again"
+	case errors.Is(h.error, errPeerHomeTopology):
+		advice = "restore the directory layout or update the tracked selection, then run this again"
+	}
+	return h.error.Error() + "; " + advice
+}
 
 func (h peerHomeTrackedHold) Unwrap() error { return h.error }
 
@@ -1069,7 +1096,8 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	if err != nil {
 		return nil, fmt.Errorf("peer tracked home: checking baseline provenance: %w", err)
 	}
-	local, err := inventoryPeerHomeTracked(cfg.HomeDir(), entries)
+	localDirs, remoteDirs := map[string]bool{}, map[string]bool{}
+	local, err := inventoryPeerHomeTracked(cfg.HomeDir(), entries, localDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -1098,12 +1126,28 @@ func planPeerHomeTracked(ctx context.Context, probe *exec.Runner, cfg *Config, p
 	if err := validatePeerHomeAncestors(cfg.HomeDir(), baselineRels); err != nil {
 		return nil, err
 	}
-	remote, err := peerHomeRemoteInventory(ctx, probe, cfg, entries, baseline, dryRun)
+	remote, err := peerHomeRemoteInventory(ctx, probe, cfg, entries, baseline, dryRun, remoteDirs)
 	if err != nil {
 		return nil, err
 	}
 	if err := validatePeerHomeTopology(baseline, local, remote); err != nil {
 		return nil, err
+	}
+	// Directories are planning evidence only, so even an empty one can
+	// block a link transfer without ever entering the file baseline.
+	var dirLink string
+	for _, side := range []struct {
+		dirs  map[string]bool
+		files PeerSnapshot
+	}{{localDirs, remote}, {remoteDirs, local}} {
+		for rel, file := range side.files {
+			if side.dirs[rel] && isPeerHomeLink(file, true) && (dirLink == "" || rel < dirLink) {
+				dirLink = rel
+			}
+		}
+	}
+	if dirLink != "" {
+		return nil, fmt.Errorf("%w: peer home path %q is a directory on one machine and a link on the other", errPeerHomeTransition, dirLink)
 	}
 	for link := range retiring {
 		f, ok := remote[link]
@@ -1187,7 +1231,7 @@ func peerHomeTrackedSync(ctx context.Context, runner, probe *exec.Runner, cfg *C
 					checkBase[rel] = Fingerprint{}
 				}
 			}
-			remoteNow, err := peerHomeRemoteInventory(ctx, probe, cfg, entries, checkBase, dryRun)
+			remoteNow, err := peerHomeRemoteInventory(ctx, probe, cfg, entries, checkBase, dryRun, nil)
 			if err != nil {
 				return false, tp, err
 			}
