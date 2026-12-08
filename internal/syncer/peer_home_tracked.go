@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -166,30 +167,80 @@ func peerHomeExcludedAncestorAdvice(home, rel string) string {
 	return ""
 }
 
-// PeerSkippedHomePaths reports resolved, home-relative exclusion roots
-// whose spelling is not already covered by the built-in rsync rules.
-func PeerSkippedHomePaths(home string) []string {
-	physicalHome, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		return nil
-	}
-	var paths []string
+// PeerSkippedHomePaths reports physical roots that can be used as filters.
+// The second result indicates that the listed selections need checking.
+func PeerSkippedHomePaths(home string) ([]string, bool) {
+	paths, unresolved := peerHomeExclusionRoots(home)
+	return paths, len(unresolved) != 0
+}
+
+func peerHomeExclusionRoots(home string) (paths, unresolved []string) {
+	physicalHome := resolvePeerHomeSelection(home)
 	for _, excluded := range peerHomeSkippedRels {
 		root := resolvePeerHomeSelection(filepath.Join(home, excluded))
 		rel, err := filepath.Rel(physicalHome, root)
-		if err != nil || skippedPeerHomeRel(rel) {
-			continue
-		}
-		if _, err := literalRsyncPattern(rel); err == nil {
-			paths = append(paths, rel)
+		switch {
+		case err != nil || root == "" || physicalHome == "":
+			unresolved = append(unresolved, root)
+		case skippedPeerHomeRel(rel):
+		default:
+			if _, err := literalRsyncPattern(rel); err != nil {
+				unresolved = append(unresolved, root)
+			} else {
+				paths = append(paths, rel)
+			}
 		}
 	}
-	return paths
+	return paths, unresolved
+}
+
+// PeerHomeSelectionSkips translates an otherwise unrepresentable root into
+// filters relative to the selected paths on this machine.
+func PeerHomeSelectionSkips(home string, entries []string) ([]string, error) {
+	_, roots := peerHomeExclusionRoots(home)
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	var skips []string
+	for _, entry := range entries {
+		rel := strings.TrimSuffix(entry, "/")
+		if _, err := literalRsyncPattern(rel); err != nil {
+			return nil, fmt.Errorf("invalid peer home selection: %w; check the home-path lists and retry", err)
+		}
+		selected := resolvePeerHomeSelection(filepath.Join(home, rel))
+		for _, root := range roots {
+			if selected == "" || root == "" {
+				return nil, fmt.Errorf("cannot resolve the synced skills exclusion for %q; check permissions and links on the machine holding that path, then retry", rel)
+			}
+			alias := rel
+			if !peerHomePathWithin(selected, root) {
+				if !peerHomePathWithin(root, selected) {
+					continue
+				}
+				// Walk by identity so the selected prefix can have a
+				// different spelling from the one in the resolved root.
+				var suffix string
+				for path := root; !peerHomePathWithin(selected, path); path = filepath.Dir(path) {
+					if filepath.Dir(path) == path {
+						return nil, fmt.Errorf("synced skills directory changed while checking %q; verify the links and retry", rel)
+					}
+					suffix = filepath.Join(filepath.Base(path), suffix)
+				}
+				alias = filepath.Join(rel, suffix)
+			}
+			if _, err := literalRsyncPattern(alias); err != nil {
+				return nil, fmt.Errorf("cannot exclude the synced skills directory under %q: %w; list the sibling paths individually with dot peer home-paths set or dot peer home-paths tracked set", rel, err)
+			}
+			skips = append(skips, alias)
+		}
+	}
+	slices.Sort(skips)
+	return slices.Compact(skips), nil
 }
 
 // usePeerSkippedHomePaths sets the union only for the lifetime of a run.
 func (cfg *Config) usePeerSkippedHomePaths(remote []string) func() {
-	local := PeerSkippedHomePaths(cfg.HomeDir())
+	local, _ := PeerSkippedHomePaths(cfg.HomeDir())
 	cfg.peerSkippedHomePaths = append(local, remote...)
 	return func() { cfg.peerSkippedHomePaths = nil }
 }

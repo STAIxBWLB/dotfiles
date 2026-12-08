@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -292,6 +294,75 @@ func remotePeerStatusCommand(dot string) string {
 // keeps the fail-closed status, and an older peer ignores the variable.
 const PeerStatusUnscannedEnv = "DOT_PEER_STATUS_UNSCANNED"
 
+// PeerStatusHomeSelectionsEnv requests only the exclusion aliases visible
+// through the coordinator's validated home-path selections.
+const PeerStatusHomeSelectionsEnv = "DOT_PEER_STATUS_HOME_SELECTIONS"
+
+func resolvePeerHomeSelectionSkips(ctx context.Context, runner *exec.Runner, cfg *Config, remoteNeedsSelections bool) error {
+	entries := append(append([]string(nil), cfg.homeLists.additive...), cfg.homeLists.tracked...)
+	// The create-only host_merge pass explicitly names covered files,
+	// so an implied symlink ancestor there can also reach the root.
+	for _, rel := range slices.Sorted(maps.Keys(cfg.HostMerge)) {
+		if len(cfg.HostMerge[rel]) > 0 && homeEntriesCover(cfg.homeLists.additive, rel) {
+			entries = append(entries, rel)
+		}
+	}
+	local, err := PeerHomeSelectionSkips(cfg.HomeDir(), entries)
+	if err != nil {
+		return fmt.Errorf("local peer home paths: %w", err)
+	}
+	cfg.peerSkippedHomePaths = append(cfg.peerSkippedHomePaths, local...)
+	if !remoteNeedsSelections || len(entries) == 0 {
+		return nil
+	}
+
+	prefix := PeerStatusHomeSelectionsEnv + "="
+	suffix := " exec " + shellQuote(cfg.remoteDot.Path) + " peer status --json"
+	for len(entries) > 0 {
+		size := len(prefix) + len(suffix) + 4
+		count := 0
+		for _, entry := range entries {
+			raw, err := json.Marshal(entry)
+			if err != nil {
+				return err
+			}
+			size += len(shellQuote(string(raw))) + 1
+			if size > peerHomePreflightCommandLimit {
+				break
+			}
+			count++
+		}
+		if count == 0 {
+			return fmt.Errorf("peer home exclusions: selection %q is too long to check on the peer; shorten it in the home-path lists and retry", entries[0])
+		}
+		payload, err := json.Marshal(entries[:count])
+		if err != nil {
+			return err
+		}
+		command := prefix + shellQuote(string(payload)) + suffix
+		probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		res, err := runner.Run(probeCtx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, command)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("peer home exclusions: checking selections against the peer's synced skills directory: %w; check the peer's links and permissions, or list sibling paths individually, then retry", err)
+		}
+		// A JSON array distinguishes the answer from a normal status
+		// document, including when none of the selections reach the root.
+		var skips []string
+		if err := json.Unmarshal([]byte(res.Stdout), &skips); err != nil || skips == nil {
+			return fmt.Errorf("peer home exclusions: invalid selection report; update dot on both machines and retry")
+		}
+		for _, rel := range skips {
+			if _, err := literalRsyncPattern(rel); err != nil {
+				return fmt.Errorf("peer home exclusions: invalid alias in the peer's selection report: %w; list sibling paths individually and retry", err)
+			}
+		}
+		cfg.peerSkippedHomePaths = append(cfg.peerSkippedHomePaths, skips...)
+		entries = entries[count:]
+	}
+	return nil
+}
+
 func remotePeerNormalizeCommand(dot, excludes string) string {
 	// --store needs a dot from 2.80 or later; the peer runs the same release
 	// as this Mac, and --profile is gone as an alias (#394).
@@ -307,10 +378,11 @@ func remotePeerNormalizeCommand(dot, excludes string) string {
 // yields nil, and the run falls back to the stored ∪ local union. The schema
 // version stays 1; new fields are additive only.
 type remotePeerStatus struct {
-	SchemaVersion    int      `json:"schemaVersion"`
-	Kind             string   `json:"kind"`
-	Worktrees        []string `json:"worktrees"`
-	SkippedHomePaths []string `json:"skippedHomePaths"`
+	SchemaVersion        int      `json:"schemaVersion"`
+	Kind                 string   `json:"kind"`
+	Worktrees            []string `json:"worktrees"`
+	SkippedHomePaths     []string `json:"skippedHomePaths"`
+	HomeSelectionsNeeded bool     `json:"homeSelectionsNeeded"`
 	// UnscannedWorktreeDirs are the directories the remote could not read
 	// during its worktree scan; this Mac's filters judge them (#268).
 	UnscannedWorktreeDirs []string `json:"unscannedWorktreeDirs"`

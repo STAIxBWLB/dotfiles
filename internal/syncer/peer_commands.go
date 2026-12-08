@@ -430,9 +430,11 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	// worktree any earlier complete run has seen. `peer diff` is always a
 	// preview, so the union is never persisted here.
 	var remoteWorktrees, remoteUnscanned, remoteSkipped []string
+	var homeSelectionsNeeded bool
 	if status, err := fetchRemotePeerStatus(ctx, opts.Probe, cfg); err == nil {
 		remoteWorktrees, remoteUnscanned = status.Worktrees, status.UnscannedWorktreeDirs
 		remoteSkipped = status.SkippedHomePaths
+		homeSelectionsNeeded = status.HomeSelectionsNeeded
 	}
 	worktrees, err := MergePeerWorktreesChecked(cfg, remoteWorktrees, remoteUnscanned, false)
 	if err != nil {
@@ -447,6 +449,15 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	defer release()
 
 	defer cfg.usePeerSkippedHomePaths(remoteSkipped)()
+	if opts.Itemize {
+		defer func() { cfg.homeLists = nil }()
+		if err := validatePeerHomeLists(cfg); err != nil {
+			return nil, err
+		}
+		if err := resolvePeerHomeSelectionSkips(ctx, opts.Probe, cfg, homeSelectionsNeeded); err != nil {
+			return nil, err
+		}
+	}
 
 	// peer diff is always a preview: the filters materialize outside the store.
 	plan, err := peerPlanForRun(ctx, opts.Probe, cfg, true)
@@ -636,6 +647,9 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 		// A host-path list either pass would refuse stops the run here,
 		// before the workspace names normalize or anything moves (#538).
 		if err := validatePeerHomeLists(cfg); err != nil {
+			return nil, err
+		}
+		if err := resolvePeerHomeSelectionSkips(ctx, probe, cfg, remoteStatus.HomeSelectionsNeeded); err != nil {
 			return nil, err
 		}
 	}

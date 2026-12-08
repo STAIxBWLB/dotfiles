@@ -29,15 +29,16 @@ type peerSchedulerSnapshot struct {
 }
 
 type peerStatusJSON struct {
-	SchemaVersion    int            `json:"schemaVersion"`
-	Kind             string         `json:"kind"`
-	Profile          syncStatusJSON `json:"profile"`
-	Job              syncJobJSON    `json:"job"`
-	LastExitCode     *int           `json:"lastExitCode"`
-	RunCount         *int           `json:"runCount"`
-	LastHeldAt       *string        `json:"lastHeldAt"`
-	HomePathsPath    string         `json:"homePathsPath"`
-	SkippedHomePaths []string       `json:"skippedHomePaths,omitempty"`
+	SchemaVersion        int            `json:"schemaVersion"`
+	Kind                 string         `json:"kind"`
+	Profile              syncStatusJSON `json:"profile"`
+	Job                  syncJobJSON    `json:"job"`
+	LastExitCode         *int           `json:"lastExitCode"`
+	RunCount             *int           `json:"runCount"`
+	LastHeldAt           *string        `json:"lastHeldAt"`
+	HomePathsPath        string         `json:"homePathsPath"`
+	SkippedHomePaths     []string       `json:"skippedHomePaths,omitempty"`
+	HomeSelectionsNeeded bool           `json:"homeSelectionsNeeded,omitempty"`
 	// Worktrees lists the linked-worktree roots detected in the workspace.
 	// Optional and omitted when empty: the schema stays at version 1 and a
 	// peer on a previous release simply sends nothing, which decodes as the
@@ -100,6 +101,21 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	state, cfg, runner := bs.State, bs.Config, bs.Runner
+	jsonOutput, _ := cmd.Flags().GetBool("json")
+	if raw := os.Getenv(syncer.PeerStatusHomeSelectionsEnv); jsonOutput && raw != "" {
+		var entries []string
+		if err := json.Unmarshal([]byte(raw), &entries); err != nil || entries == nil {
+			return fmt.Errorf("invalid peer home selections; update dot on both machines and retry")
+		}
+		skips, err := syncer.PeerHomeSelectionSkips(cfg.HomeDir(), entries)
+		if err != nil {
+			return err
+		}
+		if skips == nil {
+			skips = []string{}
+		}
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(skips)
+	}
 	st, err := syncer.GetStatus(cmd.Context(), runner, cfg, state, nil)
 	if err != nil {
 		return err
@@ -118,7 +134,6 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		LastRunAt:       newestTimeJSON(st.LastPull, st.LastPush),
 		LastExitCode:    snapshot.LastExitCode,
 	}
-	jsonOutput, _ := cmd.Flags().GetBool("json")
 	if jsonOutput {
 		// The status document feeds the remote side's sticky worktree union.
 		// A detection failure must fail closed: an under-reported list lets
@@ -135,6 +150,7 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		}
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
+		skipped, selectionsNeeded := syncer.PeerSkippedHomePaths(cfg.HomeDir())
 		return encoder.Encode(peerStatusJSON{
 			SchemaVersion:         peerStatusSchemaVersion,
 			Kind:                  "peer",
@@ -144,7 +160,8 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 			RunCount:              snapshot.RunCount,
 			LastHeldAt:            timeJSON(st.LastHeld),
 			HomePathsPath:         syncer.PeerHomePathsFile(cfg.LocalPaths),
-			SkippedHomePaths:      syncer.PeerSkippedHomePaths(cfg.HomeDir()),
+			SkippedHomePaths:      skipped,
+			HomeSelectionsNeeded:  selectionsNeeded,
 			Worktrees:             worktrees,
 			UnscannedWorktreeDirs: unscanned,
 			OwnerEpoch:            cfg.OwnerEpoch,
