@@ -77,7 +77,9 @@ func TestAIGroupMCPOwnership(t *testing.T) {
 			}
 			for _, output := range []string{plan, out} {
 				const preview = "asuite sync --hosts kiro"
-				if strings.Count(output, preview) != 2 || !strings.Contains(output, preview+" (preview), then "+preview+" --apply") ||
+				prefix := "/usr/bin/env -i HOME='" + home + "' PATH="
+				if strings.Count(output, preview) != 2 || strings.Count(output, prefix) != 2 ||
+					!strings.Contains(output, preview+" (preview), then "+prefix) || !strings.Contains(output, preview+" --apply") ||
 					strings.Contains(output, files["kiro"]) {
 					t.Fatalf("want one Kiro setup line and no Kiro write:\n%s", output)
 				}

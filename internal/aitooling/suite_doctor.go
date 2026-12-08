@@ -51,6 +51,14 @@ func doctorShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
+// SuiteCommandPrefix isolates shell commands that target an explicitly selected home.
+func (e *Engine) SuiteCommandPrefix() string {
+	if e.opts.ExplicitHome {
+		return "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " "
+	}
+	return ""
+}
+
 func (e *Engine) doctorDotCommand(command string) string {
 	if e.opts.ExplicitHome {
 		return command + " --home " + doctorShellQuote(e.opts.HomeDir)
@@ -326,17 +334,10 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 	}
 	matcher := regexp.MustCompile("(?:" + strings.Join(needles, "|") + ")[a-z0-9][a-z0-9_-]*")
 	paths, out := e.suiteHostConfigs()
-	var prefix string
-	if e.opts.ExplicitHome {
-		prefix = "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " "
-	}
 	var syncCommand string
-	kiroSyncCommand := prefix + "asuite sync --hosts kiro --tools "
 	if bin := e.SuiteBinary(); bin != "" {
 		if abs, err := filepath.Abs(bin); err == nil {
-			suite := prefix + doctorShellQuote(abs) + " sync"
-			syncCommand = suite + " --tools "
-			kiroSyncCommand = suite + " --hosts kiro --tools "
+			syncCommand = e.SuiteCommandPrefix() + doctorShellQuote(abs) + " sync"
 		}
 	}
 	for _, path := range paths {
@@ -346,7 +347,7 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 				Detail: err.Error(), Next: "check the file and its permissions, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 			continue
 		}
-		out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, kiroSyncCommand, path, string(data))
+		out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, path, string(data))
 	}
 	const inlineKey = "OPENCODE_CONFIG_CONTENT"
 	if data := os.Getenv(inlineKey); !e.opts.ExplicitHome && data != "" {
@@ -354,13 +355,13 @@ func (e *Engine) legacyHostEntryFindings() []SuiteFinding {
 			out = append(out, SuiteFinding{Check: "host-config-unscanned", State: SuiteFindingWarn, Path: inlineKey,
 				Detail: "inline host config exceeds the 8 MiB scan limit", Next: "update or unset OPENCODE_CONFIG_CONTENT, then rerun " + e.doctorDotCommand("dot ai suite doctor")})
 		} else {
-			out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, kiroSyncCommand, inlineKey, data)
+			out = e.scanSuiteLegacyEntries(out, matcher, syncCommand, inlineKey, data)
 		}
 	}
 	return out
 }
 
-func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, syncCommand, kiroSyncCommand, path, data string) []SuiteFinding {
+func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Regexp, syncCommand, path, data string) []SuiteFinding {
 	for i, line := range strings.Split(data, "\n") {
 		text := strings.ReplaceAll(line, `\\`, "/")
 		for _, hit := range matcher.FindAllStringIndex(text, -1) {
@@ -378,14 +379,19 @@ func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Rege
 			adopt := e.doctorDotCommand("dot ai family install "+id+" --adopt") + ", then "
 			next := "run " + e.doctorDotCommand(suiteInstallHint) + ", then rerun " + e.doctorDotCommand("dot ai suite doctor")
 			if syncCommand != "" {
-				next = adopt + syncCommand + id + " (preview), then " + syncCommand + id + " --apply"
+				sync := syncCommand + " --tools " + id
+				next = adopt + sync + " (preview), then " + sync + " --apply"
 			}
 			switch path {
 			case "OPENCODE_CONFIG_CONTENT":
 				next = adopt + "update or unset OPENCODE_CONFIG_CONTENT, then rerun " + e.doctorDotCommand("dot ai suite doctor")
 			case filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"):
-				kiroSync := kiroSyncCommand + id
-				next = adopt + kiroSync + " (preview), then " + kiroSync + " --apply"
+				if syncCommand == "" {
+					next = "run " + e.doctorDotCommand(suiteInstallHint) + " (agent-suite v0.1.15+ required for Kiro), then rerun " + e.doctorDotCommand("dot ai suite doctor")
+				} else {
+					sync := syncCommand + " --hosts kiro --tools " + id
+					next = adopt + sync + " (preview), then " + sync + " --apply"
+				}
 			case filepath.Join(e.opts.HomeDir, ".copilot", "mcp-config.json"):
 				switch id {
 				case "amem", "vmem", "ares":

@@ -41,11 +41,12 @@ func newAIEngine(cmd *cobra.Command) (*aisettings.Engine, error) {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	return &aisettings.Engine{
-		Runner:   execrun.NewRunner(dryRun, logger),
-		HomeDir:  home,
-		Root:     root,
-		Hostname: hostname,
-		User:     os.Getenv("USER"),
+		Runner:       execrun.NewRunner(dryRun, logger),
+		HomeDir:      home,
+		ExplicitHome: homeOverride != "",
+		Root:         root,
+		Hostname:     hostname,
+		User:         os.Getenv("USER"),
 	}, nil
 }
 

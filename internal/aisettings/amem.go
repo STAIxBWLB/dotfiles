@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/toolversion"
 )
 
@@ -136,7 +137,15 @@ func (m *AmemManager) CopilotMCPPath() string {
 	return filepath.Join(m.HomeDir, ".copilot", "mcp-config.json")
 }
 
-const kiroMCPSetup = "Kiro (agent-suite v0.1.15+, in the intended Kiro profile): asuite sync --hosts kiro (preview), then asuite sync --hosts kiro --apply"
+func kiroMCPSyncSteps(home string, explicit bool) string {
+	engine := aitooling.New(aitooling.Options{HomeDir: home, ExplicitHome: explicit})
+	command := engine.SuiteCommandPrefix() + "asuite sync --hosts kiro"
+	return command + " (preview), then " + command + " --apply"
+}
+
+func kiroMCPSetup(home string, explicit bool) string {
+	return "Kiro (agent-suite v0.1.15+, in the intended Kiro profile): " + kiroMCPSyncSteps(home, explicit)
+}
 
 func (m *AmemManager) selected(agent string) bool {
 	if m.SelectedAgents == nil {
@@ -181,7 +190,7 @@ func (m *AmemManager) install(dryRun bool) (AmemInstallResult, error) {
 	}
 	result := AmemInstallResult{Manual: m.manualLines()}
 	if m.selected("kiro") {
-		result.Manual = append(result.Manual, kiroMCPSetup)
+		result.Manual = append(result.Manual, kiroMCPSetup(m.HomeDir, m.ExplicitHome))
 	}
 	var err error
 	result.ConfigPaths, err = registerCopilotMCP(m.selected("copilot"), m.CopilotMCPPath(), AmemServerName, m.AmemPath, dryRun)

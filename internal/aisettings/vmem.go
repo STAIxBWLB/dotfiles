@@ -143,7 +143,7 @@ func (m *VmemManager) install(dryRun bool) (VmemInstallResult, error) {
 	}
 	result := VmemInstallResult{Manual: m.manualLines()}
 	if m.selected("kiro") {
-		result.Manual = append(result.Manual, kiroMCPSetup)
+		result.Manual = append(result.Manual, kiroMCPSetup(m.HomeDir, m.ExplicitHome))
 	}
 	var err error
 	result.ConfigPaths, err = registerCopilotMCP(m.selected("copilot"), m.CopilotMCPPath(), VmemServerName, m.VmemPath, dryRun)

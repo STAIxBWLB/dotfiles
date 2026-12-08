@@ -2,6 +2,7 @@ package aisettings
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"log/slog"
@@ -760,6 +761,8 @@ func TestRestoreMigratesLegacyCopilotPath(t *testing.T) {
 // Older snapshots can carry paths removed from the archive inventory.
 func TestRestoreSkipsRetiredEntries(t *testing.T) {
 	eng, home, _ := testEngine(t)
+	var warnings bytes.Buffer
+	eng.Runner.Logger = slog.New(slog.NewTextHandler(&warnings, nil))
 	version := "retired-entries"
 	root := eng.VersionPath(version)
 	mustWrite(t, filepath.Join(root, homePrefix, ".cursor", "AGENTS.md"), []byte("# instructions\n"))
@@ -780,7 +783,11 @@ func TestRestoreSkipsRetiredEntries(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(root, "manifest.yaml"), manifest)
 	if _, err := eng.Restore(RestoreOptions{Version: version}); err != nil {
-		t.Fatalf("restore snapshot with retired cursor entry: %v", err)
+		t.Fatalf("restore snapshot with retired entries: %v", err)
+	}
+	const kiroWarning = ".kiro/settings/mcp.json was not restored because agent-suite owns Kiro MCP settings. Run asuite sync --hosts kiro (preview), then asuite sync --hosts kiro --apply"
+	if strings.Count(warnings.String(), kiroWarning) != 1 {
+		t.Fatalf("expected one Kiro migration warning, got %q", warnings.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".cursor", "AGENTS.md")); !os.IsNotExist(err) {
 		t.Fatalf("retired cursor target should not be restored: %v", err)

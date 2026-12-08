@@ -119,7 +119,7 @@ func (m *AresManager) install(dryRun bool) (AresInstallResult, error) {
 	}
 	result := AresInstallResult{Manual: m.manualLines()}
 	if m.selected("kiro") {
-		result.Manual = append(result.Manual, kiroMCPSetup)
+		result.Manual = append(result.Manual, kiroMCPSetup(m.HomeDir, m.ExplicitHome))
 	}
 	var err error
 	result.ConfigPaths, err = registerCopilotMCP(m.selected("copilot"), m.CopilotMCPPath(), AresServerName, m.AresPath, dryRun)
