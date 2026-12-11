@@ -33,7 +33,8 @@ import (
 // Version 5 adds modules.conda.
 // Version 6 adds the admission block, for the same reason.
 // Version 7 adds the remote block, for the same reason.
-const currentSchemaVersion = 7
+// Version 8 adds modules.ai.claude_config_dirs, for the same reason.
+const currentSchemaVersion = 8
 
 // peekSchemaVersion recovers the top-level schema_version from raw state bytes
 // with a second decode into a one-field struct.

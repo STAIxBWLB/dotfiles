@@ -125,7 +125,7 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 				continue
 			}
 			command := "dot ai hooks apply"
-			if script.State != "missing" {
+			if script.State == "outdated" || script.State == "hand-edited" {
 				command += " --force"
 			}
 			changes = append(changes, Change{

@@ -244,6 +244,9 @@ func (m *ClaudeHooksManager) scriptState(h claudeHook, state map[string]string) 
 		return "missing", nil
 	}
 	if bytes.Equal(live, h.src) {
+		if fi, err := os.Stat(m.scriptPath(h.name)); err == nil && fi.Mode().Perm() != 0o755 {
+			return "not-executable", live
+		}
 		return "in-sync", live
 	}
 	if state[m.scriptPath(h.name)] == sha256Hex(live) {
@@ -355,13 +358,18 @@ func commandBinary(command, home string) string {
 
 // binaryExists is true for commands it cannot judge statically (an env
 // assignment or a variable it does not expand), so status reports only
-// binaries that are certainly missing.
+// binaries that are certainly missing. A bare name is looked up the way
+// bash would, so shell keywords and builtins count as present.
 func (m *ClaudeHooksManager) binaryExists(command string) bool {
 	bin := commandBinary(command, m.HomeDir)
-	// ponytail: only path binaries are checked; a bare name may be a shell
-	// keyword (if, case) that LookPath cannot judge.
-	if bin == "" || strings.ContainsAny(bin, "$=`") || !strings.Contains(bin, "/") {
+	if bin == "" || strings.ContainsAny(bin, "$=`") {
 		return true
+	}
+	if !strings.Contains(bin, "/") {
+		if _, err := osexec.LookPath(bin); err == nil {
+			return true
+		}
+		return osexec.Command("/bin/bash", "-c", `type -t -- "$1" >/dev/null`, "_", bin).Run() == nil
 	}
 	_, err := os.Stat(bin)
 	return err == nil
@@ -373,8 +381,9 @@ func (m *ClaudeHooksManager) binaryExists(command string) bool {
 func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 	res := &ClaudeHooksResult{DryRun: m.Runner.DryRun}
 	type scriptWrite struct {
-		path string
-		src  []byte
+		path    string
+		src     []byte
+		modeFix bool // content matches; only the mode is repaired
 	}
 	hooks, err := m.loadHooks()
 	if err != nil {
@@ -388,12 +397,17 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		switch {
 		case state == "in-sync":
 			continue
+		case state == "not-executable":
+			if m.Out != nil {
+				fmt.Fprintf(m.Out, "chmod 0755 %s\n", path)
+			}
 		case state != "missing" && !force: // AC5: any differing copy needs --force
 			res.Refused = append(res.Refused, path)
 			continue
+		default:
+			m.printDiff(path, live, src)
 		}
-		m.printDiff(path, live, src)
-		scripts = append(scripts, scriptWrite{path, src})
+		scripts = append(scripts, scriptWrite{path, src, state == "not-executable"})
 	}
 	targets := m.Targets()
 	for _, path := range targets {
@@ -419,7 +433,7 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 				return nil, err
 			}
 		}
-		if changed {
+		if changed || s.modeFix {
 			res.Written = append(res.Written, s.path)
 		}
 		deployed[s.path] = sha256Hex(s.src)
@@ -540,13 +554,37 @@ func (m *ClaudeHooksManager) managedHookName(command string, hooks []claudeHook)
 	if i := strings.Index(command, ClaudeHookTag); i >= 0 {
 		return strings.TrimSpace(command[i+len(ClaudeHookTag):]), false
 	}
-	bin := commandBinary(command, m.HomeDir)
 	for _, h := range hooks {
-		if bin == m.scriptPath(h.name) {
+		if m.commandRuns(command, m.scriptPath(h.name)) {
 			return h.name, true
 		}
 	}
 	return "", false
+}
+
+// commandRuns reports whether command names script as a whole word, as its
+// binary or as an argument (bash ~/.claude/hooks/x.sh), written absolute or
+// from ~ or $HOME.
+func (m *ClaudeHooksManager) commandRuns(command, script string) bool {
+	forms := []string{script}
+	if rel, err := filepath.Rel(m.HomeDir, script); err == nil && !strings.HasPrefix(rel, "..") {
+		forms = append(forms, "~/"+rel, "$HOME/"+rel, "${HOME}/"+rel)
+	}
+	for _, form := range forms {
+		for rest := command; ; {
+			i := strings.Index(rest, form)
+			if i < 0 {
+				break
+			}
+			before, after := rest[:i], rest[i+len(form):]
+			if (before == "" || strings.ContainsRune(" \t'\"", rune(before[len(before)-1]))) &&
+				(after == "" || strings.ContainsRune(" \t'\";&|)", rune(after[0]))) {
+				return true
+			}
+			rest = after
+		}
+	}
+	return false
 }
 
 // editSettings returns raw with every dot-owned or adoptable hook replaced
@@ -801,9 +839,13 @@ func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	var out []ClaudeHookCheck
 	for _, h := range hooks {
 		tool, _, _ := strings.Cut(h.matcher, "|")
+		source := "startup"
+		if h.event == "SessionStart" && tool != "" && tool != "*" {
+			source = tool // SessionStart's matcher selects the source
+		}
 		input, _ := json.Marshal(map[string]any{
 			"session_id": "dot-hooks-test", "transcript_path": transcript, "cwd": home,
-			"hook_event_name": h.event, "source": "startup", "tool_name": tool,
+			"hook_event_name": h.event, "source": source, "tool_name": tool,
 			"tool_input": map[string]any{"command": "true", "file_path": file},
 		})
 		out = append(out, ClaudeHookCheck{Name: h.name, Problem: runHookOnce(h, home, input)})

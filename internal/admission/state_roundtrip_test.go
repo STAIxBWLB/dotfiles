@@ -61,13 +61,13 @@ func TestUserStateAdmissionBlockRoundTrips(t *testing.T) {
 	}
 	// A field added to the state bumps the schema version so an older writer
 	// refuses to drop it; the admission block is version 6 and the remote block
-	// is version 7.
+	// is version 7; claude_config_dirs is version 8.
 	saved, err := os.ReadFile(config.StatePathForHome(home))
 	if err != nil {
 		t.Fatalf("reading the saved state: %v", err)
 	}
-	if !strings.HasPrefix(string(saved), "schema_version: 7\n") {
-		t.Fatalf("saved state version = %q, want schema_version: 7",
+	if !strings.HasPrefix(string(saved), "schema_version: 8\n") {
+		t.Fatalf("saved state version = %q, want schema_version: 8",
 			strings.SplitN(string(saved), "\n", 2)[0])
 	}
 	loaded, err := config.LoadStateForHome(home)

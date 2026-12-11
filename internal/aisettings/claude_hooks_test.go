@@ -25,9 +25,11 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	must(os.MkdirAll(filepath.Join(home, ".claude", "hooks"), 0o755))
 	must(os.WriteFile(filepath.Join(src, "ok.sh"), []byte("#!/bin/bash\n# dot-hook: event=SessionStart matcher=startup timeout=5\ncat >/dev/null\n"), 0o644))
 	must(os.WriteFile(filepath.Join(src, "noisy.sh"), []byte("#!/bin/bash\n# dot-hook: event=PreToolUse matcher=Bash timeout=5\necho oops >&2\n"), 0o644))
+	// SessionStart's matcher selects the input source dot hooks test sends.
+	must(os.WriteFile(filepath.Join(src, "resume.sh"), []byte("#!/bin/bash\n# dot-hook: event=SessionStart matcher=resume timeout=5\ngrep -q '\"source\":\"resume\"' || exit 3\n"), 0o644))
 	must(os.WriteFile(filepath.Join(home, ".claude", "hooks", "local.sh"), []byte("#!/bin/bash\n"), 0o755))
 	settings := filepath.Join(home, ".claude", "settings.json")
-	orig := "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"matcher\": \"startup\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"~/.claude/hooks/ok.sh\"\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'" + filepath.Join(home, ".claude/hooks/gone.sh") + "' # dot-hook:gone\"\n          }\n        ]\n      }\n    ]\n  },\n  \"theme\": \"dark\"\n}\n"
+	orig := "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"matcher\": \"startup\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"bash ~/.claude/hooks/ok.sh\"\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"'" + filepath.Join(home, ".claude/hooks/gone.sh") + "' # dot-hook:gone\"\n          }\n        ]\n      }\n    ]\n  },\n  \"theme\": \"dark\"\n}\n"
 	must(os.WriteFile(settings, []byte(orig), 0o644))
 
 	var out bytes.Buffer
@@ -40,7 +42,7 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	for _, c := range checks {
 		got[c.Name] = c.Problem
 	}
-	if got["ok"] != "" || !strings.Contains(got["noisy"], "stderr") {
+	if got["ok"] != "" || got["resume"] != "" || !strings.Contains(got["noisy"], "stderr") {
 		t.Fatalf("Test() = %v", got)
 	}
 
@@ -51,6 +53,10 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	s := string(raw)
 	if !strings.Contains(s, "# dot-hook:ok") || !strings.Contains(s, "# dot-hook:noisy") || strings.Contains(s, "dot-hook:gone") {
 		t.Fatalf("settings after apply:\n%s", s)
+	}
+	// An interpreter registration is adopted in place, not duplicated.
+	if strings.Count(s, "hooks/ok.sh") != 1 {
+		t.Fatalf("ok.sh registered more than once:\n%s", s)
 	}
 	if !strings.HasPrefix(s, "{\n  \"model\": \"x\",") || !strings.HasSuffix(s, "  \"theme\": \"dark\"\n}\n") {
 		t.Fatalf("content outside hooks changed:\n%s", s)
@@ -73,6 +79,23 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 		t.Fatalf("unmanaged = %+v", st.Unmanaged)
 	}
 
+	// A matching copy that lost its exec bit is repaired without --force.
+	okPath := filepath.Join(home, ".claude", "hooks", "ok.sh")
+	must(os.Chmod(okPath, 0o644))
+	if st, _ = m.Status(); st.Scripts[1].State != "not-executable" {
+		t.Fatalf("ok state = %s with mode 0644", st.Scripts[1].State)
+	}
+	res, err := m.Apply(false)
+	must(err)
+	if fi, _ := os.Stat(okPath); len(res.Refused) != 0 || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("mode repair: refused %v, mode %v", res.Refused, fi.Mode())
+	}
+
+	// A bare name is looked up on PATH; shell keywords and builtins count.
+	if m.binaryExists("no-such-dot-hook-binary --x") || !m.binaryExists("if true; then :; fi") || !m.binaryExists("cat") {
+		t.Fatal("binaryExists misjudged a bare name")
+	}
+
 	// An edited source leaves even an unedited deployed copy alone without --force (AC5).
 	must(os.WriteFile(filepath.Join(src, "ok.sh"), []byte("#!/bin/bash\n# dot-hook: event=SessionStart matcher=startup timeout=5\ncat >/dev/null; exit 0\n"), 0o644))
 	st, _ = m.Status()
@@ -83,7 +106,7 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	}
 	// A hand-edited deployed copy is refused without --force.
 	must(os.WriteFile(filepath.Join(home, ".claude", "hooks", "noisy.sh"), []byte("#!/bin/bash\n"), 0o755))
-	res, err := m.Apply(false)
+	res, err = m.Apply(false)
 	must(err)
 	if len(res.Refused) != 2 {
 		t.Fatalf("refused = %v", res.Refused)
