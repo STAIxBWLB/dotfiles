@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/claudecfg"
@@ -387,7 +388,7 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		switch {
 		case state == "in-sync":
 			continue
-		case state == "hand-edited" && !force:
+		case state != "missing" && !force: // AC5: any differing copy needs --force
 			res.Refused = append(res.Refused, path)
 			continue
 		}
@@ -634,6 +635,12 @@ func (m *ClaudeHooksManager) editSettings(raw []byte, hooks []claudeHook) (edite
 	if !changed {
 		return raw, untagged, nil
 	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		var canon bytes.Buffer
+		if json.Indent(&canon, bytes.TrimSpace(raw), "", "  ") != nil || !bytes.Equal(canon.Bytes(), bytes.TrimSpace(raw)) {
+			return nil, nil, fmt.Errorf("not in 2-space JSON layout; dot will not reformat other tools' entries, so reformat it (or let Claude rewrite it) and rerun")
+		}
+	}
 	top = setField(top, "hooks", encodeObject(events))
 	var b bytes.Buffer
 	if err := json.Indent(&b, encodeObject(top), "", "  "); err != nil {
@@ -813,6 +820,11 @@ func runHookOnce(h claudeHook, home string, input []byte) string {
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// Kill the whole group so a backgrounded child cannot outlive the
+	// timeout or hold the output pipes open.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
 	err := cmd.Run()
 	switch {
 	case ctx.Err() != nil:

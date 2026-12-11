@@ -16,7 +16,7 @@ dot ai hooks apply [flags]
 ### Options
 
 ```
-      --force[=true|false]   overwrite hand-edited managed hook scripts
+      --force[=true|false]   overwrite deployed hook scripts that differ from their source
   -h, --help[=true|false]    help for apply
 ```
 

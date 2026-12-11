@@ -191,7 +191,7 @@ func TestAIModuleManagesPrivateClaudeHookSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	wantRefusal := "left hand-edited " + deployed + "; review with dot ai hooks status, overwrite with dot ai hooks apply --force"
+	wantRefusal := "left " + deployed + ", which differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force"
 	foundRefusal := false
 	for _, message := range result.Messages {
 		if message == wantRefusal {

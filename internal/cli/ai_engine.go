@@ -157,8 +157,10 @@ func applyStateWithToolingAuthority(cfg *config.Config, state *config.UserState,
 	hasPolicy := policy != nil && policy.Enabled
 	enabled := cfg.Modules.AI.Enabled
 	hasSelection := selected != nil
+	claudeDirs := cfg.Modules.AI.ClaudeConfigDirs
 	config.ApplyStateToConfig(cfg, state)
 	if explicit {
+		cfg.Modules.AI.ClaudeConfigDirs = claudeDirs
 		cfg.Modules.AI.Policy = policy
 		if selected == nil {
 			selected = &config.AIToolingConfig{Agents: []string{}}

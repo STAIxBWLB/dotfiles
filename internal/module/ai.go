@@ -125,7 +125,7 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 				continue
 			}
 			command := "dot ai hooks apply"
-			if script.State == "hand-edited" {
+			if script.State != "missing" {
 				command += " --force"
 			}
 			changes = append(changes, Change{
@@ -302,7 +302,7 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 			messages = append(messages, fmt.Sprintf("%s Claude hooks to %s", verb, path))
 		}
 		for _, path := range result.Refused {
-			messages = append(messages, fmt.Sprintf("left hand-edited %s; review with dot ai hooks status, overwrite with dot ai hooks apply --force", path))
+			messages = append(messages, fmt.Sprintf("left %s, which differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force", path))
 		}
 	}
 

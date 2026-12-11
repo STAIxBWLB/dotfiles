@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 )
@@ -72,7 +73,7 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 		t.Fatalf("unmanaged = %+v", st.Unmanaged)
 	}
 
-	// An edited source updates an unedited deployed copy without --force.
+	// An edited source leaves even an unedited deployed copy alone without --force (AC5).
 	must(os.WriteFile(filepath.Join(src, "ok.sh"), []byte("#!/bin/bash\n# dot-hook: event=SessionStart matcher=startup timeout=5\ncat >/dev/null; exit 0\n"), 0o644))
 	st, _ = m.Status()
 	for _, sc := range st.Scripts {
@@ -84,9 +85,25 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	must(os.WriteFile(filepath.Join(home, ".claude", "hooks", "noisy.sh"), []byte("#!/bin/bash\n"), 0o755))
 	res, err := m.Apply(false)
 	must(err)
-	if len(res.Refused) != 1 || filepath.Base(res.Refused[0]) != "noisy.sh" {
+	if len(res.Refused) != 2 {
 		t.Fatalf("refused = %v", res.Refused)
 	}
+
+	// Settings in another JSON layout are refused, not reformatted.
+	must(os.WriteFile(settings, []byte(`{"model":"x"}`), 0o644))
+	if _, err := m.Apply(true); err == nil || !strings.Contains(err.Error(), "2-space") {
+		t.Fatalf("compact layout err = %v", err)
+	}
+
+	// A hook that leaves a background child still times out.
+	must(os.WriteFile(filepath.Join(src, "ok.sh"), []byte("#!/bin/bash\n# dot-hook: event=SessionStart matcher=startup timeout=1\nsleep 30 &\nsleep 30\n"), 0o644))
+	start := time.Now()
+	checks, err = m.Test()
+	must(err)
+	if time.Since(start) > 5*time.Second || checks[1].Name != "ok" || !strings.Contains(checks[1].Problem, "within") {
+		t.Fatalf("timeout checks = %+v after %s", checks, time.Since(start))
+	}
+	must(os.WriteFile(filepath.Join(src, "ok.sh"), []byte("#!/bin/bash\n# dot-hook: event=SessionStart matcher=startup timeout=5\ncat >/dev/null; exit 0\n"), 0o644))
 
 	// A source without a header is an error naming the file.
 	must(os.WriteFile(filepath.Join(src, "bad.sh"), []byte("#!/bin/bash\n"), 0o644))

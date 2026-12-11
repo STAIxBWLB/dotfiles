@@ -180,6 +180,9 @@ func MutateFile(runner *exec.Runner, home, path string, fn func(raw []byte) ([]b
 			}
 			return false, err
 		}
+		if runner.DryRun {
+			return fileutil.EnsureFileAtomic(runner, home, path, data, 0o644)
+		}
 		if release == nil {
 			if release, err = fileutil.AcquirePIDLock(LockDir(home), fileutil.LockOptions{
 				Label:      "another dot write to the claude settings is running",

@@ -19,7 +19,7 @@ func TestAIHooksApplyUsesCustomConfigAndHonorsDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	settingsPath := filepath.Join(extraDir, "settings.json")
-	settingsBody := "{\"preserve\":true}\n"
+	settingsBody := "{\n  \"preserve\": true\n}\n"
 	if err := os.WriteFile(settingsPath, []byte(settingsBody), 0o644); err != nil {
 		t.Fatal(err)
 	}

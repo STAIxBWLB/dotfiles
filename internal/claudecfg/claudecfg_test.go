@@ -440,3 +440,15 @@ func TestMutate_ReclaimsAnAbandonedLockWellInsideTheHour(t *testing.T) {
 		t.Fatal("the write should have gone through after reclaiming the lock")
 	}
 }
+
+func TestMutateFile_DryRunCreatesNothing(t *testing.T) {
+	home := t.TempDir()
+	runner := exec.NewRunner(true, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	path := filepath.Join(home, "profile", "settings.json")
+	if _, err := MutateFile(runner, home, path, func([]byte) ([]byte, error) { return []byte("{}\n"), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("dry run created %s/.claude: %v", home, err)
+	}
+}

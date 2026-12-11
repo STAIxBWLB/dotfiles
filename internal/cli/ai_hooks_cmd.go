@@ -98,16 +98,14 @@ func newAIHooksApplyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := auditAIEvent(cmd, "ai.hooks.apply", claudeHooksApplyPayload(result, force)); err != nil {
-				return err
-			}
+			auditAIEventBestEffort(cmd, "ai.hooks.apply", claudeHooksApplyPayload(result, force))
 			p := printerFrom(cmd)
 			p.Header("Claude Hooks Apply")
 			printClaudeHooksApplyResult(p, result)
 			return nil
 		},
 	}
-	c.Flags().Bool("force", false, "overwrite hand-edited managed hook scripts")
+	c.Flags().Bool("force", false, "overwrite deployed hook scripts that differ from their source")
 	return c
 }
 
@@ -172,7 +170,7 @@ func printClaudeHooksApplyResult(p *Printer, result *aisettings.ClaudeHooksResul
 		}
 	}
 	for _, path := range result.Refused {
-		p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("left hand-edited %s; use dot ai hooks status, then dot ai hooks apply --force to overwrite", path))
+		p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("left hand-edited %s; differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force", path))
 	}
 	if len(result.Written) == 0 && len(result.Refused) == 0 {
 		p.Success("all Claude hooks already match")
