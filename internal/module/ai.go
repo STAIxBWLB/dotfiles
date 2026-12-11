@@ -185,7 +185,7 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 		return nil, err
 	}
 	var messages []string
-	var toolingErr error
+	var toolingErr, hooksErr error
 	if selection := rc.Config.Modules.AI.Tooling; selection != nil {
 		if err := aitooling.ValidateSelection(*selection); err != nil {
 			return nil, err
@@ -295,27 +295,26 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 			ExplicitHome: rc.ExplicitHome,
 		}
 		result, err := manager.Apply(false)
-		if err != nil {
+		var blocked *aisettings.ClaudeHooksBlockedError
+		switch {
+		case errors.As(err, &blocked):
+			hooksErr = err // other AI settings still apply; dot apply still fails
+		case err != nil:
 			return nil, fmt.Errorf("applying Claude hooks: %w", err)
-		}
-		for _, path := range result.Written {
-			verb := "applied"
-			if result.DryRun {
-				verb = "would apply"
+		default:
+			for _, path := range result.Written {
+				verb := "applied"
+				if result.DryRun {
+					verb = "would apply"
+				}
+				messages = append(messages, fmt.Sprintf("%s Claude hooks to %s", verb, path))
 			}
-			messages = append(messages, fmt.Sprintf("%s Claude hooks to %s", verb, path))
-		}
-		for _, path := range result.Refused {
-			messages = append(messages, fmt.Sprintf("left %s, which differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force", path))
-		}
-		for _, path := range result.Blocked {
-			messages = append(messages, fmt.Sprintf("left %s; it is a symlink or directory, not a regular file; remove or replace it, then rerun dot ai hooks apply", path))
 		}
 	}
 
 	policyMessages, policyErr := applyModulePolicy(ctx, rc)
 	messages = append(messages, policyMessages...)
-	return &ApplyResult{Changed: len(messages) > 0, Messages: messages}, errors.Join(toolingErr, policyErr)
+	return &ApplyResult{Changed: len(messages) > 0, Messages: messages}, errors.Join(toolingErr, hooksErr, policyErr)
 }
 
 func newModuleToolingEngine(rc *RunContext) *aitooling.Engine {

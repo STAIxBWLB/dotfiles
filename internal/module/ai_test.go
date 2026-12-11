@@ -2,12 +2,14 @@ package module
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 	"github.com/STAIxBWLB/dotfiles/internal/template"
@@ -187,26 +189,19 @@ func TestAIModuleManagesPrivateClaudeHookSources(t *testing.T) {
 		t.Fatalf("hook changes = %#v; want two ordinary applies and one forced apply", commands)
 	}
 
-	result, err := (&AIModule{}).Apply(context.Background(), rc)
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	wantRefusal := "left " + deployed + ", which differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force"
-	foundRefusal := false
-	for _, message := range result.Messages {
-		if message == wantRefusal {
-			foundRefusal = true
-		}
-	}
-	if !foundRefusal {
-		t.Fatalf("Apply messages = %#v; missing refusal %q", result.Messages, wantRefusal)
+	// A refused script stops the hooks apply (all-or-nothing): the error names
+	// the path and its remedy, and no settings file gains an entry.
+	_, err = (&AIModule{}).Apply(context.Background(), rc)
+	var stop *aisettings.ClaudeHooksBlockedError
+	if !errors.As(err, &stop) || !strings.Contains(err.Error(), deployed+" differs from its source") || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("Apply err = %v; want a hooks refusal naming %s", err, deployed)
 	}
 	settings, err := os.ReadFile(extraSettings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(settings), "# dot-hook:fixture") {
-		t.Fatalf("extra Claude settings did not receive managed hook entries: %s", settings)
+	if strings.Contains(string(settings), "# dot-hook:") {
+		t.Fatalf("settings gained hook entries despite the refusal: %s", settings)
 	}
 	if got, err := os.ReadFile(deployed); err != nil || string(got) != handEdit {
 		t.Fatalf("hand-edited deployment changed: %q, %v", got, err)

@@ -2,6 +2,7 @@ package aisettings
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -85,11 +86,31 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	if st, _ = m.Status(); st.Scripts[1].State != "not-executable" {
 		t.Fatalf("ok state = %s with mode 0644", st.Scripts[1].State)
 	}
-	res, err := m.Apply(false)
+	_, err = m.Apply(false)
 	must(err)
-	if fi, _ := os.Stat(okPath); len(res.Refused) != 0 || fi.Mode().Perm() != 0o755 {
-		t.Fatalf("mode repair: refused %v, mode %v", res.Refused, fi.Mode())
+	if fi, _ := os.Stat(okPath); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("mode repair: mode %v", fi.Mode())
 	}
+
+	// Adoption covers only the script run directly or by bash, sh or zsh.
+	for cmd, want := range map[string]bool{
+		"~/.claude/hooks/ok.sh":              true,
+		"bash '" + okPath + "'":              true,
+		"/bin/zsh $HOME/.claude/hooks/ok.sh": true,
+		"sha256sum ~/.claude/hooks/ok.sh":    false,
+		"bash ~/.claude/hooks/ok.sh --x":     false,
+	} {
+		if m.commandRuns(cmd, okPath) != want {
+			t.Fatalf("commandRuns(%q) != %v", cmd, want)
+		}
+	}
+	// A null deploy record reads as empty.
+	saved, _ := os.ReadFile(m.statePath())
+	must(os.WriteFile(m.statePath(), []byte("null\n"), 0o644))
+	if m.readState() == nil {
+		t.Fatal("null deploy record read as nil")
+	}
+	must(os.WriteFile(m.statePath(), saved, 0o644))
 
 	// A bare name is looked up on PATH; shell keywords and builtins count.
 	// A path with an apostrophe round-trips through the generated quoting.
@@ -117,21 +138,44 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 			t.Fatalf("ok %s after source edit", sc.State)
 		}
 	}
-	// A hand-edited deployed copy is refused without --force.
-	must(os.WriteFile(filepath.Join(home, ".claude", "hooks", "noisy.sh"), []byte("#!/bin/bash\n"), 0o755))
-	res, err = m.Apply(false)
-	must(err)
-	if len(res.Refused) != 2 {
-		t.Fatalf("refused = %v", res.Refused)
+	// A hand-edited deployed copy is refused without --force, and the
+	// apply writes nothing at all.
+	noisyPath := filepath.Join(home, ".claude", "hooks", "noisy.sh")
+	must(os.WriteFile(noisyPath, []byte("#!/bin/bash\n"), 0o755))
+	before, _ := os.ReadFile(settings)
+	okBefore, _ := os.ReadFile(okPath)
+	var stop *ClaudeHooksBlockedError
+	_, err = m.Apply(false)
+	if !errors.As(err, &stop) || len(stop.Refused) != 2 || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("refused apply err = %v", err)
 	}
+	unchanged := func(what string) {
+		t.Helper()
+		after, _ := os.ReadFile(settings)
+		okAfter, _ := os.ReadFile(okPath)
+		if !bytes.Equal(before, after) || !bytes.Equal(okBefore, okAfter) {
+			t.Fatalf("%s: apply wrote despite a stop", what)
+		}
+	}
+	unchanged("refused")
 
-	// A symlinked deployment path is refused even with --force, and a copy
-	// edited after preflight is refused, not overwritten.
+	// A symlinked deployment path stops even a forced apply.
 	outside := filepath.Join(t.TempDir(), "outside.sh")
 	must(os.WriteFile(outside, []byte("keep\n"), 0o644))
-	noisyPath := filepath.Join(home, ".claude", "hooks", "noisy.sh")
 	must(os.Remove(noisyPath))
 	must(os.Symlink(outside, noisyPath))
+	_, err = m.Apply(true)
+	if !errors.As(err, &stop) || len(stop.Blocked) != 1 || !strings.Contains(err.Error(), "remove or replace") {
+		t.Fatalf("symlink apply err = %v", err)
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "keep\n" {
+		t.Fatalf("symlink target written: %q", got)
+	}
+	unchanged("symlink")
+
+	// A copy edited after preflight stops the apply instead of being overwritten.
+	must(os.Remove(noisyPath))
+	must(os.WriteFile(noisyPath, []byte("#!/bin/bash\n"), 0o755))
 	raced := false
 	m.Out = writerFunc(func(p []byte) (int, error) {
 		if !raced {
@@ -140,14 +184,13 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 		}
 		return len(p), nil
 	})
-	res, err = m.Apply(true)
-	must(err)
+	_, err = m.Apply(true)
 	m.Out = &out
-	if got, _ := os.ReadFile(outside); string(got) != "keep\n" || len(res.Refused) != 1 || len(res.Blocked) != 1 {
-		t.Fatalf("symlink/race: refused %v, outside %q", res.Refused, got)
+	if !errors.As(err, &stop) || len(stop.Refused) != 1 {
+		t.Fatalf("race apply err = %v", err)
 	}
-	if got, _ := os.ReadFile(okPath); !strings.Contains(string(got), "edited meanwhile") {
-		t.Fatalf("edit made after preflight was overwritten: %q", got)
+	if got, _ := os.ReadFile(noisyPath); string(got) != "#!/bin/bash\n" {
+		t.Fatalf("noisy.sh written during a stopped apply: %q", got)
 	}
 
 	// Settings in another JSON layout are refused, not reformatted.

@@ -13,6 +13,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,8 +94,25 @@ type ClaudeHooksStatus struct {
 type ClaudeHooksResult struct {
 	DryRun  bool
 	Written []string
-	Refused []string // differing scripts left alone without --force
-	Blocked []string // symlinks or dirs at a script path, left even with --force
+}
+
+// ClaudeHooksBlockedError stops an apply that would leave any script
+// undeployed; nothing is written (all-or-nothing).
+type ClaudeHooksBlockedError struct {
+	Refused []string // differ from their source; need --force
+	Blocked []string // symlinks or dirs; refused even with --force
+}
+
+func (e *ClaudeHooksBlockedError) Error() string {
+	var b strings.Builder
+	b.WriteString("Claude hooks not applied; nothing was written")
+	for _, p := range e.Refused {
+		fmt.Fprintf(&b, "\n  %s differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force", p)
+	}
+	for _, p := range e.Blocked {
+		fmt.Fprintf(&b, "\n  %s is a symlink or directory, not a regular file; remove or replace it, then rerun dot ai hooks apply", p)
+	}
+	return b.String()
 }
 
 // ClaudeHookCheck is the outcome of running one source in `dot ai hooks test`.
@@ -123,6 +141,9 @@ func (m *ClaudeHooksManager) readState() map[string]string {
 	state := map[string]string{}
 	if data, err := os.ReadFile(m.statePath()); err == nil {
 		_ = json.Unmarshal(data, &state)
+	}
+	if state == nil { // the file held null
+		state = map[string]string{}
 	}
 	return state
 }
@@ -400,9 +421,10 @@ func (m *ClaudeHooksManager) binaryExists(command string) bool {
 	return err == nil
 }
 
-// Apply deploys the scripts and registers them in every target. Every diff
-// is printed to Out before the first write. A hand-edited script is left
-// alone unless force is set.
+// Apply deploys the scripts and registers them in every target. It is
+// all-or-nothing: a script that differs from its source without force, or
+// a symlink or dir at a script path, stops it before any write. Every diff
+// is printed to Out before the first write.
 func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 	res := &ClaudeHooksResult{DryRun: m.Runner.DryRun}
 	type scriptWrite struct {
@@ -418,26 +440,33 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 	}
 	deployed := m.readState()
 	var scripts []scriptWrite
+	stop := &ClaudeHooksBlockedError{}
 	for _, h := range hooks {
-		src, path := h.src, m.scriptPath(h.name)
+		path := m.scriptPath(h.name)
 		state, live := m.scriptState(h, deployed)
 		switch {
 		case state == "in-sync":
 			continue
 		case state == "not-regular":
-			res.Blocked = append(res.Blocked, path)
+			stop.Blocked = append(stop.Blocked, path)
 			continue
-		case state == "not-executable":
-			if m.Out != nil {
-				fmt.Fprintf(m.Out, "chmod 0755 %s\n", path)
-			}
-		case state != "missing" && !force: // AC5: any differing copy needs --force
-			res.Refused = append(res.Refused, path)
+		case state != "missing" && state != "not-executable" && !force: // AC5
+			stop.Refused = append(stop.Refused, path)
 			continue
-		default:
-			m.printDiff(path, live, src)
 		}
-		scripts = append(scripts, scriptWrite{path, src, state == "not-executable", live, state != "missing"})
+		scripts = append(scripts, scriptWrite{path, h.src, state == "not-executable", live, state != "missing"})
+	}
+	if len(stop.Refused)+len(stop.Blocked) > 0 {
+		return nil, stop
+	}
+	for _, s := range scripts {
+		if s.modeFix {
+			if m.Out != nil {
+				fmt.Fprintf(m.Out, "chmod 0755 %s\n", s.path)
+			}
+		} else {
+			m.printDiff(s.path, s.live, s.src)
+		}
 	}
 	targets := m.Targets()
 	for _, path := range targets {
@@ -452,21 +481,24 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		m.printDiff(path, raw, edited)
 	}
 
+	// Revalidate every script right before the first write: a copy created
+	// or edited since preflight stops the apply, not gets overwritten (AC5).
+	// ponytail: a write between this check and the rename still wins; a
+	// lock Claude honors would be needed to close it.
 	for _, s := range scripts {
-		// Revalidate right before the write: a copy created or edited since
-		// preflight is refused, not overwritten (AC5).
-		// ponytail: a write between this check and the rename still wins; a
-		// lock Claude honors would be needed to close it.
 		fi, lerr := os.Lstat(s.path)
 		now, rerr := os.ReadFile(s.path)
-		if lerr == nil && !fi.Mode().IsRegular() {
-			res.Blocked = append(res.Blocked, s.path)
-			continue
+		switch {
+		case lerr == nil && !fi.Mode().IsRegular():
+			stop.Blocked = append(stop.Blocked, s.path)
+		case (lerr == nil) != s.existed || (lerr == nil && (rerr != nil || !bytes.Equal(now, s.live))):
+			stop.Refused = append(stop.Refused, s.path)
 		}
-		if (lerr == nil) != s.existed || (lerr == nil && (rerr != nil || !bytes.Equal(now, s.live))) {
-			res.Refused = append(res.Refused, s.path)
-			continue
-		}
+	}
+	if len(stop.Refused)+len(stop.Blocked) > 0 {
+		return nil, stop
+	}
+	for _, s := range scripts {
 		changed, err := fileutil.EnsureFileAtomic(m.Runner, m.HomeDir, s.path, s.src, 0o755)
 		if err != nil {
 			return nil, err
@@ -484,7 +516,8 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 	}
 	if len(scripts) > 0 {
 		data, _ := json.MarshalIndent(deployed, "", "  ")
-		if _, err := fileutil.EnsureFile(m.Runner, m.HomeDir, m.statePath(), append(data, '\n'), 0o644); err != nil {
+		// Atomic: the rename replaces a symlink instead of writing through it.
+		if _, err := fileutil.EnsureFileAtomic(m.Runner, m.HomeDir, m.statePath(), append(data, '\n'), 0o644); err != nil {
 			return nil, err
 		}
 	}
@@ -606,29 +639,25 @@ func (m *ClaudeHooksManager) managedHookName(command string, hooks []claudeHook)
 	return "", false
 }
 
-// commandRuns reports whether command names script as a whole word, as its
-// binary or as an argument (bash ~/.claude/hooks/x.sh), written absolute or
-// from ~ or $HOME.
+// commandRuns reports whether command is exactly script, optionally
+// quoted and run by bash, sh or zsh, written absolute or from ~ or $HOME.
+// A command that only passes the path to another program does not count.
 func (m *ClaudeHooksManager) commandRuns(command, script string) bool {
+	rest := strings.TrimSpace(command)
+	if word, tail, ok := strings.Cut(rest, " "); ok {
+		switch filepath.Base(word) {
+		case "bash", "sh", "zsh":
+			rest = strings.TrimSpace(tail)
+		}
+	}
+	if n := len(rest); n >= 2 && (rest[0] == '\'' || rest[0] == '"') && rest[n-1] == rest[0] {
+		rest = rest[1 : n-1]
+	}
 	forms := []string{script}
 	if rel, err := filepath.Rel(m.HomeDir, script); err == nil && !strings.HasPrefix(rel, "..") {
 		forms = append(forms, "~/"+rel, "$HOME/"+rel, "${HOME}/"+rel)
 	}
-	for _, form := range forms {
-		for rest := command; ; {
-			i := strings.Index(rest, form)
-			if i < 0 {
-				break
-			}
-			before, after := rest[:i], rest[i+len(form):]
-			if (before == "" || strings.ContainsRune(" \t'\"", rune(before[len(before)-1]))) &&
-				(after == "" || strings.ContainsRune(" \t'\";&|)", rune(after[0]))) {
-				return true
-			}
-			rest = after
-		}
-	}
-	return false
+	return slices.Contains(forms, rest)
 }
 
 // editSettings returns raw with every dot-owned or adoptable hook replaced
