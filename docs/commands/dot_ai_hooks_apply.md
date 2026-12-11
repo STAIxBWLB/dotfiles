@@ -1,0 +1,38 @@
+## dot ai hooks apply
+
+Apply dot-owned Claude Code hooks
+
+```
+dot ai hooks apply [flags]
+```
+
+### Examples
+
+```
+  dot ai hooks apply
+  dot ai hooks apply --force
+```
+
+### Options
+
+```
+      --force[=true|false]   overwrite hand-edited managed hook scripts
+  -h, --help[=true|false]    help for apply
+```
+
+### Options inherited from parent commands
+
+```
+      --ascii[=true|false]     use ASCII markers regardless of locale
+      --color string           color output: auto, always or never (default "auto")
+      --config string          path to custom config YAML
+      --dry-run[=true|false]   show what would be done without executing
+      --home string            override home directory (for admin setup of other users)
+      --verbose[=true|false]   show library and debug logs on stderr
+      --yes[=true|false]       unattended mode (skip all prompts)
+```
+
+### SEE ALSO
+
+* [dot ai hooks](dot_ai_hooks.md)	 - Manage dot-owned Claude Code hooks
+

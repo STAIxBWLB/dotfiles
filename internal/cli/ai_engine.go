@@ -77,6 +77,38 @@ func newHUDManagerFromCmd(cmd *cobra.Command) *aisettings.HUDManager {
 	return aisettings.NewHUDManager(execrun.NewRunner(dryRun, logger), home)
 }
 
+func newClaudeHooksManagerFromCmd(cmd *cobra.Command) (*aisettings.ClaudeHooksManager, error) {
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	home := homeFor(cmd)
+	logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
+	extraDirs, err := claudeConfigDirsForCmd(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return &aisettings.ClaudeHooksManager{
+		Runner:    execrun.NewRunner(dryRun, logger),
+		HomeDir:   home,
+		ExtraDirs: extraDirs,
+		Out:       cmd.OutOrStdout(),
+	}, nil
+}
+
+func claudeConfigDirsForCmd(cmd *cobra.Command) ([]string, error) {
+	path, _ := cmd.Flags().GetString("config")
+	if path != "" {
+		cfg, err := config.Load("", path, nil)
+		if err != nil {
+			return nil, err
+		}
+		return append([]string(nil), cfg.Modules.AI.ClaudeConfigDirs...), nil
+	}
+	state, err := loadStateForCmd(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string(nil), state.Modules.AI.ClaudeConfigDirs...), nil
+}
+
 func newCoauthorGuardManagerFromCmd(cmd *cobra.Command) *aisettings.CoauthorGuardManager {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	home := homeFor(cmd)

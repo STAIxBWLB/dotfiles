@@ -357,6 +357,12 @@ The hook fails open if the dot binary is missing or moved. `dot guard status` re
 
 `dot ai` manages helper files and portable AI configuration, not GUI app installation; use `dot apps install` for casks. The `*-yolo` helpers forward full-access flags and belong only in trusted workspaces. HUD apply owns only the `# dot-hud` Claude statusLine. A foreign owner is a conflict unless `--force` is supplied; `--persist` records the desired HUD.
 
+## Managed Claude hooks
+
+The repo ships no hook scripts, only the management feature. Keep sources in `~/.config/dotfiles/claude/hooks` (or `$XDG_CONFIG_HOME/dotfiles/claude/hooks`). Each `.sh` source starts with a declaration such as `# dot-hook: event=<Event> matcher=<matcher> timeout=<seconds>`. `dot apply` deploys these sources under `~/.claude/hooks` and registers only `# dot-hook:<name>` commands in Claude settings. Orca profile homes are discovered automatically; add other settings directories with `modules.ai.claude_config_dirs` in the dotfiles config or saved user state.
+
+`dot ai hooks status` reports source and deployment drift, registration drift, untagged duplicates, missing command binaries and unmanaged files, including the settings files that call those unmanaged files. `dot ai hooks apply` shows diffs before writing; hand-edited deployed copies need `--force`. `dot ai hooks test` runs each private source with sample input and reports its result. Files in `~/.claude/hooks` without a matching source stay unmanaged and are never changed or deleted.
+
 Portable AI snapshots exclude skill roots, auth by default, caches, histories, databases, and machine-local plugin state; archives reject symlinks, hardlinks, devices, and link-pivot paths. `~/.codex/config.toml` is normally kept live on restore because Codex rewrites it and hashes MCP credentials into the Keychain. `dot ai skills` reports paths and drift. askill manages selected skill links.
 
 ## amem, and claude-mem before it

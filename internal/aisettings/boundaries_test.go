@@ -59,6 +59,8 @@ var pathBoundaryTable = []pathBoundaryEntry{
 	{"AmemManager.PiAgentsPath", classHomeWrite},
 	{"AmemManager.QwenMCPPath", classHomeWrite},
 	{"AresManager.CopilotMCPPath", classHomeWrite},
+	{"ClaudeHooksManager.scriptPath", classHomeWrite},
+	{"ClaudeHooksManager.statePath", classHomeWrite},
 	{"CoauthorGuardManager.SSOTPath", classHomeWrite},
 	{"CoauthorGuardManager.dotManagedHooksPath", classTransform},
 	{"CoauthorGuardManager.gitConfigPath", classHomeWrite},
@@ -95,7 +97,9 @@ var extraPathProducers = []pathBoundaryEntry{
 var allowedBoundaryRoots = []string{
 	"~/.claude/CLAUDE.md",
 	"~/.claude/statusline-dot.py",
+	"~/.claude/hooks",
 	"~/.config/dotfiles/agents",
+	"~/.config/dotfiles/claude",
 	"~/.local/share/dotfiles",
 	"~/.config/git/config",
 	"~/.config/git/hooks/commit-msg",
@@ -321,6 +325,10 @@ func resolveHomeWrite(t *testing.T, name, home string) string {
 		return (&HUDManager{HomeDir: home}).claudeScriptPath()
 	case "HUDManager.codexConfigPath":
 		return (&HUDManager{HomeDir: home}).codexConfigPath()
+	case "ClaudeHooksManager.scriptPath":
+		return (&ClaudeHooksManager{HomeDir: home}).scriptPath("example")
+	case "ClaudeHooksManager.statePath":
+		return (&ClaudeHooksManager{HomeDir: home}).statePath()
 	default:
 		t.Fatalf("no home-write invocation for %s; extend resolveHomeWrite", name)
 		return ""

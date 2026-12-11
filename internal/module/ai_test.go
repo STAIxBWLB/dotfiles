@@ -137,3 +137,78 @@ func TestAIModuleLeavesFamilyInstructionBlocksUnchanged(t *testing.T) {
 		t.Fatalf("dot apply modified family instructions: %q, %v", got, err)
 	}
 }
+
+func TestAIModuleManagesPrivateClaudeHookSources(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	home := t.TempDir()
+	sourceDir := filepath.Join(home, ".config", "dotfiles", "claude", "hooks")
+	source := "#!/bin/bash\n# dot-hook: event=SessionStart matcher=startup timeout=5\ncat >/dev/null\n"
+	if err := os.MkdirAll(sourceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "fixture.sh"), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extraDir := filepath.Join(home, "Orca Profile")
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extraSettings := filepath.Join(extraDir, "settings.json")
+	if err := os.WriteFile(extraSettings, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deployed := filepath.Join(home, ".claude", "hooks", "fixture.sh")
+	if err := os.MkdirAll(filepath.Dir(deployed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	handEdit := "#!/bin/sh\necho local edit\n"
+	if err := os.WriteFile(deployed, []byte(handEdit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := &RunContext{
+		Config: &config.Config{Modules: config.ModulesConfig{AI: config.AIConfig{
+			Enabled:          true,
+			ClaudeConfigDirs: []string{extraDir},
+		}}},
+		Runner:   dotexec.NewRunner(false, slog.Default()),
+		Template: template.NewEngine(),
+		HomeDir:  home,
+	}
+
+	check, err := (&AIModule{}).Check(context.Background(), rc)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	commands := map[string]int{}
+	for _, change := range check.Changes {
+		commands[change.Command]++
+	}
+	if commands["dot ai hooks apply"] != 2 || commands["dot ai hooks apply --force"] != 1 {
+		t.Fatalf("hook changes = %#v; want two ordinary applies and one forced apply", commands)
+	}
+
+	result, err := (&AIModule{}).Apply(context.Background(), rc)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	wantRefusal := "left hand-edited " + deployed + "; review with dot ai hooks status, overwrite with dot ai hooks apply --force"
+	foundRefusal := false
+	for _, message := range result.Messages {
+		if message == wantRefusal {
+			foundRefusal = true
+		}
+	}
+	if !foundRefusal {
+		t.Fatalf("Apply messages = %#v; missing refusal %q", result.Messages, wantRefusal)
+	}
+	settings, err := os.ReadFile(extraSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(settings), "# dot-hook:fixture") {
+		t.Fatalf("extra Claude settings did not receive managed hook entries: %s", settings)
+	}
+	if got, err := os.ReadFile(deployed); err != nil || string(got) != handEdit {
+		t.Fatalf("hand-edited deployment changed: %q, %v", got, err)
+	}
+}
