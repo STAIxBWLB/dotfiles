@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/claudecfg"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
@@ -97,21 +98,19 @@ type ClaudeHookCheck struct {
 	Problem string // empty when the hook passed
 }
 
-func (m *ClaudeHooksManager) sourceDir() string {
+// SourceRoot is the private dir the hook sources are read from.
+func (m *ClaudeHooksManager) SourceRoot() string {
 	if m.SourceDir != "" {
 		return m.SourceDir
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "dotfiles", "claude", "hooks")
-	}
-	return filepath.Join(m.HomeDir, ClaudeHooksSourceRelPath)
+	return filepath.Join(config.ConfigHome(m.HomeDir, false), "dotfiles", "claude", "hooks")
 }
 
 // statePath records the sha256 of each script dot last deployed, so an
 // unedited earlier copy is updated without --force. It sits beside the
 // source dir, in dot's own config tree.
 func (m *ClaudeHooksManager) statePath() string {
-	return filepath.Join(filepath.Dir(m.sourceDir()), "hooks-deployed.json")
+	return filepath.Join(filepath.Dir(m.SourceRoot()), "hooks-deployed.json")
 }
 
 func (m *ClaudeHooksManager) readState() map[string]string {
@@ -125,7 +124,7 @@ func (m *ClaudeHooksManager) readState() map[string]string {
 // loadHooks reads every *.sh in the source dir. A missing dir means no
 // managed hooks; a source without a valid header line is an error.
 func (m *ClaudeHooksManager) loadHooks() ([]claudeHook, error) {
-	entries, err := os.ReadDir(m.sourceDir())
+	entries, err := os.ReadDir(m.SourceRoot())
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -137,7 +136,7 @@ func (m *ClaudeHooksManager) loadHooks() ([]claudeHook, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sh") {
 			continue
 		}
-		path := filepath.Join(m.sourceDir(), e.Name())
+		path := filepath.Join(m.SourceRoot(), e.Name())
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
