@@ -308,6 +308,9 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 		for _, path := range result.Refused {
 			messages = append(messages, fmt.Sprintf("left %s, which differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force", path))
 		}
+		for _, path := range result.Blocked {
+			messages = append(messages, fmt.Sprintf("left %s; it is a symlink or directory, not a regular file; remove or replace it, then rerun dot ai hooks apply", path))
+		}
 	}
 
 	policyMessages, policyErr := applyModulePolicy(ctx, rc)

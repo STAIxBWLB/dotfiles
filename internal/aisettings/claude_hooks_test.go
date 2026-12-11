@@ -92,6 +92,19 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	}
 
 	// A bare name is looked up on PATH; shell keywords and builtins count.
+	// A path with an apostrophe round-trips through the generated quoting.
+	if got := commandBinary(`'/a/it'\''s/x.sh' # dot-hook:x`, home); got != "/a/it's/x.sh" {
+		t.Fatalf("commandBinary = %q", got)
+	}
+	if _, err := parseHookHeader([]byte("# dot-hook: event=Stop timeout=5\n")); err == nil {
+		t.Fatal("header without matcher= was accepted")
+	}
+	// A dry run executes no hook.
+	m.Runner = dotexec.NewRunner(true, slog.Default())
+	if checks, err := m.Test(); err != nil || !checks[0].Skipped {
+		t.Fatalf("dry-run Test = %+v, %v", checks, err)
+	}
+	m.Runner = dotexec.NewRunner(false, slog.Default())
 	if m.binaryExists("no-such-dot-hook-binary --x") || !m.binaryExists("if true; then :; fi") || !m.binaryExists("cat") {
 		t.Fatal("binaryExists misjudged a bare name")
 	}
@@ -130,7 +143,7 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 	res, err = m.Apply(true)
 	must(err)
 	m.Out = &out
-	if got, _ := os.ReadFile(outside); string(got) != "keep\n" || len(res.Refused) != 2 {
+	if got, _ := os.ReadFile(outside); string(got) != "keep\n" || len(res.Refused) != 1 || len(res.Blocked) != 1 {
 		t.Fatalf("symlink/race: refused %v, outside %q", res.Refused, got)
 	}
 	if got, _ := os.ReadFile(okPath); !strings.Contains(string(got), "edited meanwhile") {

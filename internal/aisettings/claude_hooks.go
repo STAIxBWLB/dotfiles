@@ -93,13 +93,15 @@ type ClaudeHooksStatus struct {
 type ClaudeHooksResult struct {
 	DryRun  bool
 	Written []string
-	Refused []string // hand-edited scripts left alone without --force
+	Refused []string // differing scripts left alone without --force
+	Blocked []string // symlinks or dirs at a script path, left even with --force
 }
 
 // ClaudeHookCheck is the outcome of running one source in `dot ai hooks test`.
 type ClaudeHookCheck struct {
 	Name    string
 	Problem string // empty when the hook passed
+	Skipped bool   // dry run: the hook was not executed
 }
 
 // SourceRoot is the private dir the hook sources are read from.
@@ -179,8 +181,8 @@ func parseHookHeader(src []byte) (claudeHook, error) {
 				return h, fmt.Errorf("dot-hook header: unknown key %q", k)
 			}
 		}
-		if h.event == "" || h.timeout == 0 {
-			return h, errors.New("dot-hook header needs event= and timeout=")
+		if h.event == "" || h.matcher == "" || h.timeout == 0 {
+			return h, errors.New("dot-hook header needs event=, matcher= and timeout=")
 		}
 		return h, nil
 	}
@@ -352,8 +354,25 @@ func (m *ClaudeHooksManager) commandCalls(command, path string) bool {
 func commandBinary(command, home string) string {
 	command = strings.TrimSpace(command)
 	var bin string
-	if command != "" && (command[0] == '\'' || command[0] == '"') {
-		if end := strings.IndexByte(command[1:], command[0]); end >= 0 {
+	if command != "" && command[0] == '\'' {
+		// Invert claudeHookCommand's quoting, where ' is written '\''.
+		var b strings.Builder
+		for rest := command[1:]; ; {
+			end := strings.IndexByte(rest, '\'')
+			if end < 0 {
+				break
+			}
+			b.WriteString(rest[:end])
+			rest = rest[end+1:]
+			if !strings.HasPrefix(rest, "\\''") {
+				break
+			}
+			b.WriteByte('\'')
+			rest = rest[3:]
+		}
+		bin = b.String()
+	} else if command != "" && command[0] == '"' {
+		if end := strings.IndexByte(command[1:], '"'); end >= 0 {
 			bin = command[1 : 1+end]
 		}
 	} else if fields := strings.Fields(command); len(fields) > 0 {
@@ -406,7 +425,7 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		case state == "in-sync":
 			continue
 		case state == "not-regular":
-			res.Refused = append(res.Refused, path)
+			res.Blocked = append(res.Blocked, path)
 			continue
 		case state == "not-executable":
 			if m.Out != nil {
@@ -440,7 +459,11 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		// lock Claude honors would be needed to close it.
 		fi, lerr := os.Lstat(s.path)
 		now, rerr := os.ReadFile(s.path)
-		if (lerr == nil) != s.existed || (lerr == nil && (!fi.Mode().IsRegular() || rerr != nil || !bytes.Equal(now, s.live))) {
+		if lerr == nil && !fi.Mode().IsRegular() {
+			res.Blocked = append(res.Blocked, s.path)
+			continue
+		}
+		if (lerr == nil) != s.existed || (lerr == nil && (rerr != nil || !bytes.Equal(now, s.live))) {
 			res.Refused = append(res.Refused, s.path)
 			continue
 		}
@@ -840,6 +863,13 @@ func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	hooks, err := m.loadHooks()
 	if err != nil {
 		return nil, err
+	}
+	if m.Runner != nil && m.Runner.DryRun {
+		var out []ClaudeHookCheck
+		for _, h := range hooks {
+			out = append(out, ClaudeHookCheck{Name: h.name, Skipped: true})
+		}
+		return out, nil
 	}
 	tmp, err := os.MkdirTemp("", "dot-hooks-test")
 	if err != nil {

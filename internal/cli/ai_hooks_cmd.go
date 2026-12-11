@@ -66,6 +66,10 @@ func newAIHooksTestCmd() *cobra.Command {
 			}
 			failed := 0
 			for _, check := range checks {
+				if check.Skipped {
+					p.Bullet(ui.StyleHint.Render(ui.MarkPending), fmt.Sprintf("%-12s would run", check.Name))
+					continue
+				}
 				if check.Problem == "" {
 					p.Bullet(ui.StyleSuccess.Render(ui.MarkPresent), fmt.Sprintf("%-12s pass", check.Name))
 					continue
@@ -75,6 +79,9 @@ func newAIHooksTestCmd() *cobra.Command {
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d Claude hook test(s) failed", failed)
+			}
+			if checks[0].Skipped {
+				return nil
 			}
 			p.Success("all %d hook tests passed", len(checks))
 			return nil
@@ -172,7 +179,10 @@ func printClaudeHooksApplyResult(p *Printer, result *aisettings.ClaudeHooksResul
 	for _, path := range result.Refused {
 		p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("left hand-edited %s; differs from its source; review with dot ai hooks status, overwrite with dot ai hooks apply --force", path))
 	}
-	if len(result.Written) == 0 && len(result.Refused) == 0 {
+	for _, path := range result.Blocked {
+		p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("left %s; it is a symlink or directory, not a regular file; remove or replace it, then rerun dot ai hooks apply", path))
+	}
+	if len(result.Written) == 0 && len(result.Refused) == 0 && len(result.Blocked) == 0 {
 		p.Success("all Claude hooks already match")
 	}
 }
@@ -185,5 +195,6 @@ func claudeHooksApplyPayload(result *aisettings.ClaudeHooksResult, force bool) m
 	payload["dry_run"] = result.DryRun
 	payload["written"] = result.Written
 	payload["refused"] = result.Refused
+	payload["blocked"] = result.Blocked
 	return payload
 }
