@@ -22,11 +22,21 @@ self-updates, so update operations defer rather than reinstall.
 - `~/.claude/CLAUDE.md`
 - `~/.claude/settings.json` (HUD statusLine block tagged `# dot-hud`, and only
   when dot owns the existing entry or `--force` is passed; `dot guard`
-  PreToolUse hook entries tagged `# dot-guard`; entries owned by other tools
-  are never touched). Notably NOT dotfiles-managed: `skillOverrides`,
-  `permissions`, `enabledPlugins`, `hooks` outside the `# dot-guard` entries.
-  Those belong to Claude Code's own UI (`/skills`, `/config`) or to whichever
-  tool installed them.
+  PreToolUse hook entries tagged `# dot-guard`; and managed hook commands
+  tagged `# dot-hook:<name>`). Entries owned by other tools are never touched.
+  Notably NOT dotfiles-managed: `skillOverrides`, `permissions`,
+  `enabledPlugins`, or hook entries outside `# dot-guard` and
+  `# dot-hook:<name>`. Those belong to Claude Code's own UI (`/skills`,
+  `/config`) or to whichever tool installed them.
+- `~/.claude/hooks/<name>.sh` for each source in
+  `~/.config/dotfiles/claude/hooks`, deployed with mode 0755. Dot never
+  touches or deletes other files in `~/.claude/hooks`.
+- `~/.config/dotfiles/claude` for private hook sources and
+  `hooks-deployed.json`, which records the last deployed content hashes.
+- `settings.json` in each discovered Orca profile home and in each configured
+  `modules.ai.claude_config_dirs` directory, only for the managed
+  `# dot-hook:<name>` commands. Other hooks entries and unmanaged files in
+  `~/.claude/hooks` are never touched or deleted.
 - `~/.claude/settings.local.json` when explicitly included in auth/local flows
 - `~/.claude/.dot-lock` — a PID lock directory serializing writers of
   `~/.claude/settings.json`, held only for the duration of a

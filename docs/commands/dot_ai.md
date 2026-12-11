@@ -53,6 +53,7 @@ dot ai [flags]
 * [dot ai export](dot_ai_export.md)	 - Export AI settings to a portable tar.gz archive
 * [dot ai family](dot_ai_family.md)	 - Manage agent family tools through asuite
 * [dot ai handoff](dot_ai_handoff.md)	 - Share local development notes across selected agents
+* [dot ai hooks](dot_ai_hooks.md)	 - Manage dot-owned Claude Code hooks
 * [dot ai hud](dot_ai_hud.md)	 - Manage dot-native Claude Code and Codex HUD status lines
 * [dot ai import](dot_ai_import.md)	 - Import AI settings from a portable tar.gz archive
 * [dot ai mcp](dot_ai_mcp.md)	 - Register and inspect amem, vmem and ares MCP integrations

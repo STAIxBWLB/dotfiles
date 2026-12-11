@@ -32,18 +32,22 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 			perm:         0644,
 		},
 	}
-	if selection := rc.Config.Modules.AI.Tooling; selection != nil {
-		selected := false
-		for _, id := range selection.Agents {
-			if id == "claude" {
-				selected = true
-			}
-		}
-		if !selected {
-			return files[:1]
-		}
+	if !aiSelectsClaude(rc.Config.Modules.AI.Tooling) {
+		return files[:1]
 	}
 	return files
+}
+
+func aiSelectsClaude(selection *config.AIToolingConfig) bool {
+	if selection == nil {
+		return true
+	}
+	for _, id := range selection.Agents {
+		if id == "claude" {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
@@ -105,6 +109,42 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 			})
 		}
 	}
+	if aiSelectsClaude(rc.Config.Modules.AI.Tooling) {
+		manager := &aisettings.ClaudeHooksManager{
+			Runner:    rc.Runner,
+			HomeDir:   rc.HomeDir,
+			ExtraDirs: rc.Config.Modules.AI.ClaudeConfigDirs,
+			Out:       rc.out(),
+
+			ExplicitHome: rc.ExplicitHome,
+		}
+		status, err := manager.Status()
+		if err != nil {
+			return nil, fmt.Errorf("claude hooks status: %w", err)
+		}
+		for _, script := range status.Scripts {
+			if script.State == "in-sync" {
+				continue
+			}
+			command := "dot ai hooks apply"
+			if script.State == "outdated" || script.State == "hand-edited" {
+				command += " --force"
+			}
+			changes = append(changes, Change{
+				Description: fmt.Sprintf("apply Claude hook %s (%s)", script.Name, script.State),
+				Command:     command,
+			})
+		}
+		for _, target := range status.Targets {
+			if target.Drift == "in-sync" {
+				continue
+			}
+			changes = append(changes, Change{
+				Description: fmt.Sprintf("register Claude hooks in %s", target.Path),
+				Command:     "dot ai hooks apply",
+			})
+		}
+	}
 	// modules.ai.skills configures read-only diagnostics. askill deploys new
 	// selected skill links. Existing Maru links stay Maru-owned until maru#668.
 	if mode := rc.Config.Modules.Git.CoauthorGuard; mode != "" && mode != aisettings.CoauthorGuardOff {
@@ -145,7 +185,7 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 		return nil, err
 	}
 	var messages []string
-	var toolingErr error
+	var toolingErr, hooksErr error
 	if selection := rc.Config.Modules.AI.Tooling; selection != nil {
 		if err := aitooling.ValidateSelection(*selection); err != nil {
 			return nil, err
@@ -245,10 +285,36 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 			}
 		}
 	}
+	if aiSelectsClaude(rc.Config.Modules.AI.Tooling) {
+		manager := &aisettings.ClaudeHooksManager{
+			Runner:    rc.Runner,
+			HomeDir:   rc.HomeDir,
+			ExtraDirs: rc.Config.Modules.AI.ClaudeConfigDirs,
+			Out:       rc.out(),
+
+			ExplicitHome: rc.ExplicitHome,
+		}
+		result, err := manager.Apply(false)
+		var blocked *aisettings.ClaudeHooksBlockedError
+		switch {
+		case errors.As(err, &blocked):
+			hooksErr = err // other AI settings still apply; dot apply still fails
+		case err != nil:
+			return nil, fmt.Errorf("applying Claude hooks: %w", err)
+		default:
+			for _, path := range result.Written {
+				verb := "applied"
+				if result.DryRun {
+					verb = "would apply"
+				}
+				messages = append(messages, fmt.Sprintf("%s Claude hooks to %s", verb, path))
+			}
+		}
+	}
 
 	policyMessages, policyErr := applyModulePolicy(ctx, rc)
 	messages = append(messages, policyMessages...)
-	return &ApplyResult{Changed: len(messages) > 0, Messages: messages}, errors.Join(toolingErr, policyErr)
+	return &ApplyResult{Changed: len(messages) > 0, Messages: messages}, errors.Join(toolingErr, hooksErr, policyErr)
 }
 
 func newModuleToolingEngine(rc *RunContext) *aitooling.Engine {

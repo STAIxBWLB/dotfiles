@@ -49,6 +49,7 @@ they are machine state pi rebuilds itself.`,
 	cmd.AddCommand(newAIMCPCmd())
 	cmd.AddCommand(newAIAuthCmd())
 	cmd.AddCommand(newAIAuditCmd())
+	cmd.AddCommand(newAIHooksCmd())
 	applyAIExamples(cmd)
 	return cmd
 }
