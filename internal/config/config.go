@@ -326,6 +326,10 @@ type AIConfig struct {
 	AgentsSSOT      bool             `yaml:"agents_ssot,omitempty"`
 	HUD             bool             `yaml:"hud,omitempty"`
 	Skills          AISkillsConfig   `yaml:"skills,omitempty"`
+	// ClaudeConfigDirs lists extra Claude config dirs (each holding a
+	// settings.json) that get the dot-managed hook entries, beyond
+	// ~/.claude and the Orca profile homes found by glob.
+	ClaudeConfigDirs []string `yaml:"claude_config_dirs,omitempty"`
 }
 
 // AISkillsConfig provides defaults for the read-only `dot ai skills`

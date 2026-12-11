@@ -140,6 +140,27 @@ const mutateAttempts = 2
 // between its temp-file write and its rename.
 func Mutate(runner *exec.Runner, home string, fn func(map[string]any) error) (bool, error) {
 	path := SettingsPath(home)
+	return MutateFile(runner, home, path, func(raw []byte) ([]byte, error) {
+		settings, err := parseSettings(path, raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := fn(settings); err != nil {
+			return nil, err
+		}
+		data, err := json.MarshalIndent(settings, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		return append(data, '\n'), nil
+	})
+}
+
+// MutateFile is Mutate for any Claude settings file (an Orca profile home's
+// settings.json as well as ~/.claude/settings.json), handing fn the raw bytes
+// so a caller can keep every key and byte outside its own edit. All writers
+// share the ~/.claude/.dot-lock lock. fn returns ErrNoChange to decline.
+func MutateFile(runner *exec.Runner, home, path string, fn func(raw []byte) ([]byte, error)) (bool, error) {
 	var release func()
 	defer func() {
 		if release != nil {
@@ -152,27 +173,14 @@ func Mutate(runner *exec.Runner, home string, fn func(map[string]any) error) (bo
 		if err != nil {
 			return false, err
 		}
-		settings, err := parseSettings(path, raw)
+		data, err := fn(raw)
 		if err != nil {
-			return false, err
-		}
-		if err := fn(settings); err != nil {
 			if errors.Is(err, ErrNoChange) {
 				return false, nil
 			}
 			return false, err
 		}
-		data, err := json.MarshalIndent(settings, "", "  ")
-		if err != nil {
-			return false, err
-		}
 		if release == nil {
-			// A settings mutation is a sub-second operation, so a lock older
-			// than a few minutes with no live pid behind it is abandoned by
-			// definition. The package default of an hour was sized for a
-			// legacy bare-directory sync lock; applied here it would block
-			// dot ai hud and dot guard for an hour behind, say, a lock left
-			// root-owned by a sudo run.
 			if release, err = fileutil.AcquirePIDLock(LockDir(home), fileutil.LockOptions{
 				Label:      "another dot write to the claude settings is running",
 				StaleAfter: settingsLockStaleAfter,
@@ -187,7 +195,7 @@ func Mutate(runner *exec.Runner, home string, fn func(map[string]any) error) (bo
 		if hashSettings(current) != hashSettings(raw) {
 			continue
 		}
-		return fileutil.EnsureFileAtomic(runner, home, path, append(data, '\n'), 0o644)
+		return fileutil.EnsureFileAtomic(runner, home, path, data, 0o644)
 	}
 	return false, fmt.Errorf("%s changed underneath the write twice; another process is rewriting it, so dot stopped rather than overwrite it", path)
 }
