@@ -219,3 +219,19 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// A home path holding glob characters must still find Orca profile settings.
+func TestClaudeHookTargetsEscapeHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "a[b]*")
+	settings := filepath.Join(home, orcaProfilesDir, "p1", "home", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := (&ClaudeHooksManager{HomeDir: home}).Targets()
+	if len(got) != 2 || got[1] != settings {
+		t.Fatalf("Targets = %q; want the Orca profile settings %s", got, settings)
+	}
+}

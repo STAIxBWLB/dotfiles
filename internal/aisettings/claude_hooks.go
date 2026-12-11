@@ -46,8 +46,8 @@ type claudeHook struct {
 	src     []byte
 }
 
-// orcaProfileSettingsGlob finds Orca's per-profile Claude config dirs.
-const orcaProfileSettingsGlob = "Library/Application Support/orca/claude-profiles/*/home/settings.json"
+// orcaProfilesDir holds Orca's per-profile Claude config dirs at <id>/home.
+const orcaProfilesDir = "Library/Application Support/orca/claude-profiles"
 
 // ClaudeHooksManager deploys the managed hook scripts to ~/.claude/hooks and
 // registers them in every Claude config dir's settings.json.
@@ -229,7 +229,12 @@ func claudeHookCommand(path, name string) string {
 // config dir whose settings.json is a regular file.
 func (m *ClaudeHooksManager) Targets() []string {
 	targets := []string{claudecfg.SettingsPath(m.HomeDir)}
-	candidates, _ := filepath.Glob(filepath.Join(m.HomeDir, orcaProfileSettingsGlob))
+	// ReadDir, not Glob: the home path may hold pattern characters.
+	var candidates []string
+	profiles, _ := os.ReadDir(filepath.Join(m.HomeDir, orcaProfilesDir))
+	for _, profile := range profiles {
+		candidates = append(candidates, filepath.Join(m.HomeDir, orcaProfilesDir, profile.Name(), "home", "settings.json"))
+	}
 	for _, dir := range m.ExtraDirs {
 		dir = expandHookHome(dir, m.HomeDir)
 		candidates = append(candidates, filepath.Join(dir, "settings.json"))
