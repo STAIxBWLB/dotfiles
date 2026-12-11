@@ -115,6 +115,8 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 			HomeDir:   rc.HomeDir,
 			ExtraDirs: rc.Config.Modules.AI.ClaudeConfigDirs,
 			Out:       rc.out(),
+
+			ExplicitHome: rc.ExplicitHome,
 		}
 		status, err := manager.Status()
 		if err != nil {
@@ -289,6 +291,8 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 			HomeDir:   rc.HomeDir,
 			ExtraDirs: rc.Config.Modules.AI.ClaudeConfigDirs,
 			Out:       rc.out(),
+
+			ExplicitHome: rc.ExplicitHome,
 		}
 		result, err := manager.Apply(false)
 		if err != nil {

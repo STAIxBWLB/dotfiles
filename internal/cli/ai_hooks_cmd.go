@@ -154,7 +154,7 @@ func claudeHookScriptMarker(state string) (string, interface{ Render(...string) 
 		return agentDriftMarker("in-sync")
 	case "missing":
 		return agentDriftMarker("target-missing")
-	case "outdated", "hand-edited", "not-executable":
+	case "outdated", "hand-edited", "not-executable", "not-regular":
 		return agentDriftMarker("out-of-sync")
 	default:
 		return agentDriftMarker("unknown")

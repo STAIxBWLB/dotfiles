@@ -90,6 +90,8 @@ func newClaudeHooksManagerFromCmd(cmd *cobra.Command) (*aisettings.ClaudeHooksMa
 		HomeDir:   home,
 		ExtraDirs: extraDirs,
 		Out:       cmd.OutOrStdout(),
+
+		ExplicitHome: homeOverrideFrom(cmd) != "",
 	}, nil
 }
 

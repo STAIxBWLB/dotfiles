@@ -112,6 +112,31 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 		t.Fatalf("refused = %v", res.Refused)
 	}
 
+	// A symlinked deployment path is refused even with --force, and a copy
+	// edited after preflight is refused, not overwritten.
+	outside := filepath.Join(t.TempDir(), "outside.sh")
+	must(os.WriteFile(outside, []byte("keep\n"), 0o644))
+	noisyPath := filepath.Join(home, ".claude", "hooks", "noisy.sh")
+	must(os.Remove(noisyPath))
+	must(os.Symlink(outside, noisyPath))
+	raced := false
+	m.Out = writerFunc(func(p []byte) (int, error) {
+		if !raced {
+			raced = true
+			must(os.WriteFile(okPath, []byte("#!/bin/bash\n# edited meanwhile\n"), 0o755))
+		}
+		return len(p), nil
+	})
+	res, err = m.Apply(true)
+	must(err)
+	m.Out = &out
+	if got, _ := os.ReadFile(outside); string(got) != "keep\n" || len(res.Refused) != 2 {
+		t.Fatalf("symlink/race: refused %v, outside %q", res.Refused, got)
+	}
+	if got, _ := os.ReadFile(okPath); !strings.Contains(string(got), "edited meanwhile") {
+		t.Fatalf("edit made after preflight was overwritten: %q", got)
+	}
+
 	// Settings in another JSON layout are refused, not reformatted.
 	must(os.WriteFile(settings, []byte(`{"model":"x"}`), 0o644))
 	if _, err := m.Apply(true); err == nil || !strings.Contains(err.Error(), "2-space") {
@@ -134,3 +159,7 @@ func TestClaudeHooksPrivateSources(t *testing.T) {
 		t.Fatalf("bad header err = %v", err)
 	}
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

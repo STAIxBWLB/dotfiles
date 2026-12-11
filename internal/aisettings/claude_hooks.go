@@ -56,6 +56,9 @@ type ClaudeHooksManager struct {
 	ExtraDirs []string  // config.modules.ai.claude_config_dirs
 	Out       io.Writer // diffs go here before anything is written
 	SourceDir string    // default ~/.config/dotfiles/claude/hooks
+	// ExplicitHome is set when the home was chosen with --home, so sources
+	// come from that home's .config rather than an ambient XDG_CONFIG_HOME.
+	ExplicitHome bool
 }
 
 // ClaudeHookScript is the state of one managed script.
@@ -104,12 +107,12 @@ func (m *ClaudeHooksManager) SourceRoot() string {
 	if m.SourceDir != "" {
 		return m.SourceDir
 	}
-	return filepath.Join(config.ConfigHome(m.HomeDir, false), "dotfiles", "claude", "hooks")
+	return filepath.Join(config.ConfigHome(m.HomeDir, m.ExplicitHome), "dotfiles", "claude", "hooks")
 }
 
-// statePath records the sha256 of each script dot last deployed, so an
-// unedited earlier copy is updated without --force. It sits beside the
-// source dir, in dot's own config tree.
+// statePath records the sha256 of each script dot last deployed, so status
+// tells an unedited earlier copy (outdated) from a hand edit. It sits beside
+// the source dir, in dot's own config tree.
 func (m *ClaudeHooksManager) statePath() string {
 	return filepath.Join(filepath.Dir(m.SourceRoot()), "hooks-deployed.json")
 }
@@ -239,6 +242,9 @@ func sha256Hex(data []byte) string {
 
 // scriptState classifies the live copy of one managed script.
 func (m *ClaudeHooksManager) scriptState(h claudeHook, state map[string]string) (string, []byte) {
+	if fi, err := os.Lstat(m.scriptPath(h.name)); err == nil && !fi.Mode().IsRegular() {
+		return "not-regular", nil // a symlink or dir is never written through
+	}
 	live, err := os.ReadFile(m.scriptPath(h.name))
 	if err != nil {
 		return "missing", nil
@@ -383,7 +389,9 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 	type scriptWrite struct {
 		path    string
 		src     []byte
-		modeFix bool // content matches; only the mode is repaired
+		modeFix bool   // content matches; only the mode is repaired
+		live    []byte // bytes seen at preflight
+		existed bool
 	}
 	hooks, err := m.loadHooks()
 	if err != nil {
@@ -397,6 +405,9 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		switch {
 		case state == "in-sync":
 			continue
+		case state == "not-regular":
+			res.Refused = append(res.Refused, path)
+			continue
 		case state == "not-executable":
 			if m.Out != nil {
 				fmt.Fprintf(m.Out, "chmod 0755 %s\n", path)
@@ -407,7 +418,7 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 		default:
 			m.printDiff(path, live, src)
 		}
-		scripts = append(scripts, scriptWrite{path, src, state == "not-executable"})
+		scripts = append(scripts, scriptWrite{path, src, state == "not-executable", live, state != "missing"})
 	}
 	targets := m.Targets()
 	for _, path := range targets {
@@ -423,7 +434,17 @@ func (m *ClaudeHooksManager) Apply(force bool) (*ClaudeHooksResult, error) {
 	}
 
 	for _, s := range scripts {
-		changed, err := fileutil.EnsureFile(m.Runner, m.HomeDir, s.path, s.src, 0o755)
+		// Revalidate right before the write: a copy created or edited since
+		// preflight is refused, not overwritten (AC5).
+		// ponytail: a write between this check and the rename still wins; a
+		// lock Claude honors would be needed to close it.
+		fi, lerr := os.Lstat(s.path)
+		now, rerr := os.ReadFile(s.path)
+		if (lerr == nil) != s.existed || (lerr == nil && (!fi.Mode().IsRegular() || rerr != nil || !bytes.Equal(now, s.live))) {
+			res.Refused = append(res.Refused, s.path)
+			continue
+		}
+		changed, err := fileutil.EnsureFileAtomic(m.Runner, m.HomeDir, s.path, s.src, 0o755)
 		if err != nil {
 			return nil, err
 		}
