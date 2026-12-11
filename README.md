@@ -99,7 +99,7 @@ is off in every profile until `dot container setup` enables it.
 
 ## Development
 
-Go 1.26.11 or newer (`go.mod`).
+Go 1.26.12 or newer (`go.mod`).
 
 ```bash
 make build     # bin/dot
