@@ -26,7 +26,7 @@ type Status struct {
 	IncludeFile          string
 	ExcludeFile          string
 	IgnoreFile           string
-	AllowCount           int // active allow.txt patterns (secrets opt-in) — warn when > 0
+	AllowCount           int // configured allow.txt patterns (secrets opt-in) — warn when > 0
 	SensitiveOverrides   []SensitiveOverride
 	SubmoduleCount       int // submodules excluded from sync (they sync via Git)
 	UnsupportedNames     int // workspace names Dropbox/Windows cannot store — see `dot sync names trim`

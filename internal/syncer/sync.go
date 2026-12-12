@@ -62,7 +62,7 @@ type Config struct {
 	ExcludesFile        string   // materialized static exclude list (under .dotfiles/sync/)
 	IgnoreFile          string   // user-supplied ignore patterns (under .dotfiles/sync/)
 	AllowFile           string   // explicit secrets opt-in patterns (under .dotfiles/sync/)
-	AllowPatterns       []string // parsed allow.txt — re-included ahead of the secrets layer
+	AllowPatterns       []string // parsed allow.txt — re-included except for hard-denied secrets
 	ConfigDir           string   // workspace-local store dir (.dotfiles/sync/) — dynamic files land here
 	SharedExcludes      []string // operator-curated shared paths (relative to MirrorPath)
 	LogFile             string

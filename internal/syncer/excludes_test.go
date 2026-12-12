@@ -296,3 +296,88 @@ func TestAlwaysExcluded_RsyncParity(t *testing.T) {
 		t.Errorf("isAlwaysExcluded kept %v, want %v", goKept, kept)
 	}
 }
+
+// The hard-denied suite store must stay excluded in real rsync and the Go
+// preview even when allow.txt contains a matching rule. Ordinary secret
+// opt-ins such as .maru/secrets keep their existing behavior.
+func TestSecretsFilter_RsyncParityWithHardDeny(t *testing.T) {
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("rsync not installed")
+	}
+	allow := []string{
+		"/.agenthub/suite/secrets/token.age",
+		"/.maru/secrets/app.token",
+	}
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	excluded := []string{
+		".agenthub/suite/secrets/token.age",
+		".agenthub/suite/secrets/other.age",
+		".maru/secrets/other.token",
+	}
+	kept := []string{
+		"keep.txt",
+		".agenthub/suite/public.txt",
+		".maru/secrets/app.token",
+	}
+	for _, rel := range append(slices.Clone(excluded), kept...) {
+		path := filepath.Join(source, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	args := append([]string{"-r", "--dry-run", "--out-format=%n"}, secretsFilterArgs(allow)...)
+	args = append(args, source+"/", filepath.Join(root, "dest")+"/")
+	out, err := exec.Command("rsync", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("rsync: %v\n%s", err, out)
+	}
+	var rsyncKept []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line != "" && !strings.HasSuffix(line, "/") {
+			rsyncKept = append(rsyncKept, line)
+		}
+	}
+
+	cfg := newTestConfig(t)
+	cfg.FilterMode = FilterModeExclude
+	cfg.AllowPatterns = allow
+	filter, err := newSyncFilter(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goKept []string
+	err = filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == source {
+			return err
+		}
+		rel, _ := filepath.Rel(source, path)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if filter.shouldSkip("", rel, true) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !filter.shouldSkip("", rel, false) {
+			goKept = append(goKept, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(rsyncKept)
+	slices.Sort(goKept)
+	slices.Sort(kept)
+	if !slices.Equal(rsyncKept, kept) {
+		t.Errorf("rsync kept %v, want %v", rsyncKept, kept)
+	}
+	if !slices.Equal(goKept, kept) {
+		t.Errorf("Go filter kept %v, want %v", goKept, kept)
+	}
+}

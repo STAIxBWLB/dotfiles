@@ -452,6 +452,66 @@ func TestPeerHomeTransferArgs_NoUpdateScopedNulList(t *testing.T) {
 	}
 }
 
+func TestPeerHomeAsuiteSecretsHardExcludedFromBothHostPasses(t *testing.T) {
+	_, home, cfg := homeFlagSandbox(t)
+	if err := os.MkdirAll(cfg.LocalPaths.StoreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{".agenthub", ".agenthub/suite"} {
+		if err := ValidatePeerHomePathSelection(home, "home-paths.txt", entry+"\n", false); err != nil {
+			t.Errorf("covering additive entry %q should be allowed with an rsync exclusion: %v", entry, err)
+		}
+		if err := ValidatePeerHomePathSelection(home, "home-paths-tracked.txt", entry+"\n", true); err != nil {
+			t.Errorf("covering tracked entry %q should be allowed with an rsync exclusion: %v", entry, err)
+		}
+	}
+	for _, entry := range []string{".agenthub/suite/secrets", ".agenthub/suite/secrets/token.age"} {
+		if err := ValidatePeerHomePathSelection(home, "home-paths.txt", entry+"\n", false); err == nil ||
+			!strings.Contains(err.Error(), "asuite secrets store") {
+			t.Errorf("additive entry %q was not refused with the reason: %v", entry, err)
+		}
+		if err := ValidatePeerHomePathSelection(home, "home-paths-tracked.txt", entry+"\n", true); err == nil ||
+			!strings.Contains(err.Error(), "asuite secrets store") {
+			t.Errorf("tracked entry %q was not refused with the reason: %v", entry, err)
+		}
+	}
+
+	additiveList := PeerHomePathsFile(cfg.LocalPaths)
+	if err := os.WriteFile(additiveList, []byte(".agenthub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	additiveFiles, cleanup, err := peerHomeUntrackedList(cfg, additiveList, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	additiveBody, err := os.ReadFile(additiveFiles)
+	if err != nil || !strings.Contains(string(additiveBody), ".agenthub\n") {
+		t.Fatalf("additive list = %q, %v; want .agenthub entry", additiveBody, err)
+	}
+	trackedList := PeerHomeTrackedFile(cfg.LocalPaths)
+	if err := os.WriteFile(trackedList, []byte(".agenthub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trackedEntries, err := peerHomeTrackedList(cfg)
+	if err != nil || !slices.Equal(trackedEntries, []string{".agenthub"}) {
+		t.Fatalf("tracked list = %v, %v; want .agenthub entry", trackedEntries, err)
+	}
+
+	excludes := peerHomeSkipExcludes(nil)
+	storeExcludes := excludes[len(excludes)-2:]
+	for _, args := range [][]string{
+		peerHomeAdditiveArgs(cfg, additiveFiles, false, false),
+		peerHomeTransferArgs(cfg, "/tmp/home-paths-tracked.dyn", false),
+	} {
+		for _, want := range storeExcludes {
+			if !slices.Contains(args, want) {
+				t.Errorf("host pass args do not exclude the suite store %q: %v", want, args)
+			}
+		}
+	}
+}
+
 // TestPeerHomeSync_StripsTrackedEntries pins the split: an entry the tracked
 // pass owns — by exact match or by nesting in either direction — is removed
 // from the additive pass's --files-from, and rsync never reads home-paths.txt

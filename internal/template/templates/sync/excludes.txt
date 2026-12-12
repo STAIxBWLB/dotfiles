@@ -2,7 +2,8 @@
 #
 # Layered with the other filter mechanisms:
 #   - submodules.dyn.conf     submodule paths (synced via Git, regenerated per run)
-#   - built-in secrets layer  /.secrets, /.maru/secrets, .env* — allow.txt opts in
+#   - built-in secrets layer  /.secrets, /.maru/secrets, .agenthub/suite/secrets, .env*
+#                             allow.txt opts in except for /.agenthub/suite/secrets
 #   - ignore.txt              operator-specific excludes
 #   - tracked-includes.dyn.conf + include.txt   the union include layers
 #   - `--no-links` skips all symlinks

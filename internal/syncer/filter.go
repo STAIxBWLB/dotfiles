@@ -14,7 +14,8 @@ type syncFilter struct {
 	shared          []string         // shared-exclude paths, literal (dot sync shared add)
 	allowPatterns   []excludePattern // allow.txt + env-template builtins — win over every exclude
 	allowDirs       map[string]bool  // literal parent dirs of anchored allow patterns
-	secretPatterns  []excludePattern // deny-by-default secrets layer
+	secretHardDeny  []excludePattern // precedes allow.txt; the asuite store is never synced
+	secretPatterns  []excludePattern // overridable deny-by-default secrets layer
 	excludePatterns []excludePattern
 	tracked         map[string]bool // tracked ∪ baseline — include layer
 	includePatterns []excludePattern
@@ -55,6 +56,9 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 	}
 	for _, p := range secretAllowBuiltins {
 		f.allowPatterns = append(f.allowPatterns, excludePattern{raw: p})
+	}
+	for _, p := range secretHardDenyPatterns {
+		f.secretHardDeny = append(f.secretHardDeny, excludePattern{raw: p})
 	}
 	for _, p := range secretExcludePatterns {
 		f.secretPatterns = append(f.secretPatterns, excludePattern{raw: p})
@@ -145,7 +149,8 @@ func loadExcludeFile(path, base string) ([]excludePattern, error) {
 
 // shouldSkip mirrors the rsync filter chain in commonArgs, layer for layer:
 // always-excluded state paths, submodules, linked worktrees (peer only),
-// allow re-includes, secrets deny-by-default, static/shared excludes, then
+// the asuite hard deny, allow re-includes, secrets deny-by-default,
+// static/shared excludes, then
 // (include mode) directory traversal, tracked ∪ baseline includes, the
 // binary allowlist, and the final catch-all.
 func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
@@ -163,6 +168,11 @@ func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
 	}
 	for _, wt := range f.worktrees {
 		if rel == wt || strings.HasPrefix(rel, wt+"/") {
+			return true
+		}
+	}
+	for _, p := range f.secretHardDeny {
+		if p.matches(rel, isDir) {
 			return true
 		}
 	}

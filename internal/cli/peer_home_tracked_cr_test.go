@@ -93,3 +93,35 @@ func TestPeerHomeSetRefusesExcludedAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerHomeSetRefusesAsuiteSecretsStore(t *testing.T) {
+	_, root := goldenSyncFixture(t)
+	for _, tracked := range []bool{false, true} {
+		listName := "home-paths.txt"
+		args := []string{"peer", "home-paths"}
+		if tracked {
+			listName = "home-paths-tracked.txt"
+			args = append(args, "tracked")
+		}
+		list := filepath.Join(root, ".dotfiles", "peer", listName)
+		if err := os.WriteFile(list, []byte(".ssh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{".agenthub/suite/secrets", ".agenthub/suite/secrets/token.age"} {
+			cmd := NewRootCmd("dev", "test")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetIn(strings.NewReader(entry + "\n"))
+			cmd.SetArgs(append(append([]string{}, args...), "set", "--json"))
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "asuite secrets store") ||
+				!strings.Contains(err.Error(), "must never be synced") {
+				t.Fatalf("%s accepted %q without naming the reason: %v", listName, entry, err)
+			}
+			if got, err := os.ReadFile(list); err != nil || string(got) != ".ssh\n" {
+				t.Fatalf("%s changed after refusing %q: %q, %v", listName, entry, got, err)
+			}
+		}
+	}
+}

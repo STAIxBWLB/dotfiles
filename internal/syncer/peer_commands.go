@@ -29,6 +29,8 @@ const peerAllowHeader = `# dot peer allow.txt — secrets opt-in for machine-to-
 # Unlike the cloud mirror, a peer is another machine you already trust with
 # this workspace, and the workspace does not function there without these.
 # The transport is ssh, so these never touch a cloud provider.
+# The asuite store at /.agenthub/suite/secrets is always excluded and cannot
+# be re-included here; it moves between machines only as an age bundle.
 #
 # Remove a line to stop syncing that class of secret.
 /.maru/secrets/**
@@ -69,6 +71,8 @@ const peerHomePathsHeader = `# dot peer home-paths.txt — host-local paths carr
 #
 # .claude/skills/synced is excluded in code too: each Mac downloads it from
 # the Claude account, so the copies diverge on every download.
+# .agenthub/suite/secrets is excluded in code too: asuite moves it between
+# machines only as an age bundle, never as plain files.
 .ssh
 .gitconfig
 .config/git

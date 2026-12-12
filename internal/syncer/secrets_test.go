@@ -79,9 +79,13 @@ func TestSyncFilter_SecretsDenyByDefaultAndAllowOptIn(t *testing.T) {
 			t.Errorf("env template %q should sync", rel)
 		}
 	}
+	if !f.shouldSkipFileOrAncestor(".agenthub/suite/secrets/token.age") {
+		t.Error("asuite secret store was not excluded by default")
+	}
 
-	// Explicit allow re-includes the secret and keeps its parents traversable.
-	cfg.AllowPatterns = []string{"/.maru/secrets/app.token"}
+	// Explicit allow re-includes the ordinary secret and keeps its parents
+	// traversable, but cannot opt the asuite store back into sync.
+	cfg.AllowPatterns = []string{"/.maru/secrets/app.token", "/.agenthub/suite/secrets/token.age"}
 	f, err = newSyncFilter(cfg, "")
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +98,24 @@ func TestSyncFilter_SecretsDenyByDefaultAndAllowOptIn(t *testing.T) {
 	}
 	if !f.shouldSkip("", ".maru/secrets/other.key", false) {
 		t.Error("non-allowed sibling secret leaked")
+	}
+	if !f.shouldSkipFileOrAncestor(".agenthub/suite/secrets/token.age") {
+		t.Error("allow.txt re-included the asuite secrets store")
+	}
+}
+
+func TestSecretsFilterArgs_HardDenyPrecedesAllow(t *testing.T) {
+	args := secretsFilterArgs([]string{"/.agenthub/suite/secrets/token.age", "/.maru/secrets/app.token"})
+	hardDeny := slices.Index(args, "--exclude=/.agenthub/suite/secrets")
+	storeDescendants := slices.Index(args, "--exclude=/.agenthub/suite/secrets/**")
+	storeAllow := slices.Index(args, "--include=/.agenthub/suite/secrets/token.age")
+	maruAllow := slices.Index(args, "--include=/.maru/secrets/app.token")
+	maruDeny := slices.Index(args, "--exclude=/.maru/secrets")
+	if hardDeny < 0 || storeDescendants < 0 || storeAllow <= hardDeny || storeAllow <= storeDescendants {
+		t.Fatalf("hard deny must precede a matching allow: %v", args)
+	}
+	if maruAllow < 0 || maruDeny <= maruAllow {
+		t.Fatalf("ordinary secret opt-in changed order: %v", args)
 	}
 }
 
@@ -195,6 +217,7 @@ func TestSensitiveOverrides(t *testing.T) {
 		"/.maru/secrets/app.token",
 		"/.aws/credentials",
 		"/.aws/credentials",
+		"/.agenthub/suite/secrets/token.age",
 	})
 	want := []SensitiveOverride{
 		{AllowPattern: "/.aws/credentials", DenyPattern: "/.aws/credentials"},
