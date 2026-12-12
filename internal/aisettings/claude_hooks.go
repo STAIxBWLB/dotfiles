@@ -925,21 +925,23 @@ func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	for _, h := range hooks {
 		sample, err := claudeHookSample(h.event, h.matcher, home, transcript, file)
 		if err != nil {
-			out = append(out, ClaudeHookCheck{Name: h.name, Problem: "sample input: " + err.Error()})
+			out = append(out, ClaudeHookCheck{Name: h.name, Problem: fmt.Sprintf(
+				"could not create the sample files: %v; free space or fix permissions under %s (TMPDIR), then run dot ai hooks test again", err, os.TempDir())})
 			continue
 		}
 		input, _ := json.Marshal(sample)
-		out = append(out, ClaudeHookCheck{Name: h.name, Problem: runHookOnce(h, home, input)})
+		cwd, _ := sample["cwd"].(string)
+		out = append(out, ClaudeHookCheck{Name: h.name, Problem: runHookOnce(h, home, cwd, input)})
 	}
 	return out, nil
 }
 
-func runHookOnce(h claudeHook, home string, input []byte) string {
+func runHookOnce(h claudeHook, home, cwd string, input []byte) string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(h.timeout)*time.Second)
 	defer cancel()
 	cmd := osexec.CommandContext(ctx, "/bin/bash", h.source)
-	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "HOME="+home, "CLAUDE_CONFIG_DIR="+filepath.Join(home, ".claude"))
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), "HOME="+home, "PWD="+cwd, "CLAUDE_CONFIG_DIR="+filepath.Join(home, ".claude"))
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

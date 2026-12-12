@@ -27,14 +27,19 @@ func TestClaudeHookSamplesPerEvent(t *testing.T) {
 		{"PreToolUse", "Write|Edit", `"content":"".*"tool_name":"Write"`},
 		{"PreToolUse", "*", `"command":"true".*"tool_name":"Bash"`},
 		{"PreToolUse", "^(Edit|Write)$", `"old_string":.*"tool_name":"Edit"`},
-		{"PostToolUse", "mcp__memory__.*", `"mcp_server":\{"name":"memory".*"tool_name":"mcp__memory__example".*"tool_response":`},
+		{"PostToolUse", "mcp__memory__.*", `"mcp_server":\{"name":"memory".*"tool_name":"mcp__memory__example".*"tool_response":\[\{"text":"[^"]+","type":"text"`},
 		{"PermissionDenied", "Bash", `"reason":"[^"]+".*"tool_name":"Bash"`},
 		{"Notification", "idle_prompt", `"notification_type":"idle_prompt"`},
 		{"SubagentStop", "^my-plugin:reviewer$", `"agent_type":"my-plugin:reviewer".*"last_assistant_message":`},
 		{"Stop", "*", `"last_assistant_message":"[^"]+".*"stop_hook_active":false`},
 		{"PreCompact", "auto", `"trigger":"auto"`},
 		{"PreModelSwitch", ".*haiku.*", `"to_model":"claude-haiku-4-5"`},
-		{"ConfigChange", "user_settings", `"file_path":"[^"]+".*"source":"user_settings"`},
+		{"ConfigChange", "user_settings", `"file_path":"[^"]+/\.claude/settings\.json".*"source":"user_settings"`},
+		{"ConfigChange", "local_settings", `"file_path":"[^"]+/settings\.local\.json"`},
+		{"ConfigChange", "policy_settings", `"file_path":"[^"]+/managed-settings\.json"`},
+		{"ConfigChange", "skills", `"file_path":"[^"]+/SKILL\.md"`},
+		{"InstructionsLoaded", "path_glob_match", `"globs":\["[^"]+"\].*"trigger_file_path":"[^"]+"`},
+		{"InstructionsLoaded", "include", `"parent_file_path":"[^"]+"`},
 		{"FileChanged", ".envrc|.env", `"event":"change".*"file_path":"[^"]*/\.envrc"`},
 		{"NotAnEvent", "Foo|Bar", `"source":"startup".*"file_path":.*"tool_name":"Foo"`},
 	}
@@ -43,6 +48,13 @@ func TestClaudeHookSamplesPerEvent(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(src, fmt.Sprintf("h%02d.sh", i)), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// CwdChanged runs in the directory it reports.
+	cases = append(cases, struct{ event, matcher, want string }{"CwdChanged", "*", "cwd"})
+	body := "#!/bin/bash\n# dot-hook: event=CwdChanged matcher=* timeout=5\n" +
+		"in=$(cat)\n[[ $in == *\"\\\"cwd\\\":\\\"$PWD\\\"\"* && $in == *\"\\\"new_cwd\\\":\\\"$PWD\\\"\"* ]] || exit 3\n"
+	if err := os.WriteFile(filepath.Join(src, "z.sh"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	m := &ClaudeHooksManager{Runner: dotexec.NewRunner(false, slog.Default()), HomeDir: home}

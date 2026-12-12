@@ -58,6 +58,14 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 	case "InstructionsLoaded":
 		match("load_reason", "session_start", "nested_traversal", "path_glob_match", "include", "compact")
 		set(map[string]any{"file_path": touch("CLAUDE.md", ""), "memory_type": "Project"})
+		switch in["load_reason"] {
+		case "nested_traversal":
+			in["trigger_file_path"] = file
+		case "path_glob_match":
+			set(map[string]any{"globs": []any{"**/*.txt"}, "trigger_file_path": file})
+		case "include":
+			in["file_path"], in["parent_file_path"] = touch("included.md", ""), in["file_path"]
+		}
 	case "UserPromptSubmit":
 		set(map[string]any{"permission_mode": "default", "prompt": "Say hello"})
 	case "UserPromptExpansion":
@@ -145,9 +153,19 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 		set(map[string]any{"permission_mode": "default", "reason": "stop", "via": "terminal"})
 	case "ConfigChange":
 		match("source", "user_settings", "project_settings", "local_settings", "policy_settings", "skills")
-		in["file_path"] = touch(".claude/settings.json", "{}\n")
+		switch in["source"] {
+		case "local_settings":
+			in["file_path"] = touch(".claude/settings.local.json", "{}\n")
+		case "policy_settings":
+			in["file_path"] = touch("managed/managed-settings.json", "{}\n")
+		case "skills":
+			in["file_path"] = touch(".claude/skills/example/SKILL.md", "---\nname: example\ndescription: An example\n---\n")
+		default:
+			in["file_path"] = touch(".claude/settings.json", "{}\n")
+		}
 	case "CwdChanged":
-		set(map[string]any{"old_cwd": home, "new_cwd": mkdir("a dir")})
+		dir := mkdir("a dir")
+		set(map[string]any{"old_cwd": home, "new_cwd": dir, "cwd": dir})
 	case "DirectoryAdded":
 		match("source", "slash_command", "register_repo_root")
 		in["directory"] = mkdir("a dir")
@@ -262,12 +280,25 @@ func sampleToolInput(tool, home, file string) map[string]any {
 	return map[string]any{"command": "true", "file_path": file}
 }
 
-func sampleToolResponse(tool, file string) map[string]any {
+func sampleToolResponse(tool, file string) any {
+	if strings.HasPrefix(tool, "mcp__") {
+		return []any{map[string]any{"type": "text", "text": "An example result"}}
+	}
 	switch tool {
 	case "Bash", "PowerShell":
-		return map[string]any{"stdout": "", "stderr": "", "interrupted": false}
+		return map[string]any{"stdout": "", "stderr": "", "interrupted": false, "isImage": false}
 	case "Write", "Edit":
 		return map[string]any{"filePath": file}
+	case "Agent":
+		return map[string]any{
+			"status": "completed", "agentId": "agent-abc123", "resolvedModel": "claude-opus-5",
+			"content":     []any{map[string]any{"type": "text", "text": "Done."}},
+			"totalTokens": 12450, "totalDurationMs": 48211, "totalToolUseCount": 7,
+			"usage": map[string]any{
+				"input_tokens": 8320, "output_tokens": 130,
+				"cache_creation_input_tokens": 0, "cache_read_input_tokens": 4000,
+			},
+		}
 	case "ExitPlanMode":
 		return map[string]any{"plan": "## Example plan", "filePath": file}
 	}
