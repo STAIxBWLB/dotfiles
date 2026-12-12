@@ -4,11 +4,12 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ## v2.93.1
 
-`dot sync` and `dot peer sync` now leave the agent-suite secrets store, `.agenthub/suite/secrets`, out of every transfer unless you opt it in.
+`dot sync` and `dot peer sync` now leave the agent-suite secrets store, `.agenthub/suite/secrets`, out of every transfer unless you opt it in, and `dot ai hooks test` no longer fails valid hooks for missing input fields.
 
 ### Fixed
 
 - The agent-suite secrets store `.agenthub/suite/secrets` no longer travels with the workspace mirror or with a peer sync, including when a host-path entry such as `.agenthub` or `.agenthub/suite` covers it. (#564)
+- `dot ai hooks test` reported a working hook as broken when the hook read a field that only its event carries, such as `prompt` or `reason`. The test input now has the fields Claude Code documents for each event, and the header's `matcher` picks the matched value. (#566)
 
 ### Action needed
 
