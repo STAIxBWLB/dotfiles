@@ -2,6 +2,23 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.93.1
+
+`dot sync` and `dot peer sync` now leave the agent-suite secrets store, `.agenthub/suite/secrets`, out of every transfer unless you opt it in, and `dot ai hooks test` no longer fails valid hooks for missing input fields.
+
+### Fixed
+
+- The agent-suite secrets store `.agenthub/suite/secrets` no longer travels with the workspace mirror or with a peer sync, including when a host-path entry such as `.agenthub` or `.agenthub/suite` covers it. (#564)
+- `dot ai hooks test` reported a working hook as broken when the hook read a field that only its event carries, such as `prompt` or `reason`. The test input now has the fields Claude Code documents for each event, and the header's `matcher` picks the matched value. (#566)
+- `dot ai hooks test` failed a `WorktreeCreate` hook that prints the worktree path, because it expected JSON. It now expects a path as the last output line and reports JSON or empty output. It does not check that the path is valid. (#566)
+
+### Action needed
+
+- Upgrade every machine that syncs with `dot update` or `brew upgrade dotfiles`. (#564)
+- If you want the store copied, opt it in. For the workspace mirror, add a matching pattern to the sync `allow.txt`; for the peer workspace pass, add it to the peer profile's `allow.txt`. For peer host paths, list the store or a path under it in `home-paths.txt` or `home-paths-tracked.txt`. Status and dry-run output mark these entries as sensitive overrides. (#564)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.93.0...v2.93.1
+
 ## v2.93.0
 
 `dot` can now manage your own Claude Code hooks from private sources and register them in every Claude config directory, including Orca profiles.
