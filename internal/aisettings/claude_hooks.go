@@ -891,8 +891,8 @@ func contextTextDiff(from, to, a, b string, ctx int) string {
 
 // Test runs each source once from sample stdin JSON for its event, with a
 // home, cwd and transcript path that contain a space. A hook passes when it
-// exits 0 within its timeout, prints valid JSON or nothing, and writes
-// nothing to stderr.
+// exits 0 within its timeout, prints valid JSON or nothing (WorktreeCreate:
+// a path), and writes nothing to stderr.
 func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	hooks, err := m.loadHooks()
 	if err != nil {
@@ -923,27 +923,25 @@ func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	}
 	var out []ClaudeHookCheck
 	for _, h := range hooks {
-		tool, _, _ := strings.Cut(h.matcher, "|")
-		source := "startup"
-		if h.event == "SessionStart" && tool != "" && tool != "*" {
-			source = tool // SessionStart's matcher selects the source
+		sample, err := claudeHookSample(h.event, h.matcher, home, transcript, file)
+		if err != nil {
+			out = append(out, ClaudeHookCheck{Name: h.name, Problem: fmt.Sprintf(
+				"could not create the sample files: %v; free space or fix permissions under %s (TMPDIR), then run dot ai hooks test again", err, os.TempDir())})
+			continue
 		}
-		input, _ := json.Marshal(map[string]any{
-			"session_id": "dot-hooks-test", "transcript_path": transcript, "cwd": home,
-			"hook_event_name": h.event, "source": source, "tool_name": tool,
-			"tool_input": map[string]any{"command": "true", "file_path": file},
-		})
-		out = append(out, ClaudeHookCheck{Name: h.name, Problem: runHookOnce(h, home, input)})
+		input, _ := json.Marshal(sample)
+		cwd, _ := sample["cwd"].(string)
+		out = append(out, ClaudeHookCheck{Name: h.name, Problem: runHookOnce(h, home, cwd, input)})
 	}
 	return out, nil
 }
 
-func runHookOnce(h claudeHook, home string, input []byte) string {
+func runHookOnce(h claudeHook, home, cwd string, input []byte) string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(h.timeout)*time.Second)
 	defer cancel()
 	cmd := osexec.CommandContext(ctx, "/bin/bash", h.source)
-	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "HOME="+home, "CLAUDE_CONFIG_DIR="+filepath.Join(home, ".claude"))
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), "HOME="+home, "PWD="+cwd, "CLAUDE_CONFIG_DIR="+filepath.Join(home, ".claude"))
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -960,6 +958,14 @@ func runHookOnce(h claudeHook, home string, input []byte) string {
 		return fmt.Sprintf("%v; stderr: %s", err, strings.TrimSpace(stderr.String()))
 	case stderr.Len() > 0:
 		return "wrote to stderr: " + strings.TrimSpace(stderr.String())
+	case h.event == "WorktreeCreate":
+		// Claude Code reads the last non-empty stdout line as the path and
+		// checks it against the repository, which the test does not have.
+		out := strings.TrimSpace(stdout.String())
+		last := out[strings.LastIndexByte(out, '\n')+1:]
+		if out == "" || json.Valid([]byte(last)) || json.Valid([]byte(out)) {
+			return "stdout has no worktree path; print the path of the worktree the hook created as the last line, not JSON"
+		}
 	case len(bytes.TrimSpace(stdout.Bytes())) > 0 && !json.Valid(stdout.Bytes()):
 		return "stdout is not valid JSON"
 	}
