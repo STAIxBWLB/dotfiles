@@ -68,6 +68,7 @@ host paths.`,
 			p.Section("peer divergence")
 			p.KV("would send", strconv.Itoa(len(plan.Push)+len(plan.DeleteRemote)))
 			p.KV("would receive", strconv.Itoa(len(plan.Pull)+len(plan.DeleteLocal)))
+			printSensitiveOverrides(p, res.SensitiveOverrides, false)
 			if !plan.HasConflicts() {
 				p.Success("no path is contested")
 				return nil
@@ -166,6 +167,7 @@ func printPeerRunPlan(p *Printer, plan *syncer.PeerRunPlan) error {
 		}
 		p.KV("deletions", strings.Join(parts, ", ")+" ("+limit+")")
 	}
+	printSensitiveOverrides(p, plan.SensitiveOverrides, false)
 	return nil
 }
 

@@ -296,3 +296,99 @@ func TestAlwaysExcluded_RsyncParity(t *testing.T) {
 		t.Errorf("isAlwaysExcluded kept %v, want %v", goKept, kept)
 	}
 }
+
+// The suite store follows the same deny-by-default and explicit opt-in policy
+// in real rsync and the Go preview. Ordinary .maru/secrets opt-ins still work.
+func TestSecretsFilter_RsyncParityWithDefaultDenyAndOptIn(t *testing.T) {
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("rsync not installed")
+	}
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	files := []string{
+		".agenthub/suite/secrets/token.age",
+		".agenthub/suite/secrets/other.age",
+		".agenthub/suite/public.txt",
+		".maru/secrets/app.token",
+		".maru/secrets/other.token",
+		"keep.txt",
+	}
+	for _, rel := range files {
+		path := filepath.Join(source, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		allow []string
+		want  []string
+	}{
+		{
+			name: "default deny",
+			want: []string{".agenthub/suite/public.txt", "keep.txt"},
+		},
+		{
+			name:  "explicit opt in",
+			allow: []string{"/.agenthub/suite/secrets/token.age", "/.maru/secrets/app.token"},
+			want:  []string{".agenthub/suite/public.txt", ".agenthub/suite/secrets/token.age", ".maru/secrets/app.token", "keep.txt"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-r", "--dry-run", "--out-format=%n"}, secretsFilterArgs(tc.allow)...)
+			args = append(args, source+"/", filepath.Join(root, "dest")+"/")
+			out, err := exec.Command("rsync", args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("rsync: %v\n%s", err, out)
+			}
+			var rsyncKept []string
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if line != "" && !strings.HasSuffix(line, "/") {
+					rsyncKept = append(rsyncKept, line)
+				}
+			}
+
+			cfg := newTestConfig(t)
+			cfg.FilterMode = FilterModeExclude
+			cfg.AllowPatterns = tc.allow
+			filter, err := newSyncFilter(cfg, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var goKept []string
+			err = filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || path == source {
+					return err
+				}
+				rel, _ := filepath.Rel(source, path)
+				rel = filepath.ToSlash(rel)
+				if d.IsDir() {
+					if filter.shouldSkip("", rel, true) {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !filter.shouldSkip("", rel, false) {
+					goKept = append(goKept, rel)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(rsyncKept)
+			slices.Sort(goKept)
+			slices.Sort(tc.want)
+			if !slices.Equal(rsyncKept, tc.want) {
+				t.Errorf("rsync kept %v, want %v", rsyncKept, tc.want)
+			}
+			if !slices.Equal(goKept, tc.want) {
+				t.Errorf("Go filter kept %v, want %v", goKept, tc.want)
+			}
+		})
+	}
+}

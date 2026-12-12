@@ -33,7 +33,7 @@ func TestSyncStatusSensitiveOverridesZeroOneMany(t *testing.T) {
 	one := render([]syncer.SensitiveOverride{{AllowPattern: "/.secrets/app.env", DenyPattern: "/.secrets/**"}})
 	for _, want := range []string{
 		"Sensitive overrides",
-		"1 allow rule(s) override built-in secret exclusions",
+		"1 explicit opt-in(s) override built-in secret exclusions",
 		"/.secrets/app.env re-includes /.secrets/**",
 	} {
 		if !strings.Contains(one, want) {
@@ -45,7 +45,7 @@ func TestSyncStatusSensitiveOverridesZeroOneMany(t *testing.T) {
 		{AllowPattern: "/.aws/credentials", DenyPattern: "/.aws/credentials"},
 		{AllowPattern: "/.secrets/app.env", DenyPattern: "/.secrets/**"},
 	})
-	if !strings.Contains(many, "2 allow rule(s) override built-in secret exclusions") {
+	if !strings.Contains(many, "2 explicit opt-in(s) override built-in secret exclusions") {
 		t.Fatalf("many override count missing:\n%s", many)
 	}
 	if strings.Index(many, "/.aws/credentials re-includes /.aws/credentials") > strings.Index(many, "/.secrets/app.env re-includes /.secrets/**") {

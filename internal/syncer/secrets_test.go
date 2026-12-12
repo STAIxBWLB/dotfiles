@@ -79,9 +79,13 @@ func TestSyncFilter_SecretsDenyByDefaultAndAllowOptIn(t *testing.T) {
 			t.Errorf("env template %q should sync", rel)
 		}
 	}
+	if !f.shouldSkipFileOrAncestor(".agenthub/suite/secrets/token.age") {
+		t.Error("asuite secret store was not excluded by default")
+	}
 
-	// Explicit allow re-includes the secret and keeps its parents traversable.
-	cfg.AllowPatterns = []string{"/.maru/secrets/app.token"}
+	// Explicit allow re-includes ordinary and asuite secrets and keeps their
+	// parents traversable; non-allowed siblings stay excluded.
+	cfg.AllowPatterns = []string{"/.maru/secrets/app.token", "/.agenthub/suite/secrets/token.age"}
 	f, err = newSyncFilter(cfg, "")
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +98,27 @@ func TestSyncFilter_SecretsDenyByDefaultAndAllowOptIn(t *testing.T) {
 	}
 	if !f.shouldSkip("", ".maru/secrets/other.key", false) {
 		t.Error("non-allowed sibling secret leaked")
+	}
+	if f.shouldSkipFileOrAncestor(".agenthub/suite/secrets/token.age") {
+		t.Error("allow.txt did not re-include the asuite secret")
+	}
+	if !f.shouldSkipFileOrAncestor(".agenthub/suite/secrets/other.age") {
+		t.Error("allow.txt re-included a sibling asuite secret")
+	}
+}
+
+func TestSecretsFilterArgs_AllowPrecedesAsuiteSecretsDeny(t *testing.T) {
+	args := secretsFilterArgs([]string{"/.agenthub/suite/secrets/token.age", "/.maru/secrets/app.token"})
+	storeAllow := slices.Index(args, "--include=/.agenthub/suite/secrets/token.age")
+	storeDeny := slices.Index(args, "--exclude=/.agenthub/suite/secrets")
+	storeDescendants := slices.Index(args, "--exclude=/.agenthub/suite/secrets/**")
+	maruAllow := slices.Index(args, "--include=/.maru/secrets/app.token")
+	maruDeny := slices.Index(args, "--exclude=/.maru/secrets")
+	if storeAllow < 0 || storeDeny <= storeAllow || storeDescendants <= storeAllow {
+		t.Fatalf("matching allow must precede the asuite secrets deny: %v", args)
+	}
+	if maruAllow < 0 || maruDeny <= maruAllow {
+		t.Fatalf("ordinary secret opt-in changed order: %v", args)
 	}
 }
 
@@ -195,8 +220,11 @@ func TestSensitiveOverrides(t *testing.T) {
 		"/.maru/secrets/app.token",
 		"/.aws/credentials",
 		"/.aws/credentials",
+		"/.agenthub/suite/secrets/token.age",
 	})
 	want := []SensitiveOverride{
+		{AllowPattern: "/.agenthub/suite/secrets/token.age", DenyPattern: "/.agenthub/suite/secrets"},
+		{AllowPattern: "/.agenthub/suite/secrets/token.age", DenyPattern: "/.agenthub/suite/secrets/**"},
 		{AllowPattern: "/.aws/credentials", DenyPattern: "/.aws/credentials"},
 		{AllowPattern: "/.maru/secrets/app.token", DenyPattern: "/.maru/secrets"},
 		{AllowPattern: "/.maru/secrets/app.token", DenyPattern: "/.maru/secrets/**"},

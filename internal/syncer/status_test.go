@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -73,6 +74,30 @@ func TestGetStatus_SSHPeerCountsLocalConflictsOnce(t *testing.T) {
 	}
 	if got := len(st.Conflicts); got != 1 {
 		t.Fatalf("SSH peer conflicts = %d, want 1", got)
+	}
+}
+
+func TestGetStatus_PeerIncludesHostPathSensitiveOverrides(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.cfg.Profile = PeerProfile
+	f.cfg.Target = Target{Kind: TargetSSH, Host: "peer", Path: "/work"}
+	f.cfg.MirrorPath = ""
+	f.cfg.Home = t.TempDir()
+	f.cfg.LocalPaths = ResolveLocalPathsForProfile(f.local, PeerProfile)
+	f.cfg.ConfigDir = f.cfg.LocalPaths.StoreDir
+	if err := os.MkdirAll(f.cfg.LocalPaths.StoreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(PeerHomePathsFile(f.cfg.LocalPaths), []byte(peerHomeSecretRel+"/token.age\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := GetStatus(context.Background(), f.runner, f.cfg, &config.UserState{}, nil)
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	want := SensitiveOverride{AllowPattern: peerHomeSecretRel + "/token.age", DenyPattern: peerHomeSecretRel}
+	if !slices.Contains(st.SensitiveOverrides, want) {
+		t.Fatalf("peer status overrides = %#v, want %+v", st.SensitiveOverrides, want)
 	}
 }
 

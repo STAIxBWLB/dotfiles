@@ -54,6 +54,13 @@ treatment: their deletes propagate and simultaneous edits quarantine the
 losing payload under ~/.dot-peer-conflicts. Host paths left in home-paths.txt
 alone stay additive, newest-mtime wins.
 
+The host-path pass filters .agenthub/suite/secrets when a listed entry covers
+it. To opt the store into this pass, list the store or a path under it directly
+in home-paths.txt or home-paths-tracked.txt. The store is also deny-by-default
+in the peer workspace pass; add a matching pattern to the peer allow.txt to
+opt it in. Status and dry-run previews report these choices as sensitive
+overrides.
+
 A peer that is offline is not an error: the scheduled run probes reachability
 first and exits cleanly when the other machine is away.
 
@@ -137,55 +144,6 @@ func quietScheduledContention(runner *exec.Runner, err error) error {
 	}
 	runner.Logger.Info("scheduled peer sync skipped: another run holds the lock", "err", err)
 	return nil
-}
-
-// renderPeerEvent turns engine progress into the lines `dot peer sync` has
-// always printed. One renderer for every step, so the wording cannot drift
-// apart between the pull, push and host-path passes.
-func renderPeerEvent(p *Printer) func(syncer.PeerEvent) {
-	return func(e syncer.PeerEvent) {
-		switch e.Kind {
-		case syncer.PeerEventPullStart:
-			p.Section("pull from peer")
-		case syncer.PeerEventRemoteDeletesHeld:
-			p.Warn("remote-only deletes held: peer baseline provenance is not established")
-		case syncer.PeerEventPropagateDeletesStart:
-			p.Section("propagate deletions")
-		case syncer.PeerEventLocalDeletesHeld:
-			p.Warn("local deletes held: peer baseline provenance is not established")
-		case syncer.PeerEventPushStart:
-			p.Section("push to peer")
-		case syncer.PeerEventHostPathsStart:
-			p.Section("host paths")
-		case syncer.PeerEventHomeTrackedStart:
-			p.Section("tracked host paths")
-		case syncer.PeerEventHomeTrackedHeld:
-			p.Warn("tracked host paths held: %v", e.Err)
-		case syncer.PeerEventHostPathsMissing:
-			p.Warn("no host-path list at %s; skipping", e.Path)
-		case syncer.PeerEventPartialTransfer:
-			reportPartial(p, e.Err)
-		case syncer.PeerEventPeerDotUnreleased:
-			p.Warn("peer dot %s is not a release build; install a release there, or pin it with remote_dot in the peer config", e.Path)
-		case syncer.PeerEventDotVersionMismatch:
-			p.Warn("peer dot %s is a different release from this machine's; upgrade the older side", e.Path)
-		case syncer.PeerEventOwnerRenamePending:
-			p.Warn("the peer still records this Mac's earlier name, so it stays an alias here; run there: %s", e.Path)
-		case syncer.PeerEventHostMerged:
-			p.Success("merged ~/%s from both machines (host_merge)", e.Path)
-		case syncer.PeerEventHostMergeHeld:
-			p.Warn("held ~/%s: host_merge merges it only in a two-way dot peer sync", e.Path)
-		case syncer.PeerEventOwnerAliasesRetired:
-			if e.Err != nil {
-				p.Warn("retiring the earlier owner names failed (retried on the next run): %v", e.Err)
-			} else {
-				p.Success("both machines record the renamed owner; earlier names retired in: %s", e.Path)
-			}
-		case syncer.PeerEventReplicaPushFailed:
-			p.Warn("replica push failed: %v", e.Err)
-			p.Line("  The run itself is complete; the next unplanned switch may lack a fresh replica.")
-		}
-	}
 }
 
 // reportPartial annotates rsync's partial-transfer outcome. The engine has
@@ -296,6 +254,8 @@ on a laptop.`,
 				if err := printPeerRunPlan(p, res.Plan); err != nil {
 					return err
 				}
+			} else {
+				printSensitiveOverrides(p, res.SensitiveOverrides, false)
 			}
 			if res.Unreachable {
 				p.Warn("peer %s unreachable; nothing to do", bs.Config.Target.Host)

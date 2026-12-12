@@ -93,3 +93,33 @@ func TestPeerHomeSetRefusesExcludedAliases(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerHomeSetAcceptsAsuiteSecretsOptIn(t *testing.T) {
+	_, root := goldenSyncFixture(t)
+	for _, tracked := range []bool{false, true} {
+		listName := "home-paths.txt"
+		args := []string{"peer", "home-paths"}
+		if tracked {
+			listName = "home-paths-tracked.txt"
+			args = append(args, "tracked")
+		}
+		list := filepath.Join(root, ".dotfiles", "peer", listName)
+		if err := os.WriteFile(list, []byte(".ssh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{".agenthub/suite/secrets", ".agenthub/suite/secrets/token.age"} {
+			cmd := NewRootCmd("dev", "test")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetIn(strings.NewReader(entry + "\n"))
+			cmd.SetArgs(append(append([]string{}, args...), "set", "--json"))
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("%s rejected explicit opt-in %q: %v", listName, entry, err)
+			}
+			if got, err := os.ReadFile(list); err != nil || string(got) != entry+"\n" {
+				t.Fatalf("%s = %q, %v; want accepted opt-in %q", listName, got, err, entry)
+			}
+		}
+	}
+}

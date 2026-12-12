@@ -245,6 +245,7 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		p.KV("Held transitions", held)
 	}
 	p.KV("Conflicts", strconv.Itoa(len(st.Conflicts)))
+	printSensitiveOverrides(p, st.SensitiveOverrides, true)
 	if st.ConflictsError != "" {
 		p.Warn("conflict backups not listed: %s", st.ConflictsError)
 	}

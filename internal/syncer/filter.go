@@ -12,9 +12,9 @@ type syncFilter struct {
 	submodules      []string         // sorted relpaths — excluded wholesale, synced via Git
 	worktrees       []string         // linked-worktree roots (peer profile only, sticky)
 	shared          []string         // shared-exclude paths, literal (dot sync shared add)
-	allowPatterns   []excludePattern // allow.txt + env-template builtins — win over every exclude
+	allowPatterns   []excludePattern // allow.txt + env-template builtins — win over the secrets layer
 	allowDirs       map[string]bool  // literal parent dirs of anchored allow patterns
-	secretPatterns  []excludePattern // deny-by-default secrets layer
+	secretPatterns  []excludePattern // overridable deny-by-default secrets layer
 	excludePatterns []excludePattern
 	tracked         map[string]bool // tracked ∪ baseline — include layer
 	includePatterns []excludePattern
