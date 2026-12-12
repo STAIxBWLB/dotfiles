@@ -43,6 +43,9 @@ func TestClaudeHookSamplesPerEvent(t *testing.T) {
 		{"FileChanged", ".envrc|.env", `"event":"change".*"file_path":"[^"]*/\.envrc"`},
 		{"PostToolUse", "Write", `"tool_response":\{"filePath":"[^"]+","type":"create"\}`},
 		{"StopFailure", "no-such|server_error", `"error":"server_error"`},
+		{"FileChanged", `^\.envrc$`, `"file_path":"[^"]*/\.envrc"`},
+		{"FileChanged", `^data\.csv$`, `"file_path":"[^"]*/data\.csv"`},
+		{"FileChanged", "data.csv", `"file_path":"[^"]*/data\.csv"`},
 		{"NotAnEvent", "Foo|Bar", `"source":"startup".*"file_path":.*"tool_name":"Foo"`},
 	}
 	for i, c := range cases {
@@ -98,10 +101,11 @@ func TestClaudeHookSamplePathsExist(t *testing.T) {
 func TestClaudeHookWorktreeCreateOutput(t *testing.T) {
 	home := t.TempDir()
 	for body, ok := range map[string]bool{
-		"mkdir -p wt && echo banner && echo \"$PWD/wt\"": true,
-		"mkdir -p wt && echo wt":                         true,
-		"echo '{}'":                                      false,
-		"true":                                           false,
+		"echo banner; echo \"$PWD/wt\"": true,
+		"echo wt":                       true,
+		"echo '{}'":                     false,
+		"printf '{\n}\n'":               false,
+		"true":                          false,
 	} {
 		source := filepath.Join(t.TempDir(), "h.sh")
 		if err := os.WriteFile(source, []byte(body+"\n"), 0o644); err != nil {

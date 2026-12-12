@@ -26,7 +26,7 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 	match := func(field string, known ...string) {
 		exact := exactMatcher
 		if event == "StopFailure" {
-			exact = stopFailureExact
+			exact = narrowExactMatcher
 		}
 		in[field] = sampleMatch(matcher, exact, known)
 	}
@@ -174,10 +174,11 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 		match("source", "slash_command", "register_repo_root")
 		in["directory"] = mkdir("a dir")
 	case "FileChanged":
-		// This matcher is a |-separated list of literal names, never a regexp.
+		// The matcher names the files to watch, |-separated and literal, and
+		// then filters the changed file's basename like any other matcher.
 		name, _, _ := strings.Cut(matcher, "|")
-		if name == "*" {
-			name = ".envrc"
+		if re, err := regexp.Compile(matcher); err != nil || !re.MatchString(name) {
+			name = sampleMatch(matcher, narrowExactMatcher, []string{".envrc", ".env"})
 		}
 		set(map[string]any{"file_path": touch(filepath.Base(name), ""), "event": "change"})
 	case "WorktreeCreate":
@@ -221,8 +222,8 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 // any other matcher is an unanchored regular expression.
 var exactMatcher = regexp.MustCompile(`^[A-Za-z0-9_ ,|-]+$`)
 
-// stopFailureExact is the narrower exact form StopFailure uses.
-var stopFailureExact = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
+// narrowExactMatcher is the exact form StopFailure and FileChanged use.
+var narrowExactMatcher = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
 
 // sampleMatch returns a value the matcher accepts: its first listed name, or
 // for a regular expression the first known value it matches. An expression
@@ -250,7 +251,7 @@ func sampleMatch(matcher string, exact *regexp.Regexp, known []string) string {
 	}
 	first, _, _ := strings.Cut(matcher, "|")
 	first = strings.TrimSuffix(strings.TrimPrefix(first, "^"), "$")
-	return strings.NewReplacer(".*", "example", ".+", "example").Replace(first)
+	return strings.NewReplacer(`\.`, ".", ".*", "example", ".+", "example").Replace(first)
 }
 
 func sampleToolInput(tool, home, file string) map[string]any {
