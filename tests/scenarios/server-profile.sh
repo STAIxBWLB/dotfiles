@@ -20,10 +20,10 @@ OUTPUT=$(dot diff --summary --profile server 2>&1 || true)
 
 # Server enables: packages, shell, git, ssh, terminal, tmux, ai, conda
 # Server disables: workspace, fonts, gpg, secrets
-echo "$OUTPUT" | grep -q "packages" && { PASS=$((PASS + 1)); echo "  ✓ packages module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ packages module missing"; }
-echo "$OUTPUT" | grep -q "shell" && { PASS=$((PASS + 1)); echo "  ✓ shell module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ shell module missing"; }
-echo "$OUTPUT" | grep -q "tmux" && { PASS=$((PASS + 1)); echo "  ✓ tmux module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ tmux module missing"; }
-echo "$OUTPUT" | grep -q "ai" && { PASS=$((PASS + 1)); echo "  ✓ ai module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ ai module missing"; }
-echo "$OUTPUT" | grep -q "conda" && { PASS=$((PASS + 1)); echo "  ✓ conda module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ conda module missing"; }
+grep -q "packages" <<<"$OUTPUT" && { PASS=$((PASS + 1)); echo "  ✓ packages module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ packages module missing"; }
+grep -q "shell" <<<"$OUTPUT" && { PASS=$((PASS + 1)); echo "  ✓ shell module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ shell module missing"; }
+grep -q "tmux" <<<"$OUTPUT" && { PASS=$((PASS + 1)); echo "  ✓ tmux module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ tmux module missing"; }
+grep -q "ai" <<<"$OUTPUT" && { PASS=$((PASS + 1)); echo "  ✓ ai module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ ai module missing"; }
+grep -q "conda" <<<"$OUTPUT" && { PASS=$((PASS + 1)); echo "  ✓ conda module present"; } || { FAIL=$((FAIL + 1)); echo "  ✗ conda module missing"; }
 
 report

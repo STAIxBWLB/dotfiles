@@ -195,7 +195,7 @@ fi
 # fails this pipeline before any transfer starts, which is why D-07 specifies a
 # bash login shell for peeruser rather than treating the shell as cosmetic.
 banner=$(ssh "${SSH_OPTS[@]}" peeruser@127.0.0.1 'rsync --version 2>&1 | head -2' 2>"$SSH_ERR" || true)
-if printf '%s' "$banner" | grep -q 'rsync.*version'; then
+if grep -q 'rsync.*version' <<<"$banner"; then
   pass "peer login shell executes a pipeline and rsync reports its version"
 else
   fail "peer login shell pipeline: no rsync version banner, got '$banner' [ssh: $(ssh_stderr)]"

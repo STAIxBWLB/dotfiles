@@ -107,11 +107,11 @@ RUN_HARNESS() {
   # nothing — which for an expect_absent would read as success. Assert here that
   # the verdict section and the report both exist, so no case can pass on a run
   # that never produced a verdict.
-  if ! printf '%s\n' "$HARNESS_OUT" | grep -q 'expected-diff.tsv is not stale'; then
+  if ! grep -q 'expected-diff.tsv is not stale' <<<"$HARNESS_OUT"; then
     fail "the copied harness never reached its not-stale section, so every expectation below would be matching an empty run
 $HARNESS_OUT"
   fi
-  if ! printf '%s\n' "$HARNESS_OUT" | grep -q '^Results: '; then
+  if ! grep -q '^Results: ' <<<"$HARNESS_OUT"; then
     fail "the copied harness produced no report line, so its verdict cannot be read
 $HARNESS_OUT"
   fi
@@ -129,7 +129,7 @@ $HARNESS_OUT"
 
 EXPECT_SAYS() {
   local NEEDLE="$1" WHAT="$2"
-  if printf '%s\n' "$HARNESS_OUT" | grep -qF "$NEEDLE"; then
+  if grep -qF "$NEEDLE" <<<"$HARNESS_OUT"; then
     pass "$WHAT"
   else
     fail "$WHAT: output did not mention '$NEEDLE'
@@ -139,7 +139,7 @@ $HARNESS_OUT"
 
 EXPECT_SILENT_ABOUT() {
   local NEEDLE="$1" WHAT="$2"
-  if printf '%s\n' "$HARNESS_OUT" | grep -qF "$NEEDLE"; then
+  if grep -qF "$NEEDLE" <<<"$HARNESS_OUT"; then
     fail "$WHAT: output mentioned '$NEEDLE'
 $HARNESS_OUT"
   else

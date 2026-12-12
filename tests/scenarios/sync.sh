@@ -105,7 +105,7 @@ echo "/.env" >> "$WS/.dotfiles/sync/allow.txt"
 "$BIN" sync push --mode=force --propagate=create,update,delete --yes >/dev/null 2>&1 || fail "opt-in push exited non-zero"
 [ -f "$MIRROR/.env" ] && pass "allowed secret synced" || fail "allowed secret synced"
 STATUS_OUT=$("$BIN" sync status 2>/dev/null || true)
-echo "$STATUS_OUT" | grep -q "allowed: 1" && pass "status warns about active allow" || fail "status warns about active allow"
+grep -q "allowed: 1" <<<"$STATUS_OUT" && pass "status warns about active allow" || fail "status warns about active allow"
 
 # ── delete propagation for tracked files ─────────────────────────────────────
 echo "--- delete propagation ---"
@@ -115,7 +115,7 @@ git rm -qf notes.md
 
 # ── filters show ─────────────────────────────────────────────────────────────
 FILTERS_OUT=$("$BIN" sync filters show 2>/dev/null || true)
-echo "$FILTERS_OUT" | grep -qi "submodule" && pass "filters show lists submodule layer" || fail "filters show lists submodule layer"
+grep -qi "submodule" <<<"$FILTERS_OUT" && pass "filters show lists submodule layer" || fail "filters show lists submodule layer"
 
 # ── fetch (on-demand restore) ────────────────────────────────────────────────
 echo "--- fetch ---"

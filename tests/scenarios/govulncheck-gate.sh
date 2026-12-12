@@ -73,7 +73,7 @@ $GATE_OUT"
 
 expect_says() {
   local needle="$1" what="$2"
-  if printf '%s' "$GATE_OUT" | grep -q "$needle"; then
+  if grep -q "$needle" <<<"$GATE_OUT"; then
     pass "$what"
   else
     fail "$what: output did not mention '$needle'

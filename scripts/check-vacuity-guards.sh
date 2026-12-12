@@ -97,7 +97,7 @@ expect_nonzero() {
 
 expect_out() {
   local needle=$1 what=$2
-  if printf '%s\n' "$OUT" | grep -Fq -- "$needle"; then
+  if grep -Fq -- "$needle" <<<"$OUT"; then
     pass "$what"
   else
     fail "$what: output did not contain '$needle'"$'\n'"$OUT"
@@ -106,7 +106,7 @@ expect_out() {
 
 refute_out() {
   local needle=$1 what=$2
-  if printf '%s\n' "$OUT" | grep -Fq -- "$needle"; then
+  if grep -Fq -- "$needle" <<<"$OUT"; then
     fail "$what: output unexpectedly contained '$needle'"$'\n'"$OUT"
   else
     pass "$what"
@@ -117,7 +117,7 @@ refute_out() {
 # is what the workflow's line-anchored grep depends on.
 expect_line() {
   local line=$1 what=$2
-  if printf '%s\n' "$OUT" | grep -Fxq -- "$line"; then
+  if grep -Fxq -- "$line" <<<"$OUT"; then
     pass "$what"
   else
     fail "$what: no line of the output was exactly '$line'"$'\n'"$OUT"

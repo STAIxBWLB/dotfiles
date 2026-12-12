@@ -48,7 +48,7 @@ else
   echo "  ✗ apps backup --dry-run moom failed"
 fi
 # dry-run must not create any files inside the archive
-if find "$tmpbk" -type f 2>/dev/null | grep -q .; then
+if [ -n "$(find "$tmpbk" -type f 2>/dev/null)" ]; then
   FAIL=$((FAIL + 1))
   ERRORS+=("FAIL: dry-run produced files in $tmpbk")
   echo "  ✗ dry-run produced files"

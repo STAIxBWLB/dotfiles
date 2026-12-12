@@ -139,7 +139,7 @@ if [[ "$ensure_line" -ge "$glyph_line" ]]; then
   fail "ripgrep provisioning step (line $ensure_line) must precede the glyph step (line $glyph_line)"
 fi
 
-require_unique_in_unit "name: Ensure shellcheck (macOS)" "shellcheck provisioning step"
+require_unique_in_unit "name: Install pinned shellcheck" "shellcheck provisioning step"
 require_unique_in_unit "name: Shellcheck scripts" "shellcheck step"
 shellcheck_line=$(line_in_unit "name: Shellcheck scripts")
 if [[ "$glyph_line" -ge "$shellcheck_line" ]]; then

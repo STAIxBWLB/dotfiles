@@ -41,16 +41,16 @@ PEER_JSON=$(dot peer status --json --home "$CUSTOM_HOME") || PEER_RC=$?
 
 # Non-vacuity guard first: without it the negative half below passes on an empty
 # string, which is a guard that measures nothing.
-if [ -n "$PEER_JSON" ] && printf '%s' "$PEER_JSON" | grep -q 'schemaVersion'; then
+if [ -n "$PEER_JSON" ] && grep -q 'schemaVersion' <<<"$PEER_JSON"; then
   pass "peer status --json emits a document under --home"
 
-  if printf '%s' "$PEER_JSON" | grep -Fq -- "$CUSTOM_HOME"; then
+  if grep -Fq -- "$CUSTOM_HOME" <<<"$PEER_JSON"; then
     pass "peer status document names the target home"
   else
     fail "peer status document does not name $CUSTOM_HOME, got: $PEER_JSON"
   fi
 
-  if printf '%s' "$PEER_JSON" | grep -Fq -- "$HOME/"; then
+  if grep -Fq -- "$HOME/" <<<"$PEER_JSON"; then
     fail "peer status document names the invoking home $HOME/, got: $PEER_JSON"
   else
     pass "peer status document does not name the invoking home"

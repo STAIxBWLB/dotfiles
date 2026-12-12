@@ -57,7 +57,7 @@ run_lint() {
 
 expect_red() {
   local needle="$1" what="$2"
-  if [ "$LINT_EXIT" -ne 0 ] && printf '%s' "$LINT_OUT" | grep -q "$needle"; then
+  if [ "$LINT_EXIT" -ne 0 ] && grep -q "$needle" <<<"$LINT_OUT"; then
     pass "$what (exit $LINT_EXIT)"
   else
     fail "$what: expected non-zero exit naming '$needle', got exit $LINT_EXIT
@@ -106,7 +106,7 @@ func zzLintSeamsGatePrint() {
 }
 EOF
 run_lint ./internal/ui/...
-if printf '%s' "$LINT_OUT" | grep -q "forbidigo"; then
+if grep -q "forbidigo" <<<"$LINT_OUT"; then
   fail "forbidigo fired under the wizard path; the exclusion is not scoped to it
 $LINT_OUT"
 else

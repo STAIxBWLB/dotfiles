@@ -46,7 +46,7 @@ assert_file_contains "$CUSTOM_HOME/.config/dotfiles/config.yaml" "careful: true"
 echo ""
 echo "--- hook decisions ---"
 ASK_OUT=$(echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --force"}}' | dot guard hook --home "$CUSTOM_HOME")
-if echo "$ASK_OUT" | grep -q '"permissionDecision":"ask"'; then
+if grep -q '"permissionDecision":"ask"' <<<"$ASK_OUT"; then
   pass "Destructive Bash command returns ask"
 else
   fail "Expected ask decision, got: $ASK_OUT"
@@ -65,7 +65,7 @@ mkdir -p "$CUSTOM_HOME/project"
 dot guard freeze "$CUSTOM_HOME/project" --home "$CUSTOM_HOME"
 
 DENY_OUT=$(echo '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/etc/hosts"}}' | dot guard hook --home "$CUSTOM_HOME")
-if echo "$DENY_OUT" | grep -q '"permissionDecision":"deny"'; then
+if grep -q '"permissionDecision":"deny"' <<<"$DENY_OUT"; then
   pass "Out-of-boundary edit returns deny"
 else
   fail "Expected deny decision, got: $DENY_OUT"
