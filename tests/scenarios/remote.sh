@@ -440,22 +440,22 @@ else
   fail "a run of one checkout failed: $(cat "$run_err")"
 fi
 run_argv=$(grep '^run --rm ' "$HOME/stub.log" 2>/dev/null || true)
-if printf '%s' "$run_argv" | grep -q -- '--name e2e-rdev-'; then
+if grep -q -- '--name e2e-rdev-' <<<"$run_argv"; then
   pass "the runtime received the container name derived from the path"
 else
   fail "the runtime argv has no derived container name: '$run_argv'"
 fi
-if printf '%s' "$run_argv" | grep -q " -w /work/one "; then
+if grep -q " -w /work/one " <<<"$run_argv"; then
   pass "the container's working directory is the mirror's relative path"
 else
   fail "the container argv has no /work/one workdir: '$run_argv'"
 fi
-if printf '%s' "$run_argv" | grep -q -- "--cpus 2" && printf '%s' "$run_argv" | grep -q -- "--memory 1g"; then
+if grep -q -- "--cpus 2" <<<"$run_argv" && grep -q -- "--memory 1g" <<<"$run_argv"; then
   pass "the container argv carries the configured CPU and memory limits"
 else
   fail "the container argv has no limits: '$run_argv'"
 fi
-if printf '%s' "$run_argv" | grep -q "bash -c echo hello"; then
+if grep -q "bash -c echo hello" <<<"$run_argv"; then
   pass "the command reaches the container as one script"
 else
   fail "the command did not reach the container: '$run_argv'"
@@ -967,7 +967,7 @@ hold2_pid=$!
 seen=""
 attempt=0
 while [ "$attempt" -lt 40 ]; do
-  if "$BIN" admit status 2>/dev/null | grep -q 'remote-host:remotehost'; then
+  if grep -q 'remote-host:remotehost' < <("$BIN" admit status 2>/dev/null); then
     seen=yes
     break
   fi

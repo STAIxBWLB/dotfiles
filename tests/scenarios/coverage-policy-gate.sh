@@ -48,7 +48,7 @@ expect_red_with() {
     fail "$what: expected non-zero exit, got 0\n$GATE_OUT"
   fi
   for needle in "$@"; do
-    if printf '%s' "$GATE_OUT" | grep -Fq -- "$needle"; then
+    if grep -Fq -- "$needle" <<<"$GATE_OUT"; then
       pass "$what says $needle"
     else
       fail "$what: output did not mention $needle\n$GATE_OUT"

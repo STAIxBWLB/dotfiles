@@ -75,10 +75,10 @@ check "layouts lists monitor" bash -c "$BIN layouts 2>&1 | grep -q 'monitor'"
 # ── 3. Doctor ─────────────────────────────────────────────────────────────────
 echo "--- doctor ---"
 DOCTOR_OUT=$($BIN layouts doctor 2>&1) || true
-echo "$DOCTOR_OUT" | grep -q "Workspace Doctor" && pass "doctor shows header" || fail "doctor shows header"
-echo "$DOCTOR_OUT" | grep -q "SHELL:" && pass "doctor shows SHELL" || fail "doctor shows SHELL"
-echo "$DOCTOR_OUT" | grep -q "Config:" && pass "doctor shows config path" || fail "doctor shows config path"
-echo "$DOCTOR_OUT" | grep -q "Scripts:" && pass "doctor shows scripts path" || fail "doctor shows scripts path"
+grep -q "Workspace Doctor" <<<"$DOCTOR_OUT" && pass "doctor shows header" || fail "doctor shows header"
+grep -q "SHELL:" <<<"$DOCTOR_OUT" && pass "doctor shows SHELL" || fail "doctor shows SHELL"
+grep -q "Config:" <<<"$DOCTOR_OUT" && pass "doctor shows config path" || fail "doctor shows config path"
+grep -q "Scripts:" <<<"$DOCTOR_OUT" && pass "doctor shows scripts path" || fail "doctor shows scripts path"
 
 # ── 4. Register ───────────────────────────────────────────────────────────────
 echo "--- register ---"
@@ -99,10 +99,10 @@ check_fail "register invalid theme" $BIN register bad-theme "$PROJ_DIR" --theme 
 # ── 5. List ───────────────────────────────────────────────────────────────────
 echo "--- list ---"
 LIST_OUT=$($BIN list 2>&1) || true
-echo "$LIST_OUT" | grep -q "test-proj" && pass "list shows test-proj" || fail "list shows test-proj"
-echo "$LIST_OUT" | grep -q "styled-proj" && pass "list shows styled-proj" || fail "list shows styled-proj"
-echo "$LIST_OUT" | grep -q "layout=claude" && pass "list shows claude layout" || fail "list shows claude layout"
-echo "$LIST_OUT" | grep -q "theme=dracula" && pass "list shows dracula theme" || fail "list shows dracula theme"
+grep -q "test-proj" <<<"$LIST_OUT" && pass "list shows test-proj" || fail "list shows test-proj"
+grep -q "styled-proj" <<<"$LIST_OUT" && pass "list shows styled-proj" || fail "list shows styled-proj"
+grep -q "layout=claude" <<<"$LIST_OUT" && pass "list shows claude layout" || fail "list shows claude layout"
+grep -q "theme=dracula" <<<"$LIST_OUT" && pass "list shows dracula theme" || fail "list shows dracula theme"
 
 # List alias
 check "ls alias works" $BIN ls
@@ -114,8 +114,8 @@ check_fail "unregister nonexistent" $BIN unregister nonexistent-proj
 
 # Verify removal
 LIST_AFTER=$($BIN list 2>&1) || true
-echo "$LIST_AFTER" | grep -q "styled-proj" && fail "styled-proj still in list" || pass "styled-proj removed from list"
-echo "$LIST_AFTER" | grep -q "test-proj" && pass "test-proj still in list" || fail "test-proj should remain"
+grep -q "styled-proj" <<<"$LIST_AFTER" && fail "styled-proj still in list" || pass "styled-proj removed from list"
+grep -q "test-proj" <<<"$LIST_AFTER" && pass "test-proj still in list" || fail "test-proj should remain"
 
 # ── 7. Config file persistence ────────────────────────────────────────────────
 echo "--- config persistence ---"
@@ -130,14 +130,14 @@ check_fail "open with invalid session name" $BIN open "my.invalid"
 # Open with TMUX set should give nested session warning, not error
 export TMUX="/tmp/fake/tmux,12345,0"
 OPEN_OUT=$($BIN open test-proj 2>&1) || true
-echo "$OPEN_OUT" | grep -qi "already inside\|switch-client" && pass "open detects nested tmux" || fail "open detects nested tmux"
+grep -qi "already inside\|switch-client" <<<"$OPEN_OUT" && pass "open detects nested tmux" || fail "open detects nested tmux"
 unset TMUX
 
 # ── 9. Implicit routing ──────────────────────────────────────────────────────
 echo "--- implicit routing ---"
 # "help" should NOT route to open
 HELP_OUT=$($BIN help 2>&1) || true
-echo "$HELP_OUT" | grep -Eq '^(▸|>) Usage$' && pass "help not routed to open" || fail "help not routed to open"
+grep -Eq '^(▸|>) Usage$' <<<"$HELP_OUT" && pass "help not routed to open" || fail "help not routed to open"
 
 # "version" should NOT route to open
 check "version not routed to open" $BIN version

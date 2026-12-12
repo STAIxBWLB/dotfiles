@@ -77,7 +77,7 @@ else
     echo "check-coverage-floors: $workflow_file has no single decision TEST_INPUTS; required policy path .testcoverage.yml is not scheduled" >&2
     exit 1
   fi
-  if ! printf '%s' "$inputs" | grep -Fq '\.testcoverage\.yml$'; then
+  if ! grep -Fq '\.testcoverage\.yml$' <<<"$inputs"; then
     echo "check-coverage-floors: $workflow_file decision TEST_INPUTS omits required policy path .testcoverage.yml" >&2
     exit 1
   fi
