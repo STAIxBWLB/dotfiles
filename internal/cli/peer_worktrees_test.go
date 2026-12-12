@@ -115,6 +115,26 @@ func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
 	}
 }
 
+func TestPeerStatusRequestsAsuiteSelectionCheck(t *testing.T) {
+	home, _ := goldenSyncFixture(t)
+	if err := os.MkdirAll(filepath.Join(home, ".agenthub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runDotForTest("peer", "status", "--json")
+	if err != nil {
+		t.Fatalf("peer status --json: %v\nstderr=%s", err, stderr)
+	}
+	var status struct {
+		HomeSelectionsNeeded bool `json:"homeSelectionsNeeded"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.HomeSelectionsNeeded {
+		t.Fatal("peer status did not request the covering .agenthub selection check")
+	}
+}
+
 func TestPeerStatusChecksSelectionsForOutsideHomeExclusion(t *testing.T) {
 	home, _ := goldenSyncFixture(t)
 	external := t.TempDir()
@@ -151,5 +171,28 @@ func TestPeerStatusChecksSelectionsForOutsideHomeExclusion(t *testing.T) {
 	}
 	if !slices.Equal(aliases, []string{"alias/skills/synced"}) {
 		t.Fatalf("peer selection aliases = %v", aliases)
+	}
+}
+
+func TestPeerStatusReportsAsuiteHostPathOptIn(t *testing.T) {
+	_, root := goldenSyncFixture(t)
+	list := filepath.Join(root, ".dotfiles", "peer", "home-paths.txt")
+	if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, []byte(".agenthub/suite/secrets/token.age\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runDotForTest("peer", "status")
+	if err != nil {
+		t.Fatalf("peer status: %v\nstderr=%s", err, stderr)
+	}
+	for _, want := range []string{
+		"Sensitive overrides",
+		".agenthub/suite/secrets/token.age re-includes .agenthub/suite/secrets",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("peer status missing %q:\n%s", want, out)
+		}
 	}
 }

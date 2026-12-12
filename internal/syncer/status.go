@@ -26,7 +26,7 @@ type Status struct {
 	IncludeFile          string
 	ExcludeFile          string
 	IgnoreFile           string
-	AllowCount           int // active allow.txt patterns (secrets opt-in) — warn when > 0
+	AllowCount           int // configured allow.txt patterns (secrets opt-in) — warn when > 0
 	SensitiveOverrides   []SensitiveOverride
 	SubmoduleCount       int // submodules excluded from sync (they sync via Git)
 	UnsupportedNames     int // workspace names Dropbox/Windows cannot store — see `dot sync names trim`
@@ -86,6 +86,13 @@ func GetStatus(ctx context.Context, runner *exec.Runner, cfg *Config, state *con
 	// no snapshot at all; terminal and JSON renderers never have to assemble a
 	// partial report while emitting output.
 	sensitiveOverrides := SensitiveOverrides(cfg.AllowPatterns)
+	if cfg.Profile == PeerProfile {
+		var err error
+		sensitiveOverrides, err = PeerSensitiveOverrides(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("peer status: reading sensitive host-path overrides: %w", err)
+		}
+	}
 	s := &Status{
 		Profile:            cfg.Profile,
 		Owner:              cfg.Owner,

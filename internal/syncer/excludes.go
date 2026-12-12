@@ -80,13 +80,15 @@ type runtimeFilters struct {
 	cleanup func()
 }
 
-// secretExcludePatterns is the deny-by-default secrets layer. These paths
-// never sync unless the operator explicitly re-includes them in allow.txt.
+// secretExcludePatterns is the overridable deny-by-default secrets layer.
+// These paths never sync unless the operator explicitly re-includes them.
 var secretExcludePatterns = []string{
 	"/.secrets",
 	"/.secrets/**",
 	"/.maru/secrets",
 	"/.maru/secrets/**",
+	"/.agenthub/suite/secrets",
+	"/.agenthub/suite/secrets/**",
 	"/_sys/mcp.local.json",
 	".env",
 	".env.*",
@@ -131,11 +133,10 @@ var secretAllowBuiltins = []string{
 }
 
 // SensitiveOverride reports an explicit allow.txt pattern that overlaps a
-// hardcoded secret deny pattern. It is raw engine data for callers to render;
-// it never changes the allow-before-deny transfer decision.
+// built-in secret deny pattern.
 type SensitiveOverride struct {
-	AllowPattern string
-	DenyPattern  string
+	AllowPattern string `json:"allowPattern"`
+	DenyPattern  string `json:"denyPattern"`
 }
 
 // SensitiveOverrides returns de-duplicated, stable-sorted allow/deny overlaps.
@@ -168,6 +169,27 @@ func SensitiveOverrides(allowPatterns []string) []SensitiveOverride {
 		return overrides[i].AllowPattern < overrides[j].AllowPattern
 	})
 	return overrides
+}
+
+func mergeSensitiveOverrides(groups ...[]SensitiveOverride) []SensitiveOverride {
+	seen := make(map[SensitiveOverride]struct{})
+	var merged []SensitiveOverride
+	for _, group := range groups {
+		for _, override := range group {
+			if _, ok := seen[override]; ok {
+				continue
+			}
+			seen[override] = struct{}{}
+			merged = append(merged, override)
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].AllowPattern == merged[j].AllowPattern {
+			return merged[i].DenyPattern < merged[j].DenyPattern
+		}
+		return merged[i].AllowPattern < merged[j].AllowPattern
+	})
+	return merged
 }
 
 func isSecretAllowBuiltin(pattern string) bool {
@@ -366,8 +388,7 @@ func patternMatchesPathOrAncestor(pattern excludePattern, path string) bool {
 //  2. submodule excludes (submodules sync through Git)
 //     2b. linked-worktree excludes (peer profile only — branch checkouts whose
 //     content travels through Git)
-//  3. allow.txt re-includes — the only way secrets sync — plus the
-//     env-template builtins
+//  3. allow.txt re-includes and env-template builtins
 //  4. hardcoded secrets excludes
 //  5. exclude.txt (junk), 6. ignore.txt (user), 7. shared-folder excludes
 //  8. --include=*/ (traversal), 9. tracked ∪ baseline includes,

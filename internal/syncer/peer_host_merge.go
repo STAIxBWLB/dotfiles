@@ -273,7 +273,7 @@ func hostMergeFiles(cfg *Config) ([]string, error) {
 	}
 	var files []string
 	for rel, keys := range cfg.HostMerge {
-		if len(keys) > 0 && !peerHomePathSkipped(rel, cfg.peerSkippedHomePaths) && homeEntriesCover(entries, rel) {
+		if len(keys) > 0 && !peerHomePathSkipped(rel, cfg.peerSkippedHomePaths, cfg.peerHomeOptInPaths...) && homeEntriesCover(entries, rel) {
 			files = append(files, rel)
 		}
 	}
@@ -407,7 +407,7 @@ func additiveHomeEntries(cfg *Config) ([]string, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	kept, _ := filterUntrackedHomeEntries(active, tracked, cfg.peerSkippedHomePaths...)
+	kept, _ := filterUntrackedHomeEntriesWithOptIns(active, tracked, cfg.peerSkippedHomePaths, cfg.peerHomeOptInPaths)
 	return kept, nil
 }
 

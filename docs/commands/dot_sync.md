@@ -11,7 +11,8 @@ The sync set is a Git-aware union: every file tracked by the workspace's
 root Git repo, plus untracked files matching the binary-extension allowlist.
 Git submodules are never synced here — they sync through Git itself.
 Secrets (.env, .secrets, ...) are excluded by default and only sync when
-explicitly allowed in allow.txt.
+explicitly allowed in allow.txt. The .agenthub/suite/secrets store follows
+the same deny-by-default rule and can be opted in explicitly.
 
 Workspace is authoritative. Push sends local creates and updates to the
 target; pull restores baseline-tracked payloads from it. New target-origin

@@ -65,8 +65,9 @@ var gitignoreEntries = []string{
 const allowFileHeader = `# dot sync allow.txt — explicit secrets opt-in.
 #
 # Patterns listed here re-include paths that the built-in secrets layer
-# excludes by default (/.secrets/**, /.maru/secrets/**, _sys/mcp.local.json,
-# **/.env, **/.env.*). One rsync pattern per line; comments start with '#'.
+# excludes by default (/.secrets/**, /.maru/secrets/**,
+# /.agenthub/suite/secrets/**, _sys/mcp.local.json, **/.env, **/.env.*).
+# One rsync pattern per line; comments start with '#'.
 #
 # WARNING: every pattern below ships the matching secrets to the sync
 # target (cloud mirror or SSH remote). Only add a pattern when you have

@@ -56,9 +56,10 @@ type PlanDeletes struct {
 // PeerRunPlan is the itemized plan of one peer run: every path the
 // workspace, tracked host and additive host passes would touch.
 type PeerRunPlan struct {
-	Items     []PeerPlanItem         `json:"items"`
-	Deletes   map[string]PlanDeletes `json:"deletes"`
-	MaxDelete int                    `json:"maxDelete"`
+	Items              []PeerPlanItem         `json:"items"`
+	Deletes            map[string]PlanDeletes `json:"deletes"`
+	MaxDelete          int                    `json:"maxDelete"`
+	SensitiveOverrides []SensitiveOverride    `json:"sensitiveOverrides,omitempty"`
 	// HostTrackedHeld is why the tracked host-path pass is held, if it is.
 	HostTrackedHeld string `json:"hostTrackedHeld,omitempty"`
 	deletes         bool   // propagation.delete

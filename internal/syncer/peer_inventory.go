@@ -300,7 +300,12 @@ const PeerStatusUnscannedEnv = "DOT_PEER_STATUS_UNSCANNED"
 const PeerStatusHomeSelectionsEnv = "DOT_PEER_STATUS_HOME_SELECTIONS"
 
 func resolvePeerHomeSelectionSkips(ctx context.Context, runner *exec.Runner, cfg *Config, remoteNeedsSelections bool) error {
-	entries := append(append([]string(nil), cfg.homeLists.additive...), cfg.homeLists.tracked...)
+	trackedSelections := cfg.homeLists.tracked
+	if cfg.homeLists.trackedSelections != nil {
+		trackedSelections = cfg.homeLists.trackedSelections
+	}
+	entries := append(append([]string(nil), cfg.homeLists.additive...), trackedSelections...)
+	cfg.peerHomeOptInPaths = peerHomeExplicitAsuiteOptIns(entries)
 	// The create-only host_merge pass explicitly names covered files,
 	// so an implied symlink ancestor there can also reach the root.
 	for _, rel := range slices.Sorted(maps.Keys(cfg.HostMerge)) {
