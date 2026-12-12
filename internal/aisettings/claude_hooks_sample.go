@@ -24,7 +24,11 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 	}
 	// match sets the field the matcher filters on; known[0] is the default.
 	match := func(field string, known ...string) {
-		in[field] = sampleMatch(matcher, known)
+		exact := exactMatcher
+		if event == "StopFailure" {
+			exact = stopFailureExact
+		}
+		in[field] = sampleMatch(matcher, exact, known)
 	}
 	var fsErr error
 	mkdir := func(rel string) string {
@@ -217,16 +221,19 @@ func claudeHookSample(event, matcher, home, transcript, file string) (map[string
 // any other matcher is an unanchored regular expression.
 var exactMatcher = regexp.MustCompile(`^[A-Za-z0-9_ ,|-]+$`)
 
+// stopFailureExact is the narrower exact form StopFailure uses.
+var stopFailureExact = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
+
 // sampleMatch returns a value the matcher accepts: its first listed name, or
 // for a regular expression the first known value it matches. An expression
 // that matches no known value is turned into a name by dropping its anchors
 // and wildcards, which covers `mcp__memory__.*` and `^plugin:agent$` but not
 // groups or classes.
-func sampleMatch(matcher string, known []string) string {
+func sampleMatch(matcher string, exact *regexp.Regexp, known []string) string {
 	if matcher == "*" {
 		return known[0]
 	}
-	if exactMatcher.MatchString(matcher) {
+	if exact.MatchString(matcher) {
 		for _, name := range strings.FieldsFunc(matcher, func(r rune) bool { return r == '|' || r == ',' }) {
 			if name = strings.TrimSpace(name); name != "" {
 				return name
@@ -287,7 +294,9 @@ func sampleToolResponse(tool, file string) any {
 	switch tool {
 	case "Bash", "PowerShell":
 		return map[string]any{"stdout": "", "stderr": "", "interrupted": false, "isImage": false}
-	case "Write", "Edit":
+	case "Write":
+		return map[string]any{"filePath": file, "type": "create"}
+	case "Edit":
 		return map[string]any{"filePath": file}
 	case "Agent":
 		return map[string]any{

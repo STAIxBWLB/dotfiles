@@ -891,8 +891,8 @@ func contextTextDiff(from, to, a, b string, ctx int) string {
 
 // Test runs each source once from sample stdin JSON for its event, with a
 // home, cwd and transcript path that contain a space. A hook passes when it
-// exits 0 within its timeout, prints valid JSON or nothing, and writes
-// nothing to stderr.
+// exits 0 within its timeout, prints valid JSON or nothing (WorktreeCreate:
+// the worktree path), and writes nothing to stderr.
 func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	hooks, err := m.loadHooks()
 	if err != nil {
@@ -958,6 +958,16 @@ func runHookOnce(h claudeHook, home, cwd string, input []byte) string {
 		return fmt.Sprintf("%v; stderr: %s", err, strings.TrimSpace(stderr.String()))
 	case stderr.Len() > 0:
 		return "wrote to stderr: " + strings.TrimSpace(stderr.String())
+	case h.event == "WorktreeCreate":
+		// Claude Code reads the last non-empty stdout line as the path.
+		out := strings.TrimSpace(stdout.String())
+		dir := strings.TrimSpace(out[strings.LastIndexByte(out, '\n')+1:])
+		if dir != "" && !filepath.IsAbs(dir) {
+			dir = filepath.Join(cwd, dir)
+		}
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return "the last stdout line is not an existing directory; print the path of the worktree the hook created there"
+		}
 	case len(bytes.TrimSpace(stdout.Bytes())) > 0 && !json.Valid(stdout.Bytes()):
 		return "stdout is not valid JSON"
 	}

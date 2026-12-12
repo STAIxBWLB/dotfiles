@@ -41,6 +41,8 @@ func TestClaudeHookSamplesPerEvent(t *testing.T) {
 		{"InstructionsLoaded", "path_glob_match", `"globs":\["[^"]+"\].*"trigger_file_path":"[^"]+"`},
 		{"InstructionsLoaded", "include", `"parent_file_path":"[^"]+"`},
 		{"FileChanged", ".envrc|.env", `"event":"change".*"file_path":"[^"]*/\.envrc"`},
+		{"PostToolUse", "Write", `"tool_response":\{"filePath":"[^"]+","type":"create"\}`},
+		{"StopFailure", "no-such|server_error", `"error":"server_error"`},
 		{"NotAnEvent", "Foo|Bar", `"source":"startup".*"file_path":.*"tool_name":"Foo"`},
 	}
 	for i, c := range cases {
@@ -88,6 +90,26 @@ func TestClaudeHookSamplePathsExist(t *testing.T) {
 		p, _ := in[field].(string)
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s %s: %v", event, field, err)
+		}
+	}
+}
+
+// Claude Code reads a WorktreeCreate command hook's stdout as a path.
+func TestClaudeHookWorktreeCreateOutput(t *testing.T) {
+	home := t.TempDir()
+	for body, ok := range map[string]bool{
+		"mkdir -p wt && echo banner && echo \"$PWD/wt\"": true,
+		"mkdir -p wt && echo wt":                         true,
+		"echo '{}'":                                      false,
+		"true":                                           false,
+	} {
+		source := filepath.Join(t.TempDir(), "h.sh")
+		if err := os.WriteFile(source, []byte(body+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := runHookOnce(claudeHook{event: "WorktreeCreate", source: source, timeout: 5}, home, home, nil)
+		if (got == "") != ok {
+			t.Errorf("%q: problem = %q, want pass %v", body, got, ok)
 		}
 	}
 }
