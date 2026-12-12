@@ -596,6 +596,71 @@ func TestPeerHomeTrackedSync_CoveringEntryFiltersAsuitePathBothWays(t *testing.T
 	}
 }
 
+func TestPeerHomeTrackedSync_ExplicitAsuitePathWinsOverCoveringEntryBothWays(t *testing.T) {
+	for _, source := range []string{"local", "peer"} {
+		t.Run(source, func(t *testing.T) {
+			cfg, _, localHome, peerHome := peerHomeTrackedFixture(t,
+				".agenthub\n"+peerHomeSecretRel+"/token.age\n")
+			const token = peerHomeSecretRel + "/token.age"
+			const unlisted = peerHomeSecretRel + "/other.age"
+			if source == "local" {
+				writePeerHomeFile(t, localHome, token, "local token", peerHomeFixedTime)
+			} else {
+				writePeerHomeFile(t, peerHome, token, "peer token", peerHomeFixedTime)
+			}
+			writePeerHomeFile(t, localHome, unlisted, "local unlisted", peerHomeFixedTime)
+			writePeerHomeFile(t, peerHome, unlisted, "peer unlisted", peerHomeFixedTime)
+			if err := validatePeerHomeLists(cfg); err != nil {
+				t.Fatal(err)
+			}
+			localSkips, err := PeerHomeSelectionSkips(localHome, cfg.homeLists.tracked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			remoteSkips, err := PeerHomeSelectionSkips(peerHome, cfg.homeLists.tracked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.peerSkippedHomePaths = append(localSkips, remoteSkips...)
+
+			complete, plan, err := peerHomeTrackedSync(context.Background(),
+				peerScheduleRunner(false), peerScheduleRunner(false), cfg, nil, false, false, false)
+			if err != nil {
+				t.Fatalf("peerHomeTrackedSync: %v", err)
+			}
+			if !complete || plan == nil {
+				t.Fatalf("tracked sync incomplete: complete=%v plan=%+v", complete, plan)
+			}
+			if source == "local" {
+				if !slices.Contains(plan.plan.Push, token) {
+					t.Fatalf("local opt-in missing from push plan: %+v", plan.plan)
+				}
+				if body, err := os.ReadFile(filepath.Join(peerHome, filepath.FromSlash(token))); err != nil || string(body) != "local token" {
+					t.Fatalf("peer token = %q, %v; want local token pushed", body, err)
+				}
+			} else {
+				if !slices.Contains(plan.plan.Pull, token) {
+					t.Fatalf("peer opt-in missing from pull plan: %+v", plan.plan)
+				}
+				if body, err := os.ReadFile(filepath.Join(localHome, filepath.FromSlash(token))); err != nil || string(body) != "peer token" {
+					t.Fatalf("local token = %q, %v; want peer token pulled", body, err)
+				}
+			}
+			if _, found := plan.local[unlisted]; found {
+				t.Fatalf("unlisted local secret entered the snapshot: %+v", plan.local[unlisted])
+			}
+			if _, found := plan.plan.RemoteBefore[unlisted]; found {
+				t.Fatalf("unlisted peer secret entered the snapshot: %+v", plan.plan.RemoteBefore[unlisted])
+			}
+			for _, pair := range []struct{ home, body string }{{localHome, "local unlisted"}, {peerHome, "peer unlisted"}} {
+				if body, err := os.ReadFile(filepath.Join(pair.home, filepath.FromSlash(unlisted))); err != nil || string(body) != pair.body {
+					t.Errorf("unlisted secret changed at %s: %q, %v", pair.home, body, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPeerSensitiveOverridesIncludeHostAndWorkspaceOptIns(t *testing.T) {
 	_, home, cfg := homeFlagSandbox(t)
 	if err := os.MkdirAll(cfg.LocalPaths.StoreDir, 0o755); err != nil {

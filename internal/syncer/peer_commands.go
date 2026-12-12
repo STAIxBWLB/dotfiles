@@ -1406,7 +1406,7 @@ func peerHomeAdditiveArgs(cfg *Config, list string, report, createOnly bool) []s
 		"--exclude=agent", "--exclude=agent/**", "--exclude=*.sock",
 		"--exclude=/.codex/config.toml",
 		"--exclude=.DS_Store")
-	args = append(args, peerHomeSkipExcludes(cfg.peerSkippedHomePaths)...)
+	args = append(args, peerHomeSkipExcludes(cfg.peerSkippedHomePaths, cfg.peerHomeOptInPaths...)...)
 	// A host_merge file is never newest-wins input, by config rather than by
 	// who has a copy when: a stale save by a running app stays on its own
 	// Mac, and the next two-way run's merge restores it there (#181).

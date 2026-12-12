@@ -96,6 +96,9 @@ type Config struct {
 
 	// peerSkippedHomePaths holds the physical exclusion roots of both homes for this run.
 	peerSkippedHomePaths []string
+	// peerHomeOptInPaths holds explicit entries at or below the suite secrets
+	// root for this run. They carve those paths out of covering exclusions.
+	peerHomeOptInPaths []string
 
 	// ExtraExcludes are the coordinator's excludes-file and ignore.txt lines,
 	// set only by the remote `dot sync names normalize` from
