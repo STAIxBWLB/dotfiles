@@ -923,16 +923,12 @@ func (m *ClaudeHooksManager) Test() ([]ClaudeHookCheck, error) {
 	}
 	var out []ClaudeHookCheck
 	for _, h := range hooks {
-		tool, _, _ := strings.Cut(h.matcher, "|")
-		source := "startup"
-		if h.event == "SessionStart" && tool != "" && tool != "*" {
-			source = tool // SessionStart's matcher selects the source
+		sample, err := claudeHookSample(h.event, h.matcher, home, transcript, file)
+		if err != nil {
+			out = append(out, ClaudeHookCheck{Name: h.name, Problem: "sample input: " + err.Error()})
+			continue
 		}
-		input, _ := json.Marshal(map[string]any{
-			"session_id": "dot-hooks-test", "transcript_path": transcript, "cwd": home,
-			"hook_event_name": h.event, "source": source, "tool_name": tool,
-			"tool_input": map[string]any{"command": "true", "file_path": file},
-		})
+		input, _ := json.Marshal(sample)
 		out = append(out, ClaudeHookCheck{Name: h.name, Problem: runHookOnce(h, home, input)})
 	}
 	return out, nil

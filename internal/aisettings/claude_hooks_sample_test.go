@@ -1,0 +1,81 @@
+package aisettings
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+
+	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
+)
+
+// A hook that needs an event's own fields passes dot ai hooks test, and the
+// header's matcher picks the value of the field that event matches on.
+func TestClaudeHookSamplesPerEvent(t *testing.T) {
+	home := t.TempDir()
+	src := filepath.Join(home, ClaudeHooksSourceRelPath)
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ event, matcher, want string }{
+		{"UserPromptSubmit", "*", `"prompt":"[^"]+"`},
+		{"SessionEnd", "*", `"reason":"other"`},
+		{"SessionEnd", "logout", `"reason":"logout"`},
+		{"SessionStart", "*", `"source":"startup"`},
+		{"SessionStart", "resume|fork", `"seconds_since_last_response":[0-9]+.*"source":"resume"`},
+		{"PreToolUse", "Write|Edit", `"content":"".*"tool_name":"Write"`},
+		{"PreToolUse", "*", `"command":"true".*"tool_name":"Bash"`},
+		{"PreToolUse", "^(Edit|Write)$", `"old_string":.*"tool_name":"Edit"`},
+		{"PostToolUse", "mcp__memory__.*", `"mcp_server":\{"name":"memory".*"tool_name":"mcp__memory__example".*"tool_response":`},
+		{"PermissionDenied", "Bash", `"reason":"[^"]+".*"tool_name":"Bash"`},
+		{"Notification", "idle_prompt", `"notification_type":"idle_prompt"`},
+		{"SubagentStop", "^my-plugin:reviewer$", `"agent_type":"my-plugin:reviewer".*"last_assistant_message":`},
+		{"Stop", "*", `"last_assistant_message":"[^"]+".*"stop_hook_active":false`},
+		{"PreCompact", "auto", `"trigger":"auto"`},
+		{"PreModelSwitch", ".*haiku.*", `"to_model":"claude-haiku-4-5"`},
+		{"ConfigChange", "user_settings", `"file_path":"[^"]+".*"source":"user_settings"`},
+		{"FileChanged", ".envrc|.env", `"event":"change".*"file_path":"[^"]*/\.envrc"`},
+		{"NotAnEvent", "Foo|Bar", `"source":"startup".*"file_path":.*"tool_name":"Foo"`},
+	}
+	for i, c := range cases {
+		body := fmt.Sprintf("#!/bin/bash\n# dot-hook: event=%s matcher=%s timeout=5\ngrep -qE '%s' || exit 3\n", c.event, c.matcher, c.want)
+		if err := os.WriteFile(filepath.Join(src, fmt.Sprintf("h%02d.sh", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	m := &ClaudeHooksManager{Runner: dotexec.NewRunner(false, slog.Default()), HomeDir: home}
+	checks, err := m.Test()
+	if err != nil || len(checks) != len(cases) {
+		t.Fatalf("Test() = %+v, %v", checks, err)
+	}
+	for i, c := range checks {
+		if c.Problem != "" {
+			t.Errorf("%s matcher=%s: %s", cases[i].event, cases[i].matcher, c.Problem)
+		}
+	}
+}
+
+// Every path a sample names exists, so a hook that reads it does not fail.
+func TestClaudeHookSamplePathsExist(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "a file.txt")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for event, field := range map[string]string{
+		"InstructionsLoaded": "file_path", "ConfigChange": "file_path", "FileChanged": "file_path",
+		"CwdChanged": "new_cwd", "DirectoryAdded": "directory", "WorktreeRemove": "worktree_path",
+		"SubagentStop": "agent_transcript_path",
+	} {
+		in, err := claudeHookSample(event, "*", home, file, file)
+		if err != nil {
+			t.Fatalf("%s: %v", event, err)
+		}
+		p, _ := in[field].(string)
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s %s: %v", event, field, err)
+		}
+	}
+}
