@@ -80,13 +80,6 @@ type runtimeFilters struct {
 	cleanup func()
 }
 
-// secretHardDenyPatterns are in the built-in secrets layer but precede
-// allow.txt: the asuite store is never carried by sync.
-var secretHardDenyPatterns = []string{
-	"/.agenthub/suite/secrets",
-	"/.agenthub/suite/secrets/**",
-}
-
 // secretExcludePatterns is the overridable deny-by-default secrets layer.
 // These paths never sync unless the operator explicitly re-includes them.
 var secretExcludePatterns = []string{
@@ -94,6 +87,8 @@ var secretExcludePatterns = []string{
 	"/.secrets/**",
 	"/.maru/secrets",
 	"/.maru/secrets/**",
+	"/.agenthub/suite/secrets",
+	"/.agenthub/suite/secrets/**",
 	"/_sys/mcp.local.json",
 	".env",
 	".env.*",
@@ -137,13 +132,11 @@ var secretAllowBuiltins = []string{
 	".env.template",
 }
 
-// SensitiveOverride reports an explicit allow.txt pattern that overlaps an
-// overridable hardcoded secret deny pattern. The asuite store's hard-deny
-// patterns are excluded from this result because allow.txt cannot re-include
-// them.
+// SensitiveOverride reports an explicit allow.txt pattern that overlaps a
+// built-in secret deny pattern.
 type SensitiveOverride struct {
-	AllowPattern string
-	DenyPattern  string
+	AllowPattern string `json:"allowPattern"`
+	DenyPattern  string `json:"denyPattern"`
 }
 
 // SensitiveOverrides returns de-duplicated, stable-sorted allow/deny overlaps.
@@ -176,6 +169,27 @@ func SensitiveOverrides(allowPatterns []string) []SensitiveOverride {
 		return overrides[i].AllowPattern < overrides[j].AllowPattern
 	})
 	return overrides
+}
+
+func mergeSensitiveOverrides(groups ...[]SensitiveOverride) []SensitiveOverride {
+	seen := make(map[SensitiveOverride]struct{})
+	var merged []SensitiveOverride
+	for _, group := range groups {
+		for _, override := range group {
+			if _, ok := seen[override]; ok {
+				continue
+			}
+			seen[override] = struct{}{}
+			merged = append(merged, override)
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].AllowPattern == merged[j].AllowPattern {
+			return merged[i].DenyPattern < merged[j].DenyPattern
+		}
+		return merged[i].AllowPattern < merged[j].AllowPattern
+	})
+	return merged
 }
 
 func isSecretAllowBuiltin(pattern string) bool {
@@ -374,12 +388,11 @@ func patternMatchesPathOrAncestor(pattern excludePattern, path string) bool {
 //  2. submodule excludes (submodules sync through Git)
 //     2b. linked-worktree excludes (peer profile only — branch checkouts whose
 //     content travels through Git)
-//  3. the asuite store hard deny, which allow.txt cannot re-include
-//  4. allow.txt re-includes and env-template builtins
-//  5. other hardcoded secrets excludes
-//  6. exclude.txt (junk), 7. ignore.txt (user), 8. shared-folder excludes
-//  9. --include=*/ (traversal), 10. tracked ∪ baseline includes,
-//  11. binary-extension allowlist, 12. --exclude=* catch-all
+//  3. allow.txt re-includes and env-template builtins
+//  4. hardcoded secrets excludes
+//  5. exclude.txt (junk), 6. ignore.txt (user), 7. shared-folder excludes
+//  8. --include=*/ (traversal), 9. tracked ∪ baseline includes,
+//  10. binary-extension allowlist, 11. --exclude=* catch-all
 //
 // .gitignore is intentionally not a sync filter because gitignored binaries
 // are a primary sync payload. Exclude mode stops after layer 7 (everything
@@ -465,11 +478,6 @@ func alwaysExcludeArgs() []string {
 // the env-template builtins, then the hardcoded secrets excludes.
 func secretsFilterArgs(allowPatterns []string) []string {
 	var args []string
-	// These rules come first so no allow.txt pattern can re-include the
-	// suite-owned secrets store. Rsync uses first-match-wins filters.
-	for _, p := range secretHardDenyPatterns {
-		args = append(args, "--exclude="+p)
-	}
 	for _, p := range allowPatterns {
 		p = strings.TrimSpace(p)
 		if p == "" || strings.HasPrefix(p, "#") {

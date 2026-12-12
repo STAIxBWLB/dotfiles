@@ -61,14 +61,13 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 		}
 	}
 	if len(allows) > 0 {
-		allowDetail = append([]string{fmt.Sprintf("WARNING: %d allow pattern(s); protected hard-deny paths remain excluded:", len(allows))}, allows...)
+		allowDetail = append([]string{fmt.Sprintf("WARNING: %d secret pattern(s) sync to the target:", len(allows))}, allows...)
 	}
 	layers = append(layers,
-		FilterLayer{Name: "3. secrets hard-deny (allow.txt cannot re-include)", Detail: secretHardDenyPatterns},
-		FilterLayer{Name: "4. allow.txt re-includes (secrets opt-in)", Detail: allowDetail},
-		FilterLayer{Name: "5. secrets deny-by-default (built-in)", Detail: append(append([]string{}, secretExcludePatterns...), "(re-included: "+strings.Join(secretAllowBuiltins, ", ")+")")},
-		FilterLayer{Name: "6. exclude.txt (junk)", Detail: []string{fmt.Sprintf("%d patterns — %s", countPatterns(cfg.ExcludesFile), cfg.ExcludesFile)}},
-		FilterLayer{Name: "7. ignore.txt (operator)", Detail: []string{fmt.Sprintf("%d patterns — %s", countPatterns(cfg.IgnoreFile), cfg.IgnoreFile)}},
+		FilterLayer{Name: "3. allow.txt re-includes (secrets opt-in)", Detail: allowDetail},
+		FilterLayer{Name: "4. secrets deny-by-default (built-in)", Detail: append(append([]string{}, secretExcludePatterns...), "(re-included: "+strings.Join(secretAllowBuiltins, ", ")+")")},
+		FilterLayer{Name: "5. exclude.txt (junk)", Detail: []string{fmt.Sprintf("%d patterns — %s", countPatterns(cfg.ExcludesFile), cfg.ExcludesFile)}},
+		FilterLayer{Name: "6. ignore.txt (operator)", Detail: []string{fmt.Sprintf("%d patterns — %s", countPatterns(cfg.IgnoreFile), cfg.IgnoreFile)}},
 	)
 
 	shared, err := ScanShared(strings.TrimRight(cfg.MirrorPath, "/"), cfg.SharedExcludes)
@@ -82,7 +81,7 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 			sharedDetail = append(sharedDetail, e.RelPath)
 		}
 	}
-	layers = append(layers, FilterLayer{Name: "8. shared-folder excludes", Detail: sharedDetail})
+	layers = append(layers, FilterLayer{Name: "7. shared-folder excludes", Detail: sharedDetail})
 
 	if normalizeFilterMode(cfg.FilterMode) == FilterModeInclude {
 		trackedCount := len(gitTrackedForSync(local))
@@ -93,13 +92,13 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 			}
 		}
 		layers = append(layers,
-			FilterLayer{Name: "9. directory traversal", Detail: []string{"--include=*/"}},
-			FilterLayer{Name: "10. tracked ∪ baseline includes (tracked-includes.dyn.conf)", Detail: []string{fmt.Sprintf("%d git-tracked + %d baseline entries", trackedCount, baselineCount)}},
-			FilterLayer{Name: "11. binary allowlist (include.txt)", Detail: []string{fmt.Sprintf("%d patterns, case-insensitive — %s", countPatterns(cfg.IncludeFile), cfg.IncludeFile)}},
-			FilterLayer{Name: "12. catch-all", Detail: []string{"--exclude=* (anything unanticipated does NOT sync)"}},
+			FilterLayer{Name: "8. directory traversal", Detail: []string{"--include=*/"}},
+			FilterLayer{Name: "9. tracked ∪ baseline includes (tracked-includes.dyn.conf)", Detail: []string{fmt.Sprintf("%d git-tracked + %d baseline entries", trackedCount, baselineCount)}},
+			FilterLayer{Name: "10. binary allowlist (include.txt)", Detail: []string{fmt.Sprintf("%d patterns, case-insensitive — %s", countPatterns(cfg.IncludeFile), cfg.IncludeFile)}},
+			FilterLayer{Name: "11. catch-all", Detail: []string{"--exclude=* (anything unanticipated does NOT sync)"}},
 		)
 	} else {
-		layers = append(layers, FilterLayer{Name: "9. exclude-mode tail", Detail: []string{"everything not excluded above syncs"}})
+		layers = append(layers, FilterLayer{Name: "8. exclude-mode tail", Detail: []string{"everything not excluded above syncs"}})
 	}
 	return layers, nil
 }

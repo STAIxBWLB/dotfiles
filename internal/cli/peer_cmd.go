@@ -54,6 +54,13 @@ treatment: their deletes propagate and simultaneous edits quarantine the
 losing payload under ~/.dot-peer-conflicts. Host paths left in home-paths.txt
 alone stay additive, newest-mtime wins.
 
+The host-path pass filters .agenthub/suite/secrets when a listed entry covers
+it. To opt the store into this pass, list the store or a path under it directly
+in home-paths.txt or home-paths-tracked.txt. The store is also deny-by-default
+in the peer workspace pass; add a matching pattern to the peer allow.txt to
+opt it in. Status and dry-run previews report these choices as sensitive
+overrides.
+
 A peer that is offline is not an error: the scheduled run probes reachability
 first and exits cleanly when the other machine is away.
 
@@ -296,6 +303,8 @@ on a laptop.`,
 				if err := printPeerRunPlan(p, res.Plan); err != nil {
 					return err
 				}
+			} else {
+				printSensitiveOverrides(p, res.SensitiveOverrides, false)
 			}
 			if res.Unreachable {
 				p.Warn("peer %s unreachable; nothing to do", bs.Config.Target.Host)

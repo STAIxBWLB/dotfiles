@@ -6,9 +6,10 @@
 `.gnupg`, common cloud and package-manager credentials, and private-key and
 keystore extensions. An operator can explicitly re-include these paths in
 `allow.txt`; status and dry-run previews show every such sensitive override.
-The `.agenthub/suite/secrets` store is always excluded, even when `allow.txt`
-contains a matching pattern. It stays outside synced trees and moves between
-machines only as an age bundle.
+The `.agenthub/suite/secrets` store is excluded by default. A matching
+`allow.txt` pattern opts it into the workspace mirror, and the same pattern in
+the peer profile's `allow.txt` opts it into the peer workspace pass. These
+entries appear as sensitive overrides in status and dry-run output.
 
 ## Sync backups and conflicts
 
@@ -71,10 +72,11 @@ Run `dot sync names normalize --store=peer --dry-run` and then `--yes` for selec
 
 Both `dot peer home-paths set` and `dot peer home-paths tracked set` refuse entries at or under `.claude/skills/synced`, including aliases that resolve there. Existing lists ignore those direct entries. `dot peer sync` refuses a non-ASCII alias of a covering directory, such as `.claude/ſkills`, and names the canonical directory when it can be synced as a directory. If a symlink makes that spelling unsuitable, list the sibling paths you want to sync individually, outside the excluded directory. Use the same dot version on both Macs so each side reports the resolved paths it excludes, including aliases that exist only on the peer. When the peer has a Claude directory or a resolved skills path outside the canonical location, it checks the coordinator's selected paths for aliases before the host passes run. An outside-home link leaves unrelated selections eligible for sync. The alias check ignores a selected path with a regular file in place of a parent directory. Rsync reports the path conflict during transfer. If either machine encounters another error resolving a selected path or its skills directory during the alias check, sync stops before the host passes and names the failing path. If an alias cannot be expressed as an exclusion, list the sibling paths you want to sync individually.
 
-The peer host passes also never carry `.agenthub/suite/secrets`, even when a
-listed path covers it. Both home-path setters refuse entries at or under the
-store, and rsync excludes it in both directions. It moves between machines
-only as an age bundle.
+Peer host passes filter `.agenthub/suite/secrets` out when a covering entry
+such as `.agenthub` or `.agenthub/suite` is selected. To opt the store into the
+host pass, list the store or a path under it directly in `home-paths.txt` or
+`home-paths-tracked.txt`. Status and dry-run output identify these entries as
+sensitive overrides. The seeded peer `allow.txt` does not include the store.
 
 With Telegram alerting on (above), `dot peer sync` reports its outcome through the watchdog notifier's transition/rate-limit alerter: a real transfer or safety-refusal error alerts critical, a two-way run that holds destructive transitions (baseline unchanged) warns, a complete run quarantining more deletions than `quarantine_threshold` warns, and the first complete run after an episode sends one recovery message. One message fires at the ok→fail transition, then at most one reminder per `reminder_interval` while the condition persists; the episode state lives in `<workspace>/.dotfiles/peer/alert-state.json`. The designed-clean shapes — an unreachable peer, a fence demotion, a lost scheduled lock race — never alert. `--dry-run` sends nothing and writes nothing. An alert delivery failure is a stderr warning and never changes the run's exit code, error, or baseline semantics.
 

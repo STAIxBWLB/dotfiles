@@ -75,7 +75,7 @@ func runSyncStatus(cmd *cobra.Command, _ []string) error {
 		p.KV("Unsupported names", ui.StyleWarning.Render(fmt.Sprintf("%d in the workspace — Dropbox/Windows cannot store these; `dot sync names trim` fixes trailing whitespace, names ending in a period need a manual rename", st.UnsupportedNames)))
 	}
 	if st.AllowCount > 0 {
-		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("%d allow pattern(s) configured; protected hard-deny paths remain excluded", st.AllowCount)))
+		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — these sync to the target", st.AllowCount)))
 	} else {
 		p.KV("Secrets", "deny-by-default (allow.txt empty)")
 	}

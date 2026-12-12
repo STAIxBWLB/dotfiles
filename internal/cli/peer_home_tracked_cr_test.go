@@ -94,7 +94,7 @@ func TestPeerHomeSetRefusesExcludedAliases(t *testing.T) {
 	}
 }
 
-func TestPeerHomeSetRefusesAsuiteSecretsStore(t *testing.T) {
+func TestPeerHomeSetAcceptsAsuiteSecretsOptIn(t *testing.T) {
 	_, root := goldenSyncFixture(t)
 	for _, tracked := range []bool{false, true} {
 		listName := "home-paths.txt"
@@ -114,13 +114,11 @@ func TestPeerHomeSetRefusesAsuiteSecretsStore(t *testing.T) {
 			cmd.SetErr(&out)
 			cmd.SetIn(strings.NewReader(entry + "\n"))
 			cmd.SetArgs(append(append([]string{}, args...), "set", "--json"))
-			err := cmd.Execute()
-			if err == nil || !strings.Contains(err.Error(), "asuite secrets store") ||
-				!strings.Contains(err.Error(), "must never be synced") {
-				t.Fatalf("%s accepted %q without naming the reason: %v", listName, entry, err)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("%s rejected explicit opt-in %q: %v", listName, entry, err)
 			}
-			if got, err := os.ReadFile(list); err != nil || string(got) != ".ssh\n" {
-				t.Fatalf("%s changed after refusing %q: %q, %v", listName, entry, got, err)
+			if got, err := os.ReadFile(list); err != nil || string(got) != entry+"\n" {
+				t.Fatalf("%s = %q, %v; want accepted opt-in %q", listName, got, err, entry)
 			}
 		}
 	}

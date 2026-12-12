@@ -29,8 +29,8 @@ const peerAllowHeader = `# dot peer allow.txt — secrets opt-in for machine-to-
 # Unlike the cloud mirror, a peer is another machine you already trust with
 # this workspace, and the workspace does not function there without these.
 # The transport is ssh, so these never touch a cloud provider.
-# The asuite store at /.agenthub/suite/secrets is always excluded and cannot
-# be re-included here; it moves between machines only as an age bundle.
+# /.agenthub/suite/secrets is denied by default like the other secrets below.
+# Add a matching pattern only when you intend to sync that store.
 #
 # Remove a line to stop syncing that class of secret.
 /.maru/secrets/**
@@ -71,8 +71,8 @@ const peerHomePathsHeader = `# dot peer home-paths.txt — host-local paths carr
 #
 # .claude/skills/synced is excluded in code too: each Mac downloads it from
 # the Claude account, so the copies diverge on every download.
-# .agenthub/suite/secrets is excluded in code too: asuite moves it between
-# machines only as an age bundle, never as plain files.
+# A covering host path such as .agenthub filters .agenthub/suite/secrets.
+# To opt it into the host pass, list the store or a path under it directly.
 .ssh
 .gitconfig
 .config/git
@@ -406,9 +406,10 @@ type PeerDiffOptions struct {
 // is returned with the error when the workspace plan fails a safety check,
 // so the refused deletions can be seen.
 type PeerDiffResult struct {
-	Unreachable bool
-	Plan        *PeerPlan
-	Items       *PeerRunPlan
+	Unreachable        bool
+	Plan               *PeerPlan
+	Items              *PeerRunPlan
+	SensitiveOverrides []SensitiveOverride
 }
 
 // PeerDiff reports paths where the two machines disagree.
@@ -468,7 +469,11 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	if err != nil {
 		return nil, err
 	}
-	res := &PeerDiffResult{Plan: plan}
+	sensitiveOverrides, err := PeerSensitiveOverrides(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("peer diff sensitive overrides: %w", err)
+	}
+	res := &PeerDiffResult{Plan: plan, SensitiveOverrides: sensitiveOverrides}
 	if opts.Itemize {
 		// The plan of a two-way run, with the deletions it would hold.
 		authorized, err := PeerBaselineReady(cfg)
@@ -480,6 +485,7 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 			return nil, err
 		}
 		items := newPeerRunPlan(cfg)
+		items.SensitiveOverrides = sensitiveOverrides
 		items.addPlan(plan, PlanScopeWorkspace, planRun{authorized: authorized, evidence: evidence})
 		tracked, err := planPeerHomeTracked(ctx, opts.Probe, cfg, nil, true)
 		if errors.Is(err, errPeerHomeTransition) {
@@ -570,7 +576,8 @@ type PeerSyncResult struct {
 	// held tracked host-path pass does not prevent.
 	BaselineSaved bool
 	// Plan is the itemized plan under Itemize.
-	Plan *PeerRunPlan
+	Plan               *PeerRunPlan
+	SensitiveOverrides []SensitiveOverride
 	// Hooks are the on_deactivate results of a demotion.
 	Hooks []HookResult
 }
@@ -657,6 +664,14 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 			return nil, err
 		}
 	}
+	sensitiveOverrides := SensitiveOverrides(cfg.AllowPatterns)
+	if !opts.SkipHome {
+		hostOverrides, err := PeerHomeSensitiveOverrides(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("peer sync sensitive overrides: %w", err)
+		}
+		sensitiveOverrides = mergeSensitiveOverrides(sensitiveOverrides, hostOverrides)
+	}
 
 	// The linked-worktree exclude is a sticky union of the stored list, local
 	// detection and the remote's report (#135): both machines must apply the
@@ -733,6 +748,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	var runPlan *PeerRunPlan
 	if opts.Itemize {
 		runPlan = newPeerRunPlan(cfg)
+		runPlan.SensitiveOverrides = sensitiveOverrides
 		runPlan.addPlan(plan, PlanScopeWorkspace, planRun{pushOnly: opts.PushOnly, pullOnly: opts.PullOnly, authorized: baselineReady, evidence: tombstones})
 	}
 	// A target marker authorizes destructive transitions. An initial
@@ -933,7 +949,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	if runPlan != nil {
 		runPlan.sortItems()
 	}
-	return &PeerSyncResult{Complete: complete, BaselineSaved: baselineSaved, QuarantinedHere: quarantinedHere, QuarantinedOnPeer: quarantinedOnPeer, ConflictStamp: conflict.Timestamp, Plan: runPlan}, nil
+	return &PeerSyncResult{Complete: complete, BaselineSaved: baselineSaved, QuarantinedHere: quarantinedHere, QuarantinedOnPeer: quarantinedOnPeer, ConflictStamp: conflict.Timestamp, Plan: runPlan, SensitiveOverrides: sensitiveOverrides}, nil
 }
 
 // recordPeerRun stamps a finished peer run onto state.yaml. A held run still
