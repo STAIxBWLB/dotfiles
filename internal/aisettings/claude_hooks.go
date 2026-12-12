@@ -962,7 +962,8 @@ func runHookOnce(h claudeHook, home, cwd string, input []byte) string {
 		// Claude Code reads the last non-empty stdout line as the path and
 		// checks it against the repository, which the test does not have.
 		out := strings.TrimSpace(stdout.String())
-		if out == "" || strings.HasPrefix(out[strings.LastIndexByte(out, '\n')+1:], "{") || json.Valid([]byte(out)) {
+		last := out[strings.LastIndexByte(out, '\n')+1:]
+		if out == "" || json.Valid([]byte(last)) || json.Valid([]byte(out)) {
 			return "stdout has no worktree path; print the path of the worktree the hook created as the last line, not JSON"
 		}
 	case len(bytes.TrimSpace(stdout.Bytes())) > 0 && !json.Valid(stdout.Bytes()):

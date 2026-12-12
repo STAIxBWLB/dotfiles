@@ -103,7 +103,9 @@ func TestClaudeHookWorktreeCreateOutput(t *testing.T) {
 	for body, ok := range map[string]bool{
 		"echo banner; echo \"$PWD/wt\"": true,
 		"echo wt":                       true,
+		"echo '{wt'":                    true,
 		"echo '{}'":                     false,
+		"echo banner; echo '[]'":        false,
 		"printf '{\n}\n'":               false,
 		"true":                          false,
 	} {
