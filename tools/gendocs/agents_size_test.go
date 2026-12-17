@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -40,12 +41,16 @@ func instructionInput(personal, root []byte) []byte {
 
 // checkAgentsBytes reports the first byte limit a root AGENTS.md breaks.
 func checkAgentsBytes(root []byte) error {
-	if len(root) > rootAgentsBudget {
-		return fmt.Errorf("AGENTS.md is %d B, over the %d B budget; shorten project prose or get an owner-approved exception", len(root), rootAgentsBudget)
+	return checkAgentsBytesWithin(root, rootAgentsBudget, clientInstructionLimit)
+}
+
+func checkAgentsBytesWithin(root []byte, budget, limit int) error {
+	if len(root) > budget {
+		return fmt.Errorf("AGENTS.md is %d B, over the %d B budget; shorten project prose or get an owner-approved exception", len(root), budget)
 	}
 	personal := bytes.Repeat([]byte("p"), personalAgentsAllowance)
-	if n := len(instructionInput(personal, root)); n > clientInstructionLimit {
-		return fmt.Errorf("a %d B personal file plus AGENTS.md (%d B) and headers is %d B, over %d B", personalAgentsAllowance, len(root), n, clientInstructionLimit)
+	if n := len(instructionInput(personal, root)); n > limit {
+		return fmt.Errorf("a %d B personal file plus AGENTS.md (%d B) and headers is %d B, over %d B; shorten AGENTS.md, or review personalAgentsAllowance with the owner", personalAgentsAllowance, len(root), n, limit)
 	}
 	return nil
 }
@@ -60,17 +65,37 @@ func TestRootAgentsFitsItsByteBudget(t *testing.T) {
 	}
 }
 
-// Negative controls: an oversized root is refused, and so is a root of
-// exactly the budget when the limit leaves no room for it.
+// The budget check runs only when CI's decision step sees a test input, so a
+// PR that changes only AGENTS.md must count as one.
+func TestAgentsIsACITestInput(t *testing.T) {
+	wf, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "test.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s*TEST_INPUTS: '([^']+)'`).FindSubmatch(wf)
+	if m == nil {
+		t.Fatal("no TEST_INPUTS in .github/workflows/test.yaml; the agents budget test needs a decision input that names AGENTS.md")
+	}
+	if !regexp.MustCompile(string(m[1])).MatchString("AGENTS.md") {
+		t.Fatalf("TEST_INPUTS %s does not match AGENTS.md; add AGENTS\\.md$ so an AGENTS.md-only PR runs this check", m[1])
+	}
+}
+
+// Negative controls, each at its exact boundary: the root budget, and the
+// combined limit with a root inside the budget.
 func TestAgentsByteChecksDetectOversize(t *testing.T) {
 	if checkAgentsBytes(bytes.Repeat([]byte("r"), rootAgentsBudget+1)) == nil {
-		t.Fatal("an oversized root passed")
+		t.Fatal("a root one byte over rootAgentsBudget passed; check the root comparison in checkAgentsBytesWithin")
 	}
-	if checkAgentsBytes(bytes.Repeat([]byte("r"), rootAgentsBudget)) != nil {
-		t.Fatal("a root at the budget was refused")
+	if err := checkAgentsBytes(bytes.Repeat([]byte("r"), rootAgentsBudget)); err != nil {
+		t.Fatalf("a root at rootAgentsBudget was refused (%v); check the root comparison in checkAgentsBytesWithin", err)
 	}
-	personal := bytes.Repeat([]byte("p"), personalAgentsAllowance)
-	if n := len(instructionInput(personal, bytes.Repeat([]byte("r"), clientInstructionLimit-personalAgentsAllowance))); n <= clientInstructionLimit {
-		t.Fatalf("combined input of %d B was not over %d B", n, clientInstructionLimit)
+	root := bytes.Repeat([]byte("r"), 100)
+	total := len(instructionInput(bytes.Repeat([]byte("p"), personalAgentsAllowance), root))
+	if err := checkAgentsBytesWithin(root, rootAgentsBudget, total); err != nil {
+		t.Fatalf("combined input at the limit was refused (%v); check the combined comparison", err)
+	}
+	if checkAgentsBytesWithin(root, rootAgentsBudget, total-1) == nil {
+		t.Fatal("combined input one byte over the limit passed; check the combined comparison and the headers in instructionInput")
 	}
 }
