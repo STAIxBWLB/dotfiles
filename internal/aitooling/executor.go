@@ -160,7 +160,7 @@ func (e *Engine) environment() []string {
 	env := os.Environ()
 	if e.opts.ExplicitHome {
 		// Do not let an inherited account profile redirect an explicit-home run.
-		for _, k := range []string{"CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "AGENTS_HOME", "CLAUDE_MEM_DATA_DIR", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GROK_DEPLOYMENT_KEY", "XAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "NPM_CONFIG_PREFIX", "npm_config_prefix", "UV_TOOL_DIR", "UV_TOOL_BIN_DIR"} {
+		for _, k := range []string{"CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "AGENTS_HOME", "CLAUDE_MEM_DATA_DIR", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GROK_DEPLOYMENT_KEY", "XAI_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "NPM_CONFIG_PREFIX", "npm_config_prefix", "UV_TOOL_DIR", "UV_TOOL_BIN_DIR"} {
 			env = setEnv(env, k, "")
 		}
 	}

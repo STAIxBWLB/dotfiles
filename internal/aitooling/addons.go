@@ -27,8 +27,11 @@ func (e *Engine) addon(ctx context.Context, en Entry, s config.AIToolingConfig, 
 			r.Status = "deferred-conflict"
 			r.Detail = rulesConflictDetail
 			r.Installed, _ = e.pluginVersion(ctx, agent, ponytailSelector)
-		case en.ID == "ponytail" && agent == "claude" && e.otherRulesPluginBlocks(aleanSelector, "ponytail", &r):
+		case en.ID == "ponytail" && agent == "claude" && e.otherRulesPluginBlocks(ctx, aleanSelector, "ponytail", &r):
 			r.Installed, _ = e.pluginVersion(ctx, agent, ponytailSelector)
+		case en.ID == "ponytail" && agent == "claude":
+			r = e.plugin(ctx, en.ID, agent, s.Pins[en.ID], op)
+			e.enableClaudePlugin(ctx, &r, ponytailSelector, op)
 		case agent == "claude" || agent == "codex":
 			r = e.plugin(ctx, en.ID, agent, s.Pins[en.ID], op)
 		case en.ID == "ponytail" && agent == "grok":
@@ -82,6 +85,11 @@ func pluginCommands(agent string, spec pluginSpec, installed string, marketExist
 func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation) ItemResult {
 	spec := pluginSpecs()[id]
 	r := ItemResult{ID: id + "/" + agent, Kind: "integration"}
+	if agent == "claude" && !e.opts.ExplicitHome && os.Getenv("CLAUDE_CODE_PLUGIN_CACHE_DIR") != "" {
+		r.Status = "deferred-provenance"
+		r.Detail = "CLAUDE_CODE_PLUGIN_CACHE_DIR moves Claude plugin files outside the profile dot checks; unset it, then rerun"
+		return r
+	}
 	if e.pluginOtherSource(ctx, agent, strings.Split(spec.selector, "@")[0], spec.selector) {
 		r.Status = "deferred-provenance"
 		r.Detail = "same plugin is installed from another source; preserve source and migrate explicitly"

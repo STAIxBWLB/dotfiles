@@ -196,37 +196,132 @@ func TestAleanStatusPrefersTheStandaloneThePluginRuns(t *testing.T) {
 	}
 }
 
-// Reselecting alean turns a plugin the profile disabled back on.
-func TestDisabledAleanPluginIsEnabled(t *testing.T) {
+// Reselecting a rules plugin turns it back on when Claude reports it not
+// enabled, whether settings.json says false, has no entry, or a managed
+// setting decides. Without the CLI the profile's settings.json is read.
+func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 	e := testEngine(t)
 	e.opts.DryRun = true
-	writeClaudePlugins(t, e, `{"plugins":{"alean@agent-lean":[{"scope":"user","version":"0.5.0","installPath":"/fixture"}]}}`)
 	writeClaudeSettings(t, e, `{"enabledPlugins":{"alean@agent-lean":false}}`)
-	e.exec = func(_ context.Context, c command) (string, error) { return "", os.ErrNotExist }
 	plugin := ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
-	e.enableAleanPlugin(context.Background(), &plugin, Ensure)
-	if plugin.Status != "planned" || !strings.Contains(plugin.Detail, "claude plugin enable alean@agent-lean --scope user") {
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Ensure)
+	if plugin.Status != "planned" || !strings.Contains(plugin.Detail, "claude plugin enable alean@agent-lean --scope user") || !strings.Contains(plugin.Detail, "CLAUDE_CONFIG_DIR=") {
 		t.Fatalf("dry run = %+v", plugin)
 	}
 	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
-	e.enableAleanPlugin(context.Background(), &plugin, Inspect)
-	if plugin.Status != "disabled" {
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Inspect)
+	if plugin.Status != "disabled" || !strings.Contains(plugin.Detail, "claude plugin enable alean@agent-lean") {
 		t.Fatalf("inspect = %+v", plugin)
 	}
+	// A partial install keeps its own failure; nothing is enabled.
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.4.0", Status: "partial", Detail: "unverified"}
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Ensure)
+	if plugin.Status != "partial" || plugin.Detail != "unverified" {
+		t.Fatalf("partial = %+v", plugin)
+	}
 
+	// With the CLI, its effective state decides; settings.json has no entry.
 	e.opts.DryRun = false
+	writeClaudeSettings(t, e, `{}`)
 	claude := fakeBinary(t, e, "claude")
+	enabled := false
 	e.exec = func(_ context.Context, c command) (string, error) {
-		if c.Path != claude || strings.Join(c.Args, " ") != "plugin enable alean@agent-lean --scope user" {
-			t.Fatalf("unexpected command %s", commandDiagnostic(c))
+		switch {
+		case c.Path == claude && strings.Join(c.Args, " ") == "plugin list --json":
+			return `[{"id":"alean@agent-lean","scope":"user","enabled":` + map[bool]string{true: "true", false: "false"}[enabled] + `}]`, nil
+		case c.Path == claude && strings.Join(c.Args, " ") == "plugin enable alean@agent-lean --scope user":
+			enabled = true
+			return "", nil
 		}
-		writeClaudeSettings(t, e, `{"enabledPlugins":{"alean@agent-lean":true}}`)
+		t.Fatalf("unexpected command %s", commandDiagnostic(c))
 		return "", nil
 	}
 	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
-	e.enableAleanPlugin(context.Background(), &plugin, Ensure)
-	if plugin.Status != "pending-trust" {
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Ensure)
+	if plugin.Status != "pending-trust" || !enabled {
 		t.Fatalf("apply = %+v", plugin)
+	}
+}
+
+// A ponytail enabled only by a managed setting still blocks the switch:
+// Claude's own answer, not the user file, decides.
+func TestManagedRulesPluginBlocksTheSwitch(t *testing.T) {
+	e := testEngine(t)
+	e.opts.DryRun = true
+	writeClaudeSettings(t, e, `{"enabledPlugins":{"ponytail@ponytail":false}}`)
+	claude := fakeBinary(t, e, "claude")
+	e.exec = func(_ context.Context, c command) (string, error) {
+		if c.Path == claude && strings.Join(c.Args, " ") == "plugin list --json" {
+			return `[{"id":"ponytail@ponytail","scope":"managed","enabled":true}]`, nil
+		}
+		t.Fatalf("unexpected command %s", commandDiagnostic(c))
+		return "", nil
+	}
+	var p ItemResult
+	if !e.otherRulesPluginBlocks(context.Background(), ponytailSelector, "alean", &p) || p.Status != "deferred-conflict" || !strings.Contains(p.Detail, "managed") {
+		t.Fatalf("plugin = %+v", p)
+	}
+}
+
+// A data-home link the Suite migration made is the Suite's alean, not a
+// standalone one; the plugin's own wrapper on PATH is never run.
+func TestAleanBinaryClassifiesSuiteLinksAndSkipsThePluginWrapper(t *testing.T) {
+	e := testEngine(t)
+	launcher := filepath.Join(e.opts.HomeDir, ".agenthub", "suite", "bin", ".asuite-launcher")
+	data := filepath.Join(e.opts.HomeDir, ".local", "share", "alean", "bin", "alean")
+	for _, dir := range []string{filepath.Dir(launcher), filepath.Dir(data)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(launcher, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, data); err != nil {
+		t.Fatal(err)
+	}
+	if p, standalone := e.aleanBinary(true); p != data || standalone {
+		t.Fatalf("aleanBinary = %s, %v", p, standalone)
+	}
+
+	wrapperDir := filepath.Join(e.profile("claude"), "plugins", "cache", "agent-lean", "alean", "0.5.0", "bin")
+	if err := os.MkdirAll(wrapperDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrapperDir, "alean"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapperDir)
+	if p, _ := e.aleanBinary(false); p != "" {
+		t.Fatalf("plugin wrapper chosen: %s", p)
+	}
+}
+
+// A Suite version link that names no installed version is unknown, not installed.
+func TestBrokenSuiteVersionLinkIsUnknown(t *testing.T) {
+	e := testEngine(t)
+	store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
+	launcher := filepath.Join(store, "bin", ".asuite-launcher")
+	for _, dir := range []string{filepath.Dir(launcher), filepath.Join(store, "pkgs", "alean"), filepath.Join(e.opts.HomeDir, ".local", "bin")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(launcher, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("0.5.0", filepath.Join(store, "pkgs", "alean", "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, filepath.Join(e.opts.HomeDir, ".local", "bin", "alean")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"codex"}, Tools: []string{"alean"}}, Inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := findItem(t, r, "alean"); b.Status != "unknown" {
+		t.Fatalf("binary = %+v", b)
 	}
 }
 
