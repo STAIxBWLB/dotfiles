@@ -2,7 +2,9 @@ package aisettings
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -233,5 +235,85 @@ func TestClaudeHookTargetsEscapeHome(t *testing.T) {
 	got := (&ClaudeHooksManager{HomeDir: home}).Targets()
 	if len(got) != 2 || got[1] != settings {
 		t.Fatalf("Targets = %q; want the Orca profile settings %s", got, settings)
+	}
+}
+
+func TestClaudeHooksSessionStartRetirement(t *testing.T) {
+	home := t.TempDir()
+	m := &ClaudeHooksManager{
+		Runner: dotexec.NewRunner(false, slog.Default()), HomeDir: home, ExplicitHome: true,
+	}
+	source := filepath.Join(home, ClaudeHooksSourceRelPath, "summary.sh")
+	deployed := filepath.Join(home, ".claude", "hooks", "summary.sh")
+	backup := filepath.Join(home, "summary.sh")
+	const script = "#!/bin/sh\n# dot-hook: event=SessionStart matcher=startup|compact timeout=5\nexit 0\n"
+	mustWriteFile(t, source, script)
+
+	// The two profiles differ so copying one over the other cannot pass.
+	profiles := map[string]string{
+		filepath.Join(home, ".claude", "settings.json"):                     "light",
+		filepath.Join(home, orcaProfilesDir, "p1", "home", "settings.json"): "dark",
+	}
+	settings := func(theme string, managed bool) string {
+		t.Helper()
+		extra := ""
+		if managed {
+			extra = fmt.Sprintf(`,{"matcher":"startup|compact","hooks":[{"type":"command","command":%q,"timeout":5}]}`,
+				claudeHookCommand(deployed, "summary"))
+		}
+		raw := fmt.Sprintf(`{"theme":%q,"hooks":{
+			"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"amem hook SessionStart"}]}%s],
+			"Stop":[{"hooks":[{"type":"command","command":"echo keep"}]}]}}`, theme, extra)
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, []byte(raw), "", "  "); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String() + "\n"
+	}
+	for path, theme := range profiles {
+		mustWriteFile(t, path, settings(theme, false))
+	}
+	apply := func(phase string, managed bool) []string {
+		t.Helper()
+		result, err := m.Apply(false)
+		if err != nil {
+			t.Fatalf("%s: %v", phase, err)
+		}
+		for path, theme := range profiles {
+			if got, want := snapshotFile(t, path).body, settings(theme, managed); got != want {
+				t.Fatalf("%s: %s = %s, want %s", phase, path, got, want)
+			}
+		}
+		if got := snapshotFile(t, deployed).body; got != script {
+			t.Fatalf("%s: deployed copy changed or disappeared", phase)
+		}
+		return result.Written
+	}
+
+	apply("initial", true)
+	if err := os.Rename(source, backup); err != nil {
+		t.Fatal(err)
+	}
+	apply("retire", false)
+	if written := apply("repeat", false); len(written) != 0 {
+		t.Fatalf("second apply wrote %v", written)
+	}
+	st, err := m.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Unmanaged) != 1 || st.Unmanaged[0].Path != deployed || len(st.Unmanaged[0].RegisteredIn) != 0 {
+		t.Fatalf("want one unregistered copy, got %+v", st.Unmanaged)
+	}
+	if err := os.Rename(backup, source); err != nil {
+		t.Fatal(err)
+	}
+	apply("rollback", true)
+	st, err = m.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Unmanaged) != 0 || len(st.Scripts) != 1 || st.Scripts[0].State != "in-sync" {
+		t.Fatalf("rollback did not restore management: %+v", st)
 	}
 }
