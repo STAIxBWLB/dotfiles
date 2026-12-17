@@ -22,8 +22,21 @@ func Catalog() []Entry {
 		{"antigravity", "agent", "Antigravity CLI", "agy"},
 		{"ripwire", "tool", "ripwire", "ripwire"}, {"ocr", "tool", "Open Code Review", "ocr"},
 		{"gsd", "tool", "GSD", "gsd"}, {"ponytail", "tool", "ponytail", ""},
+		{"alean", "tool", "alean", "alean"},
 	}
 }
+
+// RulesPluginConflict refuses a selection that enables two Claude Code plugins
+// which both inject coding rules at session start. A saved selection with both
+// is still read: the engine reports the conflict and changes neither plugin.
+func RulesPluginConflict(s config.AIToolingConfig) error {
+	if slices.Contains(s.Tools, "alean") && slices.Contains(s.Tools, "ponytail") {
+		return fmt.Errorf("%s", rulesConflictDetail)
+	}
+	return nil
+}
+
+const rulesConflictDetail = "alean and ponytail both inject coding rules at Claude Code session start; select one of them for this profile"
 
 var stableVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
 

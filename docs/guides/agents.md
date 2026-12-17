@@ -29,7 +29,14 @@ dot ai tools apply
 dot ai update --check --json
 ```
 
-The add-on allowlist is **ripwire, Open Code Review (`ocr`), GSD and ponytail**.
+The add-on allowlist is **ripwire, Open Code Review (`ocr`), GSD, ponytail and
+alean**. alean's binary comes from the Suite family (`dot ai family`); selecting
+alean installs and enables its Claude Code plugin (`alean@agent-lean`) with the
+`claude plugin` CLI, and other hosts get its rules from the family instruction
+block. alean and ponytail both inject rules at Claude Code session start, so
+setup refuses a selection with both; a saved selection with both is reported
+as `deferred-conflict` and neither plugin changes. Status shows the binary and
+plugin versions as separate items.
 Native, portable, partial, unsupported and pending-trust states must be read
 separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection

@@ -128,7 +128,7 @@ func TestCatalogAndSelectionAllowlist(t *testing.T) {
 	if !reflect.DeepEqual(agents, []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity"}) {
 		t.Fatal(agents)
 	}
-	if !reflect.DeepEqual(tools, []string{"ripwire", "ocr", "gsd", "ponytail"}) {
+	if !reflect.DeepEqual(tools, []string{"ripwire", "ocr", "gsd", "ponytail", "alean"}) {
 		t.Fatal(tools)
 	}
 	for _, bad := range []string{"skills", "firecrawl", "cursor", "agent-hub"} {

@@ -16,7 +16,7 @@ import (
 func newAISetupCmd() *cobra.Command {
 	c := &cobra.Command{Use: "setup", Short: "Select agent CLIs, add-ons, instructions and skills", Args: cobra.NoArgs, RunE: runAISetup}
 	c.Flags().String("agents", "", "selected agent IDs, comma separated (empty selects none)")
-	c.Flags().String("tools", "", "selected add-on IDs: ripwire,ocr,gsd,ponytail")
+	c.Flags().String("tools", "", "selected add-on IDs: ripwire,ocr,gsd,ponytail,alean (alean and ponytail exclude each other)")
 	c.Flags().String("skills", "", "selected askill skill names, comma separated")
 	c.Flags().Bool("non-interactive", false, "require explicit or saved selections without prompting")
 	return c
@@ -112,6 +112,9 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 	}
 	if err := aitooling.ValidateSelection(*selection); err != nil {
 		return err
+	}
+	if err := aitooling.RulesPluginConflict(*selection); err != nil {
+		return usageError(cmd, err)
 	}
 	p := printerFrom(cmd)
 	p.KV("Agents", strings.Join(selection.Agents, ", "))

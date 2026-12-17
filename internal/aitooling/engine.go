@@ -129,7 +129,9 @@ func (e *Engine) Run(ctx context.Context, s config.AIToolingConfig, op Operation
 			return r, ctx.Err()
 		}
 		var items []ItemResult
-		if entry.Kind == "agent" || entry.ID == "ripwire" || entry.ID == "ocr" {
+		if entry.ID == "alean" {
+			items = e.alean(ctx, s, op)
+		} else if entry.Kind == "agent" || entry.ID == "ripwire" || entry.ID == "ocr" {
 			items = []ItemResult{e.binary(ctx, entry, s.Pins[entry.ID], op)}
 			if entry.ID == "ripwire" {
 				if op == Inspect || e.opts.DryRun || items[0].Installed != "" && (items[0].Status == "installed" || items[0].Status == "updated" || items[0].Status == "up-to-date" || items[0].Status == "pinned") {

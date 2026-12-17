@@ -360,7 +360,7 @@ func TestSavedSelectionNamingClaudeMemKeepsWorking(t *testing.T) {
 	}
 }
 
-func TestToolsListNamesFourAddonsAndNoMemoryAddon(t *testing.T) {
+func TestToolsListNamesFiveAddonsAndNoMemoryAddon(t *testing.T) {
 	out, errOut, err := runDotForTest("--home", t.TempDir(), "ai", "tools", "list")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errOut)
@@ -368,7 +368,7 @@ func TestToolsListNamesFourAddonsAndNoMemoryAddon(t *testing.T) {
 	if strings.Contains(out, "claude-mem") || strings.Contains(out, "amem") {
 		t.Fatalf("a memory add-on is still in the catalog:\n%s", out)
 	}
-	for _, want := range []string{"ripwire", "ocr", "gsd", "ponytail"} {
+	for _, want := range []string{"ripwire", "ocr", "gsd", "ponytail", "alean"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("catalog lost %s:\n%s", want, out)
 		}
@@ -432,5 +432,17 @@ func TestMemoryStatusWarnsOnlyOutsideTheSupportedRange(t *testing.T) {
 				t.Errorf("warned=%v, want %v:\n%s%s", got, c.warn, out, errOut)
 			}
 		})
+	}
+}
+
+func TestAISetupRefusesBothRulesPlugins(t *testing.T) {
+	home := t.TempDir()
+	_, errOut, err := runDotForTest("--home", home, "ai", "setup", "--agents=claude", "--tools=alean,ponytail", "--non-interactive", "--dry-run")
+	if err == nil {
+		t.Fatal("setup accepted alean and ponytail together")
+	}
+	msg := err.Error() + errOut
+	if !strings.Contains(msg, "alean") || !strings.Contains(msg, "ponytail") {
+		t.Fatalf("refusal does not name both: %v\n%s", err, errOut)
 	}
 }

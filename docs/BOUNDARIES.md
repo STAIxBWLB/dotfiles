@@ -8,7 +8,8 @@ setup to it. Native, plugin, and system bundles remain owned by their installers
 
 The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
 OpenCode, Genspark Gencode, pi and Antigravity. The automatic add-on catalog
-is limited to ripwire, Open Code Review, GSD and ponytail. Project memory is
+is limited to ripwire, Open Code Review, GSD, ponytail and alean (its plugin
+only; the Suite family installs its binary). Project memory is
 amem. Dot delegates its installation to asuite and manages registration as
 described under `~/.copilot/mcp-config.json` below. claude-mem is retired, and dot neither
 reads nor writes what is left of it.

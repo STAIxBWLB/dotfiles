@@ -23,6 +23,9 @@ func (e *Engine) addon(ctx context.Context, en Entry, s config.AIToolingConfig, 
 	for _, agent := range s.Agents {
 		r := ItemResult{ID: en.ID + "/" + agent, Kind: "integration"}
 		switch {
+		case en.ID == "ponytail" && agent == "claude" && slices.Contains(s.Tools, "alean"):
+			r.Status = "deferred-conflict"
+			r.Detail = rulesConflictDetail
 		case agent == "claude" || agent == "codex":
 			r = e.plugin(ctx, en.ID, agent, s.Pins[en.ID], op)
 		case en.ID == "ponytail" && agent == "grok":
@@ -47,7 +50,31 @@ func pluginSpecs() map[string]pluginSpec {
 	return map[string]pluginSpec{
 		"ponytail": {selector: "ponytail@ponytail", market: "ponytail", source: "DietrichGebert/ponytail", metadata: "https://raw.githubusercontent.com/DietrichGebert/ponytail/main/.claude-plugin/plugin.json"},
 		"ocr":      {selector: "open-code-review@open-code-review", market: "open-code-review", source: "alibaba/open-code-review", metadata: "https://raw.githubusercontent.com/alibaba/open-code-review/main/plugins/open-code-review/claude-code/.claude-plugin/plugin.json"},
+		"alean":    {selector: "alean@agent-lean", market: "agent-lean", source: "STAIxBWLB/agent-lean", metadata: "https://raw.githubusercontent.com/STAIxBWLB/agent-lean/main/plugin/.claude-plugin/plugin.json"},
 	}
+}
+
+// pluginCommands lists the native plugin CLI calls an install or update makes,
+// so a dry run can show them. Each entry is the argv after the agent binary.
+func pluginCommands(agent string, spec pluginSpec, installed string, marketExists bool) [][]string {
+	var cmds [][]string
+	if !marketExists {
+		cmds = append(cmds, []string{"plugin", "marketplace", "add", spec.source})
+	}
+	verb := "update"
+	if agent == "codex" {
+		verb = "upgrade"
+	}
+	cmds = append(cmds, []string{"plugin", "marketplace", verb, spec.market})
+	switch {
+	case agent == "codex":
+		cmds = append(cmds, []string{"plugin", "add", spec.selector})
+	case installed != "":
+		cmds = append(cmds, []string{"plugin", "update", spec.selector, "--scope", "user"})
+	default:
+		cmds = append(cmds, []string{"plugin", "install", spec.selector, "--scope", "user"})
+	}
+	return cmds
 }
 func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation) ItemResult {
 	spec := pluginSpecs()[id]
@@ -93,9 +120,14 @@ func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation
 		r.Detail = "update available; run dot ai update"
 		return r
 	}
+	marketPath := filepath.Join(e.profile(agent), "plugins", "marketplaces", spec.market)
 	if e.opts.DryRun {
 		r.Status = "planned"
-		r.Detail = "native targeted plugin installation: " + spec.selector
+		var shown []string
+		for _, args := range pluginCommands(agent, spec, r.Installed, pathExists(marketPath)) {
+			shown = append(shown, agent+" "+strings.Join(args, " "))
+		}
+		r.Detail = "would run: " + strings.Join(shown, "; ")
 		return r
 	}
 	if installPath != "" && !e.pluginIntegrity(ctx, r.ID, agent, spec.selector, installPath) {
@@ -109,7 +141,7 @@ func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation
 		r.Detail = agent + " CLI missing"
 		return r
 	}
-	marketPath := filepath.Join(e.profile(agent), "plugins", "marketplaces", spec.market)
+	cmds := pluginCommands(agent, spec, r.Installed, pathExists(marketPath))
 	if pathExists(marketPath) {
 		if e.localPluginChanges(ctx, marketPath) {
 			r.Status = "deferred-local-change"
@@ -130,11 +162,7 @@ func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation
 			return r
 		}
 	}
-	verb := "update"
-	if agent == "codex" {
-		verb = "upgrade"
-	}
-	if _, err = e.run(ctx, bin, "plugin", "marketplace", verb, spec.market); err != nil {
+	if _, err = e.run(ctx, bin, cmds[len(cmds)-2]...); err != nil {
 		r.Status = "failed"
 		r.Detail = err.Error()
 		return r
@@ -144,14 +172,7 @@ func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation
 		r.Detail = "refreshed native marketplace cannot verify the resolved stable plugin version; installation deferred"
 		return r
 	}
-	args := []string{"plugin", "install", spec.selector, "--scope", "user"}
-	if r.Installed != "" {
-		args = []string{"plugin", "update", spec.selector, "--scope", "user"}
-	}
-	if agent == "codex" {
-		args = []string{"plugin", "add", spec.selector}
-	}
-	if _, err = e.run(ctx, bin, args...); err != nil {
+	if _, err = e.run(ctx, bin, cmds[len(cmds)-1]...); err != nil {
 		r.Status = "failed"
 		r.Detail = err.Error()
 		return r
