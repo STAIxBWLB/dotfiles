@@ -446,6 +446,31 @@ type SuiteBlockResult struct {
 var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 var dotBlockMarker = regexp.MustCompile(`<!-- dotfiles:[^\r\n]*?:(?:start|end) -->`)
 
+// Match each end to its own start. An unrelated end cannot close an
+// enclosing block or make its headings editable.
+type openInstructionBlocks map[string]int
+
+func (open openInstructionBlocks) scan(text string) {
+	for _, marker := range dotBlockMarker.FindAllString(text, -1) {
+		if name, start := strings.CutSuffix(marker, ":start -->"); start {
+			open[name]++
+		} else {
+			name := strings.TrimSuffix(marker, ":end -->")
+			if open[name] > 1 {
+				open[name]--
+			} else {
+				delete(open, name)
+			}
+		}
+	}
+}
+
+func nestedInstructionBlock(before, body string) bool {
+	open := openInstructionBlocks{}
+	open.scan(before)
+	return len(open) != 0 || dotBlockMarker.MatchString(body)
+}
+
 // ApplySuiteBlocks updates the returned blocks and removes the retired
 // claude-mem block. It backs up the source once before replacing it. A malformed
 // record or marker leaves the source intact.
@@ -500,7 +525,7 @@ func removeInstructionBlock(content, name, startMarker, endMarker string) (strin
 	}
 	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
 	if starts != 1 || ends != 1 || end < start+len(startMarker) ||
-		dotBlockMarker.MatchString(content[start+len(startMarker):end]) {
+		nestedInstructionBlock(content[:start], content[start+len(startMarker):end]) {
 		return "", fmt.Errorf("malformed, duplicate or nested %s markers; edit the file so the block has one start and one end marker, then apply again", name)
 	}
 	head, tail := content[:start], content[end+len(endMarker):]
@@ -555,6 +580,9 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 	}
 	replacement += end
 	if !strings.Contains(content, start) && !strings.Contains(content, end) {
+		if nestedInstructionBlock(content, "") {
+			return "", fmt.Errorf("cannot append %s inside an unclosed managed block; restore its end marker before applying", block.Tool)
+		}
 		separator := ""
 		if content != "" && block.Tool == claudeRulesPlugin {
 			// One separator, whatever the ending, so the Claude render can
@@ -570,7 +598,7 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 		return content + separator + replacement + newline, nil
 	}
 	i, j := strings.Index(content, start), strings.Index(content, end)
-	if i >= 0 && j >= i+len(start) && dotBlockMarker.MatchString(content[i+len(start):j]) {
+	if i >= 0 && j >= i+len(start) && nestedInstructionBlock(content[:i], content[i+len(start):j]) {
 		return "", fmt.Errorf("nested managed markers for %s; reconcile them before applying", block.Tool)
 	}
 	return patchBlock(content, start, end, replacement)
@@ -927,7 +955,10 @@ func (m *AgentsManager) authorSection(section, value string) (*AuthorResult, err
 	if err != nil {
 		return nil, err
 	}
-	next := setMarkdownSection(string(data), section, value)
+	next, err := setMarkdownSection(string(data), section, value)
+	if err != nil {
+		return nil, err
+	}
 	changed := normalizedHash(data) != normalizedHash([]byte(next))
 	if changed {
 		if err := m.runner().WriteFile(path, []byte(next), 0o644); err != nil {
@@ -962,14 +993,20 @@ func (m *AgentsManager) authorInteractive() (*AuthorResult, error) {
 		case "r", "replace":
 			fmt.Fprint(m.out(), "New value: ")
 			value, _ := reader.ReadString('\n')
-			doc = setMarkdownSection(doc, section, strings.TrimRight(value, "\r\n"))
+			doc, err = setMarkdownSection(doc, section, value)
+			if err != nil {
+				return nil, err
+			}
 			changed = append(changed, section)
 		case "e", "edit":
 			value, err := editTextInEditor(current)
 			if err != nil {
 				return nil, err
 			}
-			doc = setMarkdownSection(doc, section, value)
+			doc, err = setMarkdownSection(doc, section, value)
+			if err != nil {
+				return nil, err
+			}
 			changed = append(changed, section)
 		case "d", "delete":
 			doc = deleteMarkdownSection(doc, section)
@@ -1246,11 +1283,14 @@ func stripManagedHeader(data []byte) []byte {
 	return []byte(s)
 }
 
-func setMarkdownSection(doc, section, value string) string {
+func setMarkdownSection(doc, section, value string) (string, error) {
 	section = strings.TrimSpace(section)
 	value = strings.TrimRight(value, "\r\n")
 	lines := splitMarkdownLines(strings.TrimRight(doc, "\r\n"))
-	start, end := findMarkdownSection(lines, section)
+	start, end, err := editableMarkdownSection(lines, section)
+	if err != nil {
+		return doc, err
+	}
 	replacement := []string{"## " + section}
 	if value != "" {
 		replacement = append(replacement, strings.Split(value, "\n")...)
@@ -1259,12 +1299,12 @@ func setMarkdownSection(doc, section, value string) string {
 		next := append([]string{}, lines[:start]...)
 		next = append(next, replacement...)
 		next = append(next, lines[end:]...)
-		return strings.TrimRight(strings.Join(next, "\n"), "\n") + "\n"
+		return strings.TrimRight(strings.Join(next, "\n"), "\n") + "\n", nil
 	}
 	if len(lines) == 1 && lines[0] == "" {
-		return strings.Join(replacement, "\n") + "\n"
+		return strings.Join(replacement, "\n") + "\n", nil
 	}
-	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + strings.Join(replacement, "\n") + "\n"
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + strings.Join(replacement, "\n") + "\n", nil
 }
 
 func deleteMarkdownSection(doc, section string) string {
@@ -1288,20 +1328,34 @@ func markdownSection(doc, section string) string {
 }
 
 func findMarkdownSection(lines []string, section string) (int, int) {
+	// For reads and deletes a managed heading is not a user section.
+	start, end, _ := editableMarkdownSection(lines, section)
+	return start, end
+}
+
+func editableMarkdownSection(lines []string, section string) (int, int, error) {
 	needle := strings.ToLower(strings.TrimSpace(section))
 	start := -1
+	open := openInstructionBlocks{}
+	managed := false
 	for i, line := range lines {
+		open.scan(line)
 		heading, ok := h2HeadingName(line)
-		if !ok {
+		if !ok || strings.ToLower(heading) != needle {
 			continue
 		}
-		if strings.ToLower(heading) == needle {
-			start = i
-			break
+		if len(open) != 0 {
+			managed = true
+			continue
 		}
+		start = i
+		break
 	}
 	if start < 0 {
-		return -1, -1
+		if managed {
+			return -1, -1, fmt.Errorf("section %q belongs to a managed block; choose a different --section for your instructions", section)
+		}
+		return -1, -1, nil
 	}
 	end := len(lines)
 	for i := start + 1; i < len(lines); i++ {
@@ -1311,7 +1365,7 @@ func findMarkdownSection(lines []string, section string) (int, int) {
 		}
 		// A managed block after the section is not part of it: keep its
 		// start marker and the blank lines before it.
-		if trimmed := strings.TrimSpace(lines[i]); strings.HasSuffix(trimmed, ":start -->") && dotBlockMarker.MatchString(trimmed) {
+		if dotBlockMarker.MatchString(lines[i]) {
 			end = i
 			for end > start+1 && strings.TrimSpace(lines[end-1]) == "" {
 				end--
@@ -1319,7 +1373,7 @@ func findMarkdownSection(lines []string, section string) (int, int) {
 			break
 		}
 	}
-	return start, end
+	return start, end, nil
 }
 
 func h2HeadingName(line string) (string, bool) {

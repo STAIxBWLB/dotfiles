@@ -155,6 +155,21 @@ func testRetiredClaudeMemCleanup(t *testing.T, missingSuite bool) {
 	}
 }
 
+func TestAgentsDiffRepeatedClaudeReportsBrokenMarkers(t *testing.T) {
+	home := t.TempDir()
+	writeCLITestFile(t, ssotFor(t, home), "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n")
+	for _, tools := range []string{"claude", "claude,CLAUDE"} {
+		_, _, err := runDotForTest("--home", home, "ai", "agents", "diff", "--tool", tools)
+		if err == nil || !strings.Contains(err.Error(), "alean") {
+			t.Errorf("diff --tool %s should fail with the marker error, got %v", tools, err)
+		}
+	}
+	out, stderr, err := runDotForTest("--home", home, "ai", "agents", "diff", "--tool", "claude,codex,claude")
+	if err != nil || !strings.Contains(out, "rendered/codex") || strings.Count(out+stderr, "malformed, duplicate or nested alean") != 1 {
+		t.Fatalf("expected one warning and a Codex diff: %q %q, %v", out, stderr, err)
+	}
+}
+
 func TestAgentsApplyPreviewsSuiteBlocks(t *testing.T) {
 	home := t.TempDir()
 	ssot := ssotFor(t, home)

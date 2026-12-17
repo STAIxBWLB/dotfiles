@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -316,7 +317,12 @@ func newAIAgentsDiffCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			toolFlag, _ := cmd.Flags().GetString("tool")
 			mgr := newAgentsManagerFromCmd(cmd)
-			ids := parseAgentToolIDs(toolFlag)
+			var ids []string
+			for _, id := range parseAgentToolIDs(toolFlag) {
+				if !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
 			}
