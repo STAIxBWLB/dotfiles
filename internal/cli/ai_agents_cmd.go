@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -74,6 +75,9 @@ func newAIAgentsListCmd(verbose bool) *cobra.Command {
 				}
 				p.Bullet(style.Render(marker), fmt.Sprintf("%-8s %-14s %s%s%s",
 					ui.StyleValue.Render(st.Tool.ID), st.Drift, st.TargetPath, opt, overlay))
+				if st.Detail != "" {
+					p.Line("      %s", st.Detail)
+				}
 				if verbose {
 					p.Line("      rendered:%s target:%s", shortHash(st.RenderedHash), shortHash(st.TargetHash))
 				}
@@ -319,6 +323,11 @@ func newAIAgentsDiffCmd() *cobra.Command {
 			p := printerFrom(cmd)
 			for _, id := range ids {
 				diff, err := mgr.Diff(id)
+				var markerErr *aisettings.SourceMarkerError
+				if errors.As(err, &markerErr) && len(ids) > 1 {
+					p.Warn("%s: %v", id, err)
+					continue
+				}
 				if err != nil {
 					return err
 				}
@@ -391,7 +400,7 @@ func agentDriftMarker(drift string) (string, interface{ Render(...string) string
 	switch drift {
 	case "in-sync":
 		return ui.MarkPresent, ui.StyleSuccess
-	case "out-of-sync":
+	case "out-of-sync", "source-invalid":
 		return ui.MarkWarn, ui.StyleWarning
 	case "target-missing", "ssot-missing":
 		return ui.MarkAbsent, ui.StyleHint

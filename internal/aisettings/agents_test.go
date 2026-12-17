@@ -467,9 +467,58 @@ func TestAgentsRenderClaudeOmitsAlean(t *testing.T) {
 	// Ambiguous markers must not swallow another block or leak the rules.
 	for _, broken := range []string{block + block, strings.Replace(block, "## agent-lean rules", rest, 1)} {
 		mustWriteFile(t, mgr.SSOTPath(), shared+broken)
-		if _, err := mgr.Render("claude"); err == nil || !strings.Contains(err.Error(), "alean") {
-			t.Fatalf("expected a marker error, got %v", err)
+		if _, err := mgr.Render("claude"); err == nil || !strings.Contains(err.Error(), "alean") ||
+			!strings.Contains(err.Error(), mgr.SSOTPath()) {
+			t.Fatalf("expected a marker error naming the source, got %v", err)
 		}
+	}
+}
+
+func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
+	mgr, _ := testAgentsManager(t)
+	const block = "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
+	mustWriteFile(t, mgr.SSOTPath(), "# shared\n\n"+block+block)
+
+	statuses, err := mgr.Status()
+	if err != nil {
+		t.Fatalf("status must not fail for every tool: %v", err)
+	}
+	for _, st := range statuses {
+		invalid := st.Drift == "source-invalid"
+		if invalid != (st.Tool.ID == "claude") {
+			t.Errorf("%s drift = %q", st.Tool.ID, st.Drift)
+		}
+		if invalid && !strings.Contains(st.Detail, mgr.SSOTPath()) {
+			t.Errorf("detail does not name the source: %q", st.Detail)
+		}
+	}
+
+	ids := mgr.DefaultApplyTools()
+	if !containsAgentID(ids, "claude") || len(ids) < 2 {
+		t.Skipf("default apply set %v does not cover claude and another target", ids)
+	}
+	result, err := mgr.Apply(ApplyOptions{Tools: ids})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, "\n"), "claude left unchanged") {
+		t.Fatalf("warnings = %v", result.Warnings)
+	}
+	for _, item := range result.Items {
+		if item.ToolID == "claude" {
+			t.Fatalf("claude was applied: %+v", item)
+		}
+		if !snapshotFile(t, item.TargetPath).exists {
+			t.Fatalf("%s not written", item.ToolID)
+		}
+	}
+	claude, _ := mgr.TargetPath("claude")
+	if snapshotFile(t, claude).exists {
+		t.Fatal("claude target written from a broken source")
+	}
+	// Asking for Claude alone still fails, so a scripted apply notices.
+	if _, err := mgr.Apply(ApplyOptions{Tools: []string{"claude"}}); err == nil {
+		t.Fatal("claude-only apply succeeded on a broken source")
 	}
 }
 

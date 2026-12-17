@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -81,7 +82,22 @@ type AgentStatus struct {
 	TargetHash    string
 	Drift         string
 	OverlayExists bool
+	// Detail explains a source-invalid drift: which file to fix and why.
+	Detail string
 }
+
+// SourceMarkerError reports managed block markers in the shared source that a
+// target's render cannot resolve. Only that target is affected.
+type SourceMarkerError struct {
+	Path string
+	Err  error
+}
+
+func (e *SourceMarkerError) Error() string {
+	return fmt.Sprintf("%s: %v; edit that file so the block has one start and one end marker", e.Path, e.Err)
+}
+
+func (e *SourceMarkerError) Unwrap() error { return e.Err }
 
 // ApplyOptions controls AgentsManager.Apply.
 type ApplyOptions struct {
@@ -334,11 +350,16 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 		if ssotExists {
 			st.SSOTHash = normalizedHash(ssotBytes)
 			rendered, overlayExists, err := m.renderTool(tool, ssotBytes)
-			if err != nil {
+			var markerErr *SourceMarkerError
+			switch {
+			case errors.As(err, &markerErr):
+				st.Detail = err.Error()
+			case err != nil:
 				return nil, err
+			default:
+				st.RenderedHash = normalizedHash([]byte(rendered))
+				st.OverlayExists = overlayExists
 			}
-			st.RenderedHash = normalizedHash([]byte(rendered))
-			st.OverlayExists = overlayExists
 		}
 		targetBytes, err := os.ReadFile(target)
 		if err == nil {
@@ -351,6 +372,8 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 		switch {
 		case !ssotExists:
 			st.Drift = "ssot-missing"
+		case st.Detail != "":
+			st.Drift = "source-invalid"
 		case !st.TargetExists:
 			st.Drift = "target-missing"
 		case st.TargetHash == st.RenderedHash:
@@ -476,7 +499,7 @@ func removeInstructionBlock(content, name, startMarker, endMarker string) (strin
 	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
 	if starts != 1 || ends != 1 || end < start+len(startMarker) ||
 		dotBlockMarker.MatchString(content[start+len(startMarker):end]) {
-		return "", fmt.Errorf("malformed, duplicate or nested %s markers; reconcile them before applying", name)
+		return "", fmt.Errorf("malformed, duplicate or nested %s markers", name)
 	}
 	head, tail := content[:start], content[end+len(endMarker):]
 	newline := "\n"
@@ -578,6 +601,12 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 			return nil, err
 		}
 		rendered, err := m.render(id, opts.PreviewSSOT)
+		var markerErr *SourceMarkerError
+		if errors.As(err, &markerErr) && len(ids) > 1 {
+			// One target's unresolvable block must not stop the others.
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s left unchanged: %v", id, err))
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -958,7 +987,7 @@ func (m *AgentsManager) renderTool(tool AgentTool, ssotBytes []byte) (string, bo
 		var err error
 		body, err = removeInstructionBlock(body, claudeRulesPlugin, start, end)
 		if err != nil {
-			return "", false, err
+			return "", false, &SourceMarkerError{Path: m.SSOTPath(), Err: err}
 		}
 	}
 	overlay, overlayName, err := m.readOverlay(tool)
