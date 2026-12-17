@@ -60,6 +60,88 @@ func TestSavedRulesPluginConflictIsReportedNotChanged(t *testing.T) {
 	}
 }
 
+// A conflict still reports the installed plugin versions it leaves alone.
+func TestSavedConflictKeepsInstalledVersions(t *testing.T) {
+	e := testEngine(t)
+	writeClaudePlugins(t, e, `{"plugins":{"alean@agent-lean":[{"scope":"user","version":"0.4.0","installPath":"/a"}],"ponytail@ponytail":[{"scope":"user","version":"1.2.0","installPath":"/p"}]}}`)
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Tools: []string{"ponytail", "alean"}}, Inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := findItem(t, r, "alean/claude"); a.Status != "deferred-conflict" || a.Installed != "0.4.0" {
+		t.Fatalf("alean/claude = %+v", a)
+	}
+	if p := findItem(t, r, "ponytail/claude"); p.Status != "deferred-conflict" || p.Installed != "1.2.0" {
+		t.Fatalf("ponytail/claude = %+v", p)
+	}
+}
+
+// Switching rules plugins with --tools drops the old id from the selection,
+// but its plugin stays enabled in the profile: the new one waits for a disable.
+func TestEnabledOtherRulesPluginBlocksTheSwitch(t *testing.T) {
+	for _, tc := range []struct{ selected, enabled, item string }{
+		{"alean", "ponytail@ponytail", "alean/claude"},
+		{"ponytail", "alean@agent-lean", "ponytail/claude"},
+	} {
+		e := testEngine(t)
+		e.opts.DryRun = true
+		settings := filepath.Join(e.profile("claude"), "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settings), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(settings, []byte(`{"enabledPlugins":{"`+tc.enabled+`":true}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Tools: []string{tc.selected}}, Ensure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := findItem(t, r, tc.item)
+		if item.Status != "deferred-conflict" || !strings.Contains(item.Detail, "claude plugin disable "+tc.enabled+" --scope user") {
+			t.Fatalf("%s = %+v", tc.item, item)
+		}
+	}
+}
+
+// A Suite launcher takes a lease even for --version, so status asks asuite.
+func TestAleanVersionFromSuiteLauncherDoesNotLaunchIt(t *testing.T) {
+	e := testEngine(t)
+	launcher := filepath.Join(e.opts.HomeDir, ".agenthub", "suite", "bin", ".asuite-launcher")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(e.opts.HomeDir, ".local", "bin", "alean")
+	if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, link); err != nil {
+		t.Fatal(err)
+	}
+	suite := fakeBinary(t, e, "asuite")
+	e.exec = func(_ context.Context, c command) (string, error) {
+		if c.Path != suite || strings.Join(c.Args, " ") != "list --local --json" {
+			t.Fatalf("unexpected command %s", commandDiagnostic(c))
+		}
+		return `{"tools":[{"id":"amem","current":"1.0.0"},{"id":"alean","current":"0.5.0"}]}`, nil
+	}
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"codex"}, Tools: []string{"alean"}}, Inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := findItem(t, r, "alean"); b.Status != "installed" || b.Installed != "0.5.0" {
+		t.Fatalf("binary = %+v", b)
+	}
+	// Without Claude there is no plugin to reconcile and nothing is deferred.
+	for _, item := range r.Items {
+		if strings.HasPrefix(item.ID, "alean/") || strings.HasPrefix(item.Status, "deferred") {
+			t.Fatalf("items = %+v", r.Items)
+		}
+	}
+}
+
 func TestAleanStatusShowsBinaryAndPluginVersions(t *testing.T) {
 	e := testEngine(t)
 	bin := fakeBinary(t, e, "alean")
