@@ -446,6 +446,25 @@ func TestAgentsRenderIncludesOverlayMarker(t *testing.T) {
 	}
 }
 
+func TestAgentsRenderClaudeOmitsAlean(t *testing.T) {
+	mgr, _ := testAgentsManager(t)
+	const shared = "# shared\r\n\r\n"
+	const block = "<!-- dotfiles:asuite:alean:start -->\r\n## agent-lean rules\r\n<!-- dotfiles:asuite:alean:end -->\r\n\r\n"
+	const rest = "<!-- dotfiles:asuite:other:start -->\r\nkeep\r\n<!-- dotfiles:asuite:other:end -->\r\n"
+	mustWriteFile(t, mgr.SSOTPath(), shared+block+rest)
+	mustWriteFile(t, filepath.Join(mgr.SSOTDirPath(), "overlays", "claude.md"), "claude only\n")
+	for _, tool := range RegisteredAgentTools() {
+		want := agentsManagedHeader + "\n\n" + shared + block + rest
+		if tool.ID == "claude" {
+			want = agentsManagedHeader + "\n\n" + shared + rest + "\n<!-- overlay:claude -->\nclaude only\n"
+		}
+		got, err := mgr.Render(tool.ID)
+		if err != nil || got != want {
+			t.Errorf("Render(%s) = %q, %v, want %q", tool.ID, got, err, want)
+		}
+	}
+}
+
 func TestAgentsRenderAntigravityFallsBackToGeminiOverlay(t *testing.T) {
 	mgr, _ := testAgentsManager(t)
 	mustWrite(t, mgr.SSOTPath(), []byte("shared\n"))

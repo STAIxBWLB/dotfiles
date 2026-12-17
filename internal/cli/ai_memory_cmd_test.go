@@ -155,6 +155,64 @@ func testRetiredClaudeMemCleanup(t *testing.T, missingSuite bool) {
 	}
 }
 
+func TestAgentsApplyPreviewsSuiteBlocks(t *testing.T) {
+	home := t.TempDir()
+	ssot := ssotFor(t, home)
+	claude := filepath.Join(home, ".claude", "CLAUDE.md")
+	codex := filepath.Join(home, ".codex", "AGENTS.md")
+	settings := filepath.Join(home, ".claude", "settings.json")
+	const plugins = `{"enabledPlugins":{"alean@agent-lean":true}}`
+	writeCLITestFile(t, settings, plugins)
+	const original = "# rules\n\n" +
+		"<!-- dotfiles:amem:start -->\nmemory\n<!-- dotfiles:amem:end -->\n\n" +
+		"<!-- dotfiles:vmem:start -->\nvault\n<!-- dotfiles:vmem:end -->\n\n" +
+		"<!-- dotfiles:ares:start -->\nresearch\n<!-- dotfiles:ares:end -->\n"
+	writeCLITestFile(t, ssot, original)
+	apply := func(dryRun bool) string {
+		t.Helper()
+		args := []string{"--home", home, "ai", "agents", "apply", "--tool", "claude,codex"}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		out, stderr, err := runDotForTest(args...)
+		if err != nil {
+			t.Fatalf("apply (dry-run %v): %v\n%s", dryRun, err, stderr)
+		}
+		return out
+	}
+
+	// Start with both targets in sync. Only the Suite report changes.
+	stubSuiteBlocks(t, "[]", 0)
+	apply(false)
+	beforeClaude, beforeCodex := readFile(t, claude), readFile(t, codex)
+	stubSuiteBlocks(t, `[{"tool":"alean","text":"## agent-lean rules\n"}]`, 0)
+	before := snapshotTree(t, home)
+	out := apply(true)
+	if snapshotTree(t, home) != before {
+		t.Fatal("preview changed the home")
+	}
+	if !strings.Contains(lineWith(out, codex), "would write") || !strings.Contains(lineWith(out, claude), "in-sync") ||
+		!strings.Contains(out, "+++ rendered/codex") || strings.Count(out, "+## agent-lean rules") != 1 {
+		t.Fatalf("expected only a pending Codex diff:\n%s", out)
+	}
+
+	apply(false)
+	const added = "\n<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
+	for path, want := range map[string]string{ssot: original + added, codex: beforeCodex + added, claude: beforeClaude, settings: plugins} {
+		if got := readFile(t, path); got != want {
+			t.Fatalf("apply diverged from preview for %s: got %q, want %q", path, got, want)
+		}
+	}
+	after := snapshotTree(t, home)
+	if out := apply(true); !strings.Contains(out, "all selected targets already match") ||
+		strings.Contains(out, "would update") || snapshotTree(t, home) != after {
+		t.Fatalf("unexpected follow-up preview:\n%s", out)
+	}
+	if out := apply(false); !strings.Contains(out, "all selected targets already match") || strings.Contains(out, "updated family") {
+		t.Fatalf("second apply was not a no-op:\n%s", out)
+	}
+}
+
 func TestAgentsApplyDryRunWritesNeitherTheSSOTNorTargets(t *testing.T) {
 	stubSuiteBlocks(t, `[{"tool":"amem","text":"new memory instruction"}]`, 0)
 	home := t.TempDir()
