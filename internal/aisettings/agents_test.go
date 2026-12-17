@@ -463,6 +463,43 @@ func TestAgentsRenderClaudeOmitsAlean(t *testing.T) {
 			t.Errorf("Render(%s) = %q, %v, want %q", tool.ID, got, err, want)
 		}
 	}
+
+	// Ambiguous markers must not swallow another block or leak the rules.
+	for _, broken := range []string{block + block, strings.Replace(block, "## agent-lean rules", rest, 1)} {
+		mustWriteFile(t, mgr.SSOTPath(), shared+broken)
+		if _, err := mgr.Render("claude"); err == nil || !strings.Contains(err.Error(), "alean") {
+			t.Fatalf("expected a marker error, got %v", err)
+		}
+	}
+}
+
+func TestAgentsApplyPreviewUsesBothCodexProfiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "active"))
+	mgr := NewAgentsManager(nil, home)
+	mustWriteFile(t, mgr.SSOTPath(), "saved\n")
+	opts := ApplyOptions{Tools: []string{"codex"}, DryRun: true, PreviewSSOT: []byte("proposed\n")}
+	result, err := mgr.Apply(opts)
+	if err != nil || len(result.Items) != 2 {
+		t.Fatalf("preview = %+v, %v", result, err)
+	}
+	for _, item := range result.Items {
+		if !strings.Contains(item.Diff, "+proposed") || snapshotFile(t, item.TargetPath).exists {
+			t.Fatalf("expected an unwritten preview: %+v", item)
+		}
+	}
+	// Reusing the options for a real apply must still read the saved source.
+	opts.DryRun = false
+	if _, err := mgr.Apply(opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range result.Items {
+		if got := snapshotFile(t, item.TargetPath).body; got != agentsManagedHeader+"\n\nsaved\n" {
+			t.Fatalf("applied %q to %s", got, item.TargetPath)
+		}
+	}
 }
 
 func TestAgentsRenderAntigravityFallsBackToGeminiOverlay(t *testing.T) {

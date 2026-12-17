@@ -239,10 +239,13 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
 			}
-			if err := ensureSuiteBlocks(cmd, mgr, dryRun); err != nil {
+			preview, err := ensureSuiteBlocks(cmd, mgr, dryRun)
+			if err != nil {
 				return err
 			}
-			result, err := mgr.Apply(aisettings.ApplyOptions{Tools: ids, DryRun: dryRun, Force: force})
+			result, err := mgr.Apply(aisettings.ApplyOptions{
+				Tools: ids, DryRun: dryRun, Force: force, PreviewSSOT: preview,
+			})
 			if err != nil {
 				return err
 			}
@@ -407,12 +410,12 @@ func shortHash(hash string) string {
 	return hash[:12]
 }
 
-func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) error {
+func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) ([]byte, error) {
 	p := printerFrom(cmd)
 	blocks := readSuiteBlocks(cmd, mgr)
 	res, err := mgr.ApplySuiteBlocks(blocks, dryRun)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch {
 	case res.Warning != "":
@@ -422,7 +425,7 @@ func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun
 	case res.Changed:
 		p.Line("updated family instruction blocks in %s (backup: %s)", mgr.SSOTPath(), res.Backup)
 	}
-	return nil
+	return res.PreviewSSOT, nil
 }
 
 func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisettings.SuiteInstructionBlock {

@@ -29,6 +29,9 @@ const (
 
 	agentsManagedHeader  = "<!-- managed by dot ai agents - edit ~/.config/dotfiles/agents/AGENTS.md -->"
 	agentsOverlayPattern = "<!-- overlay:%s -->"
+
+	// Claude's plugin delivers these rules per profile. All profiles share one render.
+	claudeRulesPlugin = "alean"
 )
 
 var defaultAgentSections = []string{
@@ -85,6 +88,8 @@ type ApplyOptions struct {
 	Tools  []string
 	DryRun bool
 	Force  bool
+	// PreviewSSOT replaces the on-disk source only for a dry run. Nil reads the file.
+	PreviewSSOT []byte
 }
 
 // ApplyResult summarizes an agents apply operation.
@@ -381,13 +386,20 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 
 // Render returns the SSOT rendered for one tool, including its optional overlay.
 func (m *AgentsManager) Render(toolID string) (string, error) {
+	return m.render(toolID, nil)
+}
+
+func (m *AgentsManager) render(toolID string, ssotBytes []byte) (string, error) {
 	tool, ok := m.Tool(toolID)
 	if !ok {
 		return "", fmt.Errorf("unknown agents tool %q", toolID)
 	}
-	ssotBytes, err := os.ReadFile(m.SSOTPath())
-	if err != nil {
-		return "", fmt.Errorf("read SSOT: %w", err)
+	if ssotBytes == nil {
+		var err error
+		ssotBytes, err = os.ReadFile(m.SSOTPath())
+		if err != nil {
+			return "", fmt.Errorf("read SSOT: %w", err)
+		}
 	}
 	rendered, _, err := m.renderTool(tool, ssotBytes)
 	return rendered, err
@@ -400,9 +412,10 @@ type SuiteInstructionBlock struct {
 }
 
 type SuiteBlockResult struct {
-	Changed bool
-	Warning string
-	Backup  string
+	Changed     bool
+	Warning     string
+	Backup      string
+	PreviewSSOT []byte // proposed source when a dry run would change it
 }
 
 var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -435,7 +448,7 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 		}
 	}
-	next, err = removeRetiredMemoryBlock(next)
+	next, err = removeInstructionBlock(next, "claude-mem", legacyMemoryBlockStart, legacyMemoryBlockEnd)
 	if err != nil {
 		return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 	}
@@ -443,7 +456,7 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 		return SuiteBlockResult{}, nil
 	}
 	if dryRun || m.runner().DryRun {
-		return SuiteBlockResult{Changed: true}, nil
+		return SuiteBlockResult{Changed: true, PreviewSSOT: []byte(next)}, nil
 	}
 	backup, err := m.backupSSOT()
 	if err != nil {
@@ -455,17 +468,17 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 	return SuiteBlockResult{Changed: true, Backup: backup}, nil
 }
 
-func removeRetiredMemoryBlock(content string) (string, error) {
-	starts, ends := strings.Count(content, legacyMemoryBlockStart), strings.Count(content, legacyMemoryBlockEnd)
+func removeInstructionBlock(content, name, startMarker, endMarker string) (string, error) {
+	starts, ends := strings.Count(content, startMarker), strings.Count(content, endMarker)
 	if starts == 0 && ends == 0 {
 		return content, nil
 	}
-	start, end := strings.Index(content, legacyMemoryBlockStart), strings.Index(content, legacyMemoryBlockEnd)
-	if starts != 1 || ends != 1 || end < start+len(legacyMemoryBlockStart) ||
-		dotBlockMarker.MatchString(content[start+len(legacyMemoryBlockStart):end]) {
-		return "", fmt.Errorf("malformed, duplicate or nested claude-mem markers; reconcile them before applying")
+	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
+	if starts != 1 || ends != 1 || end < start+len(startMarker) ||
+		dotBlockMarker.MatchString(content[start+len(startMarker):end]) {
+		return "", fmt.Errorf("malformed, duplicate or nested %s markers; reconcile them before applying", name)
 	}
-	head, tail := content[:start], content[end+len(legacyMemoryBlockEnd):]
+	head, tail := content[:start], content[end+len(endMarker):]
 	newline := "\n"
 	if strings.HasPrefix(tail, "\r\n") {
 		newline = "\r\n"
@@ -474,18 +487,26 @@ func removeRetiredMemoryBlock(content string) (string, error) {
 	if head == "" || strings.HasSuffix(head, newline+newline) {
 		tail = strings.TrimPrefix(tail, newline)
 	}
+	// Appending a new Suite block adds a blank separator. It must not cause
+	// a whitespace-only Claude change when the block itself is omitted.
+	if name == claudeRulesPlugin && tail == "" && strings.HasSuffix(head, newline+newline) {
+		head = strings.TrimSuffix(head, newline)
+	}
 	return head + tail, nil
 }
 
-func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (string, error) {
-	markerID := "asuite:" + block.Tool
-	switch block.Tool {
+func suiteBlockMarkers(tool string) (string, string) {
+	markerID := "asuite:" + tool
+	switch tool {
 	case "amem", "vmem", "ares":
 		// Reuse the existing dot markers for the three legacy compiled blocks.
-		markerID = block.Tool
+		markerID = tool
 	}
-	start := "<!-- dotfiles:" + markerID + ":start -->"
-	end := "<!-- dotfiles:" + markerID + ":end -->"
+	return "<!-- dotfiles:" + markerID + ":start -->", "<!-- dotfiles:" + markerID + ":end -->"
+}
+
+func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (string, error) {
+	start, end := suiteBlockMarkers(block.Tool)
 	text := block.Text
 	trimmed := strings.TrimRight(text, "\r\n")
 	if strings.HasPrefix(trimmed, start) && strings.HasSuffix(trimmed, end) {
@@ -545,6 +566,9 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		return nil, err
 	}
 	effectiveDryRun := opts.DryRun || m.runner().DryRun
+	if !effectiveDryRun {
+		opts.PreviewSSOT = nil
+	}
 	result := &ApplyResult{DryRun: effectiveDryRun}
 	plans := make([]agentApplyPlan, 0, len(ids))
 	var firstConflict *ProtectedWriteConflictError
@@ -553,7 +577,7 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		rendered, err := m.Render(id)
+		rendered, err := m.render(id, opts.PreviewSSOT)
 		if err != nil {
 			return nil, err
 		}
@@ -614,7 +638,7 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	}
 	if !m.profilePass && containsAgentID(ids, "codex") {
 		if extra := m.codexStandardProfile(); extra != nil {
-			preflight, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: true, Force: opts.Force})
+			preflight, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: true, Force: opts.Force, PreviewSSOT: opts.PreviewSSOT})
 			if err != nil {
 				return result, err
 			}
@@ -674,7 +698,8 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	}
 	if !m.profilePass && containsAgentID(ids, "codex") {
 		if extra := m.codexStandardProfile(); extra != nil {
-			other, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: opts.DryRun, Force: opts.Force})
+			opts.Tools = []string{"codex"}
+			other, err := extra.Apply(opts)
 			if other != nil {
 				result.Items = append(result.Items, other.Items...)
 				result.Warnings = append(result.Warnings, other.Warnings...)
@@ -928,6 +953,14 @@ func (m *AgentsManager) authorInteractive() (*AuthorResult, error) {
 
 func (m *AgentsManager) renderTool(tool AgentTool, ssotBytes []byte) (string, bool, error) {
 	body := string(stripManagedHeader(ssotBytes))
+	if tool.ID == "claude" {
+		start, end := suiteBlockMarkers(claudeRulesPlugin)
+		var err error
+		body, err = removeInstructionBlock(body, claudeRulesPlugin, start, end)
+		if err != nil {
+			return "", false, err
+		}
+	}
 	overlay, overlayName, err := m.readOverlay(tool)
 	overlayExists := false
 	if err != nil {
