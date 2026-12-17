@@ -35,12 +35,16 @@ alean**. alean's binary comes from the Suite family (`dot ai family`, asuite
 plugin (`alean@agent-lean`) with the `claude plugin` CLI. Other hosts get its
 rules from the family instruction block, which `dot ai agents apply` renders
 into each registered host's instructions once alean is active in Suite. alean
-and ponytail both inject rules at Claude Code session start. Setup refuses a
-selection with both, including a saved one it would save again. A saved
-selection with both, or a Claude profile that still enables the other plugin,
-is reported as `deferred-conflict` with the `claude plugin disable` command to
-run, and neither plugin changes. Status shows the binary and plugin versions as
-separate items.
+and ponytail both inject rules at Claude Code session start, so neither
+plugin changes while both could run. Setup refuses a selection with both,
+including a saved one it would save again; status and apply report such a
+saved selection as `deferred-conflict` until setup saves only one of them. A
+selection with one whose Claude profile still enables the other plugin is
+reported as `deferred-conflict` with the `claude plugin disable` command for
+that profile. Reselecting alean enables its plugin if the profile disabled it.
+Status shows the binary and plugin versions as separate items; with Claude Code
+selected the binary is the one the plugin runs, a standalone install under the
+data home (`~/.local/share/alean`) ahead of the Suite family's.
 Native, portable, partial, unsupported and pending-trust states must be read
 separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection

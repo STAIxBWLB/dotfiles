@@ -27,9 +27,7 @@ func (e *Engine) addon(ctx context.Context, en Entry, s config.AIToolingConfig, 
 			r.Status = "deferred-conflict"
 			r.Detail = rulesConflictDetail
 			r.Installed, _ = e.pluginVersion(ctx, agent, ponytailSelector)
-		case en.ID == "ponytail" && agent == "claude" && e.claudePluginEnabled(aleanSelector):
-			r.Status = "deferred-conflict"
-			r.Detail = enabledConflictDetail(aleanSelector, "ponytail")
+		case en.ID == "ponytail" && agent == "claude" && e.otherRulesPluginBlocks(aleanSelector, "ponytail", &r):
 			r.Installed, _ = e.pluginVersion(ctx, agent, ponytailSelector)
 		case agent == "claude" || agent == "codex":
 			r = e.plugin(ctx, en.ID, agent, s.Pins[en.ID], op)

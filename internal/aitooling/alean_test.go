@@ -85,13 +85,7 @@ func TestEnabledOtherRulesPluginBlocksTheSwitch(t *testing.T) {
 	} {
 		e := testEngine(t)
 		e.opts.DryRun = true
-		settings := filepath.Join(e.profile("claude"), "settings.json")
-		if err := os.MkdirAll(filepath.Dir(settings), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(settings, []byte(`{"enabledPlugins":{"`+tc.enabled+`":true}}`), 0600); err != nil {
-			t.Fatal(err)
-		}
+		writeClaudeSettings(t, e, `{"enabledPlugins":{"`+tc.enabled+`":true}}`)
 		r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Tools: []string{tc.selected}}, Ensure)
 		if err != nil {
 			t.Fatal(err)
@@ -103,29 +97,43 @@ func TestEnabledOtherRulesPluginBlocksTheSwitch(t *testing.T) {
 	}
 }
 
-// A Suite launcher takes a lease even for --version, so status asks asuite.
-func TestAleanVersionFromSuiteLauncherDoesNotLaunchIt(t *testing.T) {
-	e := testEngine(t)
-	launcher := filepath.Join(e.opts.HomeDir, ".agenthub", "suite", "bin", ".asuite-launcher")
-	if err := os.MkdirAll(filepath.Dir(launcher), 0700); err != nil {
+func writeClaudeSettings(t *testing.T, e *Engine, body string) {
+	t.Helper()
+	settings := filepath.Join(e.profile("claude"), "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0700); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Suite launcher takes a lease even for --version, and asuite itself may be
+// one, so status reads the version link in the launcher's own store and runs
+// nothing. A store under another home is the one the link points into.
+func TestAleanVersionFromSuiteLauncherRunsNothing(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = true
+	store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
+	launcher := filepath.Join(store, "bin", ".asuite-launcher")
+	for _, dir := range []string{filepath.Dir(launcher), filepath.Join(store, "pkgs", "alean", "0.5.0"), filepath.Join(e.opts.HomeDir, ".local", "bin")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(launcher, []byte("fixture"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(e.opts.HomeDir, ".local", "bin", "alean")
-	if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+	if err := os.Symlink("0.5.0", filepath.Join(store, "pkgs", "alean", "current")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(launcher, link); err != nil {
+	if err := os.Symlink(launcher, filepath.Join(e.opts.HomeDir, ".local", "bin", "alean")); err != nil {
 		t.Fatal(err)
 	}
-	suite := fakeBinary(t, e, "asuite")
+	before := snapshotTree(t, store)
 	e.exec = func(_ context.Context, c command) (string, error) {
-		if c.Path != suite || strings.Join(c.Args, " ") != "list --local --json" {
-			t.Fatalf("unexpected command %s", commandDiagnostic(c))
-		}
-		return `{"tools":[{"id":"amem","current":"1.0.0"},{"id":"alean","current":"0.5.0"}]}`, nil
+		t.Fatalf("status ran %s", commandDiagnostic(c))
+		return "", nil
 	}
 	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"codex"}, Tools: []string{"alean"}}, Inspect)
 	if err != nil {
@@ -134,11 +142,121 @@ func TestAleanVersionFromSuiteLauncherDoesNotLaunchIt(t *testing.T) {
 	if b := findItem(t, r, "alean"); b.Status != "installed" || b.Installed != "0.5.0" {
 		t.Fatalf("binary = %+v", b)
 	}
+	if after := snapshotTree(t, store); after != before {
+		t.Fatalf("store changed:\n%s\n---\n%s", before, after)
+	}
 	// Without Claude there is no plugin to reconcile and nothing is deferred.
 	for _, item := range r.Items {
 		if strings.HasPrefix(item.ID, "alean/") || strings.HasPrefix(item.Status, "deferred") {
 			t.Fatalf("items = %+v", r.Items)
 		}
+	}
+}
+
+func snapshotTree(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	if err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		b.WriteString(p + " " + info.Mode().String() + "\n")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// The Claude plugin runs a standalone install under the data home ahead of
+// PATH, so status reports that binary and says dot ai family does not own it.
+func TestAleanStatusPrefersTheStandaloneThePluginRuns(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = true
+	standalone := filepath.Join(e.opts.HomeDir, ".local", "share", "alean", "bin", "alean")
+	if err := os.MkdirAll(filepath.Dir(standalone), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(standalone, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fakeBinary(t, e, "alean")
+	e.exec = func(_ context.Context, c command) (string, error) {
+		if c.Path != standalone {
+			t.Fatalf("unexpected command %s", commandDiagnostic(c))
+		}
+		return "alean 0.4.8\n", nil
+	}
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Tools: []string{"alean"}}, Inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := findItem(t, r, "alean"); b.Installed != "0.4.8" || !strings.Contains(b.Detail, "standalone install at "+standalone) {
+		t.Fatalf("binary = %+v", b)
+	}
+}
+
+// Reselecting alean turns a plugin the profile disabled back on.
+func TestDisabledAleanPluginIsEnabled(t *testing.T) {
+	e := testEngine(t)
+	e.opts.DryRun = true
+	writeClaudePlugins(t, e, `{"plugins":{"alean@agent-lean":[{"scope":"user","version":"0.5.0","installPath":"/fixture"}]}}`)
+	writeClaudeSettings(t, e, `{"enabledPlugins":{"alean@agent-lean":false}}`)
+	e.exec = func(_ context.Context, c command) (string, error) { return "", os.ErrNotExist }
+	plugin := ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
+	e.enableAleanPlugin(context.Background(), &plugin, Ensure)
+	if plugin.Status != "planned" || !strings.Contains(plugin.Detail, "claude plugin enable alean@agent-lean --scope user") {
+		t.Fatalf("dry run = %+v", plugin)
+	}
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
+	e.enableAleanPlugin(context.Background(), &plugin, Inspect)
+	if plugin.Status != "disabled" {
+		t.Fatalf("inspect = %+v", plugin)
+	}
+
+	e.opts.DryRun = false
+	claude := fakeBinary(t, e, "claude")
+	e.exec = func(_ context.Context, c command) (string, error) {
+		if c.Path != claude || strings.Join(c.Args, " ") != "plugin enable alean@agent-lean --scope user" {
+			t.Fatalf("unexpected command %s", commandDiagnostic(c))
+		}
+		writeClaudeSettings(t, e, `{"enabledPlugins":{"alean@agent-lean":true}}`)
+		return "", nil
+	}
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
+	e.enableAleanPlugin(context.Background(), &plugin, Ensure)
+	if plugin.Status != "pending-trust" {
+		t.Fatalf("apply = %+v", plugin)
+	}
+}
+
+// An unreadable profile leaves the enabled state unknown, so the switch waits.
+func TestUnreadableClaudeSettingsBlocksTheSwitch(t *testing.T) {
+	e := testEngine(t)
+	e.opts.DryRun = true
+	writeClaudeSettings(t, e, `{not json`)
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Tools: []string{"alean"}}, Ensure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := findItem(t, r, "alean/claude"); p.Status != "deferred-conflict" || !strings.Contains(p.Detail, "cannot read") {
+		t.Fatalf("plugin = %+v", p)
+	}
+}
+
+// With an explicit home the printed remedy names that home's profile.
+func TestRulesConflictRemedyTargetsTheSelectedProfile(t *testing.T) {
+	e := testEngine(t)
+	e.opts.ExplicitHome = true
+	e.opts.DryRun = true
+	writeClaudeSettings(t, e, `{"enabledPlugins":{"ponytail@ponytail":true}}`)
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Tools: []string{"alean"}}, Ensure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := findItem(t, r, "alean/claude")
+	if !strings.Contains(p.Detail, "HOME="+doctorShellQuote(e.opts.HomeDir)) || !strings.Contains(p.Detail, "CLAUDE_CONFIG_DIR="+doctorShellQuote(e.profile("claude"))+" claude plugin disable ponytail@ponytail --scope user") {
+		t.Fatalf("plugin = %+v", p)
 	}
 }
 
