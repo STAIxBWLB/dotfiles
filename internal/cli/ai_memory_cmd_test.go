@@ -155,6 +155,55 @@ func testRetiredClaudeMemCleanup(t *testing.T, missingSuite bool) {
 	}
 }
 
+func TestCoauthorGuardApplyReportsSkippedClaude(t *testing.T) {
+	for _, version := range []string{"2.53.0", "2.54.0"} {
+		t.Run(version, func(t *testing.T) {
+			home, bin := t.TempDir(), t.TempDir()
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho git version "+version+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ssot := ssotFor(t, home)
+			claude := filepath.Join(home, ".claude", "CLAUDE.md")
+			args := []string{"--home", home, "ai", "coauthor-guard", "apply", "--apply-agents"}
+			writeCLITestFile(t, ssot, "## Tool-Specific Notes\noriginal\n")
+			if _, stderr, err := runDotForTest(args...); err != nil {
+				t.Fatalf("initial apply: %v\n%s", err, stderr)
+			}
+			original := readFile(t, claude)
+			writeCLITestFile(t, ssot, "## Tool-Specific Notes\nupdated\n\n<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n")
+			for attempt := 0; attempt < 2; attempt++ {
+				out, stderr, err := runDotForTest(args...)
+				if err != nil {
+					t.Fatalf("apply: %v\n%s", err, stderr)
+				}
+				for _, want := range []string{"claude left unchanged", ssot, "alean", "one start and one end marker"} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("warning missing %q: %s", want, stderr)
+					}
+				}
+				if strings.Contains(stderr, "upgrade git") != (version == "2.53.0") || strings.Count(stderr, "upgrade git") > 1 {
+					t.Errorf("wrong Git warning: %s", stderr)
+				}
+				if strings.Contains(out, "agent targets reapplied") || !strings.Contains(out, "skipped agent targets: claude") ||
+					strings.Contains(out, "other targets updated") != (attempt == 0) {
+					t.Errorf("misleading partial apply result: %s", out)
+				}
+				if readFile(t, claude) != original || !strings.Contains(readFile(t, filepath.Join(home, ".codex", "AGENTS.md")), "updated") {
+					t.Fatal("expected Claude preserved and Codex updated")
+				}
+			}
+			// After repair, a clean apply reports the update without a stale skip.
+			writeCLITestFile(t, ssot, readFile(t, ssot)+"<!-- dotfiles:asuite:alean:end -->\n")
+			out, stderr, err := runDotForTest(args...)
+			if err != nil || !strings.Contains(out, "agent targets reapplied") || strings.Contains(out+stderr, "skipped") ||
+				strings.Contains(stderr, "claude left unchanged") || !strings.Contains(readFile(t, claude), "updated") {
+				t.Fatalf("after repair: %q %q, %v", out, stderr, err)
+			}
+		})
+	}
+}
+
 func TestAgentsDiffRepeatedClaudeReportsBrokenMarkers(t *testing.T) {
 	home := t.TempDir()
 	writeCLITestFile(t, ssotFor(t, home), "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n")

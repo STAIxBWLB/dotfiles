@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -108,6 +109,9 @@ func newAICoauthoredGuardStatusCmd() *cobra.Command {
 			p := printerFrom(cmd)
 			p.Header("Coauthor Guard")
 			printCoauthorGuardStatus(p, st)
+			if warning := st.HookWarning(); warning != "" {
+				p.Warn("%s", warning)
+			}
 			return nil
 		},
 	}
@@ -145,8 +149,10 @@ func newAICoauthoredGuardApplyCmd() *cobra.Command {
 			p := printerFrom(cmd)
 			p.Header("Coauthor Guard Apply")
 			printCoauthorGuardStatus(p, result.Status)
-			if result.Warning != "" {
-				p.Warn("%s", result.Warning)
+			for warning := range strings.SplitSeq(result.Warning, "\n") {
+				if warning != "" {
+					p.Warn("%s", warning)
+				}
 			}
 			if result.HookChanged {
 				p.Bullet(ui.StyleHint.Render(ui.MarkPending), "hook updated")
@@ -157,7 +163,13 @@ func newAICoauthoredGuardApplyCmd() *cobra.Command {
 			if result.AgentsChanged {
 				p.Bullet(ui.StyleHint.Render(ui.MarkPending), "AGENTS instruction updated")
 			}
-			if result.AgentsApplied {
+			if len(result.AgentsSkipped) > 0 {
+				message := "skipped agent targets: " + strings.Join(result.AgentsSkipped, ", ")
+				if result.AgentsApplied {
+					message += " (other targets updated)"
+				}
+				p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), message)
+			} else if result.AgentsApplied {
 				p.Bullet(ui.StyleHint.Render(ui.MarkPending), "agent targets reapplied")
 			}
 			if persist {
@@ -234,9 +246,6 @@ func printCoauthorGuardStatus(p *Printer, st aisettings.CoauthorGuardStatus) {
 	} {
 		marker, style := agentDriftMarker(row.drift)
 		p.Bullet(style.Render(marker), fmt.Sprintf("%-10s %s", row.name, row.drift))
-	}
-	if !st.GitHooksSupported && st.Mode != aisettings.CoauthorGuardOff {
-		p.Warn("git %s predates config-based hooks (2.54); upgrade git to enforce the guard", st.GitVersion)
 	}
 	if st.HooksPathLeftover != "" {
 		p.Warn("leftover dot-managed core.hooksPath %q; apply migrates it away", st.HooksPathLeftover)

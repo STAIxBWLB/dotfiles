@@ -72,6 +72,7 @@ type CoauthorGuardResult struct {
 	ConfigChanged bool
 	AgentsChanged bool
 	AgentsApplied bool
+	AgentsSkipped []string
 	DryRun        bool
 	Warning       string
 }
@@ -143,6 +144,15 @@ func (m *CoauthorGuardManager) Status(mode string) (CoauthorGuardStatus, error) 
 	return st, nil
 }
 
+// HookWarning reports when Git cannot enforce the configured guard.
+func (st CoauthorGuardStatus) HookWarning() string {
+	if st.GitHooksSupported || st.Mode == CoauthorGuardOff {
+		return ""
+	}
+	version := firstWord(strings.TrimPrefix(st.GitVersion, "git version "), "unknown")
+	return fmt.Sprintf("git %s does not support config-based hooks. To enforce the guard, upgrade git to 2.54 or later", version)
+}
+
 // Apply installs or updates the guard.
 func (m *CoauthorGuardManager) Apply(opts CoauthorGuardOptions) (*CoauthorGuardResult, error) {
 	mode, err := NormalizeCoauthorGuardMode(opts.Mode)
@@ -172,9 +182,7 @@ func (m *CoauthorGuardManager) Apply(opts CoauthorGuardOptions) (*CoauthorGuardR
 			}
 		}
 	}
-	if !st.GitHooksSupported {
-		result.Warning = fmt.Sprintf("git %s predates config-based hooks (2.54); the commit-msg hook is installed but nothing points at it — upgrade git to enforce the guard", firstWord(st.GitVersion, "unknown"))
-	}
+	result.Warning = st.HookWarning()
 	if (st.HookConfigDrift == "missing" || st.HookConfigDrift == "out-of-sync") || st.HooksPathLeftover != "" {
 		result.ConfigChanged = true
 		if !effectiveDryRun {
@@ -203,6 +211,13 @@ func (m *CoauthorGuardManager) Apply(opts CoauthorGuardOptions) (*CoauthorGuardR
 		apply, err := agents.Apply(ApplyOptions{Tools: agents.DefaultApplyTools()})
 		if err != nil {
 			return nil, err
+		}
+		result.AgentsSkipped = apply.Skipped
+		for _, warning := range apply.Warnings {
+			if result.Warning != "" {
+				result.Warning += "\n"
+			}
+			result.Warning += warning
 		}
 		for _, item := range apply.Items {
 			if item.Changed {
