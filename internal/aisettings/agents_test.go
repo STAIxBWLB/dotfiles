@@ -504,6 +504,9 @@ func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
 	if len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, "\n"), "claude left unchanged") {
 		t.Fatalf("warnings = %v", result.Warnings)
 	}
+	if len(result.Skipped) != 1 || result.Skipped[0] != "claude" {
+		t.Fatalf("skipped = %v", result.Skipped)
+	}
 	for _, item := range result.Items {
 		if item.ToolID == "claude" {
 			t.Fatalf("claude was applied: %+v", item)
@@ -778,5 +781,44 @@ func TestIsManagedAgentsFile(t *testing.T) {
 
 	if IsManagedAgentsFile(filepath.Join(dir, "missing.md")) {
 		t.Error("missing file misdetected as managed")
+	}
+}
+
+// The Claude render drops the alean block and must get back the source's own
+// ending, so an imported file does not show a whitespace-only change.
+func TestAleanBlockRoundTripKeepsSourceEnding(t *testing.T) {
+	block := SuiteInstructionBlock{Tool: claudeRulesPlugin, Text: "## agent-lean rules\n\nrules\n"}
+	start, end := suiteBlockMarkers(claudeRulesPlugin)
+	for _, src := range []string{"", "X", "X\n", "X\n\n", "X\n\n\n", "X\r\n", "X\r\n\r\n"} {
+		patched, err := patchSuiteInstructionBlock(src, block)
+		if err != nil {
+			t.Fatalf("%q: patch: %v", src, err)
+		}
+		got, err := removeInstructionBlock(patched, claudeRulesPlugin, start, end)
+		if err != nil || got != src {
+			t.Fatalf("%q: round trip = %q, %v (patched %q)", src, got, err, patched)
+		}
+	}
+}
+
+// Editing the last user section with `dot ai agents author` must not swallow
+// the start marker of the managed block that follows it.
+func TestSectionEditKeepsFollowingManagedBlock(t *testing.T) {
+	block := SuiteInstructionBlock{Tool: claudeRulesPlugin, Text: "## agent-lean rules\n\nrules\n"}
+	start, end := suiteBlockMarkers(claudeRulesPlugin)
+	doc, err := patchSuiteInstructionBlock(setMarkdownSection("", "style", "first"), block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc = setMarkdownSection(doc, "style", "second")
+	if strings.Count(doc, start) != 1 || strings.Count(doc, end) != 1 {
+		t.Fatalf("markers lost:\n%s", doc)
+	}
+	got, err := removeInstructionBlock(doc, claudeRulesPlugin, start, end)
+	if err != nil || got != "## style\nsecond\n" {
+		t.Fatalf("claude source = %q, %v", got, err)
+	}
+	if markdownSection(doc, "style") != "second" {
+		t.Fatalf("section = %q", markdownSection(doc, "style"))
 	}
 }

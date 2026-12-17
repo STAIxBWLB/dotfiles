@@ -94,7 +94,7 @@ type SourceMarkerError struct {
 }
 
 func (e *SourceMarkerError) Error() string {
-	return fmt.Sprintf("%s: %v; edit that file so the block has one start and one end marker", e.Path, e.Err)
+	return fmt.Sprintf("%s: %v", e.Path, e.Err)
 }
 
 func (e *SourceMarkerError) Unwrap() error { return e.Err }
@@ -112,7 +112,9 @@ type ApplyOptions struct {
 type ApplyResult struct {
 	Items    []AgentApplyItem
 	Warnings []string
-	DryRun   bool
+	// Skipped lists targets left unchanged because their render failed.
+	Skipped []string
+	DryRun  bool
 }
 
 // AgentApplyItem captures one tool target write.
@@ -499,7 +501,7 @@ func removeInstructionBlock(content, name, startMarker, endMarker string) (strin
 	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
 	if starts != 1 || ends != 1 || end < start+len(startMarker) ||
 		dotBlockMarker.MatchString(content[start+len(startMarker):end]) {
-		return "", fmt.Errorf("malformed, duplicate or nested %s markers", name)
+		return "", fmt.Errorf("malformed, duplicate or nested %s markers; edit the file so the block has one start and one end marker, then apply again", name)
 	}
 	head, tail := content[:start], content[end+len(endMarker):]
 	newline := "\n"
@@ -510,9 +512,9 @@ func removeInstructionBlock(content, name, startMarker, endMarker string) (strin
 	if head == "" || strings.HasSuffix(head, newline+newline) {
 		tail = strings.TrimPrefix(tail, newline)
 	}
-	// Appending a new Suite block adds a blank separator. It must not cause
-	// a whitespace-only Claude change when the block itself is omitted.
-	if name == claudeRulesPlugin && tail == "" && strings.HasSuffix(head, newline+newline) {
+	// patchSuiteInstructionBlock appends the Claude rules block after exactly
+	// one separator; dropping it restores the source's own ending.
+	if name == claudeRulesPlugin && tail == "" && strings.HasSuffix(head, newline) {
 		head = strings.TrimSuffix(head, newline)
 	}
 	return head + tail, nil
@@ -554,7 +556,11 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 	replacement += end
 	if !strings.Contains(content, start) && !strings.Contains(content, end) {
 		separator := ""
-		if content != "" {
+		if content != "" && block.Tool == claudeRulesPlugin {
+			// One separator, whatever the ending, so the Claude render can
+			// remove the block and get back the exact source.
+			separator = newline
+		} else if content != "" {
 			if !strings.HasSuffix(content, newline) {
 				separator = newline + newline
 			} else if !strings.HasSuffix(content, newline+newline) {
@@ -605,6 +611,7 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		if errors.As(err, &markerErr) && len(ids) > 1 {
 			// One target's unresolvable block must not stop the others.
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s left unchanged: %v", id, err))
+			result.Skipped = append(result.Skipped, id)
 			continue
 		}
 		if err != nil {
@@ -1300,6 +1307,15 @@ func findMarkdownSection(lines []string, section string) (int, int) {
 	for i := start + 1; i < len(lines); i++ {
 		if _, ok := h2HeadingName(lines[i]); ok {
 			end = i
+			break
+		}
+		// A managed block after the section is not part of it: keep its
+		// start marker and the blank lines before it.
+		if trimmed := strings.TrimSpace(lines[i]); strings.HasSuffix(trimmed, ":start -->") && dotBlockMarker.MatchString(trimmed) {
+			end = i
+			for end > start+1 && strings.TrimSpace(lines[end-1]) == "" {
+				end--
+			}
 			break
 		}
 	}

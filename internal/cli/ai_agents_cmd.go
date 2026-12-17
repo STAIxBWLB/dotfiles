@@ -380,7 +380,10 @@ func printAgentsApplyResult(p *Printer, result *aisettings.ApplyResult) {
 			p.Line("%s", item.Diff)
 		}
 	}
-	if changed == 0 {
+	for _, id := range result.Skipped {
+		p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-8s %-10s", ui.StyleValue.Render(id), "skipped"))
+	}
+	if changed == 0 && len(result.Skipped) == 0 {
 		p.Success("all selected targets already match")
 	}
 }
