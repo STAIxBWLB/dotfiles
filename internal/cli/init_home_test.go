@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -212,5 +213,98 @@ func TestStateWritingCommandsHonorDryRun(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(newerPath); string(got) != newerBody {
 		t.Fatalf("the init preview rewrote the newer state file:\n%s", got)
+	}
+}
+
+func TestStateSchemaGuards(t *testing.T) {
+	t.Setenv("DOT_SCHEMA_FORCE", "")
+	newProfileCLIFixture(t)
+	const newer = "schema_version: 999\nname: Future\nunknown: keep\n"
+	refused := func(t *testing.T, home, file string, args ...string) {
+		t.Helper()
+		writeCLITestFile(t, file, newer)
+		out, stderr, err := runDotForTest(append([]string{"--home", home}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "newer dot") {
+			t.Errorf("%v should refuse a newer schema: %v\n%s%s", args, err, out, stderr)
+		}
+		if strings.Contains(out, "state not saved") || strings.Contains(out, "write the configuration to") {
+			t.Errorf("refused preview still announced a change: %s", out)
+		}
+		if got := mustReadFile(t, file); got != newer {
+			t.Errorf("newer file overwritten: %q", got)
+		}
+	}
+	t.Run("import preview", func(t *testing.T) {
+		home := t.TempDir()
+		src := filepath.Join(t.TempDir(), "export.yaml")
+		refused(t, home, src, "--yes", "--dry-run", "init", "--from", src)
+		if _, err := os.Stat(config.StatePathForHome(home)); !os.IsNotExist(err) {
+			t.Errorf("import preview created state: %v", err)
+		}
+	})
+	t.Run("profile preview", func(t *testing.T) {
+		home := t.TempDir()
+		refused(t, home, config.StatePathForHome(home), "profile", "root", "--reset", "--dry-run")
+	})
+	for _, mode := range []string{"preview", "write"} {
+		t.Run("export "+mode, func(t *testing.T) {
+			home := t.TempDir()
+			writeCLITestFile(t, config.StatePathForHome(home), "name: Source\n")
+			dest := filepath.Join(t.TempDir(), "export.yaml")
+			args := []string{"config", "export", dest}
+			if mode == "preview" {
+				args = append(args, "--dry-run")
+			}
+			refused(t, home, dest, args...)
+		})
+	}
+}
+
+// Exercise the state writers outside the wizard, apply and backup tests.
+// A comment catches a rewrite even if saving would preserve every value.
+func TestStateWriterPreviews(t *testing.T) {
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("DOTFILES_PROFILE", "")
+	home, _ := goldenAIScheduleFixture(t)
+	state := config.StatePathForHome(home)
+	const seed = "# unchanged\nname: Preview\nprofile: minimal\nmodules:\n  guard:\n    careful: true\n    freeze_dir: /fixture\n  ai:\n    tooling:\n      agents: [claude]\n"
+	bin := t.TempDir()
+	for name, response := range map[string]string{
+		"brew": "exit 0", "docker": "exit 0", "cloudflared": "exit 0", "sw_vers": "echo 26.0",
+	} {
+		stub := filepath.Join(bin, name)
+		writeCLITestFile(t, stub, "#!/bin/sh\n"+response+"\n")
+		if err := os.Chmod(stub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	cases := [][]string{
+		{"guard", "disable"}, {"guard", "freeze", home}, {"guard", "unfreeze"},
+		{"ai", "hud", "apply", "--tool", "claude", "--persist"},
+		{"ai", "coauthor-guard", "apply", "--persist"},
+		{"ai", "update", "schedule", "enable"}, {"ai", "update", "schedule", "disable"},
+		{"ai", "setup", "--non-interactive", "--agents="},
+		{"secrets", "backup", t.TempDir()},
+		{"container", "setup"},
+	}
+	if runtime.GOOS == "darwin" {
+		cases = append(cases,
+			[]string{"apps", "install", "arc"},
+			[]string{"apps", "backup", "arc", "--to", t.TempDir()},
+			[]string{"tunnel", "setup", "--hostname", "ssh.example.invalid", "--name", "fixture"},
+			[]string{"tunnel", "uninstall"})
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args[:2], " "), func(t *testing.T) {
+			writeCLITestFile(t, state, seed)
+			out, stderr, err := runDotForTest(append([]string{"--dry-run", "--yes"}, args...)...)
+			if err != nil {
+				t.Fatalf("%v: %v\n%s%s", args, err, out, stderr)
+			}
+			if got := mustReadFile(t, state); got != seed {
+				t.Fatalf("%v changed state: %q", args, got)
+			}
+		})
 	}
 }

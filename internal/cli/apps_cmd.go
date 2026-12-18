@@ -254,10 +254,20 @@ func splitTokenList(s string) []string {
 // persistUserState writes user state honoring the --home override. Under
 // --dry-run it writes nothing: a preview never changes saved state.
 func persistUserState(cmd *cobra.Command, state *config.UserState) error {
+	return persistUserStateForHome(cmd, flagHomeOverride(cmd), state)
+}
+
+// Pass the same override used to load state. Profile also honors DOTFILES_HOME,
+// while the apps commands load from --home or the process home.
+func persistUserStateForHome(cmd *cobra.Command, homeOverride string, state *config.UserState) error {
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
-		return nil
+		if err := config.CheckSave(statePathFor(homeOverride), state); err != nil {
+			return err
+		}
+		// The destination can be empty even when the imported source is newer.
+		_, err := config.MarshalState(state)
+		return err
 	}
-	homeOverride, _ := cmd.Flags().GetString("home")
 	if homeOverride != "" {
 		return config.SaveStateForHome(homeOverride, state)
 	}

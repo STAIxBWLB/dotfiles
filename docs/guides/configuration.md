@@ -257,7 +257,7 @@ exclude list, because the exclude list is not a substitute for git's own view.
 | `DOTFILES_NAME` | Override user name |
 | `DOTFILES_EMAIL` | Override email |
 | `DOTFILES_WORKSPACE_PATH` | Override workspace path |
-| `DOTFILES_HOME` | Override home directory |
+| `DOTFILES_HOME` | Select the home that `dot profile` reads and updates and that `dot config export` reads from. An explicit `--home` takes precedence. |
 | `GITHUB_TOKEN` | GitHub API token for `dot update`; avoids the unauthenticated API rate limit (HTTP 403) |
 | `DOT_CONTAINER_TRACE` | Set to `1` to print the backend argv the `container` shim runs |
 | `DOT_ADMISSION_IGNORE` | Rules to step past for one admitted run: `pressure`, `slot`, `uncovered`, `remote-load`, or `all` (comma-separated); honored by every wrapped caller |

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // profileCLIFixture sandboxes HOME/XDG and seeds a state file so the
@@ -13,6 +15,7 @@ func newProfileCLIFixture(t *testing.T) (home, root string) {
 	t.Helper()
 	home = t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	root = t.TempDir()
@@ -39,6 +42,13 @@ func TestProfileCLIBackupRestoreRoundtrip(t *testing.T) {
 
 	writeCLITestFile(t, statePath, "name: mutated\n")
 	writeCLITestFile(t, keyPath, "MUTATED-KEY")
+
+	if _, stderr, err := runDotForTest("profile", "restore", "--from", root, "--include-age-key", "--yes", "--dry-run"); err != nil {
+		t.Fatalf("restore preview: %v\n%s", err, stderr)
+	}
+	if mustReadFile(t, statePath) != "name: mutated\n" || mustReadFile(t, keyPath) != "MUTATED-KEY" {
+		t.Fatal("profile restore preview overwrote the live state or key")
+	}
 
 	out, errOut, err = runDotForTest("profile", "restore", "--from", root, "--include-age-key", "--yes")
 	if err != nil {
@@ -109,5 +119,62 @@ func TestProfileCLICrossHostRestore(t *testing.T) {
 	got, _ := os.ReadFile(statePath)
 	if string(got) != "name: original\n" {
 		t.Errorf("state not restored cross-host: %q", got)
+	}
+}
+
+func TestProfileHomePrecedence(t *testing.T) {
+	for _, useFlag := range []bool{false, true} {
+		name := "environment"
+		if useFlag {
+			name = "flag"
+		}
+		t.Run(name, func(t *testing.T) {
+			caller, _ := newProfileCLIFixture(t)
+			envHome := t.TempDir()
+			t.Setenv("DOTFILES_HOME", envHome)
+			target := envHome
+			var flags []string
+			if useFlag {
+				target = t.TempDir()
+				flags = []string{"--home", target}
+				writeCLITestFile(t, config.StatePathForHome(envHome), "name: env\n")
+			}
+			run := func(args ...string) string {
+				t.Helper()
+				out, stderr, err := runDotForTest(append(flags, args...)...)
+				if err != nil {
+					t.Fatalf("%v: %v\n%s%s", args, err, out, stderr)
+				}
+				return out
+			}
+			state := config.StatePathForHome(target)
+			const seed = "name: chosen\nmodules:\n  macapps:\n    backup_root: ~/archive\n"
+			writeCLITestFile(t, state, seed)
+			for _, args := range [][]string{{"profile", "root"}, {"profile", "backup", "--dry-run"}} {
+				if out := run(args...); !strings.Contains(out, filepath.Join(target, "archive")) {
+					t.Errorf("%v missed the selected home: %s", args, out)
+				}
+			}
+			export := filepath.Join(t.TempDir(), "export.yaml")
+			run("config", "export", export)
+			if out := mustReadFile(t, export); !strings.Contains(out, "name: chosen") {
+				t.Errorf("export missed the selected state: %s", out)
+			}
+			run("profile", "root", "--reset", "--dry-run")
+			if got := mustReadFile(t, state); got != seed {
+				t.Errorf("preview changed state: %q", got)
+			}
+			run("profile", "root", "--reset")
+			got, err := config.LoadStateForHome(target)
+			if err != nil || got.Name != "chosen" || got.Modules.MacApps.BackupRoot != "" {
+				t.Errorf("profile root did not reset the selected state: %v", err)
+			}
+			if got := mustReadFile(t, config.StatePathForHome(caller)); got != "name: original\n" {
+				t.Errorf("caller state changed: %q", got)
+			}
+			if useFlag && mustReadFile(t, config.StatePathForHome(envHome)) != "name: env\n" {
+				t.Error("flag override wrote to the environment home")
+			}
+		})
 	}
 }

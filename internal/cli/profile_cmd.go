@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/STAIxBWLB/dotfiles/internal/appsettings"
-	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 	"github.com/STAIxBWLB/dotfiles/internal/profilesnap"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
@@ -64,26 +63,17 @@ saved value and fall back to auto-detection.`,
 }
 
 func runProfileRoot(cmd *cobra.Command, args []string) error {
-	homeOverride, _ := cmd.Flags().GetString("home")
+	homeOverride := homeOverrideFrom(cmd)
 	detect, _ := cmd.Flags().GetBool("detect")
 	reset, _ := cmd.Flags().GetBool("reset")
 	p := printerFrom(cmd)
 
-	var state *config.UserState
-	var err error
-	if homeOverride != "" {
-		state, err = config.LoadStateForHome(homeOverride)
-	} else {
-		state, err = config.LoadState()
-	}
+	state, err := loadStateFor(homeOverride)
 	if err != nil {
 		return fmt.Errorf("load state: %w", err)
 	}
 
-	home, _ := os.UserHomeDir()
-	if homeOverride != "" {
-		home = homeOverride
-	}
+	home := homeFor(cmd)
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	// done reports a change: saved, or under --dry-run what would be saved.
 	done := func(saved, preview string) {
@@ -97,7 +87,7 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 	switch {
 	case reset:
 		state.Modules.MacApps.BackupRoot = ""
-		if err := persistUserState(cmd, state); err != nil {
+		if err := persistUserStateForHome(cmd, homeOverride, state); err != nil {
 			return err
 		}
 		effective := resolveBackupRoot(cmd, state, home)
@@ -110,7 +100,7 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("no cloud (Dropbox/Google Drive) secrets folder detected under %s", home)
 		}
 		state.Modules.MacApps.BackupRoot = drive
-		if err := persistUserState(cmd, state); err != nil {
+		if err := persistUserStateForHome(cmd, homeOverride, state); err != nil {
 			return err
 		}
 		done("backup root set (auto-detected)", "set the backup root (auto-detected)")
@@ -119,7 +109,7 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 	case len(args) == 1:
 		path := args[0]
 		state.Modules.MacApps.BackupRoot = path
-		if err := persistUserState(cmd, state); err != nil {
+		if err := persistUserStateForHome(cmd, homeOverride, state); err != nil {
 			return err
 		}
 		done("backup root set", "set the backup root")
@@ -148,28 +138,14 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 
 func newProfileEngine(cmd *cobra.Command) (*profilesnap.Engine, error) {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	homeOverride, _ := cmd.Flags().GetString("home")
+	homeOverride := homeOverrideFrom(cmd)
 
-	var state *config.UserState
-	var err error
-	if homeOverride != "" {
-		state, err = config.LoadStateForHome(homeOverride)
-	} else {
-		state, err = config.LoadState()
-	}
+	state, err := loadStateFor(homeOverride)
 	if err != nil {
 		return nil, fmt.Errorf("load state: %w", err)
 	}
 
-	home, _ := os.UserHomeDir()
-	if homeOverride != "" {
-		home = homeOverride
-	}
-
-	statePath := config.StatePath()
-	if homeOverride != "" {
-		statePath = config.StatePathForHome(homeOverride)
-	}
+	home := homeFor(cmd)
 
 	root := resolveBackupRoot(cmd, state, home)
 
@@ -187,7 +163,7 @@ func newProfileEngine(cmd *cobra.Command) (*profilesnap.Engine, error) {
 		Root:       root,
 		Hostname:   hostname,
 		User:       os.Getenv("USER"),
-		StatePath:  statePath,
+		StatePath:  statePathFor(homeOverride),
 		SecretsDir: filepath.Join(home, ".ssh"),
 	}, nil
 }
