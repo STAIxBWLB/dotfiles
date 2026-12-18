@@ -169,19 +169,11 @@ func runInitFlow(cmd *cobra.Command, skipExistingGate bool) error {
 func saveStateAndSummarize(cmd *cobra.Command, homeOverride string, state *config.UserState, heading string) error {
 	p := printerFrom(cmd)
 	dry, _ := cmd.Flags().GetBool("dry-run")
+	if err := persistUserStateForHome(cmd, homeOverride, state); err != nil {
+		return fmt.Errorf("saving state: %w", err)
+	}
 	if dry {
-		if err := config.CheckSave(statePathFor(homeOverride), state); err != nil {
-			return err
-		}
 		heading = "Dry run: configuration not saved."
-	} else if homeOverride != "" {
-		if err := config.SaveStateForHome(homeOverride, state); err != nil {
-			return fmt.Errorf("saving state: %w", err)
-		}
-	} else {
-		if err := config.SaveState(state); err != nil {
-			return fmt.Errorf("saving state: %w", err)
-		}
 	}
 
 	p.Line("")

@@ -35,15 +35,7 @@ The exported file can be used on another machine with 'dot init --from <file>'.`
 }
 
 func runConfigExport(cmd *cobra.Command, args []string) error {
-	homeOverride, _ := cmd.Flags().GetString("home")
-
-	var state *config.UserState
-	var err error
-	if homeOverride != "" {
-		state, err = config.LoadStateForHome(homeOverride)
-	} else {
-		state, err = config.LoadState()
-	}
+	state, err := loadStateFor(homeOverrideFrom(cmd))
 	if err != nil {
 		return fmt.Errorf("loading state: %w", err)
 	}
@@ -68,6 +60,9 @@ func runConfigExport(cmd *cobra.Command, args []string) error {
 	}
 
 	path := args[0]
+	if err := config.CheckSave(path, state); err != nil {
+		return err
+	}
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
 		p.DryRun("write the configuration to %s", path)
 		return nil
@@ -85,22 +80,13 @@ func runConfigExport(cmd *cobra.Command, args []string) error {
 func runConfig(cmd *cobra.Command, _ []string) error {
 	profileName, _ := cmd.Flags().GetString("profile")
 	configPath, _ := cmd.Flags().GetString("config")
-	homeOverride, _ := cmd.Flags().GetString("home")
+	homeOverride := homeOverrideFrom(cmd)
 
 	if profileName == "" {
 		profileName = os.Getenv("DOTFILES_PROFILE")
 	}
-	if homeOverride == "" {
-		homeOverride = os.Getenv("DOTFILES_HOME")
-	}
 
-	var state *config.UserState
-	var err error
-	if homeOverride != "" {
-		state, err = config.LoadStateForHome(homeOverride)
-	} else {
-		state, err = config.LoadState()
-	}
+	state, err := loadStateFor(homeOverride)
 	if err != nil {
 		return fmt.Errorf("loading state: %w", err)
 	}
