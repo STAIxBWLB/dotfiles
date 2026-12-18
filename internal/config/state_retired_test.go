@@ -24,6 +24,7 @@ func TestLoadState_RetiredValuesRewrittenOnSave(t *testing.T) {
 		{"anchor cask", "  macapps:\n    casks: [raycast, anchor]\n", "- anchor\n", "- maru-workspace"},
 		{"anchor cask dedup", "  macapps:\n    casks: [anchor, maru-workspace]\n", "- anchor\n", "- maru-workspace"},
 		{"legacy ai_tools key", "  ai_tools: true\n", "ai_tools", "enabled: true"},
+		{"ponytail add-on", "  ai:\n    tooling:\n      agents: [claude]\n      tools: [ocr, ponytail]\n      pins:\n        ponytail: 2.0.0\n", "ponytail", "- ocr"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")

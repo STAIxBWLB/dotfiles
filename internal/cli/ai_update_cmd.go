@@ -9,13 +9,14 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/aischedule"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // updateTools is the fixed phase order of `dot ai update`.
-var updateTools = []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity", "ripwire", "ocr", "gsd", "ponytail"}
+var updateTools = []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity", "ripwire", "ocr", "gsd"}
 
 func newAIUpdateCmd() *cobra.Command {
-	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs and development tools", Long: `Update only the saved nine-agent/four-addon allowlist.
+	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs and development tools", Long: `Update only the saved nine-agent/three-addon allowlist.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred
@@ -122,6 +123,9 @@ func resolveUpdateTools(cmd *cobra.Command) ([]string, error) {
 			id := strings.TrimSpace(part)
 			if id == "" {
 				continue
+			}
+			if reason := config.RetiredTool(id); reason != "" {
+				return nil, fmt.Errorf("add-on %q was retired: %s", id, reason)
 			}
 			if !containsString(updateTools, id) {
 				return nil, fmt.Errorf("unknown tool %q (valid: %s)", id, strings.Join(updateTools, ", "))

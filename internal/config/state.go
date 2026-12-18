@@ -157,6 +157,19 @@ func rewriteRetiredValues(state *UserState) {
 		}
 		skills.Tools = kept
 	}
+	if tooling := state.Modules.AI.Tooling; tooling != nil {
+		for _, tool := range tooling.Tools {
+			if RetiredTool(tool) != "" {
+				state.carriedLegacy = append(state.carriedLegacy, "modules.ai.tooling.tools="+tool)
+			}
+		}
+		tooling.Tools = withoutRetiredTools(tooling.Tools)
+		for id := range tooling.Pins {
+			if RetiredTool(id) != "" {
+				delete(tooling.Pins, id)
+			}
+		}
+	}
 	for _, list := range []*[]string{&state.Modules.MacApps.Casks, &state.Modules.MacApps.CasksExtra, &state.Modules.MacApps.BackupApps} {
 		if !sliceHasRetiredCask(*list) {
 			continue

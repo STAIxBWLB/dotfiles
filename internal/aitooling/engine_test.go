@@ -128,7 +128,7 @@ func TestCatalogAndSelectionAllowlist(t *testing.T) {
 	if !reflect.DeepEqual(agents, []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity"}) {
 		t.Fatal(agents)
 	}
-	if !reflect.DeepEqual(tools, []string{"ripwire", "ocr", "gsd", "ponytail"}) {
+	if !reflect.DeepEqual(tools, []string{"ripwire", "ocr", "gsd"}) {
 		t.Fatal(tools)
 	}
 	for _, bad := range []string{"skills", "firecrawl", "cursor", "agent-hub"} {
@@ -210,14 +210,16 @@ func TestLatestRejectsDraftAndPrerelease(t *testing.T) {
 }
 func TestSubsetRetainsAgentContextWithoutUpdatingAgent(t *testing.T) {
 	e := testEngine(t)
-	e.opts.Only = []string{"ponytail"}
+	e.opts.Only = []string{"ocr"}
 	e.opts.DryRun = true
-	e.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("agent metadata queried outside selected subset")
-		return nil, nil
+	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if !strings.Contains(req.URL.Path, "open-code-review") {
+			t.Fatalf("metadata queried outside selected subset: %s", req.URL)
+		}
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})
-	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ponytail"}}, Update)
-	if err != nil || len(r.Items) != 1 || r.Items[0].ID != "ponytail/grok" {
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ocr"}}, Update)
+	if err != nil || len(r.Items) != 2 || r.Items[0].ID != "ocr" || r.Items[1].ID != "ocr/grok" {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
@@ -362,23 +364,6 @@ func TestAskillSetupTargetsExactSelection(t *testing.T) {
 		})
 	}
 }
-func TestOpenCodeExistingPinPreserved(t *testing.T) {
-	e := testEngine(t)
-	p := filepath.Join(e.profile("opencode"), "opencode.json")
-	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		t.Fatal(err)
-	}
-	before := `{"plugin":["@dietrichgebert/ponytail@1.0.0"],"model":"custom"}`
-	if err := os.WriteFile(p, []byte(before), 0600); err != nil {
-		t.Fatal(err)
-	}
-	r := e.openCodePonytail(context.Background(), "", Update)
-	after, _ := os.ReadFile(p)
-	if r.Status != "pinned" || string(after) != before {
-		t.Fatalf("%+v %s", r, after)
-	}
-}
-
 func TestExplicitHomeClearsNativeRootAndCredentialOverrides(t *testing.T) {
 	e := testEngine(t)
 	for _, key := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "AGENTS_HOME", "CLAUDE_MEM_DATA_DIR", "GROK_DEPLOYMENT_KEY"} {
@@ -389,16 +374,19 @@ func TestExplicitHomeClearsNativeRootAndCredentialOverrides(t *testing.T) {
 	}
 }
 
-// claude-mem left the add-on catalog (dotfiles#255). A saved selection that still names it is not a
-// supported selection any more here; config.AIToolingConfig.Clone strips it on load so apply keeps working.
-func TestClaudeMemIsNoLongerACatalogAddon(t *testing.T) {
+// claude-mem (dotfiles#255) and ponytail (dotfiles#582) left the add-on catalog. A selection that
+// names one is refused with the reason; config strips a saved one on load so apply keeps working.
+func TestRetiredAddonsAreNoLongerInTheCatalog(t *testing.T) {
 	for _, entry := range Catalog() {
-		if entry.ID == "claude-mem" || entry.ID == "amem" {
-			t.Fatalf("%s must not be an automatic add-on: amem is registered by `dot ai mcp install amem`, never installed by dot", entry.ID)
+		if entry.ID == "claude-mem" || entry.ID == "amem" || entry.ID == "ponytail" {
+			t.Fatalf("%s must not be an automatic add-on", entry.ID)
 		}
 	}
-	if err := ValidateSelection(config.AIToolingConfig{Tools: []string{"claude-mem"}}); err == nil {
-		t.Fatal("a selection naming claude-mem validated")
+	for _, id := range []string{"claude-mem", "ponytail"} {
+		err := ValidateSelection(config.AIToolingConfig{Tools: []string{id}})
+		if err == nil || !strings.Contains(err.Error(), "was retired") {
+			t.Fatalf("a selection naming %s: %v", id, err)
+		}
 	}
 }
 func TestNativePluginPinNeverUpdatesMarketplace(t *testing.T) {
@@ -407,10 +395,10 @@ func TestNativePluginPinNeverUpdatesMarketplace(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(`{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`), 0600); err != nil {
+	if err := os.WriteFile(p, []byte(`{"plugins":{"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r := e.plugin(context.Background(), "ponytail", "claude", "1.0.0", Update)
+	r := e.plugin(context.Background(), "ocr", "claude", "1.0.0", Update)
 	if r.Status != "pinned" || r.Installed != "1.0.0" {
 		t.Fatal(r)
 	}
@@ -426,14 +414,14 @@ func TestPluginDigestDetectsNativeCacheEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.receipts["ponytail/codex"] = receipt{Integrity: digest}
-	if !e.pluginIntegrity(context.Background(), "ponytail/codex", "codex", "ponytail@ponytail", p) {
+	e.receipts["ocr/codex"] = receipt{Integrity: digest}
+	if !e.pluginIntegrity(context.Background(), "ocr/codex", "codex", "open-code-review@open-code-review", p) {
 		t.Fatal("clean recorded cache rejected")
 	}
 	if err = os.WriteFile(file, []byte(`{"version":"1.0.0","local":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if e.pluginIntegrity(context.Background(), "ponytail/codex", "codex", "ponytail@ponytail", p) {
+	if e.pluginIntegrity(context.Background(), "ocr/codex", "codex", "open-code-review@open-code-review", p) {
 		t.Fatal("same-version local cache edit not detected")
 	}
 }
@@ -517,7 +505,11 @@ func TestMaintenanceAdmissionUsesSharedToolingScope(t *testing.T) {
 		t.Run(fmt.Sprint(scheduled), func(t *testing.T) {
 			e := testEngine(t)
 			e.opts.Scheduled = scheduled
-			e.opts.Only = []string{"ponytail"}
+			e.opts.Only = []string{"ocr"}
+			// Unavailable metadata defers the add-on, so only admission is under test.
+			e.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+			})
 			calls := 0
 			released := false
 			admit := func(_ context.Context, opts resourceguard.Options) (func(), error) {
@@ -549,7 +541,7 @@ func TestMaintenanceAdmissionUsesSharedToolingScope(t *testing.T) {
 				}
 				return admit(ctx, opts)
 			}
-			_, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ponytail"}}, Update)
+			_, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ocr"}}, Update)
 			if err != nil || calls != 1 || !released {
 				t.Fatalf("err=%v calls=%d released=%v", err, calls, released)
 			}

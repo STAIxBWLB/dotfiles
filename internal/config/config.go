@@ -854,21 +854,31 @@ func (c *AIToolingConfig) Clone() *AIToolingConfig {
 	out.Agents = append([]string{}, c.Agents...)
 	out.Tools = withoutRetiredTools(c.Tools)
 	out.Skills = append([]string{}, c.Skills...)
-	delete(out.Pins, "claude-mem")
+	for id := range retiredTools {
+		delete(out.Pins, id)
+	}
 	return &out
 }
 
 // retiredTools are add-on IDs a saved selection may still name after the add-on
-// left the catalog. A selection that carries one is read without it, so an
-// upgrade never turns a working `dot apply` into a validation failure. claude-mem
-// was replaced by amem (dotfiles#255); dot no longer carries a command that
-// removes it from a machine, so that is the person's own step.
-var retiredTools = map[string]bool{"claude-mem": true}
+// left the catalog, each with what the person does instead. A selection that
+// carries one is read without it, so an upgrade never turns a working `dot apply`
+// into a validation failure. dot never removes a retired add-on from a machine:
+// claude-mem was replaced by amem (dotfiles#255), and ponytail stays wherever
+// the person installed it (dotfiles#582).
+var retiredTools = map[string]string{
+	"claude-mem": "it was replaced by amem",
+	"ponytail":   "dot no longer manages it; keep, update or remove it with each agent's own plugin command",
+}
+
+// RetiredTool says why a retired add-on ID is no longer accepted, or "" for any
+// other ID.
+func RetiredTool(id string) string { return retiredTools[id] }
 
 func withoutRetiredTools(tools []string) []string {
 	out := make([]string, 0, len(tools))
 	for _, tool := range tools {
-		if !retiredTools[tool] {
+		if retiredTools[tool] == "" {
 			out = append(out, tool)
 		}
 	}

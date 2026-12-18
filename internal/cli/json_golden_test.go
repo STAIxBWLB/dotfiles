@@ -129,7 +129,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai skills list", args: []string{"ai", "skills", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai skills status", args: []string{"ai", "skills", "status", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai skills validate", args: []string{"ai", "skills", "validate", "--json"}, fixture: goldenAIFixture},
-		{surface: "ai update", args: []string{"ai", "update", "--json", "--dry-run", "--tool", "ponytail"}, fixture: goldenAIUpdateFixture},
+		{surface: "ai update", args: []string{"ai", "update", "--json", "--dry-run"}, fixture: goldenAIUpdateFixture},
 		{surface: "peer home-paths get", args: []string{"peer", "home-paths", "get", "--json"}, fixture: goldenSyncFixture},
 		{surface: "peer home-paths set", args: []string{"peer", "home-paths", "set", "--json"}, stdin: "peer-host-a\npeer-host-b\n", fixture: goldenSyncFixture},
 		{surface: "peer home-paths tracked get", args: []string{"peer", "home-paths", "tracked", "get", "--json"}, fixture: goldenSyncFixture},
@@ -269,7 +269,9 @@ func goldenAIUpdateFixture(t *testing.T) (home, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.Modules.AI.Tooling = &config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ponytail"}}
+	// Every remaining add-on and agent asks the network for its latest release;
+	// a skills-only selection with askill off PATH is the update path that does not.
+	state.Modules.AI.Tooling = &config.AIToolingConfig{Agents: []string{}, Skills: []string{"golden-skill"}}
 	if err = config.SaveStateForHome(home, state); err != nil {
 		t.Fatal(err)
 	}

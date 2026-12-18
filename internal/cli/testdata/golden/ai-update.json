@@ -1,10 +1,10 @@
 {
   "items": [
     {
-      "id": "ponytail/grok",
-      "kind": "integration",
-      "status": "pending-trust",
-      "detail": "Grok native ponytail installation requires explicit plugin trust; dot does not grant trust"
+      "id": "shared-skills",
+      "kind": "skills",
+      "status": "deferred-prerequisite",
+      "detail": "askill is required; run dot ai family install askill"
     }
   ],
   "failed": 0,

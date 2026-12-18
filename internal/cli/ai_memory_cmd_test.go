@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -345,30 +346,71 @@ func writeAgentsConfig(t *testing.T, home string, agents ...string) string {
 	return path
 }
 
-// A saved selection that still lists the retired add-on keeps working, without it. `tools status`
+// A saved selection that still lists a retired add-on keeps working, without it. `tools status`
 // loads the selection and validates it against the catalog, which is what `dot apply` does.
-func TestSavedSelectionNamingClaudeMemKeepsWorking(t *testing.T) {
-	home := t.TempDir()
-	cfg := filepath.Join(t.TempDir(), "dot.yaml")
-	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"qwen\"]\n      tools: [\"claude-mem\"]\n      pins:\n        claude-mem: \"13.28.0\"\n")
-	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "tools", "status", "--json")
-	if err != nil {
-		t.Fatalf("a selection that names claude-mem now fails: %v\n%s", err, errOut)
-	}
-	if strings.Contains(out, "claude-mem") {
-		t.Fatalf("claude-mem is still reported:\n%s", out)
+func TestSavedSelectionNamingARetiredAddonKeepsWorking(t *testing.T) {
+	for _, id := range []string{"claude-mem", "ponytail"} {
+		t.Run(id, func(t *testing.T) {
+			home := t.TempDir()
+			cfg := filepath.Join(t.TempDir(), "dot.yaml")
+			writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"qwen\"]\n      tools: [\""+id+"\"]\n      pins:\n        "+id+": \"2.0.0\"\n")
+			out, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "tools", "status", "--json")
+			if err != nil {
+				t.Fatalf("a selection that names %s now fails: %v\n%s", id, err, errOut)
+			}
+			if strings.Contains(out, `"`+id) {
+				t.Fatalf("%s is still reported:\n%s", id, out)
+			}
+		})
 	}
 }
 
-func TestToolsListNamesFourAddonsAndNoMemoryAddon(t *testing.T) {
+// dotfiles#582: dot stops managing ponytail but leaves every installed copy alone.
+func TestToolsApplyLeavesAnInstalledPonytailAlone(t *testing.T) {
+	home := t.TempDir()
+	writeCLITestFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}]}}`)
+	writeCLITestFile(t, filepath.Join(home, ".claude", "settings.json"), `{"enabledPlugins":{"ponytail@ponytail":true}}`)
+	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"), `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`)
+	cfg := filepath.Join(t.TempDir(), "dot.yaml")
+	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: []\n      tools: [\"ponytail\"]\n")
+	claude, opencode := treeOf(t, filepath.Join(home, ".claude")), treeOf(t, filepath.Join(home, ".config", "opencode"))
+	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "tools", "apply", "--json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, errOut)
+	}
+	if strings.Contains(out, `"ponytail`) {
+		t.Fatalf("apply still manages ponytail:\n%s", out)
+	}
+	if !reflect.DeepEqual(claude, treeOf(t, filepath.Join(home, ".claude"))) || !reflect.DeepEqual(opencode, treeOf(t, filepath.Join(home, ".config", "opencode"))) {
+		t.Fatal("apply changed an installed ponytail")
+	}
+}
+
+func TestRetiredPonytailIsRefusedWithTheReason(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "dot.yaml")
+	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: []\n")
+	for _, args := range [][]string{
+		{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ponytail", "--dry-run"},
+		{"ai", "update", "--dry-run", "--tool", "ponytail"},
+	} {
+		_, errOut, err := runDotForTest(append([]string{"--home", t.TempDir(), "--config", cfg}, args...)...)
+		if err == nil || !strings.Contains(err.Error()+errOut, "dot no longer manages it") {
+			t.Fatalf("%v: err=%v\n%s", args, err, errOut)
+		}
+	}
+}
+
+func TestToolsListNamesThreeAddonsAndNoRetiredAddon(t *testing.T) {
 	out, errOut, err := runDotForTest("--home", t.TempDir(), "ai", "tools", "list")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errOut)
 	}
-	if strings.Contains(out, "claude-mem") || strings.Contains(out, "amem") {
-		t.Fatalf("a memory add-on is still in the catalog:\n%s", out)
+	for _, gone := range []string{"claude-mem", "amem", "ponytail"} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("%s is still in the catalog:\n%s", gone, out)
+		}
 	}
-	for _, want := range []string{"ripwire", "ocr", "gsd", "ponytail"} {
+	for _, want := range []string{"ripwire", "ocr", "gsd"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("catalog lost %s:\n%s", want, out)
 		}
