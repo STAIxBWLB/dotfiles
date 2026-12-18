@@ -207,3 +207,216 @@ func TestAIModuleManagesPrivateClaudeHookSources(t *testing.T) {
 		t.Fatalf("hand-edited deployment changed: %q, %v", got, err)
 	}
 }
+
+// liveClaudeProfileSettings stands in for a live Claude profile: the keys
+// dot's settings.json template never writes.
+const liveClaudeProfileSettings = `{
+  "enabledPlugins": {"market@repo": true},
+  "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo profile"}]}]},
+  "statusLine": {"type": "command", "command": "echo status"}
+}
+`
+
+func seedClaudeProfileSettings(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(liveClaudeProfileSettings), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func aiModuleContext(home string) *RunContext {
+	return &RunContext{
+		Config: &config.Config{Modules: config.ModulesConfig{AI: config.AIConfig{
+			Enabled: true,
+		}}},
+		Runner:       dotexec.NewRunner(false, slog.Default()),
+		Template:     template.NewEngine(),
+		HomeDir:      home,
+		ExplicitHome: true,
+	}
+}
+
+// A settings.json that is the live Claude profile belongs to Claude Code and
+// its add-ons: a real apply must leave it alone, and Check must agree so
+// --dry-run, dot diff and dot status do not report it as pending.
+func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
+	cases := []struct {
+		name string
+		// setup seeds the live profile and returns its directory and the path
+		// dot would write.
+		setup func(t *testing.T, home string) (profileDir, dest string)
+	}{
+		{
+			name: "profile directory is the rendered directory",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, ".config", "claude")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				return dir, filepath.Join(dir, "settings.json")
+			},
+		},
+		{
+			name: "profile directory is a symlinked spelling of the rendered directory",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, ".config", "claude")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				alias := filepath.Join(home, "claude-profile")
+				if err := os.Symlink(dir, alias); err != nil {
+					t.Fatal(err)
+				}
+				return alias, filepath.Join(dir, "settings.json")
+			},
+		},
+		{
+			// A hard link is not a symlink, so this case is what pins the inode
+			// comparison on a case-sensitive filesystem too.
+			name: "rendered settings.json is a hard link to the profile's file",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, "profile")
+				profile := filepath.Join(dir, "settings.json")
+				seedClaudeProfileSettings(t, profile)
+				dest := filepath.Join(home, ".config", "claude", "settings.json")
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(profile, dest); err != nil {
+					t.Fatalf("hard link: %v", err)
+				}
+				return dir, dest
+			},
+		},
+		{
+			// macOS keeps case apart from case only when the volume asks it to,
+			// so this case runs where the directory really is reachable under
+			// another spelling and skips elsewhere.
+			name: "profile directory differs from the rendered one in case",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, ".config", "claude")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				alias := filepath.Join(home, ".config", "Claude")
+				if _, err := os.Stat(alias); err != nil {
+					t.Skipf("volume keeps case apart: %v", err)
+				}
+				return alias, filepath.Join(dir, "settings.json")
+			},
+		},
+		{
+			name: "rendered settings.json is a symlink into the default profile",
+			// The profile directory is ~/.claude because CLAUDE_CONFIG_DIR is
+			// unset, so this case is what pins that fallback.
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, ".claude")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				dest := filepath.Join(home, ".config", "claude", "settings.json")
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "settings.json"), dest); err != nil {
+					t.Fatal(err)
+				}
+				return "", dest
+			},
+		},
+		{
+			name: "rendered settings.json is a symlink into the profile",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, "profile")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				dest := filepath.Join(home, ".config", "claude", "settings.json")
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "settings.json"), dest); err != nil {
+					t.Fatal(err)
+				}
+				return dir, dest
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			profileDir, dest := tc.setup(t, home)
+			t.Setenv("CLAUDE_CONFIG_DIR", profileDir)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			rc := aiModuleContext(home)
+
+			res, err := (&AIModule{}).Check(context.Background(), rc)
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			for _, c := range res.Changes {
+				if strings.Contains(c.Description, dest) {
+					t.Fatalf("Check reported the live profile settings as pending: %+v", c)
+				}
+			}
+
+			if _, err := (&AIModule{}).Apply(context.Background(), rc); err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			if got, err := os.ReadFile(dest); err != nil || string(got) != liveClaudeProfileSettings {
+				t.Fatalf("live profile settings changed:\n%s\n%v", got, err)
+			}
+		})
+	}
+}
+
+// When CLAUDE_CONFIG_DIR is unset or names another directory, the rendered
+// settings.json is not the live profile and dot keeps owning it.
+func TestAIModuleWritesSettingsWhenProfileIsElsewhere(t *testing.T) {
+	cases := []struct {
+		name     string
+		otherDir bool
+	}{
+		{name: "CLAUDE_CONFIG_DIR unset"},
+		{name: "CLAUDE_CONFIG_DIR names another directory", otherDir: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dest := filepath.Join(home, ".config", "claude", "settings.json")
+			seedClaudeProfileSettings(t, dest)
+			profileDir := ""
+			if tc.otherDir {
+				profileDir = filepath.Join(home, "other-profile")
+				seedClaudeProfileSettings(t, filepath.Join(profileDir, "settings.json"))
+			}
+			t.Setenv("CLAUDE_CONFIG_DIR", profileDir)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			rc := aiModuleContext(home)
+
+			res, err := (&AIModule{}).Check(context.Background(), rc)
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			pending := false
+			for _, c := range res.Changes {
+				if strings.Contains(c.Description, dest) {
+					pending = true
+				}
+			}
+			if !pending {
+				t.Fatalf("Check did not report %s as pending: %+v", dest, res.Changes)
+			}
+
+			if _, err := (&AIModule{}).Apply(context.Background(), rc); err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(got), "autoCompact") || strings.Contains(string(got), "enabledPlugins") {
+				t.Fatalf("dot did not take over %s:\n%s", dest, got)
+			}
+			if tc.otherDir {
+				other, err := os.ReadFile(filepath.Join(profileDir, "settings.json"))
+				if err != nil || string(other) != liveClaudeProfileSettings {
+					t.Fatalf("the other profile's settings changed: %q, %v", other, err)
+				}
+			}
+		})
+	}
+}
