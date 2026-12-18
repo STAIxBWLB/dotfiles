@@ -131,6 +131,12 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 			if !applySet[st.Tool.ID] || st.Drift == "in-sync" {
 				continue
 			}
+			if st.Drift == "source-invalid" {
+				changes = append(changes, Change{
+					Description: fmt.Sprintf("%s instructions (source-invalid): %s", st.Tool.ID, st.Detail),
+				})
+				continue
+			}
 			changes = append(changes, Change{
 				Description: fmt.Sprintf("reapply agents SSOT to %s (%s)", st.Tool.ID, st.Drift),
 				Command:     fmt.Sprintf("dot ai agents apply --tool %s", st.Tool.ID),
