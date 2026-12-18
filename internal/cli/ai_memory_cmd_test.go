@@ -677,6 +677,9 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			if tc.dry && !reflect.DeepEqual(before, treeOf(t, home)) {
 				t.Fatal("the dry run changed the home holding installed add-ons")
 			}
+			if tc.saved && mustReadFile(t, cfg) != before[cfg] {
+				t.Fatal("apply changed the saved selection in the state file")
+			}
 			for path, body := range addonFiles {
 				if got, err := os.ReadFile(path); err != nil || string(got) != body {
 					t.Fatalf("apply changed %s: %q %v", path, got, err)

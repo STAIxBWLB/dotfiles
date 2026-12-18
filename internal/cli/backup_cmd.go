@@ -300,7 +300,7 @@ func (o *onestopCtx) backupAppsStep(tag string) onestopStep {
 			Time:  time.Now(),
 			Files: sum.Files,
 		}
-		if err := persistUserState(o.cmd, o.state); err != nil {
+		if err := o.saveState(); err != nil {
 			o.runner.Logger.Warn("record last backup", "err", err)
 		}
 		if err := eng.WriteLastBackupStamp(appsettings.BackupStamp{
@@ -343,7 +343,7 @@ func (o *onestopCtx) backupSecretsStep(storeDir string) onestopStep {
 			Time:  time.Now(),
 			Files: copied,
 		}
-		if err := persistUserState(o.cmd, o.state); err != nil {
+		if err := o.saveState(); err != nil {
 			o.runner.Logger.Warn("record secrets last backup", "err", err)
 		}
 	}

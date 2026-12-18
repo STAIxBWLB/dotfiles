@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // onestopFixture sandboxes HOME/XDG and seeds the state file, an age key,
@@ -113,6 +115,54 @@ func TestOnestopBackupAllDomains(t *testing.T) {
 	}
 }
 
+func TestOnestopBackupStateHome(t *testing.T) {
+	for _, mode := range []string{"DOTFILES_HOME", "flag wins", "implicit XDG"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newOnestopFixture(t)
+			caller := config.StatePathForHome(f.home)
+			before := mustReadFile(t, caller)
+			args := []string{"backup", "--yes", "--to", f.root, "--scope", "secrets"}
+			selected := t.TempDir()
+			target := config.StatePathForHome(selected)
+			switch mode {
+			case "DOTFILES_HOME":
+				t.Setenv("DOTFILES_HOME", selected)
+			case "flag wins":
+				t.Setenv("DOTFILES_HOME", f.home)
+				args = append(args, "--home", selected)
+			case "implicit XDG":
+				t.Setenv("DOTFILES_HOME", "")
+				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+				selected = f.home
+				target = config.StatePath()
+			}
+			const seed = "name: selected\n"
+			writeCLITestFile(t, target, seed)
+			writeCLITestFile(t, filepath.Join(selected, ".local", "share", "dotfiles-secrets", "90-secrets.sh.age"), "fixture")
+			if _, stderr, err := runDotForTest(append(args, "--dry-run")...); err != nil {
+				t.Fatalf("preview: %v\n%s", err, stderr)
+			}
+			if mustReadFile(t, target) != seed || mustReadFile(t, caller) != before {
+				t.Fatal("preview changed a state file")
+			}
+			if _, stderr, err := runDotForTest(args...); err != nil {
+				t.Fatalf("backup: %v\n%s", err, stderr)
+			}
+			if mustReadFile(t, caller) != before {
+				t.Error("backup overwrote the caller's state")
+			}
+			got, err := config.LoadStateFrom(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp := got.Secrets.LastBackup
+			if got.Name != "selected" || stamp == nil || stamp.Path != filepath.Join(f.root, "secrets-age", f.host) || stamp.Files != 1 {
+				t.Fatalf("expected a backup record in the selected state, got name=%q stamp=%+v", got.Name, stamp)
+			}
+		})
+	}
+}
+
 func TestOnestopBackupDryRunWritesNothing(t *testing.T) {
 	f := newOnestopFixture(t)
 	cfgPath := filepath.Join(f.home, ".config", "dotfiles", "config.yaml")
@@ -135,7 +185,7 @@ func TestOnestopBackupDryRunWritesNothing(t *testing.T) {
 	if len(found) > 0 {
 		t.Errorf("dry-run created files under the backup root: %v", found)
 	}
-	// No state write either (catches any unguarded persistUserState).
+	// The preview must also leave the caller's state alone.
 	if cfgAfter, _ := os.ReadFile(cfgPath); string(cfgAfter) != string(cfgBefore) {
 		t.Errorf("dry-run mutated config.yaml:\nbefore=%q\nafter=%q", cfgBefore, cfgAfter)
 	}

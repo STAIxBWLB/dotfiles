@@ -257,11 +257,28 @@ exclude list, because the exclude list is not a substitute for git's own view.
 | `DOTFILES_NAME` | Override user name |
 | `DOTFILES_EMAIL` | Override email |
 | `DOTFILES_WORKSPACE_PATH` | Override workspace path |
-| `DOTFILES_HOME` | Select the home that `dot profile` reads and updates and that `dot config export` reads from. An explicit `--home` takes precedence. |
+| `DOTFILES_HOME` | Most commands use `--home` first, then `DOTFILES_HOME`, then the process home. This includes `dot backup`, `dot restore`, `dot profile` and `dot config export`. See the exceptions below. |
 | `GITHUB_TOKEN` | GitHub API token for `dot update`; avoids the unauthenticated API rate limit (HTTP 403) |
 | `DOT_CONTAINER_TRACE` | Set to `1` to print the backend argv the `container` shim runs |
 | `DOT_ADMISSION_IGNORE` | Rules to step past for one admitted run: `pressure`, `slot`, `uncovered`, `remote-load`, or `all` (comma-separated); honored by every wrapped caller |
 | `DOT_SCHEMA_FORCE` | Set to `1` to overwrite a state file written by a newer `dot`, dropping any keys this binary does not know |
+
+When working with another home, keep these exceptions in mind.
+
+- `dot apps`, `dot ws`, `dot guard`, `dot git transport`, `dot noindex`,
+  `dot tunnel client`, `dot update` and `dot rollback` use only `--home` to
+  override the process home.
+- Pass `--home` to `dot reconfigure` to keep the initial summary and the
+  wizard on the same home. The summary ignores `DOTFILES_HOME`, while the
+  wizard and subsequent apply honor it.
+- `dot sync target` selects the store by the usual rule but expands `~/`
+  in a local target using only `--home` or the process home.
+- `dot tunnel` server commands, `dot watchdog setup` and `dot watchdog uninstall`
+  ignore `DOTFILES_HOME` and reject `--home`. Other watchdog commands use the
+  selected home for snapshots and logs. If `dot watchdog notify` needs the
+  saved profile because the snapshot is missing, it reads the caller's state.
+- The welcome screen (`dot`) and the default workspace for `dot clean`
+  ignore both overrides.
 
 ## Global flags
 

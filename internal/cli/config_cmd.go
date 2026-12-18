@@ -60,7 +60,7 @@ func runConfigExport(cmd *cobra.Command, args []string) error {
 	}
 
 	path := args[0]
-	if err := config.CheckSave(path, state); err != nil {
+	if err := config.CheckExportDestination(path); err != nil {
 		return err
 	}
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
