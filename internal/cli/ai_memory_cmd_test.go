@@ -540,14 +540,14 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 		if item.Kind == "agent" {
 			agents[item.ID] = true
 		}
+		// Item IDs, not the whole output: detail fields carry home paths.
+		switch owner, _, _ := strings.Cut(item.ID, "/"); owner {
+		case "ponytail", "ripwire", "ocr", "gsd", "gsd-pi":
+			t.Fatalf("apply still manages %s:\n%s", item.ID, out)
+		}
 	}
 	if !agents["claude"] || !agents["opencode"] {
 		t.Fatalf("the agent paths did not run:\n%s", out)
-	}
-	for _, id := range []string{"ponytail", "ripwire", `"ocr`, "gsd"} {
-		if strings.Contains(out+errOut, id) {
-			t.Fatalf("apply still manages %s:\n%s\n%s", id, out, errOut)
-		}
 	}
 	if !reflect.DeepEqual(before, treeOf(t, home)) {
 		t.Fatal("apply changed the home holding installed add-ons")

@@ -43,7 +43,7 @@ Moving from another machine: run `dot backup` there and `dot restore` here
 
 | Guide | Covers |
 |---|---|
-| [AI agents](docs/guides/agents.md) | Selected agents and add-ons, work policies, shared context, the agent-hub family, memory, guard hooks |
+| [AI agents](docs/guides/agents.md) | Selected agents, work policies, shared context, the agent-hub family, memory, guard hooks |
 | [Sync and peer](docs/guides/sync.md) | `dot sync` to a mirror, secret policy, conflicts, `dot peer` between two machines |
 | [Workspaces and tmux](docs/guides/workspace.md) | `dot open`, layouts, `dot hub`, key bindings, themes, `dot ws` |
 | [Configuration](docs/guides/configuration.md) | The config file, environment variables, prompt styles, terminal apps, packages |

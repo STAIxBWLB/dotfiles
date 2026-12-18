@@ -16,7 +16,9 @@ import (
 var updateTools = []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity"}
 
 func newAIUpdateCmd() *cobra.Command {
-	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs", Long: `Update only the saved selection from the nine-agent allowlist.
+	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs", Long: `Update only the saved selection from the nine-agent allowlist. Without
+--tool it also syncs the selected shared skills through askill; --tool skips
+that.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred

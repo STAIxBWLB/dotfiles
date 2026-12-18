@@ -1,7 +1,7 @@
 # Maru / agent-skills / dotfiles Boundary
 
 `dotfiles` owns environment, AGENTS fan-out, policy overlays, versioned tool
-installs, and selected agent and add-on orchestration. Maru owns its office
+installs, and selected agent orchestration. Maru owns its office
 workspace app state. agent-skills (`askill`) owns generic skill sources and
 deployment. Dot checks askill's capabilities before delegating selected skill
 setup to it. Native, plugin, and system bundles remain owned by their installers.

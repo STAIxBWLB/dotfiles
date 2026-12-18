@@ -4,7 +4,9 @@ Update explicitly selected agent CLIs
 
 ### Synopsis
 
-Update only the saved selection from the nine-agent allowlist.
+Update only the saved selection from the nine-agent allowlist. Without
+--tool it also syncs the selected shared skills through askill; --tool skips
+that.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred
