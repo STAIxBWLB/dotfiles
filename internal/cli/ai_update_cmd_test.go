@@ -11,14 +11,14 @@ import (
 func TestMain(m *testing.M) { _ = os.Unsetenv("CODEX_HOME"); os.Exit(m.Run()) }
 func TestResolveUpdateToolsKeepsPhaseOrder(t *testing.T) {
 	cmd := newAIUpdateCmd()
-	if err := cmd.Flags().Set("tool", "gsd,claude"); err != nil {
+	if err := cmd.Flags().Set("tool", "codex,claude"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := resolveUpdateTools(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(got, ",") != "claude,gsd" {
+	if strings.Join(got, ",") != "claude,codex" {
 		t.Fatalf("got %v", got)
 	}
 }

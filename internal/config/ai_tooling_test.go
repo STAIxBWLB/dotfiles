@@ -5,7 +5,7 @@ import (
 )
 
 func TestToolingSelectionRoundTripAndClone(t *testing.T) {
-	for _, selection := range []*AIToolingConfig{nil, {}, {Agents: []string{"claude", "codex"}, Tools: []string{"ripwire"}, Skills: []string{"example"}, Pins: map[string]string{"ripwire": "1.2.3"}, Updates: AIUpdateScheduleConfig{Enabled: true}}} {
+	for _, selection := range []*AIToolingConfig{nil, {}, {Agents: []string{"claude", "codex"}, Skills: []string{"example"}, Pins: map[string]string{"codex": "1.2.3"}, Updates: AIUpdateScheduleConfig{Enabled: true}}} {
 		home := t.TempDir()
 		state := &UserState{Name: "Test", Profile: "full"}
 		state.Modules.AI.Tooling = selection

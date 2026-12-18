@@ -219,7 +219,7 @@ var useSections = []useSection{
 		{"dot profile restore --include-age-key && dot apply && dot apps restore && dot ai restore", "[new machine] Manual sequence equivalent to the wizard"},
 	}},
 	{"AI coding agents", "Choose the agents once; dot keeps their instructions, skills and tools in step.", []usecase{
-		{"dot ai setup", "Choose the agents and add-ons this machine runs"},
+		{"dot ai setup", "Choose the agents and shared skills this machine runs"},
 		{"dot ai tools status", "Show what the saved selection installs and where it drifted"},
 		{"dot ai agents apply", "Write the shared agent instructions to every selected agent"},
 		{"dot ai suite install", "Install the verified asuite manager"},
@@ -236,7 +236,7 @@ var useSections = []useSection{
 		{"dot update --check", "Check for newer version"},
 		{"dot update", "Download and install latest release"},
 		{"dot rollback", "Restore the previous standalone dot binary"},
-		{"dot ai update", "Update the selected AI CLIs and add-ons (no blanket plugin or skill update)"},
+		{"dot ai update", "Update the selected AI CLIs (no blanket plugin or skill update)"},
 		{"dot ai auth relogin <server>", "Re-authenticate an MCP server that lost its OAuth credentials"},
 		{"dot reconfigure", "Re-run init prompts with current values as defaults"},
 		{"dot version", "Show installed version and build info"},

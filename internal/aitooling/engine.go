@@ -118,33 +118,13 @@ func (e *Engine) Run(ctx context.Context, s config.AIToolingConfig, op Operation
 		if len(e.opts.Only) > 0 && !slices.Contains(e.opts.Only, entry.ID) {
 			continue
 		}
-		selected := s.Tools
-		if entry.Kind == "agent" {
-			selected = s.Agents
-		}
-		if !slices.Contains(selected, entry.ID) {
+		if !slices.Contains(s.Agents, entry.ID) {
 			continue
 		}
 		if ctx.Err() != nil {
 			return r, ctx.Err()
 		}
-		var items []ItemResult
-		if entry.Kind == "agent" || entry.ID == "ripwire" || entry.ID == "ocr" {
-			items = []ItemResult{e.binary(ctx, entry, s.Pins[entry.ID], op)}
-			if entry.ID == "ripwire" {
-				if op == Inspect || e.opts.DryRun || items[0].Installed != "" && (items[0].Status == "installed" || items[0].Status == "updated" || items[0].Status == "up-to-date" || items[0].Status == "pinned") {
-					items = append(items, e.ripwireSkills(ctx, s, op)...)
-				} else {
-					items = append(items, ItemResult{ID: "ripwire/skills", Kind: "integration", Status: "deferred-artifact", Detail: "binary reconciliation did not establish a usable version; staged skills left unchanged"})
-				}
-			}
-			if entry.ID == "ocr" {
-				items = append(items, e.addon(ctx, entry, s, op)...)
-			}
-		} else {
-			items = e.addon(ctx, entry, s, op)
-		}
-		r.Items = append(r.Items, items...)
+		r.Items = append(r.Items, e.binary(ctx, entry, s.Pins[entry.ID], op))
 	}
 	if len(s.Skills) > 0 && len(e.opts.Only) == 0 {
 		r.Items = append(r.Items, e.skills(ctx, s, op))

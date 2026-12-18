@@ -7,8 +7,9 @@ deployment. Dot checks askill's capabilities before delegating selected skill
 setup to it. Native, plugin, and system bundles remain owned by their installers.
 
 The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
-OpenCode, Genspark Gencode, pi and Antigravity. The automatic add-on catalog
-is limited to ripwire, Open Code Review and GSD. Project memory is
+OpenCode, Genspark Gencode, pi and Antigravity. Dot manages no add-ons:
+ripwire, Open Code Review and GSD stay owned by their own installers, and
+alean installs the ripwire engine it verifies. Project memory is
 amem. Dot delegates its installation to asuite and manages registration as
 described under `~/.copilot/mcp-config.json` below. claude-mem is retired, and dot neither
 reads nor writes what is left of it.

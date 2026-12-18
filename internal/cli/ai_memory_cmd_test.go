@@ -474,7 +474,7 @@ func writeAgentsConfig(t *testing.T, home string, agents ...string) string {
 // loads the selection and validates it against the catalog, which is what `dot apply` does.
 func TestSavedSelectionNamingARetiredAddonKeepsWorking(t *testing.T) {
 	offlineToolingHost(t)
-	for _, id := range []string{"claude-mem", "ponytail"} {
+	for _, id := range []string{"claude-mem", "ponytail", "ripwire", "ocr", "gsd"} {
 		t.Run(id, func(t *testing.T) {
 			home := t.TempDir()
 			cfg := filepath.Join(t.TempDir(), "dot.yaml")
@@ -509,17 +509,21 @@ func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
 		Body: io.NopCloser(strings.NewReader(`{"version":"1.0.0","tag_name":"v1.0.0"}`))}, nil
 }
 
-// dotfiles#582: dot stops managing ponytail but leaves every installed copy
-// alone. Claude and OpenCode are selected, so the agent paths that once
-// installed ponytail run; a dry run keeps the agents themselves uninstalled.
-func TestToolsApplyLeavesAnInstalledPonytailAlone(t *testing.T) {
+// dotfiles#582, dotfiles#588: dot stops managing ponytail, ripwire, Open Code
+// Review and GSD but leaves every installed copy alone. Claude and OpenCode are
+// selected, so the agent paths that once installed them run; a dry run keeps
+// the agents themselves uninstalled.
+func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 	offlineToolingHost(t)
 	home := t.TempDir()
-	writeCLITestFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}]}}`)
-	writeCLITestFile(t, filepath.Join(home, ".claude", "settings.json"), `{"enabledPlugins":{"ponytail@ponytail":true}}`)
+	writeCLITestFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}],"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`)
+	writeCLITestFile(t, filepath.Join(home, ".claude", "settings.json"), `{"enabledPlugins":{"ponytail@ponytail":true,"open-code-review@open-code-review":true}}`)
+	writeCLITestFile(t, filepath.Join(home, ".claude", "gsd-file-manifest.json"), `{"version":"1.0.0","files":{}}`)
+	writeCLITestFile(t, filepath.Join(home, ".local", "bin", "ripwire"), "#!/bin/sh\necho 1.0.0\n")
+	writeCLITestFile(t, filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router", "SKILL.md"), "fixture\n")
 	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"), `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`)
 	cfg := filepath.Join(t.TempDir(), "dot.yaml")
-	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\"]\n")
+	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\", \"ripwire\", \"ocr\", \"gsd\"]\n      pins:\n        gsd-pi: \"1.0.0\"\n")
 	before := treeOf(t, home)
 	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "--dry-run", "ai", "tools", "apply", "--json")
 	if err != nil {
@@ -540,11 +544,13 @@ func TestToolsApplyLeavesAnInstalledPonytailAlone(t *testing.T) {
 	if !agents["claude"] || !agents["opencode"] {
 		t.Fatalf("the agent paths did not run:\n%s", out)
 	}
-	if strings.Contains(out+errOut, "ponytail") {
-		t.Fatalf("apply still manages ponytail:\n%s\n%s", out, errOut)
+	for _, id := range []string{"ponytail", "ripwire", `"ocr`, "gsd"} {
+		if strings.Contains(out+errOut, id) {
+			t.Fatalf("apply still manages %s:\n%s\n%s", id, out, errOut)
+		}
 	}
 	if !reflect.DeepEqual(before, treeOf(t, home)) {
-		t.Fatal("apply changed the home holding an installed ponytail")
+		t.Fatal("apply changed the home holding installed add-ons")
 	}
 }
 
@@ -563,6 +569,10 @@ func TestRetiredAddonIsRefusedWithTheReason(t *testing.T) {
 		{"setup, fresh home, no --agents", []string{"ai", "setup", "--non-interactive", "--tools", "ponytail", "--dry-run"}, "dot no longer manages it"},
 		{"update, fresh home", []string{"ai", "update", "--dry-run", "--tool", "ponytail"}, "dot no longer manages it"},
 		{"update, claude-mem", []string{"ai", "update", "--dry-run", "--tool", "claude-mem"}, "dot ai family install amem"},
+		{"setup, ripwire", []string{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ripwire", "--dry-run"}, "alean engine install"},
+		{"setup, ocr", []string{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ocr", "--dry-run"}, "dot no longer manages Open Code Review"},
+		{"update, gsd", []string{"ai", "update", "--dry-run", "--tool", "gsd"}, "dot no longer manages GSD"},
+		{"update, gsd-pi", []string{"ai", "update", "--dry-run", "--tool", "gsd-pi"}, "GSD pi companion"},
 		{"update, unknown", []string{"--config", configured, "ai", "update", "--dry-run", "--tool", "nope"}, "unknown tool"},
 		{"update, empty --tool", []string{"--config", configured, "ai", "update", "--dry-run", "--tool="}, "resolved to no tools"},
 	} {
@@ -578,20 +588,18 @@ func TestRetiredAddonIsRefusedWithTheReason(t *testing.T) {
 	}
 }
 
-func TestToolsListNamesThreeAddonsAndNoRetiredAddon(t *testing.T) {
+func TestToolsListNamesNoAddon(t *testing.T) {
 	out, errOut, err := runDotForTest("--home", t.TempDir(), "ai", "tools", "list")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errOut)
 	}
-	for _, gone := range []string{"claude-mem", "amem", "ponytail"} {
+	for _, gone := range []string{"claude-mem", "amem", "ponytail", "ripwire", "Open Code Review", "gsd"} {
 		if strings.Contains(out, gone) {
 			t.Fatalf("%s is still in the catalog:\n%s", gone, out)
 		}
 	}
-	for _, want := range []string{"ripwire", "ocr", "gsd"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("catalog lost %s:\n%s", want, out)
-		}
+	if !strings.Contains(out, "claude") {
+		t.Errorf("catalog lost the agents:\n%s", out)
 	}
 }
 

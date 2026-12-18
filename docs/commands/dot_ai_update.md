@@ -1,10 +1,10 @@
 ## dot ai update
 
-Update explicitly selected agent CLIs and development tools
+Update explicitly selected agent CLIs
 
 ### Synopsis
 
-Update only the saved nine-agent/three-addon allowlist.
+Update only the saved selection from the nine-agent allowlist.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred
@@ -31,7 +31,7 @@ dot ai update [flags]
       --check[=true|false]   inspect installed and available versions without mutation
   -h, --help[=true|false]    help for update
       --json[=true|false]    emit machine-readable JSON
-      --tool strings         limit to saved selections (claude,codex,kimi,qwen,grok,opencode,gencode,pi,antigravity,ripwire,ocr,gsd)
+      --tool strings         limit to saved selections (claude,codex,kimi,qwen,grok,opencode,gencode,pi,antigravity)
 ```
 
 ### Options inherited from parent commands

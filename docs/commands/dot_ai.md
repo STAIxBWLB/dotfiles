@@ -62,10 +62,10 @@ dot ai [flags]
 * [dot ai prune](dot_ai_prune.md)	 - Delete older AI snapshots, keeping the newest N
 * [dot ai restore](dot_ai_restore.md)	 - Restore only AI settings (dot restore is the front door)
 * [dot ai session](dot_ai_session.md)	 - Launch controlled agents with adaptive policy
-* [dot ai setup](dot_ai_setup.md)	 - Select agent CLIs, add-ons, instructions and skills
+* [dot ai setup](dot_ai_setup.md)	 - Select agent CLIs, instructions and skills
 * [dot ai skills](dot_ai_skills.md)	 - Diagnose AI Markdown skills (read-only)
 * [dot ai suite](dot_ai_suite.md)	 - Manage the asuite binary
 * [dot ai tools](dot_ai_tools.md)	 - Inspect or reconcile selected development tooling
-* [dot ai update](dot_ai_update.md)	 - Update explicitly selected agent CLIs and development tools
+* [dot ai update](dot_ai_update.md)	 - Update explicitly selected agent CLIs
 * [dot ai vault](dot_ai_vault.md)	 - Register vmem as the agents' vault server
 

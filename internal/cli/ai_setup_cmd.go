@@ -14,9 +14,9 @@ import (
 )
 
 func newAISetupCmd() *cobra.Command {
-	c := &cobra.Command{Use: "setup", Short: "Select agent CLIs, add-ons, instructions and skills", Args: cobra.NoArgs, RunE: runAISetup}
+	c := &cobra.Command{Use: "setup", Short: "Select agent CLIs, instructions and skills", Args: cobra.NoArgs, RunE: runAISetup}
 	c.Flags().String("agents", "", "selected agent IDs, comma separated (empty selects none)")
-	c.Flags().String("tools", "", "selected add-on IDs: ripwire,ocr,gsd")
+	c.Flags().String("tools", "", "deprecated, dot manages no add-ons: a retired add-on ID is refused with its reason")
 	c.Flags().String("skills", "", "selected askill skill names, comma separated")
 	c.Flags().Bool("non-interactive", false, "require explicit or saved selections without prompting")
 	return c
@@ -104,9 +104,6 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 	for _, id := range append(append([]string{}, selection.Agents...), selection.Tools...) {
 		selectedIDs[id] = true
 	}
-	if selectedIDs["gsd"] {
-		selectedIDs["gsd-pi"] = true
-	}
 	for id := range selection.Pins {
 		if !selectedIDs[id] {
 			delete(selection.Pins, id)
@@ -120,7 +117,6 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 	}
 	p := printerFrom(cmd)
 	p.KV("Agents", strings.Join(selection.Agents, ", "))
-	p.KV("Add-ons", strings.Join(selection.Tools, ", "))
 	p.KV("Shared skills", strings.Join(selection.Skills, ", "))
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	if !unattended && !dry {

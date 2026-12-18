@@ -128,8 +128,8 @@ func TestCatalogAndSelectionAllowlist(t *testing.T) {
 	if !reflect.DeepEqual(agents, []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity"}) {
 		t.Fatal(agents)
 	}
-	if !reflect.DeepEqual(tools, []string{"ripwire", "ocr", "gsd"}) {
-		t.Fatal(tools)
+	if len(tools) != 0 {
+		t.Fatalf("dot manages no add-ons (dotfiles#588): %v", tools)
 	}
 	for _, bad := range []string{"skills", "firecrawl", "cursor", "agent-hub"} {
 		if ValidateSelection(config.AIToolingConfig{Tools: []string{bad}}) == nil {
@@ -208,18 +208,18 @@ func TestLatestRejectsDraftAndPrerelease(t *testing.T) {
 		}
 	}
 }
-func TestSubsetRetainsAgentContextWithoutUpdatingAgent(t *testing.T) {
+func TestSubsetUpdatesOnlyTheNamedAgent(t *testing.T) {
 	e := testEngine(t)
-	e.opts.Only = []string{"ocr"}
+	e.opts.Only = []string{"codex"}
 	e.opts.DryRun = true
 	e.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if !strings.Contains(req.URL.Path, "open-code-review") {
+		if !strings.Contains(req.URL.Path, "codex") {
 			t.Fatalf("metadata queried outside selected subset: %s", req.URL)
 		}
 		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})
-	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ocr"}}, Update)
-	if err != nil || len(r.Items) != 2 || r.Items[0].ID != "ocr" || r.Items[1].ID != "ocr/grok" {
+	r, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok", "codex"}}, Update)
+	if err != nil || len(r.Items) != 1 || r.Items[0].ID != "codex" {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
@@ -278,17 +278,6 @@ func TestExplicitHomeSanitizesProfileEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(env, "CODEX_HOME="+filepath.Join(e.opts.HomeDir, ".codex")) {
 		t.Fatal("profile environment assertion failed; values redacted")
-	}
-}
-func TestGSDManifestRejectsLocalEditsAndTraversal(t *testing.T) {
-	root := t.TempDir()
-	for _, body := range []string{`{"version":"1.0.0","files":{"../outside":"abc"}}`, `{"version":"1.0.0","files":{"missing":"abc"}}`, `bad`} {
-		if err := os.WriteFile(filepath.Join(root, "gsd-file-manifest.json"), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, clean := gsdManifestAt(root, filepath.Join(root, "skills")); clean {
-			t.Fatal(body)
-		}
 	}
 }
 func TestAskillCapabilitiesFailClosed(t *testing.T) {
@@ -374,55 +363,20 @@ func TestExplicitHomeClearsNativeRootAndCredentialOverrides(t *testing.T) {
 	}
 }
 
-// claude-mem (dotfiles#255) and ponytail (dotfiles#582) left the add-on catalog. A selection that
+// claude-mem (dotfiles#255), ponytail (dotfiles#582), ripwire, ocr and gsd
+// with its gsd-pi pin (dotfiles#588) left the add-on catalog. A selection that
 // names one is refused with the reason; config strips a saved one on load so apply keeps working.
 func TestRetiredAddonsAreNoLongerInTheCatalog(t *testing.T) {
 	for _, entry := range Catalog() {
-		if entry.ID == "claude-mem" || entry.ID == "amem" || entry.ID == "ponytail" {
+		if entry.Kind != "agent" {
 			t.Fatalf("%s must not be an automatic add-on", entry.ID)
 		}
 	}
-	for _, id := range []string{"claude-mem", "ponytail"} {
+	for _, id := range []string{"claude-mem", "ponytail", "ripwire", "ocr", "gsd", "gsd-pi"} {
 		err := ValidateSelection(config.AIToolingConfig{Tools: []string{id}})
 		if err == nil || !strings.Contains(err.Error(), "was retired") {
 			t.Fatalf("a selection naming %s: %v", id, err)
 		}
-	}
-}
-func TestNativePluginPinNeverUpdatesMarketplace(t *testing.T) {
-	e := testEngine(t)
-	p := filepath.Join(e.profile("claude"), "plugins", "installed_plugins.json")
-	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(`{"plugins":{"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	r := e.plugin(context.Background(), "ocr", "claude", "1.0.0", Update)
-	if r.Status != "pinned" || r.Installed != "1.0.0" {
-		t.Fatal(r)
-	}
-}
-func TestPluginDigestDetectsNativeCacheEdits(t *testing.T) {
-	e := testEngine(t)
-	p := t.TempDir()
-	file := filepath.Join(p, "plugin.json")
-	if err := os.WriteFile(file, []byte(`{"version":"1.0.0"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	digest, err := pluginDigest(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.receipts["ocr/codex"] = receipt{Integrity: digest}
-	if !e.pluginIntegrity(context.Background(), "ocr/codex", "codex", "open-code-review@open-code-review", p) {
-		t.Fatal("clean recorded cache rejected")
-	}
-	if err = os.WriteFile(file, []byte(`{"version":"1.0.0","local":true}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if e.pluginIntegrity(context.Background(), "ocr/codex", "codex", "open-code-review@open-code-review", p) {
-		t.Fatal("same-version local cache edit not detected")
 	}
 }
 func TestAskillSetupReadsRefusalFromNonzeroExit(t *testing.T) {
@@ -505,8 +459,8 @@ func TestMaintenanceAdmissionUsesSharedToolingScope(t *testing.T) {
 		t.Run(fmt.Sprint(scheduled), func(t *testing.T) {
 			e := testEngine(t)
 			e.opts.Scheduled = scheduled
-			e.opts.Only = []string{"ocr"}
-			// Unavailable metadata defers the add-on, so only admission is under test.
+			e.opts.Only = []string{"codex"}
+			// Unavailable metadata defers the agent, so only admission is under test.
 			e.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
 			})
@@ -541,7 +495,7 @@ func TestMaintenanceAdmissionUsesSharedToolingScope(t *testing.T) {
 				}
 				return admit(ctx, opts)
 			}
-			_, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"grok"}, Tools: []string{"ocr"}}, Update)
+			_, err := e.Run(context.Background(), config.AIToolingConfig{Agents: []string{"codex"}}, Update)
 			if err != nil || calls != 1 || !released {
 				t.Fatalf("err=%v calls=%d released=%v", err, calls, released)
 			}
