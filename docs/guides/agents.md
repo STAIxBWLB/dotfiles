@@ -39,11 +39,10 @@ and ponytail both inject rules at Claude Code session start, so neither
 plugin changes while both could run. Setup refuses a selection with both,
 including a saved one it would save again; status and apply report such a
 saved selection as `deferred-conflict` until setup saves only one of them. A
-selection with one whose Claude profile still enables the other plugin, as
-`claude plugin list --json` reports it (managed settings included), is
-reported as `deferred-conflict` with the `claude plugin disable` command for
-that profile; a plugin a managed setting enables needs whoever manages it.
-Reselecting alean or ponytail enables its plugin if the profile has it
+selection with one whose Claude profile's `settings.json` still enables the
+other plugin is reported as `deferred-conflict` with the `claude plugin
+disable` command for that profile. Managed and project settings are not read,
+so a plugin enabled there is not seen. Reselecting alean or ponytail enables its plugin if the profile has it
 installed but not enabled. `CLAUDE_CODE_PLUGIN_CACHE_DIR` moves plugin files
 outside the profile, so a run that inherits it defers the Claude plugins, and
 an explicit `--home` run drops it. Status shows the binary and plugin versions
@@ -51,7 +50,8 @@ as separate items; with Claude Code selected the binary is the one the plugin
 runs, an install under the data home (`~/.local/share/alean/bin/alean`) ahead
 of PATH. That file is standalone unless it links to the Suite launcher; to
 switch, replace only that file, since the directory also keeps engines and
-the pre-Suite copy.
+the pre-Suite copy. Like the plugin, status never runs an alean from a
+relative PATH entry, the repository you stand in or the plugin's own wrapper.
 Native, portable, partial, unsupported and pending-trust states must be read
 separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection

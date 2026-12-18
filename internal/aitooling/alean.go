@@ -58,7 +58,7 @@ func (e *Engine) alean(ctx context.Context, s config.AIToolingConfig, op Operati
 		plugin.Status = "deferred-conflict"
 		plugin.Detail = rulesConflictDetail
 		plugin.Installed, _ = e.pluginVersion(ctx, "claude", aleanSelector)
-	case e.otherRulesPluginBlocks(ctx, ponytailSelector, "alean", &plugin):
+	case e.otherRulesPluginBlocks(ponytailSelector, "alean", &plugin):
 		plugin.Installed, _ = e.pluginVersion(ctx, "claude", aleanSelector)
 	default:
 		plugin = e.plugin(ctx, "alean", "claude", s.Pins["alean"], op)
@@ -78,31 +78,91 @@ func (e *Engine) alean(ctx context.Context, s config.AIToolingConfig, op Operati
 // plugin's launcher takes an install under the data home (plugin/install.sh,
 // or a link the Suite migration put there) ahead of PATH, so with Claude
 // selected that one wins. It is standalone unless it resolves to the Suite
-// launcher. The plugin's own bin/alean wrapper, which Claude puts on PATH,
-// is skipped: running it would run whatever it finds.
+// launcher. Like that launcher, it never takes a relative PATH entry or a
+// file in the repository the caller stands in, and it skips the plugin's own
+// bin/alean wrapper, which Claude puts on PATH: dot runs --version on what it
+// returns, so none of those may be run.
 func (e *Engine) aleanBinary(claude bool) (path string, standalone bool) {
+	usable := e.aleanCandidateFilter()
 	if claude {
 		data := filepath.Join(e.opts.HomeDir, ".local", "share")
 		if v := os.Getenv("XDG_DATA_HOME"); !e.opts.ExplicitHome && filepath.IsAbs(v) {
 			data = v
 		}
 		p := filepath.Join(data, "alean", "bin", "alean")
-		if executableFile(p) {
+		if usable(p) {
 			return p, !isSuiteLauncher(p)
 		}
 	}
-	plugins := filepath.Join(e.profile("claude"), "plugins") + string(os.PathSeparator)
 	for _, dir := range filepath.SplitList(e.pathEnv()) {
-		p := filepath.Join(dir, "alean")
-		if !executableFile(p) {
+		if !filepath.IsAbs(dir) {
 			continue
 		}
-		if real, err := filepath.EvalSymlinks(p); err == nil && strings.HasPrefix(real, plugins) {
-			continue
+		if p := filepath.Join(dir, "alean"); usable(p) {
+			return p, false
 		}
-		return p, false
 	}
 	return "", false
+}
+
+// aleanCandidateFilter accepts an executable file whose path and resolved
+// target both lie outside the caller's repository and the Claude plugin
+// directories. Both sides are compared resolved, so a linked profile or
+// plugin cache still matches.
+// ponytail: checks the path and its final target, not every link in
+// between as the plugin launcher does; walk each link if a repository link
+// chain ever needs it.
+func (e *Engine) aleanCandidateFilter() func(string) bool {
+	var excluded []string
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = real
+		}
+		excluded = append(excluded, filepath.Clean(dir))
+	}
+	add(filepath.Join(e.profile("claude"), "plugins"))
+	if v := os.Getenv("CLAUDE_CODE_PLUGIN_CACHE_DIR"); !e.opts.ExplicitHome && filepath.IsAbs(v) {
+		add(v)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		add(repositoryRoot(cwd))
+	}
+	within := func(p string) bool {
+		for _, dir := range excluded {
+			if p == dir || strings.HasPrefix(p, dir+string(os.PathSeparator)) {
+				return true
+			}
+		}
+		return false
+	}
+	return func(p string) bool {
+		if !executableFile(p) || within(filepath.Clean(p)) {
+			return false
+		}
+		real, err := filepath.EvalSymlinks(p)
+		return err == nil && !within(real)
+	}
+}
+
+// repositoryRoot returns the nearest directory at or above dir holding .git,
+// or "" when there is none.
+func repositoryRoot(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 func executableFile(p string) bool {
@@ -135,35 +195,22 @@ func (e *Engine) aleanVersion(ctx context.Context, path string) (string, error) 
 		return "", err
 	}
 	if !stableVersion.MatchString(v) {
-		return "", fmt.Errorf("Suite version link %q is not a version", v)
+		return "", fmt.Errorf("asuite version link %q is not a version", v)
 	}
 	if st, err := os.Stat(filepath.Join(pkg, v)); err != nil || !st.IsDir() {
-		return "", fmt.Errorf("Suite version %s has no package directory", v)
+		return "", fmt.Errorf("asuite version %s has no package directory", v)
 	}
 	return strings.TrimPrefix(v, "v"), nil
 }
 
-// claudePluginStates reports whether each installed Claude plugin is enabled
-// in the selected profile, as Claude itself resolves it: user, project and
-// managed settings together. Without the Claude CLI it falls back to the
-// profile's settings.json, where a missing file means nothing is enabled. An
-// unreadable answer is an error, because the enabled state is then unknown.
-func (e *Engine) claudePluginStates(ctx context.Context) (map[string]bool, string, error) {
-	if bin := e.find("claude"); bin != "" {
-		out, err := e.exec(ctx, command{Path: bin, Args: []string{"plugin", "list", "--json"}, Env: e.environment(), Dir: e.opts.HomeDir, JSONStdout: true, Timeout: 30 * time.Second})
-		var list []struct {
-			ID      string `json:"id"`
-			Enabled bool   `json:"enabled"`
-		}
-		if err == nil {
-			err = json.Unmarshal([]byte(out), &list)
-		}
-		states := map[string]bool{}
-		for _, p := range list {
-			states[p.ID] = states[p.ID] || p.Enabled
-		}
-		return states, "claude plugin list --json", err
-	}
+// claudePluginStates reads which plugins the selected profile's settings.json
+// enables; a missing file means none, and a plugin without an entry is not
+// enabled. It runs nothing, so a read-only command writes nothing. An
+// unreadable file is an error, because the enabled state is then unknown.
+// ponytail: user settings only; managed and project settings can also enable
+// a plugin, and a managed install is not seen. Read those scopes when a
+// read-only source for them exists (follow-up issue).
+func (e *Engine) claudePluginStates() (map[string]bool, string, error) {
 	settings := filepath.Join(e.profile("claude"), "settings.json")
 	b, err := os.ReadFile(settings)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -187,8 +234,8 @@ func (e *Engine) claudePluginCommand(args string) string {
 // otherRulesPluginBlocks reports, into r, a selected Claude profile that still
 // enables the other rules plugin, so a switch never leaves both active. An
 // unreadable state also blocks.
-func (e *Engine) otherRulesPluginBlocks(ctx context.Context, other, selected string, r *ItemResult) bool {
-	enabled, source, err := e.claudePluginStates(ctx)
+func (e *Engine) otherRulesPluginBlocks(other, selected string, r *ItemResult) bool {
+	enabled, source, err := e.claudePluginStates()
 	if err != nil {
 		r.Status = "deferred-conflict"
 		r.Detail = fmt.Sprintf("cannot read %s to check whether %s is enabled (%v); fix it, then rerun to reconcile %s", source, other, err, selected)
@@ -198,7 +245,7 @@ func (e *Engine) otherRulesPluginBlocks(ctx context.Context, other, selected str
 		return false
 	}
 	r.Status = "deferred-conflict"
-	r.Detail = fmt.Sprintf("%s is still enabled in the Claude Code profile %s and both inject coding rules at session start; run %s, then rerun to reconcile %s. If it stays enabled, a managed or project setting enables it: ask whoever manages that setting", other, e.profile("claude"), e.claudePluginCommand("disable "+other+" --scope user"), selected)
+	r.Detail = fmt.Sprintf("%s is still enabled in the Claude Code profile %s and both inject coding rules at session start; run %s, then rerun to reconcile %s", other, e.profile("claude"), e.claudePluginCommand("disable "+other+" --scope user"), selected)
 	return true
 }
 
@@ -215,7 +262,7 @@ func (e *Engine) enableClaudePlugin(ctx context.Context, r *ItemResult, selector
 	if r.Installed == "" {
 		return
 	}
-	enabled, source, err := e.claudePluginStates(ctx)
+	enabled, source, err := e.claudePluginStates()
 	if err != nil {
 		r.Status = "deferred-conflict"
 		r.Detail = fmt.Sprintf("cannot read %s to check whether %s is enabled (%v); fix it, then rerun", source, selector, err)
@@ -249,9 +296,9 @@ func (e *Engine) enableClaudePlugin(ctx context.Context, r *ItemResult, selector
 			r.Detail = fmt.Sprintf("claude plugin enable %s failed in the profile %s (%v); check it with %s", selector, e.profile("claude"), err, check)
 			return
 		}
-		if enabled, _, err := e.claudePluginStates(ctx); err != nil || !enabled[selector] {
+		if enabled, _, err := e.claudePluginStates(); err != nil || !enabled[selector] {
 			r.Status = "partial"
-			r.Detail = "claude plugin enable ran but " + selector + " does not show as enabled; a managed setting may disable it. Check with " + check
+			r.Detail = "claude plugin enable ran but " + selector + " does not show as enabled in " + filepath.Join(e.profile("claude"), "settings.json") + "; check with " + check
 			return
 		}
 		r.Status = "pending-trust"

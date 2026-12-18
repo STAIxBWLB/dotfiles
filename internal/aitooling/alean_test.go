@@ -220,17 +220,16 @@ func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 		t.Fatalf("partial = %+v", plugin)
 	}
 
-	// With the CLI, its effective state decides; settings.json has no entry.
+	// No entry in settings.json is not enabled either; apply enables it and
+	// checks the file again. Reading the state runs nothing.
 	e.opts.DryRun = false
 	writeClaudeSettings(t, e, `{}`)
 	claude := fakeBinary(t, e, "claude")
 	enabled := false
 	e.exec = func(_ context.Context, c command) (string, error) {
-		switch {
-		case c.Path == claude && strings.Join(c.Args, " ") == "plugin list --json":
-			return `[{"id":"alean@agent-lean","scope":"user","enabled":` + map[bool]string{true: "true", false: "false"}[enabled] + `}]`, nil
-		case c.Path == claude && strings.Join(c.Args, " ") == "plugin enable alean@agent-lean --scope user":
+		if c.Path == claude && strings.Join(c.Args, " ") == "plugin enable alean@agent-lean --scope user" {
 			enabled = true
+			writeClaudeSettings(t, e, `{"enabledPlugins":{"alean@agent-lean":true}}`)
 			return "", nil
 		}
 		t.Fatalf("unexpected command %s", commandDiagnostic(c))
@@ -243,23 +242,47 @@ func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 	}
 }
 
-// A ponytail enabled only by a managed setting still blocks the switch:
-// Claude's own answer, not the user file, decides.
-func TestManagedRulesPluginBlocksTheSwitch(t *testing.T) {
+// Status reads the enabled state from the profile and runs no claude
+// command, so it never makes Claude write its first settings.
+func TestRulesPluginStateRunsNothing(t *testing.T) {
 	e := testEngine(t)
-	e.opts.DryRun = true
-	writeClaudeSettings(t, e, `{"enabledPlugins":{"ponytail@ponytail":false}}`)
-	claude := fakeBinary(t, e, "claude")
-	e.exec = func(_ context.Context, c command) (string, error) {
-		if c.Path == claude && strings.Join(c.Args, " ") == "plugin list --json" {
-			return `[{"id":"ponytail@ponytail","scope":"managed","enabled":true}]`, nil
-		}
-		t.Fatalf("unexpected command %s", commandDiagnostic(c))
-		return "", nil
-	}
+	fakeBinary(t, e, "claude")
+	writeClaudeSettings(t, e, `{"enabledPlugins":{"ponytail@ponytail":true}}`)
 	var p ItemResult
-	if !e.otherRulesPluginBlocks(context.Background(), ponytailSelector, "alean", &p) || p.Status != "deferred-conflict" || !strings.Contains(p.Detail, "managed") {
-		t.Fatalf("plugin = %+v", p)
+	if !e.otherRulesPluginBlocks(ponytailSelector, "alean", &p) || p.Status != "deferred-conflict" {
+		t.Fatalf("conflict = %+v", p)
+	}
+	plugin := ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Inspect)
+	if plugin.Status != "disabled" {
+		t.Fatalf("inspect = %+v", plugin)
+	}
+}
+
+// An alean inside the repository the caller stands in, or behind a relative
+// PATH entry, is never chosen: dot would run it for --version.
+func TestAleanBinarySkipsRepositoryAndRelativeEntries(t *testing.T) {
+	e := testEngine(t)
+	repo := filepath.Join(e.opts.HomeDir, "repo")
+	bin := filepath.Join(repo, "target", "release")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "alean"), []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	t.Setenv("PATH", strings.Join([]string{bin, "target/release"}, string(os.PathListSeparator)))
+	if p, _ := e.aleanBinary(true); p != "" {
+		t.Fatalf("repository binary chosen: %s", p)
+	}
+	installed := fakeBinary(t, e, "alean")
+	t.Setenv("PATH", strings.Join([]string{bin, filepath.Dir(installed)}, string(os.PathListSeparator)))
+	if p, _ := e.aleanBinary(true); p != installed {
+		t.Fatalf("aleanBinary = %q, want %q", p, installed)
 	}
 }
 
@@ -284,7 +307,18 @@ func TestAleanBinaryClassifiesSuiteLinksAndSkipsThePluginWrapper(t *testing.T) {
 		t.Fatalf("aleanBinary = %s, %v", p, standalone)
 	}
 
-	wrapperDir := filepath.Join(e.profile("claude"), "plugins", "cache", "agent-lean", "alean", "0.5.0", "bin")
+	// The profile's plugins directory is a link, as a shared cache makes it.
+	cache := filepath.Join(e.opts.HomeDir, "shared-plugins")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.profile("claude"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cache, filepath.Join(e.profile("claude"), "plugins")); err != nil {
+		t.Fatal(err)
+	}
+	wrapperDir := filepath.Join(cache, "cache", "agent-lean", "alean", "0.5.0", "bin")
 	if err := os.MkdirAll(wrapperDir, 0700); err != nil {
 		t.Fatal(err)
 	}
