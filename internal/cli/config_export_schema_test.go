@@ -5,7 +5,36 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
+
+func TestConfigExportInvalidState(t *testing.T) {
+	home, root := newProfileCLIFixture(t)
+	const invalid = "name: recovery\nemail: invalid\n"
+	source := config.StatePathForHome(home)
+	writeCLITestFile(t, source, invalid)
+	dest := filepath.Join(root, "export.yaml")
+	stdout, stderr, err := runDotForTest("config", "export")
+	if err != nil || !strings.Contains(stdout, "email: invalid") {
+		t.Fatalf("export to stdout: %v\n%s%s", err, stdout, stderr)
+	}
+	if _, stderr, err := runDotForTest("config", "export", dest, "--dry-run"); err != nil {
+		t.Errorf("preview: %v\n%s", err, stderr)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("preview should leave the destination absent, got %v", err)
+	}
+	if _, stderr, err := runDotForTest("config", "export", dest); err != nil {
+		t.Fatalf("export to file: %v\n%s", err, stderr)
+	}
+	if got := mustReadFile(t, dest); got != stdout {
+		t.Fatalf("file export differs from stdout: %q vs %q", got, stdout)
+	}
+	if mustReadFile(t, source) != invalid {
+		t.Fatal("export rewrote the source")
+	}
+}
 
 // seedForwardState writes a state file claiming a schema version this binary
 // does not know, carrying a key this binary's UserState has no field for.

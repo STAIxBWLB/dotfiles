@@ -27,7 +27,7 @@ type onestopCtx struct {
 	p            *Printer
 	state        *config.UserState
 	home         string
-	explicitHome bool
+	homeOverride string // Empty keeps XDG_CONFIG_HOME for state reads and writes.
 	host         string // engine host scope (the source host during restore)
 	root         string // pinned backup root for the whole session
 	runner       *exec.Runner
@@ -40,19 +40,13 @@ func newOnestopCtx(cmd *cobra.Command) (*onestopCtx, error) {
 	yes, _ := cmd.Flags().GetBool("yes")
 	homeOverride := homeOverrideFrom(cmd)
 
-	var state *config.UserState
-	var err error
-	if homeOverride != "" {
-		state, err = config.LoadStateForHome(homeOverride)
-	} else {
-		state, err = config.LoadState()
-	}
+	state, err := loadStateFor(homeOverride)
 	if err != nil {
 		return nil, fmt.Errorf("load state: %w", err)
 	}
-	home, _ := os.UserHomeDir()
-	if homeOverride != "" {
-		home = homeOverride
+	home := homeOverride
+	if home == "" {
+		home, _ = os.UserHomeDir()
 	}
 	hostname, _ := os.Hostname()
 	if idx := strings.Index(hostname, "."); idx > 0 {
@@ -64,7 +58,7 @@ func newOnestopCtx(cmd *cobra.Command) (*onestopCtx, error) {
 		p:            printerFrom(cmd),
 		state:        state,
 		home:         home,
-		explicitHome: homeOverride != "",
+		homeOverride: homeOverride,
 		host:         hostname,
 		root:         resolveBackupRoot(cmd, state, home),
 		runner:       exec.NewRunner(dryRun, logger),
@@ -74,22 +68,17 @@ func newOnestopCtx(cmd *cobra.Command) (*onestopCtx, error) {
 }
 
 func (o *onestopCtx) statePath() string {
-	if o.explicitHome {
-		return config.StatePathForHome(o.home)
-	}
-	return config.StatePath()
+	return statePathFor(o.homeOverride)
+}
+
+func (o *onestopCtx) saveState() error {
+	return persistUserStateForHome(o.cmd, o.homeOverride, o.state)
 }
 
 // reloadState re-reads the state file — used after a profile restore
 // rewrote config.yaml so later steps see the restored configuration.
 func (o *onestopCtx) reloadState() error {
-	var state *config.UserState
-	var err error
-	if o.explicitHome {
-		state, err = config.LoadStateForHome(o.home)
-	} else {
-		state, err = config.LoadState()
-	}
+	state, err := loadStateFor(o.homeOverride)
 	if err != nil {
 		return fmt.Errorf("reload state: %w", err)
 	}
@@ -143,7 +132,7 @@ func (o *onestopCtx) appsEngine() (*appsettings.Engine, error) {
 
 func (o *onestopCtx) aiEngine() *aisettings.Engine {
 	return &aisettings.Engine{
-		ExplicitHome: o.explicitHome,
+		ExplicitHome: o.homeOverride != "",
 		Runner:       o.runner,
 		HomeDir:      o.home,
 		Root:         o.root,
@@ -214,7 +203,7 @@ func (o *onestopCtx) confirmRoot(offerSave bool) error {
 			}
 			if save {
 				o.state.Modules.MacApps.BackupRoot = edited
-				if err := persistUserState(o.cmd, o.state); err != nil {
+				if err := o.saveState(); err != nil {
 					o.p.Warn("  could not save backup root: %v", err)
 				}
 			}
