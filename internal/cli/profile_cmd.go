@@ -84,15 +84,24 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 	if homeOverride != "" {
 		home = homeOverride
 	}
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	// done reports a change: saved, or under --dry-run what would be saved.
+	done := func(saved, preview string) {
+		if dry {
+			p.DryRun("%s (state not saved)", preview)
+			return
+		}
+		p.Line("%s", ui.StyleSuccess.Render(ui.MarkPresent+" "+saved))
+	}
 
 	switch {
 	case reset:
 		state.Modules.MacApps.BackupRoot = ""
-		if err := persistProfileState(cmd, state); err != nil {
+		if err := persistUserState(cmd, state); err != nil {
 			return err
 		}
 		effective := resolveBackupRoot(cmd, state, home)
-		p.Line("%s", ui.StyleSuccess.Render(ui.MarkPresent+" backup root cleared"))
+		done("backup root cleared", "clear the backup root")
 		p.Line("  %s  %s", ui.StyleKey.Render("Effective:"), ui.StyleValue.Render(effective))
 
 	case detect:
@@ -101,19 +110,19 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("no cloud (Dropbox/Google Drive) secrets folder detected under %s", home)
 		}
 		state.Modules.MacApps.BackupRoot = drive
-		if err := persistProfileState(cmd, state); err != nil {
+		if err := persistUserState(cmd, state); err != nil {
 			return err
 		}
-		p.Line("%s", ui.StyleSuccess.Render(ui.MarkPresent+" backup root set (auto-detected)"))
+		done("backup root set (auto-detected)", "set the backup root (auto-detected)")
 		p.Line("  %s  %s", ui.StyleKey.Render("Root:"), ui.StyleValue.Render(drive))
 
 	case len(args) == 1:
 		path := args[0]
 		state.Modules.MacApps.BackupRoot = path
-		if err := persistProfileState(cmd, state); err != nil {
+		if err := persistUserState(cmd, state); err != nil {
 			return err
 		}
-		p.Line("%s", ui.StyleSuccess.Render(ui.MarkPresent+" backup root set"))
+		done("backup root set", "set the backup root")
 		p.Line("  %s  %s", ui.StyleKey.Render("Root:"), ui.StyleValue.Render(path))
 
 	default:
@@ -133,14 +142,6 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
-}
-
-func persistProfileState(cmd *cobra.Command, state *config.UserState) error {
-	homeOverride, _ := cmd.Flags().GetString("home")
-	if homeOverride != "" {
-		return config.SaveStateForHome(homeOverride, state)
-	}
-	return config.SaveState(state)
 }
 
 // --- shared helpers ---

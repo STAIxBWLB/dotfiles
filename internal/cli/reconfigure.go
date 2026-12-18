@@ -44,6 +44,11 @@ func runReconfigure(cmd *cobra.Command, _ []string) error {
 	if err := runInitFlow(cmd, true); err != nil {
 		return err
 	}
+	// Nothing was saved, so an apply would plan from the old configuration
+	// on disk: a preview ends at the summary.
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		return nil
+	}
 
 	yes, _ := cmd.Flags().GetBool("yes")
 

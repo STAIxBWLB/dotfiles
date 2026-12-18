@@ -20,7 +20,7 @@ dot ai setup [flags]
   -h, --help[=true|false]              help for setup
       --non-interactive[=true|false]   require explicit or saved selections without prompting
       --skills string                  selected askill skill names, comma separated
-      --tools string                   selected add-on IDs: ripwire,ocr,gsd,ponytail
+      --tools string                   selected add-on IDs: ripwire,ocr,gsd
 ```
 
 ### Options inherited from parent commands

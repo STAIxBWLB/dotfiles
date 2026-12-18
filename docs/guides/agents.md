@@ -29,11 +29,14 @@ dot ai tools apply
 dot ai update --check --json
 ```
 
-The add-on allowlist is **ripwire, Open Code Review (`ocr`), GSD and ponytail**.
+The add-on allowlist is **ripwire, Open Code Review (`ocr`) and GSD**.
 Native, portable, partial, unsupported and pending-trust states must be read
 separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection
-that still lists the retired `claude-mem` add-on is read without it.
+that still lists a retired add-on (`claude-mem`, `ponytail`) is read without it,
+and the next save records the change. Dot no longer installs, updates or enables
+the ponytail rules plugin and leaves any installed copy as it is; keep, update
+or remove it with each agent's own plugin command.
 
 `dot ai family` delegates install, update, rollback and status to asuite.
 Changes take the host-wide maintenance slot; host load does not defer them.

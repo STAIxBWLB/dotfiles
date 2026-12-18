@@ -335,3 +335,24 @@ func TestLoad_CustomPath_InvalidFile(t *testing.T) {
 		t.Error("Load with invalid custom path: expected error, got nil")
 	}
 }
+
+// A custom --config file that still names a retired add-on loads without it
+// and without its pin, as saved state does (dotfiles#582).
+func TestLoad_CustomFileDropsRetiredAddons(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.yaml")
+	body := "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [claude]\n      tools: [ponytail, ocr]\n      pins:\n        ponytail: 2.0.0\n        ocr: 1.0.0\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load("", path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tooling := cfg.Modules.AI.Tooling
+	if tooling == nil || len(tooling.Tools) != 1 || tooling.Tools[0] != "ocr" {
+		t.Fatalf("tools = %+v, want [ocr]", tooling)
+	}
+	if _, ok := tooling.Pins["ponytail"]; ok || tooling.Pins["ocr"] != "1.0.0" {
+		t.Fatalf("pins = %v, want only ocr", tooling.Pins)
+	}
+}

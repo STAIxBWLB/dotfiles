@@ -22,13 +22,9 @@ func (e *Engine) addon(ctx context.Context, en Entry, s config.AIToolingConfig, 
 	var results []ItemResult
 	for _, agent := range s.Agents {
 		r := ItemResult{ID: en.ID + "/" + agent, Kind: "integration"}
-		switch {
-		case agent == "claude" || agent == "codex":
+		switch agent {
+		case "claude", "codex":
 			r = e.plugin(ctx, en.ID, agent, s.Pins[en.ID], op)
-		case en.ID == "ponytail" && agent == "grok":
-			r = e.grokPonytail(ctx, s.Pins[en.ID], op)
-		case en.ID == "ponytail" && agent == "opencode":
-			r = e.openCodePonytail(ctx, s.Pins[en.ID], op)
 		default:
 			r.Status = "partial"
 			r.Detail = "no verified native adapter or session capture; select compatible portable skills through askill with dot ai setup --skills <csv>"
@@ -45,8 +41,7 @@ type pluginSpec struct{ selector, market, source, metadata string }
 
 func pluginSpecs() map[string]pluginSpec {
 	return map[string]pluginSpec{
-		"ponytail": {selector: "ponytail@ponytail", market: "ponytail", source: "DietrichGebert/ponytail", metadata: "https://raw.githubusercontent.com/DietrichGebert/ponytail/main/.claude-plugin/plugin.json"},
-		"ocr":      {selector: "open-code-review@open-code-review", market: "open-code-review", source: "alibaba/open-code-review", metadata: "https://raw.githubusercontent.com/alibaba/open-code-review/main/plugins/open-code-review/claude-code/.claude-plugin/plugin.json"},
+		"ocr": {selector: "open-code-review@open-code-review", market: "open-code-review", source: "alibaba/open-code-review", metadata: "https://raw.githubusercontent.com/alibaba/open-code-review/main/plugins/open-code-review/claude-code/.claude-plugin/plugin.json"},
 	}
 }
 func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation) ItemResult {
@@ -227,176 +222,6 @@ func (e *Engine) pluginVersion(ctx context.Context, agent, selector string) (str
 	}
 	return "", ""
 
-}
-func (e *Engine) openCodePonytail(ctx context.Context, pin string, op Operation) ItemResult {
-	r := ItemResult{ID: "ponytail/opencode", Kind: "integration"}
-	latest, err := e.latest(ctx, "https://registry.npmjs.org/@dietrichgebert/ponytail/latest")
-	if err != nil {
-		r.Status = "unknown"
-		r.Detail = "npm metadata unavailable"
-		return r
-	}
-	r.Latest = latest
-	target := latest
-	if pin != "" {
-		target = strings.TrimPrefix(pin, "v")
-	}
-	if !e.opts.ExplicitHome && (os.Getenv("OPENCODE_CONFIG") != "" || os.Getenv("OPENCODE_CONFIG_CONTENT") != "") {
-		r.Status = "deferred-local-config"
-		r.Detail = "OpenCode custom configuration override is active; preserve it and configure ponytail natively"
-		return r
-	}
-	p := filepath.Join(e.profile("opencode"), "opencode.json")
-	if pathExists(filepath.Join(e.profile("opencode"), "opencode.jsonc")) {
-		r.Status = "deferred-local-config"
-		r.Detail = "JSONC configuration requires an explicit native configuration edit; preserved"
-		return r
-	}
-	if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		r.Status = "deferred-local-config"
-		r.Detail = "OpenCode configuration is a symlink; preserve its external ownership"
-		return r
-	}
-	doc := map[string]json.RawMessage{}
-	before, err := os.ReadFile(p)
-	if err == nil {
-		if json.Unmarshal(before, &doc) != nil {
-			r.Status = "deferred-local-config"
-			r.Detail = "OpenCode config is not JSON; preserved"
-			return r
-		}
-	} else if !os.IsNotExist(err) {
-		r.Status = "failed"
-		r.Detail = "cannot read OpenCode configuration"
-		return r
-	}
-	var plugins []string
-	if b, ok := doc["plugin"]; ok {
-		if json.Unmarshal(b, &plugins) != nil {
-			r.Status = "deferred-local-config"
-			r.Detail = "unknown plugin configuration shape; preserved"
-			return r
-		}
-	}
-	value := "@dietrichgebert/ponytail@" + target
-	index := -1
-	for i, v := range plugins {
-		if v == "@dietrichgebert/ponytail" || strings.HasPrefix(v, "@dietrichgebert/ponytail@") {
-			index = i
-			r.Installed = strings.TrimPrefix(v, "@dietrichgebert/ponytail@")
-			if v == value {
-				if installed := e.openCodePluginVersion(); installed == target {
-					r.Status = "installed"
-					r.Installed = installed
-					r.Detail = "exact native package installation verified"
-					return r
-				}
-				if op == Inspect || e.opts.DryRun {
-					r.Status = "pending-runtime"
-					r.Detail = "exact package configured; native installation pending"
-					return r
-				}
-			}
-		}
-	}
-	if index >= 0 && plugins[index] != "@dietrichgebert/ponytail" && plugins[index] != value && pin == "" {
-		prior, owned := e.receipts[r.ID]
-		if !owned || prior.Version != r.Installed {
-			r.Status = "pinned"
-			r.Detail = "existing exact OpenCode plugin reference preserved"
-			return r
-		}
-	}
-	if op == Inspect {
-		r.Status = "missing"
-		if index >= 0 {
-			r.Status = "update-available"
-		}
-		return r
-	}
-	if e.opts.DryRun {
-		r.Status = "planned"
-		r.Detail = "add exact native OpenCode npm plugin reference"
-		return r
-	}
-	bin := e.find("opencode")
-	if bin == "" {
-		r.Status = "deferred-prerequisite"
-		r.Detail = "OpenCode CLI missing"
-		return r
-	}
-	if cache, version := e.openCodePluginCache(); cache != "" && !e.ponyCacheClean(ctx, cache, version) {
-		r.Status = "deferred-local-change"
-		r.Detail = "native OpenCode plugin cache differs from its managed digest or verified npm distribution"
-		return r
-	}
-	if before != nil {
-		backup, backupErr := os.CreateTemp(filepath.Dir(p), "opencode.json.dot-backup-*")
-		if backupErr != nil {
-			r.Status = "failed"
-			r.Detail = "cannot back up native OpenCode configuration"
-			return r
-		}
-		_, backupErr = backup.Write(before)
-		closeErr := backup.Close()
-		if backupErr != nil || closeErr != nil {
-			r.Status = "failed"
-			r.Detail = "cannot finish native OpenCode configuration backup"
-			return r
-		}
-	}
-	args := []string{"plugin", value, "--global", "--pure"}
-	if index >= 0 {
-		args = append(args, "--force")
-	}
-	if _, err = e.run(ctx, bin, args...); err != nil {
-		r.Status = "failed"
-		r.Detail = err.Error()
-		return r
-	}
-	if version := e.openCodePluginVersion(); version == target && e.openCodeReference(target) {
-		r.Installed = version
-		r.Status = "installed"
-		r.Detail = "native OpenCode plugin package verified; activation occurs in the next native session"
-	} else {
-		r.Status = "pending-runtime"
-		r.Detail = "native plugin installer returned; installed package version not yet verifiable"
-	}
-	if r.Status == "installed" {
-		e.record(r.ID, "opencode-npm", p, target, r.Status)
-		if cache, _ := e.openCodePluginCache(); cache != "" {
-			if digest, err := pluginDigest(cache); err == nil {
-				rec := e.receipts[r.ID]
-				rec.Integrity = digest
-				e.receipts[r.ID] = rec
-			}
-		}
-	}
-	return r
-}
-func (e *Engine) openCodePluginVersion() string {
-	_, version := e.openCodePluginCache()
-	return version
-}
-func (e *Engine) openCodePluginCache() (string, string) {
-	cache := filepath.Join(e.opts.HomeDir, ".cache")
-	if !e.opts.ExplicitHome && filepath.IsAbs(os.Getenv("XDG_CACHE_HOME")) {
-		cache = os.Getenv("XDG_CACHE_HOME")
-	}
-	for _, root := range []string{e.profile("opencode"), filepath.Join(cache, "opencode")} {
-		p := filepath.Join(root, "node_modules", "@dietrichgebert", "ponytail", "package.json")
-		var doc struct{ Name, Version string }
-		b, err := os.ReadFile(p)
-		if err == nil && json.Unmarshal(b, &doc) == nil && doc.Name == "@dietrichgebert/ponytail" && stableVersion.MatchString(doc.Version) {
-			return filepath.Dir(p), doc.Version
-		}
-	}
-	return "", ""
-}
-func (e *Engine) openCodeReference(version string) bool {
-	var doc struct{ Plugin []string }
-	b, err := os.ReadFile(filepath.Join(e.profile("opencode"), "opencode.json"))
-	return err == nil && json.Unmarshal(b, &doc) == nil && slices.Contains(doc.Plugin, "@dietrichgebert/ponytail@"+version)
 }
 
 func (e *Engine) gsd(ctx context.Context, s config.AIToolingConfig, op Operation) []ItemResult {

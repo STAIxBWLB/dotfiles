@@ -57,6 +57,10 @@ func runAppsBackup(cmd *cobra.Command, args []string) error {
 	useAll, _ := cmd.Flags().GetBool("all")
 	forceSelect, _ := cmd.Flags().GetBool("select")
 	noSave, _ := cmd.Flags().GetBool("no-save")
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		// A preview never offers to save the picked selection.
+		noSave = true
+	}
 
 	eng, err := newAppsEngine(cmd)
 	if err != nil {

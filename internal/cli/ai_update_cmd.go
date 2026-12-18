@@ -9,13 +9,14 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/aischedule"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // updateTools is the fixed phase order of `dot ai update`.
-var updateTools = []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity", "ripwire", "ocr", "gsd", "ponytail"}
+var updateTools = []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity", "ripwire", "ocr", "gsd"}
 
 func newAIUpdateCmd() *cobra.Command {
-	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs and development tools", Long: `Update only the saved nine-agent/four-addon allowlist.
+	c := &cobra.Command{Use: "update", Short: "Update explicitly selected agent CLIs and development tools", Long: `Update only the saved nine-agent/three-addon allowlist.
 
 Run 'dot ai setup' first. Native providers retain installation ownership.
 Updates take the host-wide maintenance slot one at a time and are not deferred
@@ -33,6 +34,12 @@ marketplace, or skill update runs.`, Args: cobra.NoArgs, RunE: runAIUpdate}
 	return c
 }
 func runAIUpdate(cmd *cobra.Command, _ []string) error {
+	// The named IDs are checked first, so a retired or unknown one is refused
+	// with its reason even where no selection was saved yet.
+	ids, err := resolveUpdateTools(cmd)
+	if err != nil {
+		return err
+	}
 	selectedConfig, err := effectiveToolingForCmd(cmd)
 	if err != nil {
 		return err
@@ -41,10 +48,6 @@ func runAIUpdate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("AI tooling is not configured; run 'dot ai setup' to choose agents and tools")
 	}
 	selection := *selectedConfig
-	ids, err := resolveUpdateTools(cmd)
-	if err != nil {
-		return err
-	}
 	if cmd.Flags().Changed("tool") {
 		allowed := append(append([]string{}, selection.Agents...), selection.Tools...)
 		for _, id := range ids {
@@ -112,10 +115,10 @@ func runAIUpdate(cmd *cobra.Command, _ []string) error {
 }
 
 func resolveUpdateTools(cmd *cobra.Command) ([]string, error) {
-	requested, _ := cmd.Flags().GetStringSlice("tool")
-	if len(requested) == 0 {
+	if !cmd.Flags().Changed("tool") {
 		return updateTools, nil
 	}
+	requested, _ := cmd.Flags().GetStringSlice("tool")
 	var out []string
 	for _, raw := range requested {
 		for _, part := range strings.Split(raw, ",") {
@@ -123,8 +126,11 @@ func resolveUpdateTools(cmd *cobra.Command) ([]string, error) {
 			if id == "" {
 				continue
 			}
+			if reason := config.RetiredTool(id); reason != "" {
+				return nil, usageError(cmd, fmt.Errorf("add-on %q was retired: %s", id, reason))
+			}
 			if !containsString(updateTools, id) {
-				return nil, fmt.Errorf("unknown tool %q (valid: %s)", id, strings.Join(updateTools, ", "))
+				return nil, usageError(cmd, fmt.Errorf("unknown tool %q (valid: %s)", id, strings.Join(updateTools, ", ")))
 			}
 			if !containsString(out, id) {
 				out = append(out, id)
@@ -132,7 +138,7 @@ func resolveUpdateTools(cmd *cobra.Command) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("--tool resolved to no tools (valid: %s)", strings.Join(updateTools, ", "))
+		return nil, usageError(cmd, fmt.Errorf("--tool resolved to no tools (valid: %s)", strings.Join(updateTools, ", ")))
 	}
 	// Keep the fixed phase order regardless of flag order.
 	ordered := make([]string, 0, len(out))

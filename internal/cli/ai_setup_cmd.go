@@ -16,13 +16,18 @@ import (
 func newAISetupCmd() *cobra.Command {
 	c := &cobra.Command{Use: "setup", Short: "Select agent CLIs, add-ons, instructions and skills", Args: cobra.NoArgs, RunE: runAISetup}
 	c.Flags().String("agents", "", "selected agent IDs, comma separated (empty selects none)")
-	c.Flags().String("tools", "", "selected add-on IDs: ripwire,ocr,gsd,ponytail")
+	c.Flags().String("tools", "", "selected add-on IDs: ripwire,ocr,gsd")
 	c.Flags().String("skills", "", "selected askill skill names, comma separated")
 	c.Flags().Bool("non-interactive", false, "require explicit or saved selections without prompting")
 	return c
 }
 
 func runAISetup(cmd *cobra.Command, _ []string) error {
+	// Named IDs are checked before any saved selection or prompt, so a retired
+	// or unknown one is refused with its reason on every path.
+	if err := checkNamedSetupIDs(cmd); err != nil {
+		return err
+	}
 	state, err := loadStateForCmd(cmd)
 	if err != nil {
 		return err
@@ -136,6 +141,22 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	return runToolingSelection(cmd, *selection, aitooling.Ensure)
+}
+
+func checkNamedSetupIDs(cmd *cobra.Command) error {
+	named := config.AIToolingConfig{}
+	if cmd.Flags().Changed("agents") {
+		raw, _ := cmd.Flags().GetString("agents")
+		named.Agents = parseAgentToolIDs(raw)
+	}
+	if cmd.Flags().Changed("tools") {
+		raw, _ := cmd.Flags().GetString("tools")
+		named.Tools = parseAgentToolIDs(raw)
+	}
+	if err := aitooling.ValidateSelection(named); err != nil {
+		return usageError(cmd, err)
+	}
+	return nil
 }
 
 func askillSkillChoices(cmd *cobra.Command) ([]string, error) {

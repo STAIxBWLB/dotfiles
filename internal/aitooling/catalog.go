@@ -21,7 +21,7 @@ func Catalog() []Entry {
 		{"gencode", "agent", "Genspark Gencode", "gencode"}, {"pi", "agent", "pi", "pi"},
 		{"antigravity", "agent", "Antigravity CLI", "agy"},
 		{"ripwire", "tool", "ripwire", "ripwire"}, {"ocr", "tool", "Open Code Review", "ocr"},
-		{"gsd", "tool", "GSD", "gsd"}, {"ponytail", "tool", "ponytail", ""},
+		{"gsd", "tool", "GSD", "gsd"},
 	}
 }
 
@@ -41,6 +41,9 @@ func ValidateSelection(s config.AIToolingConfig) error {
 				if e.ID == id && e.Kind == kind {
 					valid = true
 				}
+			}
+			if !valid && kind == "tool" && config.RetiredTool(id) != "" {
+				return fmt.Errorf("add-on %q was retired: %s", id, config.RetiredTool(id))
 			}
 			if !valid {
 				return fmt.Errorf("unsupported %s %q; configure supported selections with dot ai setup", kind, id)
