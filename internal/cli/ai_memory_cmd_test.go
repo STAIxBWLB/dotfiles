@@ -512,6 +512,31 @@ func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
 		Body: io.NopCloser(strings.NewReader(`{"version":"1.0.0","tag_name":"v1.0.0"}`))}, nil
 }
 
+// Keep the caller's maintenance slot and the target installation in separate
+// scratch homes. Only ps and the test's agent stubs are available on PATH.
+func offlineToolsApplyHome(t *testing.T) string {
+	t.Helper()
+	ps, err := exec.LookPath("ps")
+	if err != nil {
+		t.Skip("ps is required to take the maintenance slot")
+	}
+	offlineToolingHost(t)
+	bin := t.TempDir()
+	if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
+		t.Fatal(err)
+	}
+	caller := t.TempDir()
+	t.Setenv("HOME", caller)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
+	t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
+	t.Setenv(admission.NestedEnv, "")
+	home := t.TempDir()
+	t.Setenv("PATH", strings.Join([]string{
+		bin, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".opencode", "bin"),
+	}, string(os.PathListSeparator)))
+	return home
+}
+
 // dotfiles#582, dotfiles#588: dot stops managing ponytail, ripwire, Open Code
 // Review and GSD but leaves every installed copy alone. Claude and OpenCode are
 // selected, so the agent paths that once installed them run. Every CLI an
@@ -530,27 +555,7 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 		{name: "saved-selection", saved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ps, err := exec.LookPath("ps")
-			if err != nil {
-				t.Skip("ps is required to take the maintenance slot")
-			}
-			offlineToolingHost(t)
-			// The maintenance slot needs ps. All other executables on PATH are spies.
-			bin := t.TempDir()
-			if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
-				t.Fatal(err)
-			}
-			// The maintenance slot lives under the caller's own home, so the
-			// caller gets a scratch one; --home names the target fixture.
-			caller := t.TempDir()
-			t.Setenv("HOME", caller)
-			t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
-			t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
-			t.Setenv(admission.NestedEnv, "")
-			home := t.TempDir()
-			t.Setenv("PATH", strings.Join([]string{
-				bin, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".opencode", "bin"),
-			}, string(os.PathListSeparator)))
+			home := offlineToolsApplyHome(t)
 			spyLog := filepath.Join(t.TempDir(), "calls.log")
 			t.Setenv("DOT_TEST_SPY_LOG", spyLog)
 			// The agents sit at their native install paths and report the
