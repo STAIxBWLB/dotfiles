@@ -542,6 +542,7 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			t.Setenv(admission.NestedEnv, "")
 			home := t.TempDir()
 			spyLog := filepath.Join(t.TempDir(), "calls.log")
+			t.Setenv("DOT_TEST_SPY_LOG", spyLog)
 			// The agents sit at their native install paths and report the
 			// fixed latest version, so they are current and nothing installs.
 			stubs := map[string]string{"claude": ".local/bin/claude", "opencode": ".opencode/bin/opencode"}
@@ -550,7 +551,7 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			}
 			for _, rel := range stubs {
 				path := filepath.Join(home, rel)
-				writeCLITestFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> '"+spyLog+"'\necho 1.0.0\n")
+				writeCLITestFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> \"$DOT_TEST_SPY_LOG\" || exit 97\necho 1.0.0\n")
 				if err := os.Chmod(path, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -578,17 +579,27 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			if err := os.Symlink(linkTarget, link); err != nil {
 				t.Fatal(err)
 			}
-			retiredReceipts := map[string]json.RawMessage{
-				"ripwire":         json.RawMessage(`{"provider":"installer","path":"` + filepath.Join(home, ".local", "bin", "ripwire") + `","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
-				"ocr":             json.RawMessage(`{"provider":"npm","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
-				"ocr/claude":      json.RawMessage(`{"provider":"native-plugin","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
-				"gsd/core/claude": json.RawMessage(`{"provider":"gsd-core","path":"` + filepath.Join(home, ".claude") + `","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
-				"gsd":             json.RawMessage(`{"provider":"installer","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
-				"gsd-pi":          json.RawMessage(`{"provider":"npm","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
-				"ponytail/claude": json.RawMessage(`{"provider":"native-plugin","version":"2.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+			record := func(provider, path, version string) map[string]any {
+				r := map[string]any{"provider": provider, "version": version, "status": "installed", "checkedAt": "2026-01-01T00:00:00Z"}
+				if path != "" {
+					r["path"] = path
+				}
+				return r
+			}
+			retiredReceipts := map[string]map[string]any{
+				"ripwire":         record("installer", filepath.Join(home, ".local", "bin", "ripwire"), "1.0.0"),
+				"ocr":             record("npm", "", "1.0.0"),
+				"ocr/claude":      record("native-plugin", "", "1.0.0"),
+				"gsd/core/claude": record("gsd-core", filepath.Join(home, ".claude"), "1.0.0"),
+				"gsd":             record("installer", "", "1.0.0"),
+				"gsd-pi":          record("npm", "", "1.0.0"),
+				"ponytail/claude": record("native-plugin", "", "2.0.0"),
 			}
 			receiptsPath := filepath.Join(home, ".local", "share", "dotfiles", "ai", "tooling-state.json")
-			seed, _ := json.Marshal(retiredReceipts)
+			seed, err := json.Marshal(retiredReceipts)
+			if err != nil {
+				t.Fatal(err)
+			}
 			writeCLITestFile(t, receiptsPath, string(seed))
 			cfg := filepath.Join(t.TempDir(), "dot.yaml")
 			writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\", \"ripwire\", \"ocr\", \"gsd\"]\n      pins:\n        gsd-pi: \"1.0.0\"\n")
@@ -624,12 +635,20 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			if !agents["claude"] || !agents["opencode"] {
 				t.Fatalf("the agent paths did not run:\n%s", out)
 			}
-			calls, _ := os.ReadFile(spyLog)
+			// Fail closed: both selected agents are probed, and nothing else runs.
+			calls, err := os.ReadFile(spyLog)
+			if err != nil {
+				t.Fatalf("the spy log is unreadable, so no call was seen: %v", err)
+			}
+			probed := map[string]bool{}
 			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
-				if call == "" || call == "claude --version" || call == "opencode --version" {
-					continue
+				if call != "claude --version" && call != "opencode --version" {
+					t.Fatalf("apply ran an add-on command: %q\nall calls:\n%s", call, calls)
 				}
-				t.Fatalf("apply ran an add-on command: %q\nall calls:\n%s", call, calls)
+				probed[call] = true
+			}
+			if len(probed) != 2 {
+				t.Fatalf("the agents were not probed through the spies:\n%s", calls)
 			}
 			if dry {
 				if !reflect.DeepEqual(before, treeOf(t, home)) {
@@ -657,10 +676,8 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 				t.Fatalf("receipts unreadable after apply: %v\n%s", err, raw)
 			}
 			for id, want := range retiredReceipts {
-				var wantV, gotV any
-				_ = json.Unmarshal(want, &wantV)
-				_ = json.Unmarshal(after[id], &gotV)
-				if !reflect.DeepEqual(wantV, gotV) {
+				var got map[string]any
+				if err := json.Unmarshal(after[id], &got); err != nil || !reflect.DeepEqual(want, got) {
 					t.Fatalf("apply changed the %s install record: %s", id, after[id])
 				}
 			}
