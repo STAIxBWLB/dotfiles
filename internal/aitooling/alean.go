@@ -105,46 +105,100 @@ func (e *Engine) aleanBinary(claude bool) (path string, standalone bool) {
 	return "", false
 }
 
-// aleanCandidateFilter accepts an executable file whose path and resolved
-// target both lie outside the caller's repository and the Claude plugin
-// directories. Both sides are compared resolved, so a linked profile or
-// plugin cache still matches.
-// ponytail: checks the path and its final target, not every link in
-// between as the plugin launcher does; walk each link if a repository link
-// chain ever needs it.
+// aleanCandidateFilter accepts an executable file that, followed one name
+// and one link at a time as the system runs it, never passes through the
+// caller's repository or a Claude plugin directory, and is not a plugin's own
+// bin wrapper (a bin directory beside .claude-plugin). Directories are matched
+// by identity, not spelling, so a case-insensitive volume or a link into and
+// out of them still matches. The inherited plugin cache counts even with an
+// explicit home: its wrappers can still sit on PATH.
 func (e *Engine) aleanCandidateFilter() func(string) bool {
-	var excluded []string
+	var excluded []os.FileInfo
 	add := func(dir string) {
-		if dir == "" {
-			return
+		if st, err := os.Stat(dir); err == nil && dir != "" {
+			excluded = append(excluded, st)
 		}
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = real
-		}
-		excluded = append(excluded, filepath.Clean(dir))
 	}
 	add(filepath.Join(e.profile("claude"), "plugins"))
-	if v := os.Getenv("CLAUDE_CODE_PLUGIN_CACHE_DIR"); !e.opts.ExplicitHome && filepath.IsAbs(v) {
+	if v := os.Getenv("CLAUDE_CODE_PLUGIN_CACHE_DIR"); filepath.IsAbs(v) {
 		add(v)
 	}
 	if cwd, err := os.Getwd(); err == nil {
-		add(repositoryRoot(cwd))
+		if root := repositoryRoot(cwd); root != "" {
+			add(root)
+		}
 	}
-	within := func(p string) bool {
-		for _, dir := range excluded {
-			if p == dir || strings.HasPrefix(p, dir+string(os.PathSeparator)) {
+	excludedDir := func(dir string) bool {
+		st, err := os.Stat(dir)
+		if err != nil {
+			return true // unknown: never run it
+		}
+		for _, x := range excluded {
+			if os.SameFile(st, x) {
 				return true
 			}
 		}
 		return false
 	}
 	return func(p string) bool {
-		if !executableFile(p) || within(filepath.Clean(p)) {
+		if !executableFile(p) {
 			return false
 		}
-		real, err := filepath.EvalSymlinks(p)
-		return err == nil && !within(real)
+		final, ok := walkPath(p, excludedDir)
+		if !ok {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(final)), ".claude-plugin"))
+		return filepath.Base(filepath.Dir(final)) != "bin" || err != nil
 	}
+}
+
+// walkPath follows the absolute path p a name at a time, resolving each link
+// as it is met, and calls refuse on every directory it passes through. It
+// returns the physical path, or false when refuse holds for one, a link
+// cannot be read, or links nest past 40.
+func walkPath(p string, refuse func(dir string) bool) (string, bool) {
+	rest, physical, links := filepath.Clean(p), "/", 0
+	for rest != "" {
+		if refuse(physical) {
+			return "", false
+		}
+		rest = strings.TrimPrefix(rest, "/")
+		name, tail, _ := strings.Cut(rest, "/")
+		rest = ""
+		if tail != "" {
+			rest = "/" + tail
+		}
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			physical = filepath.Dir(physical)
+			continue
+		}
+		next := filepath.Join(physical, name)
+		st, err := os.Lstat(next)
+		if err != nil {
+			return "", false
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			physical = next
+			continue
+		}
+		if links++; links > 40 {
+			return "", false
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", false
+		}
+		if filepath.IsAbs(target) {
+			physical, rest = "/", target+rest
+		} else {
+			rest = "/" + target + rest
+		}
+	}
+	return physical, true
 }
 
 // repositoryRoot returns the nearest directory at or above dir holding .git,

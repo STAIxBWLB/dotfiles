@@ -279,8 +279,27 @@ func TestAleanBinarySkipsRepositoryAndRelativeEntries(t *testing.T) {
 	if p, _ := e.aleanBinary(true); p != "" {
 		t.Fatalf("repository binary chosen: %s", p)
 	}
+	// A link from outside into the repository is followed and refused too.
+	outside := filepath.Join(e.opts.HomeDir, "linked-build")
+	if err := os.Symlink(bin, outside); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", outside)
+	if p, _ := e.aleanBinary(true); p != "" {
+		t.Fatalf("linked repository binary chosen: %s", p)
+	}
+	// A plugin's own bin wrapper, wherever Claude loaded it from, is skipped.
+	plugin := filepath.Join(e.opts.HomeDir, "elsewhere", "alean-plugin")
+	for _, dir := range []string{filepath.Join(plugin, ".claude-plugin"), filepath.Join(plugin, "bin")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(plugin, "bin", "alean"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	installed := fakeBinary(t, e, "alean")
-	t.Setenv("PATH", strings.Join([]string{bin, filepath.Dir(installed)}, string(os.PathListSeparator)))
+	t.Setenv("PATH", strings.Join([]string{filepath.Join(plugin, "bin"), bin, filepath.Dir(installed)}, string(os.PathListSeparator)))
 	if p, _ := e.aleanBinary(true); p != installed {
 		t.Fatalf("aleanBinary = %q, want %q", p, installed)
 	}
