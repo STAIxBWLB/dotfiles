@@ -366,6 +366,54 @@ func TestAIModuleLeavesEveryClaudeProfileSettingsAlone(t *testing.T) {
 				}
 			},
 		},
+		{
+			// Orca creates its profiles without anything in the config naming
+			// them, and the hooks manager registers hooks in each one.
+			name: "profile Orca created under the selected home",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, orcaProfilesDir, "p1", "home")
+				seedClaudeProfileSettings(t, filepath.Join(profile, "settings.json"))
+				return claudeProfileLayout{
+					rendered: symlinkClaudeProfileSettings(t, home, profile),
+					profile:  profile,
+				}
+			},
+		},
+		{
+			name: "Orca profile whose settings file does not exist yet",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, orcaProfilesDir, "p2", "home")
+				if err := os.MkdirAll(profile, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return claudeProfileLayout{
+					rendered: symlinkClaudeProfileSettings(t, home, profile),
+					profile:  profile,
+					absent:   true,
+				}
+			},
+		},
+		{
+			// The profile is `.claude`; the link names it `.CLAUDE`, and macOS
+			// only reads the two as one directory when the volume does, so this
+			// case runs there and skips elsewhere.
+			name: "default profile spelled another case with no settings file yet",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, ".claude")
+				if err := os.MkdirAll(profile, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				alias := filepath.Join(home, ".CLAUDE")
+				if _, err := os.Stat(alias); err != nil {
+					t.Skipf("volume keeps case apart: %v", err)
+				}
+				return claudeProfileLayout{
+					rendered: symlinkClaudeProfileSettings(t, home, alias),
+					profile:  profile,
+					absent:   true,
+				}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -688,5 +736,68 @@ func TestAIModuleWritesSettingsWhenProfileIsElsewhere(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A modules.ai.claude_config_dirs entry written as a relative path names the
+// directory beside the run, which is how the hooks manager resolves it, so a
+// link into a settings file there that does not exist yet names that profile.
+func TestAIModuleTreatsRelativeConfiguredProfileAsTheSameDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Chdir(home)
+	profile := filepath.Join(home, "relative-profile")
+	if err := os.MkdirAll(profile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dest := symlinkClaudeProfileSettings(t, home, profile)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	rc := aiModuleContext(home, false)
+	rc.Config.Modules.AI.ClaudeConfigDirs = []string{"relative-profile"}
+
+	res, err := (&AIModule{}).Check(context.Background(), rc)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	for _, c := range res.Changes {
+		if strings.Contains(c.Description, dest) {
+			t.Fatalf("Check reported the relative profile's settings as pending: %+v", c)
+		}
+	}
+
+	if _, err := (&AIModule{}).Apply(context.Background(), rc); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(profile, "settings.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Apply created the profile's settings through the link: %v", err)
+	}
+}
+
+// Orca creates a Claude profile without anything in the config naming it, and
+// the hooks manager registers hooks in every profile it finds, so the profiles
+// dot leaves alone have to be the ones that manager targets - including one
+// that has not written its settings.json yet.
+func TestClaudeProfileDirsCoverEveryHookTarget(t *testing.T) {
+	home := t.TempDir()
+	orcaHome := func(id string) string { return filepath.Join(home, orcaProfilesDir, id, "home") }
+	seedClaudeProfileSettings(t, filepath.Join(orcaHome("p1"), "settings.json"))
+	if err := os.MkdirAll(orcaHome("p2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	rc := aiModuleContext(home, false)
+
+	targets := (&aisettings.ClaudeHooksManager{HomeDir: home}).Targets()
+	if len(targets) != 2 {
+		t.Fatalf("the hooks manager targeted %v, want the default profile and the Orca profile with settings", targets)
+	}
+	for _, target := range targets {
+		if !protectedClaudeProfileSettings(rc, target) {
+			t.Errorf("dot would overwrite %s, which the hooks manager targets", target)
+		}
+	}
+	if !protectedClaudeProfileSettings(rc, filepath.Join(orcaHome("p2"), "settings.json")) {
+		t.Errorf("an Orca profile that has not written its settings is unprotected")
 	}
 }

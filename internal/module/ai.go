@@ -62,10 +62,12 @@ func protectedClaudeProfileSettings(rc *RunContext, dest string) bool {
 }
 
 // claudeProfileDirs names the profiles whose settings.json dot leaves alone:
-// the default profile under the selected home, the directory $CLAUDE_CONFIG_DIR
-// names, and every modules.ai.claude_config_dirs entry.
+// the default profile under the selected home, every Orca profile under it, the
+// directory $CLAUDE_CONFIG_DIR names, and every modules.ai.claude_config_dirs
+// entry.
 func claudeProfileDirs(rc *RunContext) []string {
 	dirs := []string{filepath.Join(rc.HomeDir, ".claude")}
+	dirs = append(dirs, orcaClaudeProfileDirs(rc.HomeDir)...)
 	// An explicit home (--home or $DOTFILES_HOME) manages that home's profiles
 	// only: the ambient variable names the invoking user's profile, which is not
 	// dot's to protect in a tree it was told to manage.
@@ -82,6 +84,25 @@ func claudeProfileDirs(rc *RunContext) []string {
 	return dirs
 }
 
+// orcaProfilesDir is where Orca keeps a Claude config dir per profile, at
+// <id>/home - the directories the hooks manager registers hooks in.
+const orcaProfilesDir = "Library/Application Support/orca/claude-profiles"
+
+// orcaClaudeProfileDirs names every Orca profile's Claude config dir under
+// home. The hooks manager targets each one it finds, so a profile Orca created
+// is live without any modules.ai.claude_config_dirs entry naming it.
+func orcaClaudeProfileDirs(home string) []string {
+	profiles, err := os.ReadDir(filepath.Join(home, orcaProfilesDir))
+	if err != nil {
+		return nil
+	}
+	dirs := make([]string, 0, len(profiles))
+	for _, profile := range profiles {
+		dirs = append(dirs, filepath.Join(home, orcaProfilesDir, profile.Name(), "home"))
+	}
+	return dirs
+}
+
 // expandProfileHome resolves the ~ and $HOME spellings claude_config_dirs
 // accepts, the prefixes the Claude hooks manager expands its targets with.
 func expandProfileHome(path, home string) string {
@@ -94,15 +115,43 @@ func expandProfileHome(path, home string) string {
 }
 
 // sameFile compares two paths by inode once both exist, which also sees a hard
-// link and a case-variant spelling, and falls back to their resolved names for
-// a path that is not there yet.
+// link and a case-variant spelling, and falls back to the name each will hold
+// for a path that is not there yet.
 func sameFile(a, b string) bool {
 	ai, errA := os.Stat(a)
 	bi, errB := os.Stat(b)
 	if errA == nil && errB == nil {
 		return os.SameFile(ai, bi)
 	}
-	return fileutil.SameDirectory(a, b) || resolveExisting(a) == resolveExisting(b)
+	return fileutil.SameDirectory(a, b) || sameResolvedPath(resolveExisting(a), resolveExisting(b))
+}
+
+// sameResolvedPath compares two resolved paths component by component: a
+// missing name is the same file as another when its own name matches and their
+// parents are one directory, even when the two spell it differently - the case
+// a case-insensitive volume folds, or the relative and absolute names of one
+// directory. Comparing the resolved strings alone misses both, because
+// EvalSymlinks keeps the case of an ordinary component and a relative path
+// stays relative.
+func sameResolvedPath(a, b string) bool {
+	for {
+		if a == b {
+			return true
+		}
+		if filepath.Base(a) != filepath.Base(b) {
+			return false
+		}
+		a, b = filepath.Dir(a), filepath.Dir(b)
+		ai, errA := os.Stat(a)
+		if errA != nil {
+			continue
+		}
+		bi, errB := os.Stat(b)
+		if errB != nil {
+			return false
+		}
+		return os.SameFile(ai, bi)
+	}
 }
 
 // resolveExisting resolves path to the name it holds once it exists: the
