@@ -79,7 +79,7 @@ func runAIList(cmd *cobra.Command, _ []string) error {
 	p.Header("AI Helpers")
 	p.Section("Module")
 	p.KV("Name", "ai")
-	p.KV("Writes", "~/.config/shell/30-ai.sh, ~/.config/claude/settings.json")
+	p.KV("Writes", "~/.config/shell/30-ai.sh, ~/.config/claude/settings.json (left alone while it is the active Claude profile)")
 	p.KV("Installs apps", "no — use `dot apps install`")
 
 	p.Section("Detected CLI tools")

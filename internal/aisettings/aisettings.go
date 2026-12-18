@@ -127,7 +127,7 @@ func Entries(includeAuth bool) []Entry {
 	// Skill directories stay outside the settings archive. askill deploys new
 	// selected skill links. Existing Maru links stay Maru-owned until maru#668.
 	entries := []Entry{
-		{Tool: "claude", Path: ".config/claude/settings.json", Description: "dot-managed Claude settings"},
+		{Tool: "claude", Path: ".config/claude/settings.json", Description: "dot-managed Claude settings, left alone while it is the active Claude profile"},
 		{Tool: "claude", Path: ".claude/settings.json", Description: "Claude Code settings"},
 		{Tool: "claude", Path: ".claude/CLAUDE.md", Description: "Claude Code global instructions"},
 		{Tool: "claude", Path: ".claude/agents", Description: "Claude agents"},

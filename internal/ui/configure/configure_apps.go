@@ -24,7 +24,7 @@ func ConfigureAI(state *config.UserState, yes bool, freshDefault bool) error {
 
 	if !yes {
 		printLine(ui.StyleHint.Render("  Enables shell aliases and assistant config files; app installation is managed by `dot apps`."))
-		printLine(ui.StyleHint.Render("  Managed files: ~/.config/shell/30-ai.sh, ~/.config/claude/settings.json"))
+		printLine(ui.StyleHint.Render("  Managed files: ~/.config/shell/30-ai.sh, ~/.config/claude/settings.json (left alone while it is the active Claude profile)"))
 	}
 
 	var err error
