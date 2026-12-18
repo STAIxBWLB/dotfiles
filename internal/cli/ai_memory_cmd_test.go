@@ -563,7 +563,9 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 				}
 			}
 			addonFiles := map[string]string{
-				filepath.Join(home, ".claude", "plugins", "installed_plugins.json"):                       `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}],"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`,
+				filepath.Join(home, ".claude", "plugins", "installed_plugins.json"): `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}],"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`,
+				// The live activation: plugins stay enabled and GSD hooks stay wired.
+				filepath.Join(home, ".claude", "settings.json"):                                           `{"enabledPlugins":{"ponytail@ponytail":true,"open-code-review@open-code-review":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node \"$HOME/.claude/hooks/gsd-check-update.js\""}]}]}}`,
 				filepath.Join(home, ".claude", "gsd-file-manifest.json"):                                  `{"version":"1.0.0","files":{}}`,
 				filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router", "SKILL.md"): "fixture\n",
 				filepath.Join(home, ".config", "opencode", "opencode.json"):                               `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`,
@@ -650,11 +652,8 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			if len(probed) != 2 {
 				t.Fatalf("the agents were not probed through the spies:\n%s", calls)
 			}
-			if dry {
-				if !reflect.DeepEqual(before, treeOf(t, home)) {
-					t.Fatal("the dry run changed the home holding installed add-ons")
-				}
-				return
+			if dry && !reflect.DeepEqual(before, treeOf(t, home)) {
+				t.Fatal("the dry run changed the home holding installed add-ons")
 			}
 			for path, body := range addonFiles {
 				if got, err := os.ReadFile(path); err != nil || string(got) != body {
