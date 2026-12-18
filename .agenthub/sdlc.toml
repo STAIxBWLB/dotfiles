@@ -1,0 +1,2 @@
+mode = "enforce"
+required_checks = ["ci-ok"]
