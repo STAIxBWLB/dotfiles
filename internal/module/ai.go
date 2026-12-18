@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
@@ -36,8 +37,8 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 	if !aiSelectsClaude(rc.Config.Modules.AI.Tooling) {
 		return files[:1]
 	}
-	if activeClaudeProfileSettings(rc.HomeDir, files[1].destPath) {
-		// The live profile's settings.json belongs to Claude Code and its
+	if protectedClaudeProfileSettings(rc, files[1].destPath) {
+		// A Claude profile's settings.json belongs to Claude Code and its
 		// add-ons; the template does not carry enabledPlugins, hooks or the
 		// status line, so writing it would drop them.
 		return files[:1]
@@ -45,41 +46,137 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 	return files
 }
 
-// activeClaudeProfileSettings reports whether dest is the active Claude
-// profile's settings.json. CLAUDE_CONFIG_DIR names that profile; a directory
-// reached through a symlink or, on a case-insensitive volume, through a
-// differently cased spelling, and a settings file that is itself a link into
-// the profile, name the same file.
-func activeClaudeProfileSettings(home, dest string) bool {
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(home, ".claude")
+// protectedClaudeProfileSettings reports whether dest is a Claude profile's
+// settings.json rather than a file dot owns. Check and Apply read this one list,
+// so --dry-run, dot diff and dot status agree with the write that follows. A
+// directory reached through a symlink or, on a case-insensitive volume, through
+// a differently cased spelling, and a settings file that is itself a link into
+// the profile, name the same profile.
+func protectedClaudeProfileSettings(rc *RunContext, dest string) bool {
+	for _, dir := range claudeProfileDirs(rc) {
+		if sameFile(filepath.Dir(dest), dir) || sameFile(dest, filepath.Join(dir, "settings.json")) {
+			return true
+		}
 	}
-	return sameFile(filepath.Dir(dest), dir) || sameFile(dest, filepath.Join(dir, "settings.json"))
+	return false
+}
+
+// claudeProfileDirs names the profiles whose settings.json dot leaves alone:
+// the default profile under the selected home, every Orca profile under it, the
+// directory $CLAUDE_CONFIG_DIR names, and every modules.ai.claude_config_dirs
+// entry.
+func claudeProfileDirs(rc *RunContext) []string {
+	dirs := []string{filepath.Join(rc.HomeDir, ".claude")}
+	dirs = append(dirs, orcaClaudeProfileDirs(rc.HomeDir)...)
+	// An explicit home (--home or $DOTFILES_HOME) manages that home's profiles
+	// only: the ambient variable names the invoking user's profile, which is not
+	// dot's to protect in a tree it was told to manage.
+	if !rc.ExplicitHome {
+		if dir := os.Getenv("CLAUDE_CONFIG_DIR"); filepath.IsAbs(dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, dir := range rc.Config.Modules.AI.ClaudeConfigDirs {
+		if dir = expandProfileHome(dir, rc.HomeDir); dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// orcaProfilesDir is where Orca keeps a Claude config dir per profile, at
+// <id>/home - the directories the hooks manager registers hooks in.
+const orcaProfilesDir = "Library/Application Support/orca/claude-profiles"
+
+// orcaClaudeProfileDirs names every Orca profile's Claude config dir under
+// home. The hooks manager targets each one it finds, so a profile Orca created
+// is live without any modules.ai.claude_config_dirs entry naming it.
+func orcaClaudeProfileDirs(home string) []string {
+	profiles, err := os.ReadDir(filepath.Join(home, orcaProfilesDir))
+	if err != nil {
+		return nil
+	}
+	dirs := make([]string, 0, len(profiles))
+	for _, profile := range profiles {
+		dirs = append(dirs, filepath.Join(home, orcaProfilesDir, profile.Name(), "home"))
+	}
+	return dirs
+}
+
+// expandProfileHome resolves the ~ and $HOME spellings claude_config_dirs
+// accepts, the prefixes the Claude hooks manager expands its targets with.
+func expandProfileHome(path, home string) string {
+	for _, prefix := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if strings.HasPrefix(path, prefix) {
+			return filepath.Join(home, path[len(prefix):])
+		}
+	}
+	return path
 }
 
 // sameFile compares two paths by inode once both exist, which also sees a hard
-// link and a case-variant spelling, and falls back to their resolved names for
-// a path that is not there yet.
+// link and a case-variant spelling, and falls back to the name each will hold
+// for a path that is not there yet.
 func sameFile(a, b string) bool {
 	ai, errA := os.Stat(a)
 	bi, errB := os.Stat(b)
 	if errA == nil && errB == nil {
 		return os.SameFile(ai, bi)
 	}
-	return fileutil.SameDirectory(a, b) || resolveExisting(a) == resolveExisting(b)
+	return fileutil.SameDirectory(a, b) || sameResolvedPath(resolveExisting(a), resolveExisting(b))
 }
 
-// resolveExisting resolves symlinks in path, falling back to its directory for
-// a file that does not exist yet.
+// sameResolvedPath compares two resolved paths component by component: a
+// missing name is the same file as another when its own name matches and their
+// parents are one directory, even when the two spell it differently - the case
+// a case-insensitive volume folds, or the relative and absolute names of one
+// directory. Comparing the resolved strings alone misses both, because
+// EvalSymlinks keeps the case of an ordinary component and a relative path
+// stays relative.
+func sameResolvedPath(a, b string) bool {
+	for {
+		if a == b {
+			return true
+		}
+		if filepath.Base(a) != filepath.Base(b) {
+			return false
+		}
+		a, b = filepath.Dir(a), filepath.Dir(b)
+		ai, errA := os.Stat(a)
+		if errA != nil {
+			continue
+		}
+		bi, errB := os.Stat(b)
+		if errB != nil {
+			return false
+		}
+		return os.SameFile(ai, bi)
+	}
+}
+
+// resolveExisting resolves path to the name it holds once it exists: the
+// directory chain is resolved and a symlink in the final component is followed
+// even when its target is missing, so a settings.json linked into a profile
+// that has not written one yet names that profile's file rather than the link.
 func resolveExisting(path string) string {
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		return p
 	}
-	if p, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(p, filepath.Base(path))
+	resolved := filepath.Clean(path)
+	for range 8 {
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(resolved)); err == nil {
+			resolved = filepath.Join(dir, filepath.Base(resolved))
+		}
+		target, err := os.Readlink(resolved)
+		if err != nil {
+			return resolved
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(resolved), target)
+		}
+		resolved = filepath.Clean(target)
 	}
-	return filepath.Clean(path)
+	return resolved
 }
 
 func aiSelectsClaude(selection *config.AIToolingConfig) bool {

@@ -148,13 +148,14 @@ func statusPrintModules(p *Printer, cmd *cobra.Command, state *config.UserState,
 	modules := registry.Resolve(cfg, nil)
 
 	rc := &module.RunContext{
-		Config:   cfg,
-		Runner:   runner,
-		Brew:     brew,
-		Template: tmplEngine,
-		DryRun:   true,
-		Yes:      true,
-		HomeDir:  home,
+		ExplicitHome: homeOverrideFrom(cmd) != "",
+		Config:       cfg,
+		Runner:       runner,
+		Brew:         brew,
+		Template:     tmplEngine,
+		DryRun:       true,
+		Yes:          true,
+		HomeDir:      home,
 	}
 
 	results, err := statusCheckModules(ctx, modules, rc)
