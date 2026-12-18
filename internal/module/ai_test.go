@@ -3,6 +3,7 @@ package module
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -456,6 +457,119 @@ func TestAIModuleLeavesEveryClaudeProfileSettingsAlone(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestAIModuleProtectedSettingsAliases(t *testing.T) {
+	for _, name := range []string{"case-folding leaf", "distinct leaf", "chain", "directory link before dotdot"} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			profile := filepath.Join(home, ".claude")
+			hooks := filepath.Join(profile, "hooks")
+			if err := os.MkdirAll(hooks, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(profile, "settings.json")
+			switch name {
+			case "case-folding leaf", "distinct leaf":
+				_, err := os.Stat(filepath.Join(profile, "HOOKS"))
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if name == "case-folding leaf" && err != nil {
+					t.Skip("test volume distinguishes case")
+				}
+				if name == "distinct leaf" && err == nil {
+					t.Skip("test volume folds case")
+				}
+				target = filepath.Join(profile, "SETTINGS.JSON")
+			case "chain":
+				target = settingsLinkChain(t, home, target, 8) // plus the rendered link
+			case "directory link before dotdot":
+				if err := os.MkdirAll(filepath.Join(home, ".config"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(hooks, filepath.Join(home, ".config", "active")); err != nil {
+					t.Fatal(err)
+				}
+				target = "../active/../settings.json"
+			}
+			write := name == "distinct leaf"
+			if name == "case-folding leaf" || write {
+				// The probe must also work before the profile has any entries.
+				if err := os.Remove(hooks); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkSettingsLink(t, home, target, write)
+		})
+	}
+}
+
+func TestAIModuleProtectedSettingsUnresolved(t *testing.T) {
+	t.Run("cycle", func(t *testing.T) {
+		checkSettingsLink(t, t.TempDir(), "settings.json", false)
+	})
+	t.Run("depth", func(t *testing.T) {
+		home := t.TempDir()
+		checkSettingsLink(t, home, settingsLinkChain(t, home, "other.json", 256), false)
+	})
+	t.Run("missing intermediate directory", func(t *testing.T) {
+		checkSettingsLink(t, t.TempDir(), "missing/../settings.json", false)
+	})
+}
+
+func settingsLinkChain(t *testing.T, home, target string, count int) string {
+	t.Helper()
+	for i := range count {
+		link := filepath.Join(home, fmt.Sprintf("link-%d", i))
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		target = link
+	}
+	return target
+}
+
+func checkSettingsLink(t *testing.T, home, target string, wantWrite bool) {
+	t.Helper()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	dest := filepath.Join(home, ".config", "claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, dest); err != nil {
+		t.Fatal(err)
+	}
+	rc := aiModuleContext(home, true)
+	m := &AIModule{}
+	res, err := m.Check(context.Background(), rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := false
+	for _, change := range res.Changes {
+		if strings.Contains(change.Description, dest) {
+			pending = true
+		}
+	}
+	if pending != wantWrite {
+		t.Errorf("Check pending = %t, want %t", pending, wantWrite)
+	}
+	if _, err := m.Apply(context.Background(), rc); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(dest); err != nil || got != target {
+		t.Errorf("rendered link changed to %q: %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".claude", "settings.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Apply created the protected settings file: %v", err)
+	}
+	if wantWrite {
+		if got, err := os.ReadFile(dest); err != nil || !strings.Contains(string(got), "autoCompact") {
+			t.Errorf("missing render for distinct filename: %q, %v", got, err)
+		}
 	}
 }
 

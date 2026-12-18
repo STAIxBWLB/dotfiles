@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
-	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
 // AIModule manages AI CLI/config helper shell configs and Claude settings.
@@ -53,8 +53,10 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 // a differently cased spelling, and a settings file that is itself a link into
 // the profile, name the same profile.
 func protectedClaudeProfileSettings(rc *RunContext, dest string) bool {
+	var paths profilePathComparison
 	for _, dir := range claudeProfileDirs(rc) {
-		if sameFile(filepath.Dir(dest), dir) || sameFile(dest, filepath.Join(dir, "settings.json")) {
+		settings := dir + string(filepath.Separator) + "settings.json"
+		if paths.sameFile(filepath.Dir(dest), dir) || paths.sameFile(dest, settings) {
 			return true
 		}
 	}
@@ -114,69 +116,146 @@ func expandProfileHome(path, home string) string {
 	return path
 }
 
-// sameFile compares two paths by inode once both exist, which also sees a hard
-// link and a case-variant spelling, and falls back to the name each will hold
-// for a path that is not there yet.
-func sameFile(a, b string) bool {
-	ai, errA := os.Stat(a)
-	bi, errB := os.Stat(b)
-	if errA == nil && errB == nil {
-		return os.SameFile(ai, bi)
-	}
-	return fileutil.SameDirectory(a, b) || sameResolvedPath(resolveExisting(a), resolveExisting(b))
+// A location is an existing inode, or a name relative to the last existing
+// directory. A new home can lack both .config/claude and .claude.
+type profileLocation struct {
+	info    os.FileInfo
+	path    string
+	missing string
 }
 
-// sameResolvedPath compares two resolved paths component by component: a
-// missing name is the same file as another when its own name matches and their
-// parents are one directory, even when the two spell it differently - the case
-// a case-insensitive volume folds, or the relative and absolute names of one
-// directory. Comparing the resolved strings alone misses both, because
-// EvalSymlinks keeps the case of an ordinary component and a relative path
-// stays relative.
-func sameResolvedPath(a, b string) bool {
-	for {
-		if a == b {
-			return true
+type profilePathComparison struct {
+	caseFold map[string]bool
+}
+
+func (c *profilePathComparison) sameFile(a, b string) bool {
+	left, ok := resolveExisting(a)
+	if !ok {
+		return true // An uncertain destination must never receive the template.
+	}
+	right, ok := resolveExisting(b)
+	return !ok || c.sameResolvedPath(left, right)
+}
+
+func (c *profilePathComparison) sameResolvedPath(a, b profileLocation) bool {
+	if !os.SameFile(a.info, b.info) {
+		return false
+	}
+	if a.missing == b.missing {
+		return true
+	}
+	if !strings.EqualFold(a.missing, b.missing) {
+		return false
+	}
+	folds, known := c.foldsCase(a.path)
+	return !known || folds
+}
+
+// Probe a real entry in the directory without creating a file in a profile.
+// An inconclusive probe cannot establish that two spellings are distinct.
+func (c *profilePathComparison) foldsCase(dir string) (folds, known bool) {
+	if folds, ok := c.caseFold[dir]; ok {
+		return folds, true
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return false, false
+	}
+	defer d.Close()
+	base := dir
+	names, _ := d.Readdirnames(16)
+	// An empty profile still has a directory entry. Only use it as a
+	// witness when its containing directory is on the same volume.
+	if len(names) == 0 {
+		parent, err := os.Stat(filepath.Dir(dir))
+		info, statErr := d.Stat()
+		if err != nil || statErr != nil || parent.Sys().(*syscall.Stat_t).Dev != info.Sys().(*syscall.Stat_t).Dev {
+			return false, false
 		}
-		if filepath.Base(a) != filepath.Base(b) {
-			return false
-		}
-		a, b = filepath.Dir(a), filepath.Dir(b)
-		ai, errA := os.Stat(a)
-		if errA != nil {
+		base, names = filepath.Dir(dir), []string{filepath.Base(dir)}
+	}
+	for _, name := range names {
+		// Only change an ASCII letter, like the ones in settings.json.
+		i := strings.IndexAny(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+		if i < 0 {
 			continue
 		}
-		bi, errB := os.Stat(b)
-		if errB != nil {
-			return false
+		const caseBit = 'a' ^ 'A'
+		alias := name[:i] + string(name[i]^caseBit) + name[i+1:]
+		info, err := os.Lstat(filepath.Join(base, name))
+		if err != nil {
+			continue
 		}
-		return os.SameFile(ai, bi)
+		other, err := os.Lstat(filepath.Join(base, alias))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		folds = err == nil && os.SameFile(info, other)
+		if c.caseFold == nil {
+			c.caseFold = make(map[string]bool)
+		}
+		c.caseFold[dir] = folds
+		return folds, true
 	}
+	return false, false
 }
 
-// resolveExisting resolves path to the name it holds once it exists: the
-// directory chain is resolved and a symlink in the final component is followed
-// even when its target is missing, so a settings.json linked into a profile
-// that has not written one yet names that profile's file rather than the link.
-func resolveExisting(path string) string {
-	if p, err := filepath.EvalSymlinks(path); err == nil {
-		return p
+// Let the filesystem walk every parent component, including links before
+// "..". Split preserves the raw prefix. Follow the final link ourselves so
+// its missing target still has an identity, even through a chain of links.
+func resolveExisting(path string) (profileLocation, bool) {
+	seen := make(map[string]bool)
+	var missing string
+	for {
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode()&os.ModeSymlink == 0 {
+			return profileLocation{info, path, missing}, true
+		}
+		dir, name := filepath.Split(path)
+		if err == nil {
+			if seen[path] || len(seen) >= 64 {
+				return profileLocation{}, false
+			}
+			seen[path] = true
+			target, err := os.Readlink(path)
+			if err != nil {
+				return profileLocation{}, false
+			}
+			if !filepath.IsAbs(target) {
+				target = dir + target
+			}
+			path = target
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) || name == "" || name == "." || name == ".." {
+			return profileLocation{}, false
+		}
+		if len(seen) > 0 && missing != "" {
+			return profileLocation{}, false // dangling intermediate directory
+		}
+		missing = filepath.Join(name, missing)
+		// Only ordinary, as-yet uncreated directories can be absent. A
+		// dangling link must lead to a definite existing parent.
+		if len(seen) > 0 {
+			if dir == "" {
+				dir = "."
+			}
+			parent, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				return profileLocation{}, false
+			}
+			info, err := os.Stat(parent)
+			return profileLocation{info, parent, missing}, err == nil && info.IsDir()
+		}
+		// Keep the prefix raw here too, including a configured profile's "..".
+		path = strings.TrimRight(dir, string(filepath.Separator))
+		if path == "" {
+			path = "."
+			if dir != "" {
+				path = string(filepath.Separator)
+			}
+		}
 	}
-	resolved := filepath.Clean(path)
-	for range 8 {
-		if dir, err := filepath.EvalSymlinks(filepath.Dir(resolved)); err == nil {
-			resolved = filepath.Join(dir, filepath.Base(resolved))
-		}
-		target, err := os.Readlink(resolved)
-		if err != nil {
-			return resolved
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(resolved), target)
-		}
-		resolved = filepath.Clean(target)
-	}
-	return resolved
 }
 
 func aiSelectsClaude(selection *config.AIToolingConfig) bool {
