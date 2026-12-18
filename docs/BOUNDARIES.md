@@ -132,7 +132,9 @@ Dot-owned state trees:
   SSOT and target edits. The apply state is written by every agents
   apply: `dot ai agents apply`, `dot apply`, `dot ai coauthor-guard
   apply --apply-agents`, and `dot ai restore
-  --reapply-agents`
+  --reapply-agents`. If saving the state fails after changing the Grok
+  rules file, `agents/state.json.grok-pending` holds the written hash or
+  a removal marker until the next successful Grok apply.
 
 - `~/.local/share/dotfiles/ai/handoffs/<canonical-git-common-dir-hash>.jsonl`
   — append-only local curated development handoffs shared across project

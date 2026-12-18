@@ -84,7 +84,7 @@ func newAIAgentsListCmd(verbose bool) *cobra.Command {
 				}
 			}
 			// The native rules supplement Grok's Claude compatibility input.
-			if _, err := exec.LookPath("grok"); err == nil || mgr.SelectedTools == nil || slices.Contains(mgr.SelectedTools, "grok") {
+			if _, err := exec.LookPath("grok"); err == nil || slices.Contains(mgr.DefaultApplyTools(), "grok") {
 				if claude, err := mgr.TargetPath("claude"); err == nil {
 					p.Line("  grok reads %s through its Claude compat", claude)
 				}

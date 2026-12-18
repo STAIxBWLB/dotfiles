@@ -27,7 +27,7 @@ func RegisteredAgentTools() []AgentTool {
 		},
 		// Grok reads the common instructions through Claude compatibility.
 		// Its native rules file supplements that render and has no overlay.
-		{ID: "grok", DisplayName: "Grok", TargetPath: "~/.grok/rules/dotfiles.md"},
+		{ID: "grok", DisplayName: "Grok", TargetPath: "~/.grok/rules/dotfiles.md", Optional: true},
 		{
 			ID:          "codex",
 			DisplayName: "Codex CLI",

@@ -14,6 +14,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -257,8 +258,8 @@ func (m *AgentsManager) StatePath() string {
 	return filepath.Join(m.homeDir(), ".local", "share", "dotfiles", "agents", "state.json")
 }
 
-// DefaultApplyTools returns non-optional tools plus optional tools whose target
-// file already exists.
+// Without a selection, optional tools need an existing target. Grok's own
+// home also opts it in so a first apply can create the rules file.
 func (m *AgentsManager) DefaultApplyTools() []string {
 	if m.SelectedTools != nil {
 		ids := []string{}
@@ -276,21 +277,23 @@ func (m *AgentsManager) DefaultApplyTools() []string {
 		if err != nil {
 			continue
 		}
-		if !tool.Optional {
-			if !seen[tool.ID] {
-				ids = append(ids, tool.ID)
-				seen[tool.ID] = true
-			}
-			continue
-		}
-		if _, err := os.Lstat(target); err == nil {
-			if !seen[tool.ID] {
-				ids = append(ids, tool.ID)
-				seen[tool.ID] = true
-			}
+		if !seen[tool.ID] && (!tool.Optional || agentTargetPresent(tool.ID, target)) {
+			ids = append(ids, tool.ID)
+			seen[tool.ID] = true
 		}
 	}
 	return ids
+}
+
+func agentTargetPresent(id, target string) bool {
+	if _, err := os.Lstat(target); err == nil {
+		return true
+	}
+	if id == "grok" {
+		home, err := os.Stat(filepath.Dir(filepath.Dir(target)))
+		return err == nil && home.IsDir()
+	}
+	return false
 }
 
 // toolSelected reports whether a registered target belongs to the saved
@@ -836,9 +839,8 @@ func (m *AgentsManager) CheckApplyTargets(tools []string) error {
 	return m.checkAgentTargets(ids)
 }
 
-// Apply renders the SSOT to the selected tool targets. An empty Tools list
-// applies to every registered tool; command callers can pass DefaultApplyTools
-// when they want a narrower CLI default.
+// Apply renders the SSOT to the selected tool targets. A caller requesting
+// all registered tools still needs an existing Grok home for implicit writes.
 func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	ids, err := m.applyToolIDs(opts.Tools)
 	if err != nil {
@@ -855,6 +857,13 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		return nil, err
 	}
 	effectiveDryRun := opts.DryRun || m.runner().DryRun
+	var pendingGrok bool
+	if containsAgentID(ids, "grok") {
+		pendingGrok, err = m.loadGrokRecovery(state)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !effectiveDryRun {
 		opts.PreviewSSOT = nil
 	}
@@ -955,6 +964,17 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		}
 	}
 
+	if pendingGrok && !result.DryRun {
+		// Retire the recovery record after conflict checks but before
+		// another Grok write can supersede it.
+		if err := m.writeState(state); err != nil {
+			return nil, fmt.Errorf("recover Grok ownership: %w. Restore write access to %s and retry", err, m.StatePath())
+		}
+		if err := m.runner().Remove(m.grokRecoveryPath()); err != nil {
+			return nil, fmt.Errorf("clear recovered Grok ownership: %w. Check write access to the state directory and retry", err)
+		}
+	}
+
 	if containsAgentID(ids, "qwen") {
 		if err := m.ensureQwenContext(result.DryRun); err != nil {
 			return result, err
@@ -983,6 +1003,14 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 			continue
 		}
 		key := m.stateKey(plan.id)
+		var staged string
+		if plan.id == "grok" && plan.changed {
+			staged, err = m.stageGrokRecovery(plan.renderedHash)
+			if err != nil {
+				return nil, fmt.Errorf("prepare Grok apply state: %w. Check space and write access in %s before applying", err, filepath.Dir(m.StatePath()))
+			}
+			defer os.Remove(staged)
+		}
 		if plan.renderedHash == "" {
 			if plan.item.Remove {
 				// Remove only the registered entry, never a link's destination.
@@ -990,18 +1018,15 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 					return result, fmt.Errorf("remove obsolete %s rules %s: %w. Check write access to the rules directory, then apply again", plan.id, plan.target, err)
 				}
 			}
-			if _, tracked := state.LastApplied[key]; tracked {
-				delete(state.LastApplied, key)
-				saveState = true
+			if _, tracked := state.LastApplied[key]; !tracked {
+				continue
 			}
-			continue
-		}
-		if plan.id == "grok" && !plan.changed {
+			delete(state.LastApplied, key)
+		} else if plan.id == "grok" && !plan.changed {
 			// Matching an existing file does not grant permission to delete
 			// it later. Keep only the baseline from an actual Grok write.
 			continue
-		}
-		if plan.changed {
+		} else if plan.changed {
 			dir := filepath.Dir(plan.target)
 			if plan.id == "codex" && codexDir != "" {
 				dir = codexDir
@@ -1013,10 +1038,19 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 				return nil, fmt.Errorf("write target %s: %w. Check the target's links and permissions and make sure its destination directory exists, then apply again", plan.target, err)
 			}
 		}
-		state.LastApplied[key] = plan.renderedHash
-		saveState = true
+		if plan.renderedHash != "" {
+			state.LastApplied[key] = plan.renderedHash
+		}
 		for _, alias := range m.toolAliases(plan.id) {
 			delete(state.LastApplied, alias)
+		}
+		// Matching bytes cannot re-establish Grok ownership on retry. Commit
+		// this change before a later target can fail, including on removal.
+		saveState = plan.id != "grok"
+		if plan.id == "grok" {
+			if err := m.commitGrokState(state, staged); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if saveState {
@@ -1331,7 +1365,20 @@ func (m *AgentsManager) applyToolIDs(ids []string) ([]string, error) {
 	if m.SelectionError != nil {
 		return nil, fmt.Errorf("read tooling selection: %w. Check the selected configuration file and its modules.ai.tooling.agents list before applying", m.SelectionError)
 	}
-	return m.resolveToolIDs(ids)
+	tools, err := m.resolveToolIDs(ids)
+	if err != nil || len(ids) != 0 || m.SelectedTools != nil || !containsAgentID(tools, "grok") {
+		return tools, err
+	}
+	// Keep the full registry in Status and sharedAgentTargets. Only
+	// narrow the implicit write set, never an explicit --tool grok.
+	target, err := m.TargetPath("grok")
+	if err != nil {
+		return nil, err
+	}
+	if !agentTargetPresent("grok", target) {
+		tools = slices.DeleteFunc(tools, func(id string) bool { return id == "grok" })
+	}
+	return tools, nil
 }
 
 func (m *AgentsManager) resolveToolIDs(ids []string) ([]string, error) {
@@ -1442,6 +1489,68 @@ func (m *AgentsManager) readState() (*agentsState, error) {
 		st.LastApplied = map[string]string{}
 	}
 	return st, nil
+}
+
+func (m *AgentsManager) grokRecoveryPath() string {
+	return m.StatePath() + ".grok-pending"
+}
+
+// Reserve space before changing the rules. Only the fixed recovery path is
+// read on retry, so a failed target write cannot grant ownership.
+func (m *AgentsManager) stageGrokRecovery(hash string) (string, error) {
+	dir := filepath.Dir(m.StatePath())
+	if err := m.runner().MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".grok-*")
+	if err != nil {
+		return "", err
+	}
+	if hash == "" {
+		hash = "removed"
+	}
+	_, err = tmp.WriteString(hash)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+// Publish the staged hash only when the rules changed but state.json could
+// not be replaced. A later target's failure cannot discard either record.
+func (m *AgentsManager) commitGrokState(st *agentsState, staged string) error {
+	err := m.writeState(st)
+	if err == nil {
+		return nil
+	}
+	if staged == "" {
+		return fmt.Errorf("clear obsolete Grok ownership: %w. Restore write access to %s and retry", err, m.StatePath())
+	}
+	if saveErr := os.Rename(staged, m.grokRecoveryPath()); saveErr != nil {
+		return fmt.Errorf("save Grok ownership and recovery record: %w. Repair the state directory and review dot ai agents diff --tool grok before retrying", errors.Join(err, saveErr))
+	}
+	return fmt.Errorf("save Grok ownership: %w. Restore write access to the regular state file %s and apply again to recover the saved result", err, m.StatePath())
+}
+
+func (m *AgentsManager) loadGrokRecovery(st *agentsState) (bool, error) {
+	pending := m.grokRecoveryPath()
+	data, err := os.ReadFile(pending)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read Grok recovery record: %w. Check access to %s and retry", err, pending)
+	}
+	if string(data) == "removed" {
+		delete(st.LastApplied, "grok")
+	} else {
+		if _, err := hex.DecodeString(string(data)); err != nil || len(data) != sha256.Size*2 {
+			return false, fmt.Errorf("invalid Grok ownership record %s. Review the rules and move the damaged record aside before retrying", pending)
+		}
+		st.LastApplied["grok"] = string(data)
+	}
+	return true, nil
 }
 
 func (m *AgentsManager) writeState(st *agentsState) error {

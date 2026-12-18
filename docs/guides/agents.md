@@ -19,7 +19,9 @@ Claude compatibility. It reads alean rules separately from
 rules to Claude only. If you disable Grok's Claude compatibility for
 instruction files, Grok receives only the alean rules from `dot`.
 
-Selecting Grok includes both files. `dot ai agents apply --tool grok`
+Without a saved agent selection, the default apply includes Grok only
+if `~/.grok/` or the rules file already exists. Selecting Grok includes
+both files even on a fresh machine. `dot ai agents apply --tool grok`
 updates only the rules file, which has no overlay. It contains just
 part of the shared instructions, so you cannot use it as a source for
 `dot ai agents pull` or `--from-current`.

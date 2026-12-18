@@ -116,6 +116,57 @@ func TestAIModuleFreshDryRunSkipsAgentsSSOT(t *testing.T) {
 	}
 }
 
+func TestAIModuleGrokRemovalMessages(t *testing.T) {
+	home := t.TempDir()
+	rc := aiModuleContext(home, true)
+	rc.Config.Modules.AI.AgentsSSOT = true
+	m := aisettings.NewAgentsManager(rc.Runner, home, true)
+	if err := os.MkdirAll(m.SSOTDirPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	block := "<!-- dotfiles:asuite:alean:start -->\nrules\n<!-- dotfiles:asuite:alean:end -->\n"
+	if err := os.WriteFile(m.SSOTPath(), []byte(block), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(aisettings.ApplyOptions{Tools: []string{"grok"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.SSOTPath(), []byte("common\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := m.TargetPath("grok")
+	mod := &AIModule{}
+	check, err := mod.Check(context.Background(), rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, change := range check.Changes {
+		if change.Command == "dot ai agents apply --tool grok" {
+			found = change.Description == "remove obsolete Grok rules "+rules
+		}
+	}
+	if !found {
+		t.Errorf("missing pending removal: %+v", check.Changes)
+	}
+	for _, dry := range []bool{true, false} {
+		rc.DryRun = dry
+		rc.Runner = dotexec.NewRunner(dry, slog.Default())
+		res, err := mod.Apply(context.Background(), rc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "removed obsolete Grok rules " + rules
+		if dry {
+			want = "would remove obsolete Grok rules " + rules
+		}
+		got := strings.Join(res.Messages, "\n")
+		if !strings.Contains(got, want) || strings.Contains(got, "applied agents SSOT to "+rules) {
+			t.Errorf("expected %q, got %s", want, got)
+		}
+	}
+}
+
 func TestAIModuleSharedFile(t *testing.T) {
 	home := t.TempDir()
 	rc := aiModuleContext(home, true)
@@ -162,6 +213,9 @@ func TestAIModuleInvalidAgentSource(t *testing.T) {
 		ExplicitHome: true,
 	}
 	ssot := aisettings.NewAgentsManager(rc.Runner, rc.HomeDir, true).SSOTPath()
+	if err := os.Mkdir(filepath.Join(rc.HomeDir, ".grok"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Dir(ssot), 0o755); err != nil {
 		t.Fatal(err)
 	}

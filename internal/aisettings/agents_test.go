@@ -80,7 +80,10 @@ func sectionBody(t *testing.T, text, heading, nextHeading string) string {
 }
 
 func TestAgentsApplyCopiesSSOTToTargets(t *testing.T) {
-	mgr, _ := testAgentsManager(t)
+	mgr, home := testAgentsManager(t)
+	if err := os.Mkdir(filepath.Join(home, ".grok"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	mustWrite(t, mgr.SSOTPath(), []byte("shared instructions\n"))
 
 	res, err := mgr.Apply(ApplyOptions{})
@@ -558,6 +561,7 @@ func TestAgentsRejectAleanInsideAnotherBlock(t *testing.T) {
 
 func TestAgentsBrokenAleanMarkersAffectClaudeAndGrok(t *testing.T) {
 	mgr, _ := testAgentsManager(t)
+	mgr.SelectedTools = []string{"claude", "grok", "codex"}
 	const block = "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
 	mustWriteFile(t, mgr.SSOTPath(), "# shared\n\n"+block+block)
 
@@ -608,6 +612,168 @@ func TestAgentsBrokenAleanMarkersAffectClaudeAndGrok(t *testing.T) {
 }
 
 const grokRulesBlock = "<!-- dotfiles:asuite:alean:start -->\n  keep spacing  \n<!-- dotfiles:asuite:alean:end -->\n"
+
+func TestAgentsGrokDefaultRequiresHome(t *testing.T) {
+	for _, mode := range []string{"absent", "present", "selected", "explicit"} {
+		t.Run(mode, func(t *testing.T) {
+			m, home := testAgentsManager(t)
+			root := filepath.Join(home, ".grok")
+			rules := filepath.Join(root, "rules", "dotfiles.md")
+			mustWriteFile(t, m.SSOTPath(), grokRulesBlock)
+			var opts ApplyOptions
+			switch mode {
+			case "present":
+				if err := os.Mkdir(root, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "selected":
+				m.SelectedTools = []string{"grok"}
+			case "explicit":
+				opts.Tools = []string{"grok"}
+			}
+			wantDefault := mode == "present" || mode == "selected"
+			if got := m.DefaultApplyTools(); containsAgentID(got, "grok") != wantDefault {
+				t.Errorf("default tools = %v, want Grok = %t", got, wantDefault)
+			}
+			if _, err := m.Apply(opts); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "absent" {
+				if _, err := os.Lstat(root); !os.IsNotExist(err) {
+					t.Fatalf("implicit apply created a Grok home: %v", err)
+				}
+				return
+			}
+			if !snapshotFile(t, rules).exists {
+				t.Fatal("expected a Grok file")
+			}
+			m.SelectedTools = nil
+			mustWriteFile(t, m.SSOTPath(), "shared\n")
+			if _, err := m.Apply(ApplyOptions{Tools: m.DefaultApplyTools()}); err != nil || snapshotFile(t, rules).exists {
+				t.Fatalf("default apply did not remove existing rules: %v", err)
+			}
+		})
+	}
+}
+
+func TestAgentsGrokPartialApply(t *testing.T) {
+	for _, failure := range []string{"later target", "state write", "state write then edit"} {
+		t.Run(failure, func(t *testing.T) {
+			m, home := testAgentsManager(t)
+			m.SelectedTools = []string{"grok", "codex"}
+			rules, _ := m.TargetPath("grok")
+			mustWriteFile(t, m.SSOTPath(), grokRulesBlock)
+			// Both links pass the read preflight. The Codex link points into
+			// a missing directory. Atomic state writes reject a symlink.
+			blocked := m.StatePath()
+			dest := filepath.Join(home, "missing", "AGENTS.md")
+			if failure == "later target" {
+				blocked, _ = m.TargetPath("codex")
+			} else {
+				dest = filepath.Join(home, "old-state.json")
+				mustWriteFile(t, dest, "{}\n")
+			}
+			if err := os.MkdirAll(filepath.Dir(blocked), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(dest, blocked); err != nil {
+				t.Fatal(err)
+			}
+			_, err := m.Apply(ApplyOptions{Tools: []string{"grok", "codex"}})
+			if err == nil || !strings.Contains(err.Error(), blocked) || !snapshotFile(t, rules).exists {
+				t.Fatalf("expected failure at %s after the Grok write, got %v", blocked, err)
+			}
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "state write then edit" {
+				mustWriteFile(t, rules, "edited\n")
+			}
+			mustWriteFile(t, m.SSOTPath(), "common only\n")
+			// Start a new manager so only persisted ownership can help.
+			m = NewAgentsManager(nil, home)
+			opts := ApplyOptions{Tools: []string{"grok"}, DryRun: true}
+			before := snapshotTree(t, home)
+			if _, err := m.Apply(opts); err != nil || !sameTree(before, snapshotTree(t, home)) {
+				t.Fatalf("preview of recovery wrote files or failed: %v", err)
+			}
+			opts.DryRun = false
+			_, err = m.Apply(opts)
+			if failure == "state write then edit" {
+				var conflict *ProtectedWriteConflictError
+				if !errors.As(err, &conflict) || !sameTree(before, snapshotTree(t, home)) {
+					t.Fatalf("recovery must protect subsequent edits: %v", err)
+				}
+				return
+			}
+			if err != nil || snapshotFile(t, rules).exists {
+				t.Fatalf("lost Grok ownership after %s: %v", failure, err)
+			}
+			mustWriteFile(t, rules, agentsManagedHeader+"\n\n"+grokRulesBlock)
+			if _, err := m.Apply(opts); err == nil || !snapshotFile(t, rules).exists {
+				t.Fatal("reused stale ownership after successful cleanup")
+			}
+		})
+	}
+}
+
+func TestAgentsGrokFailedWriteDoesNotGrantOwnership(t *testing.T) {
+	m, home := testAgentsManager(t)
+	rules, _ := m.TargetPath("grok")
+	mustWriteFile(t, m.SSOTPath(), grokRulesBlock)
+	if err := os.MkdirAll(filepath.Dir(rules), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing", "file"), rules); err != nil {
+		t.Fatal(err)
+	}
+	opts := ApplyOptions{Tools: []string{"grok"}}
+	before := snapshotTree(t, home)
+	if _, err := m.Apply(opts); err == nil || !strings.Contains(err.Error(), rules) || !sameTree(before, snapshotTree(t, home)) {
+		t.Fatalf("failed write left an ownership record or temporary file: %v", err)
+	}
+	if err := os.Remove(rules); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, rules, agentsManagedHeader+"\n\n"+grokRulesBlock)
+	mustWriteFile(t, m.SSOTPath(), "common only\n")
+	var conflict *ProtectedWriteConflictError
+	if _, err := m.Apply(opts); !errors.As(err, &conflict) || !snapshotFile(t, rules).exists {
+		t.Fatalf("failed write granted permission to remove matching bytes: %v", err)
+	}
+}
+
+func TestAgentsGrokRemovalAfterStateWriteFailure(t *testing.T) {
+	m, home := testAgentsManager(t)
+	rules, _ := m.TargetPath("grok")
+	mustWriteFile(t, m.SSOTPath(), grokRulesBlock)
+	opts := ApplyOptions{Tools: []string{"grok"}}
+	if _, err := m.Apply(opts); err != nil {
+		t.Fatal(err)
+	}
+	previous := snapshotFile(t, rules).body
+	old := filepath.Join(home, "old-state.json")
+	if err := os.Rename(m.StatePath(), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(old, m.StatePath()); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, m.SSOTPath(), "common only\n")
+	if _, err := m.Apply(opts); err == nil || !strings.Contains(err.Error(), m.StatePath()) || snapshotFile(t, rules).exists {
+		t.Fatalf("expected state failure after cleanup: %v", err)
+	}
+	if err := os.Rename(old, m.StatePath()); err != nil {
+		t.Fatal(err)
+	}
+	// The main record still has the old hash, but the file was removed.
+	// A user restoring the same bytes must not lose them on the next apply.
+	mustWriteFile(t, rules, previous)
+	var conflict *ProtectedWriteConflictError
+	if _, err := m.Apply(opts); !errors.As(err, &conflict) || snapshotFile(t, rules).body != previous {
+		t.Fatalf("recovered stale removal permission: %v", err)
+	}
+}
 
 func TestAgentsGrokRules(t *testing.T) {
 	m, home := testAgentsManager(t)

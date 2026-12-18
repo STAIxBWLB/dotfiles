@@ -39,7 +39,11 @@ func TestGrokRulesPreviews(t *testing.T) {
 			}
 		}
 		for _, args := range [][]string{{"apply", "--module", "ai", "--dry-run", "--yes"}, {"diff", "--module", "ai"}} {
-			if out := run(args...); !strings.Contains(out, "grok ("+drift+")") {
+			want := "grok (" + drift + ")"
+			if drift == "removal-pending" {
+				want = "remove obsolete Grok rules " + rules
+			}
+			if out := run(args...); !strings.Contains(out, want) {
 				t.Errorf("missing pending Grok change for %v: %s", args, out)
 			}
 		}
@@ -69,6 +73,11 @@ func TestGrokRulesPreviews(t *testing.T) {
 	}
 	if _, err := os.Stat(rules); !os.IsNotExist(err) {
 		t.Fatalf("rules survived removal: %v", err)
+	}
+	audit, stderr, err := runDotForTest("--home", home, "ai", "audit", "tail", "1")
+	if err != nil || !strings.Contains(audit, "\"type\":\"ai.agents.apply\"") ||
+		!strings.Contains(audit, "\"tool\":\"grok\"") || !strings.Contains(audit, "\"removed\":true") {
+		t.Fatalf("missing Grok removal in audit: %v, %s, %s", err, stderr, audit)
 	}
 }
 
