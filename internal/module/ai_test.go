@@ -270,6 +270,23 @@ func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
 			},
 		},
 		{
+			name: "rendered settings.json is a symlink into the default profile",
+			// The profile directory is ~/.claude because CLAUDE_CONFIG_DIR is
+			// unset, so this case is what pins that fallback.
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, ".claude")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				dest := filepath.Join(home, ".config", "claude", "settings.json")
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(dir, "settings.json"), dest); err != nil {
+					t.Fatal(err)
+				}
+				return "", dest
+			},
+		},
+		{
 			name: "rendered settings.json is a symlink into the profile",
 			setup: func(t *testing.T, home string) (string, string) {
 				dir := filepath.Join(home, "profile")
