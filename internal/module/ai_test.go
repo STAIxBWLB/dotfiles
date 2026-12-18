@@ -115,6 +115,47 @@ func TestAIModuleFreshDryRunSkipsAgentsSSOT(t *testing.T) {
 	}
 }
 
+func TestAIModuleInvalidAgentSource(t *testing.T) {
+	rc := &RunContext{
+		Config:       &config.Config{Modules: config.ModulesConfig{AI: config.AIConfig{Enabled: true, AgentsSSOT: true}}},
+		Runner:       dotexec.NewRunner(false, slog.Default()),
+		Template:     template.NewEngine(),
+		HomeDir:      t.TempDir(),
+		ExplicitHome: true,
+	}
+	ssot := aisettings.NewAgentsManager(rc.Runner, rc.HomeDir, true).SSOTPath()
+	if err := os.MkdirAll(filepath.Dir(ssot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ssot, []byte("<!-- dotfiles:asuite:alean:start -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&AIModule{}).Check(context.Background(), rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invalid, codex bool
+	for _, change := range res.Changes {
+		if change.Command == "dot ai agents apply --tool claude" {
+			t.Error("Claude-only apply cannot repair the shared source")
+		}
+		if change.Command == "dot ai agents apply --tool codex" {
+			codex = true
+		}
+		if strings.Contains(change.Description, "source-invalid") {
+			invalid = true
+			for _, want := range []string{"claude", ssot, "alean", "edit"} {
+				if !strings.Contains(change.Description, want) {
+					t.Errorf("missing %q in %s", want, change.Description)
+				}
+			}
+		}
+	}
+	if !invalid || !codex {
+		t.Fatalf("expected a repair step for Claude and ordinary Codex drift: %+v", res.Changes)
+	}
+}
+
 func TestAIModuleLeavesFamilyInstructionBlocksUnchanged(t *testing.T) {
 	home := t.TempDir()
 	ssotDir := filepath.Join(home, ".config", "dotfiles", "agents")

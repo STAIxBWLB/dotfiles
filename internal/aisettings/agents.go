@@ -604,6 +604,75 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 	return patchBlock(content, start, end, replacement)
 }
 
+// agentTargetLocation identifies an existing file by inode. Before the first
+// apply, compare the nearest existing directory and the suffix to be created.
+func agentTargetLocation(path string) (os.FileInfo, string, error) {
+	var suffix string
+	for {
+		info, err := os.Stat(path)
+		if !os.IsNotExist(err) {
+			return info, suffix, err
+		}
+		dir, name := filepath.Split(path)
+		// WriteFile follows a dangling link and creates its destination.
+		// Keep ".." intact until Stat has followed any directory links.
+		link, err := os.Readlink(path)
+		if err == nil {
+			if !filepath.IsAbs(link) {
+				link = dir + link
+			}
+			path = link
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return nil, "", err
+		}
+		suffix = filepath.Join(name, suffix)
+		path = strings.TrimSuffix(dir, string(filepath.Separator))
+		if path == "" {
+			path = filepath.Dir(dir)
+		}
+	}
+}
+
+// Check the whole selection before planning even a skipped render. A write
+// through another name would also change the target we promise to skip.
+func (m *AgentsManager) checkAgentTargets(ids []string) error {
+	type target struct {
+		id, path, suffix string
+		info             os.FileInfo
+	}
+	var seen []target
+	check := func(manager *AgentsManager, id string) error {
+		path, err := manager.TargetPath(id)
+		if err != nil {
+			return err
+		}
+		info, suffix, err := agentTargetLocation(path)
+		if err != nil {
+			return fmt.Errorf("cannot resolve %s target %s: %w. Check the target's links and permissions before applying", id, path, err)
+		}
+		for _, prev := range seen {
+			if suffix == prev.suffix && os.SameFile(info, prev.info) {
+				return fmt.Errorf("%s target %s and %s target %s resolve to the same file. Give each target a separate file before applying", prev.id, prev.path, id, path)
+			}
+		}
+		seen = append(seen, target{id, path, suffix, info})
+		return nil
+	}
+	for _, id := range ids {
+		if err := check(m, id); err != nil {
+			return err
+		}
+	}
+	if containsAgentID(ids, "codex") {
+		if extra := m.codexStandardProfile(); extra != nil {
+			return check(extra, "codex")
+		}
+	}
+	return nil
+}
+
 // Apply renders the SSOT to the selected tool targets. An empty Tools list
 // applies to every registered tool; command callers can pass DefaultApplyTools
 // when they want a narrower CLI default.
@@ -617,6 +686,9 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	}
 	if len(ids) == 0 {
 		return &ApplyResult{DryRun: opts.DryRun || m.runner().DryRun}, nil
+	}
+	if err := m.checkAgentTargets(ids); err != nil {
+		return nil, err
 	}
 	state, err := m.readState()
 	if err != nil {

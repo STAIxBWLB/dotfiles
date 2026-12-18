@@ -225,7 +225,39 @@ func TestAgentsDiffRepeatedClaudeReportsBrokenMarkers(t *testing.T) {
 	}
 }
 
-func TestAgentsApplyPreviewsSuiteBlocks(t *testing.T) {
+func TestAgentsDryRunNeverLaunchesSuite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	writeCLITestFile(t, ssotFor(t, home), "# rules\n")
+	lease := filepath.Join(home, ".agenthub", "suite", "leases", "calls")
+	writeCLITestFile(t, lease, "")
+	binary := filepath.Join(home, ".local/share/dotfiles/asuite/bin/asuite")
+	writeCLITestFile(t, binary, "#!/bin/sh\n"+
+		"echo \"$*\" >> \"$HOME/.agenthub/suite/leases/calls\" || exit 1\n"+
+		"case \"$*\" in\n"+
+		"  --version) echo 'asuite 0.1.3' ;;\n"+
+		"  'blocks --json') echo '[]' ;;\n"+
+		"  *) exit 2 ;;\nesac\n")
+	if err := os.Chmod(binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--home", home, "ai", "agents", "apply", "--tool", "codex"}
+	before := snapshotTree(t, home)
+	out, stderr, err := runDotForTest(append(args, "--dry-run")...)
+	if err != nil || snapshotTree(t, home) != before {
+		t.Fatalf("dry run changed the home or failed: %v, calls=%q, stderr=%s", err, readFile(t, lease), stderr)
+	}
+	if !strings.Contains(stderr, "skips the asuite refresh") || !strings.Contains(out, "+# rules") {
+		t.Fatalf("expected a saved-source preview and a refresh warning: %s\n%s", out, stderr)
+	}
+	// Positive control: the same launcher must be found on a real apply.
+	if _, stderr, err := runDotForTest(args...); err != nil || readFile(t, lease) != "--version\nblocks --json\n" {
+		t.Fatalf("real apply: %v, calls=%q, stderr=%s", err, readFile(t, lease), stderr)
+	}
+}
+
+func TestAgentsApplyPreviewsSavedSuiteBlocks(t *testing.T) {
 	home := t.TempDir()
 	ssot := ssotFor(t, home)
 	claude := filepath.Join(home, ".claude", "CLAUDE.md")
@@ -261,16 +293,16 @@ func TestAgentsApplyPreviewsSuiteBlocks(t *testing.T) {
 	if snapshotTree(t, home) != before {
 		t.Fatal("preview changed the home")
 	}
-	if !strings.Contains(lineWith(out, codex), "would write") || !strings.Contains(lineWith(out, claude), "in-sync") ||
-		!strings.Contains(out, "+++ rendered/codex") || strings.Count(out, "+## agent-lean rules") != 1 {
-		t.Fatalf("expected only a pending Codex diff:\n%s", out)
+	if !strings.Contains(lineWith(out, codex), "in-sync") || !strings.Contains(lineWith(out, claude), "in-sync") ||
+		strings.Contains(out, "agent-lean rules") {
+		t.Fatalf("preview should only use saved blocks:\n%s", out)
 	}
 
 	apply(false)
 	const added = "\n<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
 	for path, want := range map[string]string{ssot: original + added, codex: beforeCodex + added, claude: beforeClaude, settings: plugins} {
 		if got := readFile(t, path); got != want {
-			t.Fatalf("apply diverged from preview for %s: got %q, want %q", path, got, want)
+			t.Fatalf("unexpected refresh for %s: got %q, want %q", path, got, want)
 		}
 	}
 	after := snapshotTree(t, home)
@@ -290,7 +322,8 @@ func TestAgentsApplyDryRunWritesNeitherTheSSOTNorTargets(t *testing.T) {
 	body := "# rules\n\n" + cliLegacyBlock + "\n"
 	writeCLITestFile(t, ssot, body)
 	out, errOut, err := runDotForTest("--home", home, "--dry-run", "ai", "agents", "apply", "--tool", "codex")
-	if err != nil || !strings.Contains(out, "would update family instruction blocks") {
+	if err != nil || !strings.Contains(out, "would remove the retired claude-mem block") ||
+		strings.Contains(out, "new memory instruction") || strings.Contains(out, "dotfiles:claude-mem:start") {
 		t.Fatalf("apply = %q %q, %v", out, errOut, err)
 	}
 	if got := readFile(t, ssot); got != body {
@@ -512,6 +545,31 @@ func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
 		Body: io.NopCloser(strings.NewReader(`{"version":"1.0.0","tag_name":"v1.0.0"}`))}, nil
 }
 
+// Keep the caller's maintenance slot and the target installation in separate
+// scratch homes. Only ps and the test's agent stubs are available on PATH.
+func offlineToolsApplyHome(t *testing.T) string {
+	t.Helper()
+	ps, err := exec.LookPath("ps")
+	if err != nil {
+		t.Skip("ps is required to take the maintenance slot")
+	}
+	offlineToolingHost(t)
+	bin := t.TempDir()
+	if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
+		t.Fatal(err)
+	}
+	caller := t.TempDir()
+	t.Setenv("HOME", caller)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
+	t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
+	t.Setenv(admission.NestedEnv, "")
+	home := t.TempDir()
+	t.Setenv("PATH", strings.Join([]string{
+		bin, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".opencode", "bin"),
+	}, string(os.PathListSeparator)))
+	return home
+}
+
 // dotfiles#582, dotfiles#588: dot stops managing ponytail, ripwire, Open Code
 // Review and GSD but leaves every installed copy alone. Claude and OpenCode are
 // selected, so the agent paths that once installed them run. Every CLI an
@@ -530,27 +588,7 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 		{name: "saved-selection", saved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ps, err := exec.LookPath("ps")
-			if err != nil {
-				t.Skip("ps is required to take the maintenance slot")
-			}
-			offlineToolingHost(t)
-			// The maintenance slot needs ps. All other executables on PATH are spies.
-			bin := t.TempDir()
-			if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
-				t.Fatal(err)
-			}
-			// The maintenance slot lives under the caller's own home, so the
-			// caller gets a scratch one; --home names the target fixture.
-			caller := t.TempDir()
-			t.Setenv("HOME", caller)
-			t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
-			t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
-			t.Setenv(admission.NestedEnv, "")
-			home := t.TempDir()
-			t.Setenv("PATH", strings.Join([]string{
-				bin, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".opencode", "bin"),
-			}, string(os.PathListSeparator)))
+			home := offlineToolsApplyHome(t)
 			spyLog := filepath.Join(t.TempDir(), "calls.log")
 			t.Setenv("DOT_TEST_SPY_LOG", spyLog)
 			// The agents sit at their native install paths and report the

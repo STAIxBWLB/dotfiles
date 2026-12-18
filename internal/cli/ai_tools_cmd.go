@@ -60,6 +60,7 @@ func newAIToolsCmd() *cobra.Command {
 }
 
 func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, op aitooling.Operation) error {
+	p := printerFrom(cmd)
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	over := homeOverrideFrom(cmd)
 	engine := aitooling.New(aitooling.Options{HomeDir: homeFromCmd(cmd), ExplicitHome: over != "", DryRun: dry, Out: cmd.ErrOrStderr()})
@@ -81,7 +82,13 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		}
 		if !dry {
 			if tools := registeredInstructionTools(mgr, selection.Agents); len(tools) > 0 {
-				if _, err := mgr.Apply(aisettings.ApplyOptions{Tools: tools}); err != nil {
+				result, err := mgr.Apply(aisettings.ApplyOptions{Tools: tools})
+				if result != nil {
+					for _, warning := range result.Warnings {
+						p.Warn("%s", warning)
+					}
+				}
+				if err != nil {
 					return err
 				}
 			}
@@ -106,7 +113,11 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		}
 		for _, st := range statuses {
 			if selected[st.Tool.ID] {
-				report.Items = append(report.Items, aitooling.ItemResult{ID: st.Tool.ID, Kind: "instructions", Status: st.Drift, Detail: st.TargetPath + "; runtime discovery requires agent verification"})
+				detail := st.TargetPath + "; runtime discovery requires agent verification"
+				if st.Drift == "source-invalid" {
+					detail = st.Detail
+				}
+				report.Items = append(report.Items, aitooling.ItemResult{ID: st.Tool.ID, Kind: "instructions", Status: st.Drift, Detail: detail})
 			}
 		}
 	}
@@ -116,7 +127,6 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 			return err
 		}
 	} else {
-		p := printerFrom(cmd)
 		for _, item := range report.Items {
 			p.Line("%s %s: %s %s", item.Kind, item.ID, item.Status, item.Detail)
 		}

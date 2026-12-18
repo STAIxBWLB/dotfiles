@@ -430,7 +430,13 @@ func shortHash(hash string) string {
 
 func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) ([]byte, error) {
 	p := printerFrom(cmd)
-	blocks := readSuiteBlocks(cmd, mgr)
+	var blocks []aisettings.SuiteInstructionBlock
+	if dryRun {
+		// Even a version probe can create a lease through the Suite launcher.
+		p.Warn("dry run skips the asuite refresh and previews the saved family instruction blocks. A real apply may include newer instructions")
+	} else {
+		blocks = readSuiteBlocks(cmd, mgr)
+	}
 	res, err := mgr.ApplySuiteBlocks(blocks, dryRun)
 	if err != nil {
 		return nil, err
@@ -439,7 +445,7 @@ func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun
 	case res.Warning != "":
 		p.Warn("%s", res.Warning)
 	case res.Changed && dryRun:
-		p.Line("would update family instruction blocks in %s", mgr.SSOTPath())
+		p.Line("would remove the retired claude-mem block from %s", mgr.SSOTPath())
 	case res.Changed:
 		p.Line("updated family instruction blocks in %s (backup: %s)", mgr.SSOTPath(), res.Backup)
 	}
