@@ -260,14 +260,23 @@ when two managed targets point to one file. Even if their contents match,
 managed target. `--force` cannot override this check. A pair outside the
 command does not block an unrelated agent.
 
-Save any edits you need, then replace the link at one of the reported
-paths with a separate regular file. If both paths use the same directory
-through a link, give the agents separate directories first. Run
-`dot ai agents status` to check the paths, then run `dot ai agents apply`
-again. For missing files, choose names that differ by more than letter case.
+Save any edits you need before separating the files.
+
+- If both agents use the same directory, check their home settings. For
+  example, give `CODEX_HOME` and `KIMI_CODE_HOME` separate directories.
+  OpenCode uses `OPENCODE_CONFIG_DIR` or the `opencode` directory under
+  `XDG_CONFIG_HOME`. Check for directory links too. For missing files,
+  choose paths that differ by more than letter case.
+- If a symbolic link or hard link joins two files, replace the link at
+  one reported path with a separate regular file.
+
+To manage only one of the agents, change the selection with
+`dot ai setup --agents`. Run `dot ai agents status` to check the paths,
+then run `dot ai agents apply` again.
 
 An active Codex profile that resolves through a symbolic link to the
-standard profile counts once. A hard link between `$CODEX_HOME/AGENTS.md`
+standard profile counts once, even before the first apply creates
+`~/.codex/AGENTS.md`. A hard link between `$CODEX_HOME/AGENTS.md`
 and `~/.codex/AGENTS.md` needs the same separation as any other shared file.
 
 ## Adaptive Work Policies

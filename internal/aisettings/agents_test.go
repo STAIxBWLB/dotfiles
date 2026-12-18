@@ -642,6 +642,13 @@ func TestAgentsApplySharedTarget(t *testing.T) {
 					!strings.Contains(err.Error(), codex) || !strings.Contains(err.Error(), other) {
 					t.Errorf("dry=%v force=%v: expected both conflicting paths, got %v", opts.DryRun, opts.Force, err)
 				}
+				step := "separate regular file"
+				if name == "linked directory" {
+					step = "separate directories"
+				}
+				if err == nil || !strings.Contains(err.Error(), step) || !strings.Contains(err.Error(), "apply again") {
+					t.Errorf("missing repair step %q: %v", step, err)
+				}
 				if !sameTree(before, snapshotTree(t, home)) {
 					t.Fatal("shared target caused partial writes, state changes or backups")
 				}
@@ -772,6 +779,207 @@ func TestAgentsSharedFileOnlyChecksManagedTargets(t *testing.T) {
 	}
 }
 
+func TestAgentsApplyTargetRepairs(t *testing.T) {
+	m, home := testAgentsManager(t)
+	mustWriteFile(t, m.SSOTPath(), "shared\n")
+	check := func(tool, step string) {
+		t.Helper()
+		ids := []string{tool}
+		if err := m.CheckApplyTargets(ids); err == nil || !strings.Contains(err.Error(), step) {
+			t.Errorf("preflight missing %q: %v", step, err)
+		}
+		if _, err := m.Apply(ApplyOptions{Tools: ids}); err == nil || !strings.Contains(err.Error(), step) {
+			t.Errorf("apply missing %q: %v", step, err)
+		}
+	}
+	m.SelectedTools = nil
+	check("unsupported", "dot ai agents list")
+	m.SelectedTools = []string{"claude"}
+	check("codex", "dot ai setup --agents")
+	m.SelectionError = errors.New("invalid configuration")
+	check("claude", "modules.ai.tooling.agents")
+	m.SelectionError = nil
+
+	target, _ := m.TargetPath("claude")
+	mustWriteFile(t, filepath.Dir(target), "blocking entry\n")
+	check("claude", "parent is a directory")
+	if err := os.Remove(filepath.Dir(target)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing"), filepath.Dir(target)); err != nil {
+		t.Fatal(err)
+	}
+	opts := ApplyOptions{Tools: []string{"claude"}}
+	if _, err := m.Apply(opts); err == nil || !strings.Contains(err.Error(), "writable directory") {
+		t.Errorf("missing directory repair: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(home, "missing"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "other", "file"), target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(opts); err == nil || !strings.Contains(err.Error(), "destination directory") {
+		t.Errorf("missing link destination repair: %v", err)
+	}
+}
+
+func TestAgentsSharedFileSameHome(t *testing.T) {
+	for _, tc := range []struct{ layout, other, setting string }{
+		{"same path", "kimi", "KIMI_CODE_HOME"},
+		{"directory alias", "kimi", "KIMI_CODE_HOME"},
+		{"case-only directories", "kimi", "KIMI_CODE_HOME"},
+		{"opencode override", "opencode", "OPENCODE_CONFIG_DIR"},
+		{"opencode fallback", "opencode", "XDG_CONFIG_HOME"},
+	} {
+		t.Run(tc.layout, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("OPENCODE_CONFIG_DIR", "")
+			root := filepath.Join(home, "shared")
+			other := root
+			switch tc.layout {
+			case "directory alias":
+				other = filepath.Join(home, "alias")
+				mustWriteFile(t, filepath.Join(root, "AGENTS.md"), "original\n")
+				if err := os.Symlink(root, other); err != nil {
+					t.Fatal(err)
+				}
+			case "case-only directories":
+				other = filepath.Join(home, "Shared")
+			case "opencode fallback":
+				root = filepath.Join(other, "opencode")
+			}
+			t.Setenv("CODEX_HOME", root)
+			t.Setenv(tc.setting, other)
+			m := NewAgentsManager(nil, home)
+			m.SelectedTools = []string{"codex", tc.other}
+			mustWriteFile(t, m.SSOTPath(), "# shared\n")
+			before := snapshotTree(t, home)
+			ids := []string{"codex"}
+			refusal := m.CheckApplyTargets(ids)
+			if refusal == nil {
+				t.Fatal("preflight accepted a shared home")
+			}
+			for _, want := range []string{"CODEX_HOME", tc.setting, "separate directories", "dot ai setup --agents", "apply again"} {
+				if !strings.Contains(refusal.Error(), want) {
+					t.Errorf("missing %q in %v", want, refusal)
+				}
+			}
+			if strings.Contains(refusal.Error(), "Replace the link") {
+				t.Errorf("there is no file link to replace: %v", refusal)
+			}
+			if tc.layout == "case-only directories" && !strings.Contains(refusal.Error(), "more than letter case") {
+				t.Errorf("missing case-only directory repair: %v", refusal)
+			}
+			for _, force := range []bool{false, true} {
+				if _, err := m.Apply(ApplyOptions{Tools: ids, Force: force}); err == nil || err.Error() != refusal.Error() {
+					t.Errorf("force=%v: got %v, want %v", force, err, refusal)
+				}
+			}
+			rows, err := m.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared := 0
+			for _, row := range rows {
+				if row.Drift == "shared-file" && row.Detail == refusal.Error() {
+					shared++
+				}
+			}
+			if shared != 2 || !sameTree(before, snapshotTree(t, home)) {
+				t.Fatalf("want two affected rows and no writes, got %+v", rows)
+			}
+		})
+	}
+}
+
+func TestAgentsSharedFileCaseOnlyCodexHomes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".CODEX"))
+	m := NewAgentsManager(nil, home)
+	m.SelectedTools = []string{"codex"}
+	err := m.CheckApplyTargets([]string{"codex"})
+	if err == nil || !strings.Contains(err.Error(), "Set CODEX_HOME") || !strings.Contains(err.Error(), "more than letter case") {
+		t.Fatalf("case-only names do not prove a profile alias: %v", err)
+	}
+}
+
+func TestAgentsSharedFileDanglingCodex(t *testing.T) {
+	for _, layout := range []string{"missing file", "missing directory", "third agent"} {
+		t.Run(layout, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("CODEX_HOME", filepath.Join(home, "active"))
+			m := NewAgentsManager(nil, home)
+			m.SelectedTools = []string{"codex"}
+			mustWriteFile(t, m.SSOTPath(), "# shared\n")
+			active, _ := m.TargetPath("codex")
+			standard := filepath.Join(home, ".codex", "AGENTS.md")
+			if layout != "missing directory" {
+				if err := os.MkdirAll(filepath.Dir(standard), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(active), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			const link = "../.codex/AGENTS.md"
+			if err := os.Symlink(link, active); err != nil {
+				t.Fatal(err)
+			}
+			if layout == "third agent" {
+				m.SelectedTools = append(m.SelectedTools, "kimi")
+				t.Setenv("KIMI_CODE_HOME", filepath.Dir(standard))
+			}
+			before := snapshotTree(t, home)
+			rows, err := m.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := ApplyOptions{Tools: []string{"codex"}, DryRun: true}
+			if layout == "third agent" {
+				_, err := m.Apply(opts)
+				if len(rows) != 2 || rows[0].Drift != "shared-file" || rows[1].Drift != "shared-file" ||
+					err == nil || !strings.Contains(err.Error(), "kimi target") || !strings.Contains(err.Error(), "KIMI_CODE_HOME") ||
+					!strings.Contains(err.Error(), "separate directories") || !sameTree(before, snapshotTree(t, home)) {
+					t.Fatalf("alias must still conflict with Kimi: %+v, %v", rows, err)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Drift != "target-missing" || rows[0].TargetPath != active {
+				t.Errorf("want one missing active profile: %+v", rows)
+			}
+			preview, err := m.Apply(opts)
+			if err != nil || len(preview.Items) != 1 || !sameTree(before, snapshotTree(t, home)) {
+				t.Fatalf("expected one unwritten preview: %+v, %v", preview, err)
+			}
+			if layout == "missing directory" {
+				if _, err := os.Stat(filepath.Dir(standard)); !os.IsNotExist(err) {
+					t.Fatal("preview created the standard directory")
+				}
+			}
+			opts.DryRun = false
+			for _, changed := range []bool{true, false} {
+				res, err := m.Apply(opts)
+				if err != nil || len(res.Items) != 1 || res.Items[0].Changed != changed || res.Items[0].BackedUp {
+					t.Fatalf("want one apply with changed=%t: %+v, %v", changed, res, err)
+				}
+			}
+			if got, err := os.Readlink(active); err != nil || got != link {
+				t.Fatalf("active link changed: %q, %v", got, err)
+			}
+			if got, err := os.ReadFile(standard); err != nil || string(got) != agentsManagedHeader+"\n\n# shared\n" {
+				t.Fatalf("standard contents: %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestAgentsSharedFileCodexProfiles(t *testing.T) {
 	for _, hard := range []bool{false, true} {
 		home := t.TempDir()
@@ -803,6 +1011,7 @@ func TestAgentsSharedFileCodexProfiles(t *testing.T) {
 		if hard {
 			if len(rows) != 2 || rows[0].Drift != "shared-file" || rows[1].Drift != "shared-file" ||
 				err == nil || !strings.Contains(err.Error(), active) || !strings.Contains(err.Error(), standard) ||
+				!strings.Contains(err.Error(), "separate regular file") || !strings.Contains(err.Error(), "apply again") ||
 				!sameTree(before, snapshotTree(t, home)) {
 				t.Errorf("hard-linked profiles: rows=%+v, err=%v", rows, err)
 			}
@@ -869,6 +1078,25 @@ func TestAgentsApplyNonRegularBackupRefusal(t *testing.T) {
 	}
 }
 
+func TestAgentsSharedFileBackupErrors(t *testing.T) {
+	m, home := testAgentsManager(t)
+	target, _ := m.TargetPath("claude")
+	if _, err := m.backupTarget("claude", target); err == nil || !errors.Is(err, os.ErrNotExist) ||
+		!strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), "Check the target") {
+		t.Errorf("missing backup source needs a repair step: %v", err)
+	}
+	mustWriteFile(t, m.SSOTPath(), "new\n")
+	mustWriteFile(t, target, "original\n")
+	backup := filepath.Join(home, ".local", "share", "dotfiles", "backup", "agents")
+	mustWriteFile(t, backup, "blocking file\n")
+	before := snapshotTree(t, home)
+	_, err := m.Apply(ApplyOptions{Tools: []string{"claude"}, Force: true})
+	if err == nil || !strings.Contains(err.Error(), target) || !strings.Contains(err.Error(), backup) ||
+		!strings.Contains(err.Error(), "writable directory") || !sameTree(before, snapshotTree(t, home)) {
+		t.Fatalf("backup failure must name the repair and preserve the target: %v", err)
+	}
+}
+
 func TestAgentsApplyUnresolvableTarget(t *testing.T) {
 	mgr, home := testAgentsManager(t)
 	mustWriteFile(t, mgr.SSOTPath(), "# shared\n")
@@ -878,6 +1106,9 @@ func TestAgentsApplyUnresolvableTarget(t *testing.T) {
 	}
 	if err := os.Symlink(claude, claude); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := mgr.Status(); err == nil || !strings.Contains(err.Error(), claude) || !strings.Contains(err.Error(), "links and permissions") {
+		t.Errorf("status must explain how to repair an unreadable target: %v", err)
 	}
 	_, err := mgr.Apply(ApplyOptions{Tools: []string{"codex", "claude"}, Force: true})
 	if err == nil || !strings.Contains(err.Error(), claude) || !strings.Contains(err.Error(), "links and permissions") {
