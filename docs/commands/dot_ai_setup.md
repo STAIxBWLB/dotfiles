@@ -1,6 +1,6 @@
 ## dot ai setup
 
-Select agent CLIs, add-ons, instructions and skills
+Select agent CLIs, instructions and skills
 
 ```
 dot ai setup [flags]
@@ -20,7 +20,7 @@ dot ai setup [flags]
   -h, --help[=true|false]              help for setup
       --non-interactive[=true|false]   require explicit or saved selections without prompting
       --skills string                  selected askill skill names, comma separated
-      --tools string                   selected add-on IDs: ripwire,ocr,gsd
+      --tools string                   deprecated, dot manages no add-ons: a retired add-on ID is refused with its reason
 ```
 
 ### Options inherited from parent commands

@@ -2,7 +2,7 @@
 
 ## Updating dot
 
-`dot update` updates dot itself; `dot ai update` updates the AI CLIs and plugins. `dot update --check` reports the latest version and which path an update would take; `--dry-run` prints the brew commands of the full maintenance gate; `--wait 30m` waits for a busy maintenance slot instead of deferring at once.
+`dot update` updates dot itself; `dot ai update` updates the selected agent CLIs and shared skills; plugins update through each agent's own plugin manager. `dot update --check` reports the latest version and which path an update would take; `--dry-run` prints the brew commands of the full maintenance gate; `--wait 30m` waits for a busy maintenance slot instead of deferring at once.
 
 **Homebrew install** (the resolved binary sits in the Cellar for the formula or in the Caskroom for the cask): `dot update` upgrades through the brew that owns it and never writes the Cellar or Caskroom itself.
 

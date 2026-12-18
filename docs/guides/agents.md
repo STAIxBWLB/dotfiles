@@ -3,9 +3,8 @@
 ## Selected Agent Environments
 
 `dot ai setup` selects Claude, Codex, Kimi, Qwen, Grok, OpenCode, Genspark
-Gencode, pi and Antigravity CLIs, optional development add-ons, and shared
-skills. Saved selections control installation, instruction rendering and
-subsequent maintenance. Deselecting stops future managed writes without
+Gencode, pi and Antigravity CLIs and shared skills. Saved selections control
+installation, instruction rendering and subsequent maintenance. Deselecting stops future managed writes without
 uninstalling software or deleting data. Gencode and pi install through the
 npm provider; Antigravity installs its `agy` binary into `~/.local/bin` and
 self-updates in the background, so `dot ai update` defers to that
@@ -21,7 +20,7 @@ run `amem setup agy --apply` inside each repository that uses it.
 
 ```bash
 dot ai setup
-dot ai setup --agents claude,codex --tools ripwire,ocr --skills meeting-notes --non-interactive --yes --dry-run
+dot ai setup --agents claude,codex --skills meeting-notes --non-interactive --yes --dry-run
 dot ai tools list --json
 dot ai tools list --details         # detected CLIs, settings paths and app casks
 dot ai tools status --json
@@ -29,14 +28,17 @@ dot ai tools apply
 dot ai update --check --json
 ```
 
-The add-on allowlist is **ripwire, Open Code Review (`ocr`) and GSD**.
 Native, portable, partial, unsupported and pending-trust states must be read
 separately from installation status. Missing authentication or trust remains a
 user action; setup does not copy credentials or approve hooks. A saved selection
-that still lists a retired add-on (`claude-mem`, `ponytail`) is read without it,
-and the next save records the change. Dot no longer installs, updates or enables
-the ponytail rules plugin and leaves any installed copy as it is; keep, update
-or remove it with each agent's own plugin command.
+that still lists a retired add-on (`claude-mem`, `ponytail`, `ripwire`, `ocr`,
+`gsd`, or a `gsd-pi` pin) is read without it, and the next save records the
+change; `--tools` and `--tool` refuse those IDs with the reason. Dot manages no
+add-ons. It no longer installs, updates or enables the ponytail rules plugin,
+ripwire with its staged skills, Open Code Review with its agent plugins, or GSD
+with its pi companion, and it leaves every installed copy as it is; keep,
+update or remove each with its own installer, npm or each agent's own plugin
+command. alean installs the ripwire engine it verifies (`alean engine install`).
 
 `dot ai family` delegates install, update, rollback and status to asuite.
 Changes take the host-wide maintenance slot; host load does not defer them.

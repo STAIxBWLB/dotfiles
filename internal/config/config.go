@@ -864,11 +864,16 @@ func (c *AIToolingConfig) Clone() *AIToolingConfig {
 // left the catalog, each with what the person does instead. A selection that
 // carries one is read without it, so an upgrade never turns a working `dot apply`
 // into a validation failure. dot never removes a retired add-on from a machine:
-// claude-mem was replaced by amem (dotfiles#255), and ponytail stays wherever
-// the person installed it (dotfiles#582).
+// claude-mem was replaced by amem (dotfiles#255). ponytail (dotfiles#582),
+// ripwire, Open Code Review and GSD with its gsd-pi companion (dotfiles#588)
+// stay wherever the person installed them.
 var retiredTools = map[string]string{
 	"claude-mem": "it was replaced by amem; drop it from the list and install or update amem with dot ai family install amem or dot ai family update amem",
 	"ponytail":   "dot no longer manages it; keep, update or remove it with each agent's own plugin command",
+	"ripwire":    "dot no longer manages it; alean installs and verifies the ripwire engine (alean engine install), or keep, update or remove your own copy with its installer",
+	"ocr":        "dot no longer manages Open Code Review; keep, update or remove the npm package and the agent plugins with npm and each agent's own plugin command",
+	"gsd":        "dot no longer manages GSD; keep, update or remove it with its own installer",
+	"gsd-pi":     "dot no longer manages the GSD pi companion; keep, update or remove the npm package with npm",
 }
 
 // RetiredTool says why a retired add-on ID is no longer accepted, or "" for any

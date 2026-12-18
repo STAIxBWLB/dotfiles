@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/STAIxBWLB/dotfiles/internal/admission"
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 )
 
@@ -474,7 +476,7 @@ func writeAgentsConfig(t *testing.T, home string, agents ...string) string {
 // loads the selection and validates it against the catalog, which is what `dot apply` does.
 func TestSavedSelectionNamingARetiredAddonKeepsWorking(t *testing.T) {
 	offlineToolingHost(t)
-	for _, id := range []string{"claude-mem", "ponytail"} {
+	for _, id := range []string{"claude-mem", "ponytail", "ripwire", "ocr", "gsd"} {
 		t.Run(id, func(t *testing.T) {
 			home := t.TempDir()
 			cfg := filepath.Join(t.TempDir(), "dot.yaml")
@@ -509,42 +511,176 @@ func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
 		Body: io.NopCloser(strings.NewReader(`{"version":"1.0.0","tag_name":"v1.0.0"}`))}, nil
 }
 
-// dotfiles#582: dot stops managing ponytail but leaves every installed copy
-// alone. Claude and OpenCode are selected, so the agent paths that once
-// installed ponytail run; a dry run keeps the agents themselves uninstalled.
-func TestToolsApplyLeavesAnInstalledPonytailAlone(t *testing.T) {
-	offlineToolingHost(t)
-	home := t.TempDir()
-	writeCLITestFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}]}}`)
-	writeCLITestFile(t, filepath.Join(home, ".claude", "settings.json"), `{"enabledPlugins":{"ponytail@ponytail":true}}`)
-	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"), `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`)
-	cfg := filepath.Join(t.TempDir(), "dot.yaml")
-	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\"]\n")
-	before := treeOf(t, home)
-	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "--dry-run", "ai", "tools", "apply", "--json")
-	if err != nil {
-		t.Fatalf("%v\n%s", err, errOut)
-	}
-	var report struct {
-		Items []struct{ ID, Kind string }
-	}
-	if err := json.Unmarshal([]byte(out), &report); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	agents := map[string]bool{}
-	for _, item := range report.Items {
-		if item.Kind == "agent" {
-			agents[item.ID] = true
-		}
-	}
-	if !agents["claude"] || !agents["opencode"] {
-		t.Fatalf("the agent paths did not run:\n%s", out)
-	}
-	if strings.Contains(out+errOut, "ponytail") {
-		t.Fatalf("apply still manages ponytail:\n%s\n%s", out, errOut)
-	}
-	if !reflect.DeepEqual(before, treeOf(t, home)) {
-		t.Fatal("apply changed the home holding an installed ponytail")
+// dotfiles#582, dotfiles#588: dot stops managing ponytail, ripwire, Open Code
+// Review and GSD but leaves every installed copy alone. Claude and OpenCode are
+// selected, so the agent paths that once installed them run. Every CLI an
+// add-on path would call is a spy that logs its arguments outside the home.
+// The dry run must leave the whole home as it was. The real apply may write
+// agent instructions and receipts, but it must keep the add-on files, the
+// staged skill link and the retired install records, and run no add-on command.
+func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
+	for _, dry := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dry-run=%v", dry), func(t *testing.T) {
+			ps, err := exec.LookPath("ps")
+			if err != nil {
+				t.Skip("ps is required to take the maintenance slot")
+			}
+			offlineToolingHost(t)
+			// The maintenance slot checks its own start time with ps; nothing
+			// else is on PATH.
+			bin := t.TempDir()
+			if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			// The maintenance slot lives under the caller's own home, so the
+			// caller gets a scratch one; --home names the target fixture.
+			caller := t.TempDir()
+			t.Setenv("HOME", caller)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
+			t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
+			t.Setenv(admission.NestedEnv, "")
+			home := t.TempDir()
+			spyLog := filepath.Join(t.TempDir(), "calls.log")
+			t.Setenv("DOT_TEST_SPY_LOG", spyLog)
+			// The agents sit at their native install paths and report the
+			// fixed latest version, so they are current and nothing installs.
+			stubs := map[string]string{"claude": ".local/bin/claude", "opencode": ".opencode/bin/opencode"}
+			for _, name := range []string{"ripwire", "ocr", "gsd", "npm", "bun"} {
+				stubs[name] = ".local/bin/" + name
+			}
+			for _, rel := range stubs {
+				path := filepath.Join(home, rel)
+				writeCLITestFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> \"$DOT_TEST_SPY_LOG\" || exit 97\necho 1.0.0\n")
+				if err := os.Chmod(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			executables := map[string]bool{}
+			for name, rel := range stubs {
+				if name != "claude" && name != "opencode" {
+					executables[filepath.Join(home, rel)] = true
+				}
+			}
+			addonFiles := map[string]string{
+				filepath.Join(home, ".claude", "plugins", "installed_plugins.json"): `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}],"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`,
+				// The live activation: plugins stay enabled and GSD hooks stay wired.
+				filepath.Join(home, ".claude", "settings.json"):                                           `{"enabledPlugins":{"ponytail@ponytail":true,"open-code-review@open-code-review":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node \"$HOME/.claude/hooks/gsd-check-update.js\""}]}]}}`,
+				filepath.Join(home, ".claude", "gsd-file-manifest.json"):                                  `{"version":"1.0.0","files":{}}`,
+				filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router", "SKILL.md"): "fixture\n",
+				filepath.Join(home, ".config", "opencode", "opencode.json"):                               `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`,
+			}
+			for path, body := range addonFiles {
+				writeCLITestFile(t, path, body)
+			}
+			link := filepath.Join(home, ".claude", "skills", "ripwire-router")
+			linkTarget := filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router")
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(linkTarget, link); err != nil {
+				t.Fatal(err)
+			}
+			record := func(provider, path, version string) map[string]any {
+				r := map[string]any{"provider": provider, "version": version, "status": "installed", "checkedAt": "2026-01-01T00:00:00Z"}
+				if path != "" {
+					r["path"] = path
+				}
+				return r
+			}
+			retiredReceipts := map[string]map[string]any{
+				"ripwire":         record("installer", filepath.Join(home, ".local", "bin", "ripwire"), "1.0.0"),
+				"ocr":             record("npm", "", "1.0.0"),
+				"ocr/claude":      record("native-plugin", "", "1.0.0"),
+				"gsd/core/claude": record("gsd-core", filepath.Join(home, ".claude"), "1.0.0"),
+				"gsd":             record("installer", "", "1.0.0"),
+				"gsd-pi":          record("npm", "", "1.0.0"),
+				"ponytail/claude": record("native-plugin", "", "2.0.0"),
+			}
+			receiptsPath := filepath.Join(home, ".local", "share", "dotfiles", "ai", "tooling-state.json")
+			seed, err := json.Marshal(retiredReceipts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeCLITestFile(t, receiptsPath, string(seed))
+			cfg := filepath.Join(t.TempDir(), "dot.yaml")
+			writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\", \"ripwire\", \"ocr\", \"gsd\"]\n      pins:\n        gsd-pi: \"1.0.0\"\n")
+			before := treeOf(t, home)
+			args := []string{"--home", home, "--config", cfg, "ai", "tools", "apply", "--json"}
+			if dry {
+				args = append([]string{"--dry-run"}, args...)
+			}
+			out, errOut, err := runDotForTest(args...)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, errOut)
+			}
+			var report struct {
+				Items []struct{ ID, Kind string }
+			}
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			agents := map[string]bool{}
+			for _, item := range report.Items {
+				if item.Kind == "resource" {
+					t.Fatalf("admission deferred the apply, so nothing was tested:\n%s", out)
+				}
+				if item.Kind == "agent" {
+					agents[item.ID] = true
+				}
+				// Item IDs, not the whole output: detail fields carry home paths.
+				switch owner, _, _ := strings.Cut(item.ID, "/"); owner {
+				case "ponytail", "ripwire", "ocr", "gsd", "gsd-pi":
+					t.Fatalf("apply still manages %s:\n%s", item.ID, out)
+				}
+			}
+			if !agents["claude"] || !agents["opencode"] {
+				t.Fatalf("the agent paths did not run:\n%s", out)
+			}
+			// Fail closed: both selected agents are probed, and nothing else runs.
+			calls, err := os.ReadFile(spyLog)
+			if err != nil {
+				t.Fatalf("the spy log is unreadable, so no call was seen: %v", err)
+			}
+			probed := map[string]bool{}
+			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				if call != "claude --version" && call != "opencode --version" {
+					t.Fatalf("apply ran an add-on command: %q\nall calls:\n%s", call, calls)
+				}
+				probed[call] = true
+			}
+			if len(probed) != 2 {
+				t.Fatalf("the agents were not probed through the spies:\n%s", calls)
+			}
+			if dry && !reflect.DeepEqual(before, treeOf(t, home)) {
+				t.Fatal("the dry run changed the home holding installed add-ons")
+			}
+			for path, body := range addonFiles {
+				if got, err := os.ReadFile(path); err != nil || string(got) != body {
+					t.Fatalf("apply changed %s: %q %v", path, got, err)
+				}
+			}
+			for path := range executables {
+				info, err := os.Stat(path)
+				if err != nil || info.Mode().Perm() != 0o755 || mustReadFile(t, path) != before[path] {
+					t.Fatalf("apply changed the installed %s: %v", filepath.Base(path), err)
+				}
+			}
+			if got, err := os.Readlink(link); err != nil || got != linkTarget {
+				t.Fatalf("apply changed the staged ripwire skill link: %q %v", got, err)
+			}
+			var after map[string]json.RawMessage
+			raw, err := os.ReadFile(receiptsPath)
+			if err != nil || json.Unmarshal(raw, &after) != nil {
+				t.Fatalf("receipts unreadable after apply: %v\n%s", err, raw)
+			}
+			for id, want := range retiredReceipts {
+				var got map[string]any
+				if err := json.Unmarshal(after[id], &got); err != nil || !reflect.DeepEqual(want, got) {
+					t.Fatalf("apply changed the %s install record: %s", id, after[id])
+				}
+			}
+		})
 	}
 }
 
@@ -563,6 +699,10 @@ func TestRetiredAddonIsRefusedWithTheReason(t *testing.T) {
 		{"setup, fresh home, no --agents", []string{"ai", "setup", "--non-interactive", "--tools", "ponytail", "--dry-run"}, "dot no longer manages it"},
 		{"update, fresh home", []string{"ai", "update", "--dry-run", "--tool", "ponytail"}, "dot no longer manages it"},
 		{"update, claude-mem", []string{"ai", "update", "--dry-run", "--tool", "claude-mem"}, "dot ai family install amem"},
+		{"setup, ripwire", []string{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ripwire", "--dry-run"}, "alean engine install"},
+		{"setup, ocr", []string{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ocr", "--dry-run"}, "dot no longer manages Open Code Review"},
+		{"update, gsd", []string{"ai", "update", "--dry-run", "--tool", "gsd"}, "dot no longer manages GSD"},
+		{"update, gsd-pi", []string{"ai", "update", "--dry-run", "--tool", "gsd-pi"}, "GSD pi companion"},
 		{"update, unknown", []string{"--config", configured, "ai", "update", "--dry-run", "--tool", "nope"}, "unknown tool"},
 		{"update, empty --tool", []string{"--config", configured, "ai", "update", "--dry-run", "--tool="}, "resolved to no tools"},
 	} {
@@ -578,20 +718,18 @@ func TestRetiredAddonIsRefusedWithTheReason(t *testing.T) {
 	}
 }
 
-func TestToolsListNamesThreeAddonsAndNoRetiredAddon(t *testing.T) {
+func TestToolsListNamesNoAddon(t *testing.T) {
 	out, errOut, err := runDotForTest("--home", t.TempDir(), "ai", "tools", "list")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errOut)
 	}
-	for _, gone := range []string{"claude-mem", "amem", "ponytail"} {
+	for _, gone := range []string{"claude-mem", "amem", "ponytail", "ripwire", "Open Code Review", "gsd"} {
 		if strings.Contains(out, gone) {
 			t.Fatalf("%s is still in the catalog:\n%s", gone, out)
 		}
 	}
-	for _, want := range []string{"ripwire", "ocr", "gsd"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("catalog lost %s:\n%s", want, out)
-		}
+	if !strings.Contains(out, "claude") {
+		t.Errorf("catalog lost the agents:\n%s", out)
 	}
 }
 

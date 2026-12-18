@@ -24,7 +24,8 @@ func TestLoadState_RetiredValuesRewrittenOnSave(t *testing.T) {
 		{"anchor cask", "  macapps:\n    casks: [raycast, anchor]\n", "- anchor\n", "- maru-workspace"},
 		{"anchor cask dedup", "  macapps:\n    casks: [anchor, maru-workspace]\n", "- anchor\n", "- maru-workspace"},
 		{"legacy ai_tools key", "  ai_tools: true\n", "ai_tools", "enabled: true"},
-		{"ponytail add-on", "  ai:\n    tooling:\n      agents: [claude]\n      tools: [ocr, ponytail]\n      pins:\n        ponytail: 2.0.0\n", "ponytail", "- ocr"},
+		{"ponytail add-on", "  ai:\n    tooling:\n      agents: [claude]\n      tools: [ponytail]\n      pins:\n        ponytail: 2.0.0\n", "ponytail", "- claude"},
+		{"ripwire, ocr and gsd add-ons", "  ai:\n    tooling:\n      agents: [claude]\n      tools: [ripwire, ocr, gsd]\n      pins:\n        gsd-pi: 1.0.0\n", "gsd", "- claude"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
@@ -195,7 +196,7 @@ func TestLoadState_RetiredAddonNotedOncePerID(t *testing.T) {
 		name, yaml, want string
 	}{
 		{"selection and pin", "      tools: [ponytail]\n      pins:\n        ponytail: 2.0.0\n", "modules.ai.tooling.tools=ponytail"},
-		{"pin only", "      tools: [ocr]\n      pins:\n        ponytail: 2.0.0\n", "modules.ai.tooling.pins.ponytail"},
+		{"pin only", "      pins:\n        ponytail: 2.0.0\n", "modules.ai.tooling.pins.ponytail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")

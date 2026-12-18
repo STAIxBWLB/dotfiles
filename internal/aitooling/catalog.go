@@ -20,8 +20,6 @@ func Catalog() []Entry {
 		{"grok", "agent", "Grok", "grok"}, {"opencode", "agent", "OpenCode", "opencode"},
 		{"gencode", "agent", "Genspark Gencode", "gencode"}, {"pi", "agent", "pi", "pi"},
 		{"antigravity", "agent", "Antigravity CLI", "agy"},
-		{"ripwire", "tool", "ripwire", "ripwire"}, {"ocr", "tool", "Open Code Review", "ocr"},
-		{"gsd", "tool", "GSD", "gsd"},
 	}
 }
 
@@ -62,11 +60,8 @@ func ValidateSelection(s config.AIToolingConfig) error {
 		seenSkills[skill] = true
 	}
 	for id, version := range s.Pins {
-		if !slices.Contains(s.Agents, id) && !slices.Contains(s.Tools, id) && id != "gsd-pi" {
+		if !slices.Contains(s.Agents, id) && !slices.Contains(s.Tools, id) {
 			return fmt.Errorf("pin %q is not selected", id)
-		}
-		if id == "gsd-pi" && !slices.Contains(s.Tools, "gsd") {
-			return fmt.Errorf("gsd-pi pin requires gsd")
 		}
 		if !stableVersion.MatchString(version) {
 			spec := binarySpecs()[id]

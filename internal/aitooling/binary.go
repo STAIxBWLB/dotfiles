@@ -39,8 +39,6 @@ func binarySpecs() map[string]binarySpec {
 		"pi":       {npm: "@earendil-works/pi-coding-agent", metadata: "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest"},
 		// pi.dev/install.sh is interactive; the npm provider is the managed route.
 		"antigravity": {metadata: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/%s.json", installer: "https://antigravity.google/cli/install.sh", relpath: ".local/bin/agy", platformManifest: true, selfUpdating: true},
-		"ripwire":     {metadata: "https://api.github.com/repos/redhat-et/ripwire/releases/latest", installer: "https://raw.githubusercontent.com/redhat-et/ripwire/v%s/scripts/install.sh", relpath: ".local/bin/ripwire"},
-		"ocr":         {npm: "@alibaba-group/open-code-review", metadata: "https://registry.npmjs.org/@alibaba-group/open-code-review/latest"},
 	}
 }
 func (e *Engine) binary(ctx context.Context, en Entry, pin string, op Operation) ItemResult {
@@ -300,11 +298,7 @@ func (e *Engine) installBinary(ctx context.Context, id, version, path, provider,
 		if s.installer == "" {
 			return fmt.Errorf("native provider unavailable for %s", id)
 		}
-		url := s.installer
-		if id == "ripwire" {
-			url = fmt.Sprintf(url, version)
-		}
-		body, err := e.get(ctx, url)
+		body, err := e.get(ctx, s.installer)
 		if err != nil {
 			return fmt.Errorf("official installer unavailable: %w", err)
 		}
@@ -317,13 +311,6 @@ func (e *Engine) installBinary(ctx context.Context, id, version, path, provider,
 			args = []string{"-s", "--", "--version", version}
 		case "opencode":
 			args = []string{"-s", "--", "--version", version, "--no-modify-path"}
-		case "ripwire":
-			env = setEnv(env, "RIPWIRE_REPO", "redhat-et/ripwire")
-			env = setEnv(env, "RIPWIRE_INSTALL_YES", "1")
-			env = setEnv(env, "RIPWIRE_NO_ACTIVATE", "1")
-			env = setEnv(env, "RIPWIRE_VERSION", "v"+version)
-			env = setEnv(env, "RIPWIRE_INSTALL_PREFIX", filepath.Join(e.opts.HomeDir, ".local"))
-			args = []string{"-s"}
 		case "grok":
 			env = setEnv(env, "GROK_CHANNEL", "stable")
 			env = setEnv(env, "GROK_BIN_DIR", filepath.Join(e.opts.HomeDir, ".grok", "bin"))
