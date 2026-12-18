@@ -82,7 +82,7 @@ type AgentStatus struct {
 	TargetHash    string
 	Drift         string
 	OverlayExists bool
-	// Detail explains a source-invalid drift: which file to fix and why.
+	// Detail explains how to repair a source-invalid or shared-file drift.
 	Detail string
 }
 
@@ -395,7 +395,18 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 			out = append(out, statuses...)
 		}
 	}
+	conflicts, err := m.sharedAgentTargets()
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
+		for _, conflict := range conflicts {
+			if out[i].TargetPath == conflict.first.path || out[i].TargetPath == conflict.second.path {
+				out[i].Drift = "shared-file"
+				out[i].Detail = conflict.Error()
+				break
+			}
+		}
 		if out[i].Tool.ID == "qwen" && out[i].Drift == "in-sync" {
 			ready, err := m.qwenContextReady()
 			if err != nil {
@@ -635,14 +646,32 @@ func agentTargetLocation(path string) (os.FileInfo, string, error) {
 	}
 }
 
-// Check the whole selection before planning even a skipped render. A write
-// through another name would also change the target we promise to skip.
-func (m *AgentsManager) checkAgentTargets(ids []string) error {
-	type target struct {
-		id, path, suffix string
-		info             os.FileInfo
+type agentTarget struct {
+	id, path, suffix string
+	info             os.FileInfo
+}
+
+type agentTargetConflict struct {
+	first, second agentTarget
+}
+
+func (c agentTargetConflict) Error() string {
+	return fmt.Sprintf("%s target %s and %s target %s resolve to the same file. Replace the link with a separate regular file, then apply again",
+		c.first.id, c.first.path, c.second.id, c.second.path)
+}
+
+// Inspect the full managed selection even for a single-tool apply. A write
+// through another name can change a file the command promised to leave alone.
+func (m *AgentsManager) sharedAgentTargets() ([]agentTargetConflict, error) {
+	if m.profilePass {
+		return nil, nil // The outer manager includes the standard Codex profile.
 	}
-	var seen []target
+	ids, err := m.resolveToolIDs(nil)
+	if err != nil {
+		return nil, err
+	}
+	var seen []agentTarget
+	var conflicts []agentTargetConflict
 	check := func(manager *AgentsManager, id string) error {
 		path, err := manager.TargetPath(id)
 		if err != nil {
@@ -652,25 +681,56 @@ func (m *AgentsManager) checkAgentTargets(ids []string) error {
 		if err != nil {
 			return fmt.Errorf("cannot resolve %s target %s: %w. Check the target's links and permissions before applying", id, path, err)
 		}
+		current := agentTarget{id, path, suffix, info}
 		for _, prev := range seen {
-			if suffix == prev.suffix && os.SameFile(info, prev.info) {
-				return fmt.Errorf("%s target %s and %s target %s resolve to the same file. Give each target a separate file before applying", prev.id, prev.path, id, path)
+			// ponytail: this also refuses distinct missing names on case-sensitive
+			// volumes. Probe the parent volume as in #612 if that becomes a problem.
+			if strings.EqualFold(suffix, prev.suffix) && os.SameFile(info, prev.info) {
+				conflicts = append(conflicts, agentTargetConflict{prev, current})
 			}
 		}
-		seen = append(seen, target{id, path, suffix, info})
+		seen = append(seen, current)
 		return nil
 	}
 	for _, id := range ids {
 		if err := check(m, id); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if containsAgentID(ids, "codex") {
 		if extra := m.codexStandardProfile(); extra != nil {
-			return check(extra, "codex")
+			if err := check(extra, "codex"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return conflicts, nil
+}
+
+func (m *AgentsManager) checkAgentTargets(ids []string) error {
+	conflicts, err := m.sharedAgentTargets()
+	if err != nil {
+		return err
+	}
+	for _, c := range conflicts {
+		if containsAgentID(ids, c.first.id) || containsAgentID(ids, c.second.id) {
+			return c
 		}
 	}
 	return nil
+}
+
+// CheckApplyTargets lets a caller refuse shared files before refreshing the
+// source. Apply checks again at the write boundary for every caller.
+func (m *AgentsManager) CheckApplyTargets(tools []string) error {
+	if m.SelectionError != nil {
+		return fmt.Errorf("read tooling selection: %w", m.SelectionError)
+	}
+	ids, err := m.resolveToolIDs(tools)
+	if err != nil {
+		return err
+	}
+	return m.checkAgentTargets(ids)
 }
 
 // Apply renders the SSOT to the selected tool targets. An empty Tools list
@@ -1244,13 +1304,15 @@ func (m *AgentsManager) writeState(st *agentsState) error {
 
 func (m *AgentsManager) backupTarget(toolID, path string) (string, error) {
 	dst := m.backupTargetPath(toolID + "-" + normalizedHash([]byte(path))[:12])
-	info, err := os.Lstat(path)
+	// WriteFile follows a target link. Save the bytes it will replace.
+	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
-	eng := &Engine{Runner: m.runner(), HomeDir: m.homeDir()}
-	_, _, err = eng.copyTree(path, dst, info, filepath.Join("agents", toolID))
-	if err != nil {
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("cannot back up %s target %s: expected a regular file", toolID, path)
+	}
+	if _, err := copyFile(m.runner(), path, dst, info.Mode()); err != nil {
 		return "", err
 	}
 	return dst, nil

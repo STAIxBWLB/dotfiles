@@ -114,7 +114,7 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 		for _, st := range statuses {
 			if selected[st.Tool.ID] {
 				detail := st.TargetPath + "; runtime discovery requires agent verification"
-				if st.Drift == "source-invalid" {
+				if st.Detail != "" {
 					detail = st.Detail
 				}
 				report.Items = append(report.Items, aitooling.ItemResult{ID: st.Tool.ID, Kind: "instructions", Status: st.Drift, Detail: detail})

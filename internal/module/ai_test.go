@@ -116,6 +116,43 @@ func TestAIModuleFreshDryRunSkipsAgentsSSOT(t *testing.T) {
 	}
 }
 
+func TestAIModuleSharedFile(t *testing.T) {
+	home := t.TempDir()
+	rc := aiModuleContext(home, true)
+	rc.Config.Modules.AI.AgentsSSOT = true
+	m := aisettings.NewAgentsManager(rc.Runner, home, true)
+	if _, err := m.Init(aisettings.InitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claude, _ := m.TargetPath("claude")
+	codex, _ := m.TargetPath("codex")
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(codex, claude); err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&AIModule{}).Check(t.Context(), rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, c := range res.Changes {
+		if strings.Contains(c.Description, "shared-file") {
+			found++
+			if c.Command != "" || !strings.Contains(c.Description, claude) || !strings.Contains(c.Description, codex) {
+				t.Errorf("expected both paths and no command: %+v", c)
+			}
+		}
+		if c.Command == "dot ai agents apply --tool claude" || c.Command == "dot ai agents apply --tool codex" {
+			t.Errorf("single-agent apply cannot repair the link: %s", c.Command)
+		}
+	}
+	if found != 2 {
+		t.Errorf("got %d shared-file rows, want 2", found)
+	}
+}
+
 func TestAIModuleInvalidAgentSource(t *testing.T) {
 	rc := &RunContext{
 		Config:       &config.Config{Modules: config.ModulesConfig{AI: config.AIConfig{Enabled: true, AgentsSSOT: true}}},

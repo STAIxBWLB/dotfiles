@@ -27,6 +27,61 @@ func TestRegisteredInstructionToolsFiltersUnregisteredAgents(t *testing.T) {
 	}
 }
 
+func TestAgentSharedFilePreviews(t *testing.T) {
+	offlineToolingHost(t)
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("COLUMNS", "")
+	t.Setenv("DOTFILES_PROFILE", "")
+	t.Setenv("DOTFILES_NAME", "Fixture")
+	t.Setenv("DOTFILES_EMAIL", "fixture@example.invalid")
+	cfg := writeAgentsConfig(t, home, "claude", "codex")
+	// An apply that refreshes the source before checking the targets would
+	// remove this block and leave a backup even though it must refuse.
+	writeCLITestFile(t, ssotFor(t, home), "# shared\n\n"+cliLegacyBlock+"\n")
+	codex := filepath.Join(home, ".codex", "AGENTS.md")
+	claude := filepath.Join(home, ".claude", "CLAUDE.md")
+	writeCLITestFile(t, codex, "original\n")
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(codex, claude); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--home", home, "--config", cfg}
+	for _, args := range [][]string{
+		{"ai", "agents", "status"},
+		{"apply", "--module", "ai", "--dry-run", "--yes"},
+		{"diff", "--module", "ai"},
+		{"ai", "tools", "apply", "--dry-run"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			out, stderr, err := runDotForTest(append(base, args...)...)
+			if err != nil {
+				t.Fatalf("preview failed: %v\n%s\n%s", err, stderr, out)
+			}
+			for _, want := range []string{"shared-file", "same file", claude, codex, "regular file"} {
+				if !strings.Contains(out, want) {
+					t.Fatalf("missing %q in preview:\n%s", want, out)
+				}
+			}
+		})
+	}
+	before := treeOf(t, home)
+	for _, force := range []bool{false, true} {
+		args := append(base, "ai", "agents", "apply", "--tool", "claude")
+		if force {
+			args = append(args, "--force")
+		}
+		if _, _, err := runDotForTest(args...); err == nil || !strings.Contains(err.Error(), "same file") {
+			t.Errorf("force=%t: expected a shared-file refusal, got %v", force, err)
+		}
+		if !reflect.DeepEqual(before, treeOf(t, home)) {
+			t.Errorf("force=%t: changed the home before refusing", force)
+		}
+	}
+}
+
 func TestToolsApplyWarnsOnInvalidSource(t *testing.T) {
 	home := offlineToolsApplyHome(t)
 	t.Setenv("COLUMNS", "")

@@ -244,6 +244,9 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
 			}
+			if err := mgr.CheckApplyTargets(ids); err != nil {
+				return err
+			}
 			preview, err := ensureSuiteBlocks(cmd, mgr, dryRun)
 			if err != nil {
 				return err
@@ -409,7 +412,7 @@ func agentDriftMarker(drift string) (string, interface{ Render(...string) string
 	switch drift {
 	case "in-sync":
 		return ui.MarkPresent, ui.StyleSuccess
-	case "out-of-sync", "source-invalid":
+	case "out-of-sync", "source-invalid", "shared-file":
 		return ui.MarkWarn, ui.StyleWarning
 	case "target-missing", "ssot-missing":
 		return ui.MarkAbsent, ui.StyleHint

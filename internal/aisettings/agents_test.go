@@ -650,6 +650,197 @@ func TestAgentsApplySharedTarget(t *testing.T) {
 	}
 }
 
+func TestAgentsSharedFile(t *testing.T) {
+	for _, layout := range []string{"equal renders", "different renders", "case-only dangling links", "standard profile"} {
+		t.Run(layout, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("CODEX_HOME", "")
+			if layout == "standard profile" {
+				t.Setenv("CODEX_HOME", filepath.Join(home, "active"))
+			}
+			m := NewAgentsManager(nil, home)
+			m.SelectedTools = []string{"claude", "codex", "kiro"}
+			mustWriteFile(t, m.SSOTPath(), "# shared\n")
+			if layout == "different renders" {
+				mustWriteFile(t, filepath.Join(m.SSOTDirPath(), "overlays", "claude.md"), "Claude only\n")
+			}
+			codexRender, err := m.Render("codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			claudeRender, err := m.Render("claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEqual := layout != "different renders"
+			if (claudeRender == codexRender) != wantEqual {
+				t.Fatalf("fixture requires equal renders = %t", wantEqual)
+			}
+			claude, _ := m.TargetPath("claude")
+			codex := filepath.Join(home, ".codex", "AGENTS.md")
+			if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if layout == "case-only dangling links" {
+				if err := os.MkdirAll(filepath.Dir(codex), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../Rules.md", codex); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("../rules.md", claude); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				contents := "hand edit\n"
+				if layout == "equal renders" {
+					contents = codexRender // Even an in-sync pair requires separate files.
+				}
+				mustWriteFile(t, codex, contents)
+				if err := os.Symlink(codex, claude); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := snapshotTree(t, home)
+			var refusal string
+			for _, id := range []string{"claude", "codex"} {
+				for _, force := range []bool{false, true} {
+					_, err := m.Apply(ApplyOptions{Tools: []string{id}, Force: force})
+					if err == nil {
+						t.Errorf("apply %s force=%t accepted a shared file", id, force)
+						continue
+					}
+					refusal = err.Error()
+					for _, want := range []string{"claude target " + claude, "codex target " + codex, "same file", "regular file", "apply again"} {
+						if !strings.Contains(refusal, want) {
+							t.Errorf("apply %s force=%t missing %q in %s", id, force, want, refusal)
+						}
+					}
+				}
+			}
+			statuses, err := m.Status()
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared := 0
+			for _, st := range statuses {
+				if st.TargetPath == claude || st.TargetPath == codex {
+					shared++
+					if st.Drift != "shared-file" || st.Detail == "" || st.Detail != refusal {
+						t.Errorf("missing apply refusal for %s: %s %s", st.TargetPath, st.Drift, st.Detail)
+					}
+				} else if st.Drift == "shared-file" {
+					t.Errorf("unrelated target marked shared: %s", st.TargetPath)
+				}
+			}
+			if shared != 2 || !sameTree(before, snapshotTree(t, home)) {
+				t.Error("expected two affected rows and no changes to targets, backups or state")
+			}
+			if _, err := m.Apply(ApplyOptions{Tools: []string{"kiro"}}); err != nil {
+				t.Fatalf("unrelated shared pair blocked kiro: %v", err)
+			}
+			kiro, _ := m.TargetPath("kiro")
+			if got, err := os.ReadFile(kiro); err != nil || !strings.Contains(string(got), "# shared") {
+				t.Fatalf("missing kiro render: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestAgentsSharedFileOnlyChecksManagedTargets(t *testing.T) {
+	m, _ := testAgentsManager(t)
+	m.SelectedTools = []string{"claude"}
+	mustWriteFile(t, m.SSOTPath(), "shared\n")
+	// The Codex destination exists in the registry but is outside this selection.
+	codex, _ := m.TargetPath("codex")
+	claude, _ := m.TargetPath("claude")
+	mustWriteFile(t, codex, "personal\n")
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(codex, claude); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := m.Status()
+	if err != nil || len(rows) != 1 || rows[0].Drift == "shared-file" {
+		t.Fatalf("unexpected collision outside selection: %+v, %v", rows, err)
+	}
+	if _, err := m.Apply(ApplyOptions{Tools: []string{"claude"}, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentsSharedFileCodexProfiles(t *testing.T) {
+	for _, hard := range []bool{false, true} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("CODEX_HOME", filepath.Join(home, "active"))
+		m := NewAgentsManager(nil, home)
+		m.SelectedTools = []string{"codex"}
+		mustWriteFile(t, m.SSOTPath(), "# shared\n")
+		active, _ := m.TargetPath("codex")
+		standard := filepath.Join(home, ".codex", "AGENTS.md")
+		mustWriteFile(t, standard, "original\n")
+		if err := os.MkdirAll(filepath.Dir(active), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := os.Symlink
+		if hard {
+			link = os.Link
+		}
+		if err := link(standard, active); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotTree(t, home)
+		rows, err := m.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := m.Apply(ApplyOptions{Tools: []string{"codex"}, Force: true})
+		if hard {
+			if len(rows) != 2 || rows[0].Drift != "shared-file" || rows[1].Drift != "shared-file" ||
+				err == nil || !strings.Contains(err.Error(), active) || !strings.Contains(err.Error(), standard) ||
+				!sameTree(before, snapshotTree(t, home)) {
+				t.Errorf("hard-linked profiles: rows=%+v, err=%v", rows, err)
+			}
+		} else if err != nil || len(rows) != 1 || rows[0].Drift == "shared-file" || len(result.Items) != 1 {
+			t.Errorf("profile alias should be managed once: rows=%+v, err=%v", rows, err)
+		}
+	}
+}
+
+func TestAgentsSharedFileBackupOfUnsharedLink(t *testing.T) {
+	m, home := testAgentsManager(t)
+	mustWriteFile(t, m.SSOTPath(), "new instructions\n")
+	claude, _ := m.TargetPath("claude")
+	personal := filepath.Join(home, "local", "instructions.md")
+	const old = "original bytes\r\n"
+	mustWriteFile(t, personal, old)
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(personal, claude); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Apply(ApplyOptions{Tools: []string{"claude"}, Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(personal); err != nil || !strings.Contains(string(got), "new instructions") {
+		t.Fatalf("write did not reach target: %q, %v", got, err)
+	}
+	backup := res.Items[0].BackupPath
+	if got, err := os.ReadFile(backup); err != nil || string(got) != old {
+		t.Errorf("backup bytes = %q, %v", got, err)
+	}
+	if info, err := os.Lstat(backup); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("backup is not a regular file: %s, %v", backup, err)
+	}
+}
+
 func TestAgentsApplyUnresolvableTarget(t *testing.T) {
 	mgr, home := testAgentsManager(t)
 	mustWriteFile(t, mgr.SSOTPath(), "# shared\n")

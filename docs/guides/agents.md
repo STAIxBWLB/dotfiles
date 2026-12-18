@@ -252,6 +252,24 @@ askill and inspect its active skills under `~/.agenthub/skills`. Selected
 deployment stays additive. Dot leaves retargeting, source updates and
 unrelated plugins to explicit provider commands.
 
+## One instruction file per agent
+
+`dot ai agents status` reports `shared-file` with both agents and paths
+when two managed targets point to one file. Even if their contents match,
+`dot ai agents apply --tool claude` checks Claude's file against every
+managed target. `--force` cannot override this check. A pair outside the
+command does not block an unrelated agent.
+
+Save any edits you need, then replace the link at one of the reported
+paths with a separate regular file. If both paths use the same directory
+through a link, give the agents separate directories first. Run
+`dot ai agents status` to check the paths, then run `dot ai agents apply`
+again. For missing files, choose names that differ by more than letter case.
+
+An active Codex profile that resolves through a symbolic link to the
+standard profile counts once. A hard link between `$CODEX_HOME/AGENTS.md`
+and `~/.codex/AGENTS.md` needs the same separation as any other shared file.
+
 ## Adaptive Work Policies
 
 `modules.ai.policy` describes validated operating choices separately from agent

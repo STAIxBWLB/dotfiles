@@ -307,9 +307,9 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 			if !applySet[st.Tool.ID] || st.Drift == "in-sync" {
 				continue
 			}
-			if st.Drift == "source-invalid" {
+			if st.Drift == "source-invalid" || st.Drift == "shared-file" {
 				changes = append(changes, Change{
-					Description: fmt.Sprintf("%s instructions (source-invalid): %s", st.Tool.ID, st.Detail),
+					Description: fmt.Sprintf("%s instructions (%s): %s", st.Tool.ID, st.Drift, st.Detail),
 				})
 				continue
 			}
