@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Byte budgets for the root AGENTS.md (#571). The root, including the blocks
@@ -55,29 +59,112 @@ func checkAgentsBytesWithin(root []byte, budget, limit int) error {
 	return nil
 }
 
-func TestRootAgentsFitsItsByteBudget(t *testing.T) {
-	root, err := os.ReadFile(filepath.Join("..", "..", "AGENTS.md"))
+func readAgentsTestFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", name))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("cannot read %s: %v. Restore the tracked file or check its read permissions, then rerun go test ./tools/gendocs/", name, err)
 	}
+	return data
+}
+
+func TestRootAgentsFitsItsByteBudget(t *testing.T) {
+	root := readAgentsTestFile(t, "AGENTS.md")
 	if err := checkAgentsBytes(root); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// Match the decision job's effective environment, including step overrides.
+func agentsTestInput(workflow []byte) (bool, error) {
+	var wf struct {
+		Env  map[string]string
+		Jobs struct {
+			Decision struct {
+				Env   map[string]string
+				Steps []struct {
+					ID  string
+					Env map[string]string
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal(workflow, &wf); err != nil {
+		return false, err
+	}
+	for _, step := range wf.Jobs.Decision.Steps {
+		if step.ID != "decide" {
+			continue
+		}
+		env := make(map[string]string)
+		maps.Copy(env, wf.Env)
+		maps.Copy(env, wf.Jobs.Decision.Env)
+		maps.Copy(env, step.Env)
+		if env["TEST_INPUTS"] == "" {
+			return false, fmt.Errorf("missing TEST_INPUTS in the decision job's decide step")
+		}
+		// Use the same extended regular expressions as relevant_files in
+		// scripts/ci-decision.sh. An empty TEST_IGNORE disables subtraction.
+		for _, key := range []string{"TEST_INPUTS", "TEST_IGNORE"} {
+			if env[key] == "" {
+				continue
+			}
+			args := []string{"-E", "-e", env[key]}
+			if key == "TEST_IGNORE" {
+				args[0] = "-vE"
+			}
+			cmd := exec.Command("grep", args...)
+			cmd.Stdin = strings.NewReader("AGENTS.md\n")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+					return false, nil
+				}
+				return false, fmt.Errorf("grep %s: %w (%s)", key, err, out)
+			}
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("missing decide step in the decision job")
+}
+
 // The budget check runs only when CI's decision step sees a test input, so a
 // PR that changes only AGENTS.md must count as one.
 func TestAgentsIsACITestInput(t *testing.T) {
-	wf, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "test.yaml"))
+	const name = ".github/workflows/test.yaml"
+	ok, err := agentsTestInput(readAgentsTestFile(t, name))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("check the decision job in %s: %v", name, err)
 	}
-	m := regexp.MustCompile(`(?m)^\s*TEST_INPUTS: '([^']+)'`).FindSubmatch(wf)
-	if m == nil {
-		t.Fatal("no TEST_INPUTS in .github/workflows/test.yaml; the agents budget test needs a decision input that names AGENTS.md")
+	if !ok {
+		t.Fatalf("an AGENTS.md-only PR skips the budget check. Include AGENTS.md in TEST_INPUTS and keep it out of TEST_IGNORE in %s", name)
 	}
-	if !regexp.MustCompile(string(m[1])).MatchString("AGENTS.md") {
-		t.Fatalf("TEST_INPUTS %s does not match AGENTS.md; add AGENTS\\.md$ so an AGENTS.md-only PR runs this check", m[1])
+}
+
+func TestAgentsDecisionFilters(t *testing.T) {
+	const workflow = `env:
+  TEST_INPUTS: '^AGENTS\.md$'
+jobs:
+  decision:
+    env:
+      TEST_IGNORE: ^AGENTS
+    steps:
+      - id: decide
+        env:
+          TEST_INPUTS: %s
+          TEST_IGNORE: %s
+`
+	for _, tc := range []struct {
+		inputs, ignore string
+		want           bool
+	}{
+		{"^docs/", "''", false},
+		{"^AGENTS", "^AGENTS", false},
+		{"^AGENTS", "''", true},
+	} {
+		got, err := agentsTestInput(fmt.Appendf(nil, workflow, tc.inputs, tc.ignore))
+		if err != nil || got != tc.want {
+			t.Errorf("TEST_INPUTS=%q TEST_IGNORE=%q: got %v, %v, want %v", tc.inputs, tc.ignore, got, err, tc.want)
+		}
 	}
 }
 
@@ -91,6 +178,9 @@ func TestAgentsByteChecksDetectOversize(t *testing.T) {
 		t.Fatalf("a root at rootAgentsBudget was refused (%v); check the root comparison in checkAgentsBytesWithin", err)
 	}
 	root := bytes.Repeat([]byte("r"), 100)
+	if checkAgentsBytesWithin(root, rootAgentsBudget, personalAgentsAllowance+len(root)) == nil {
+		t.Fatal("combined input passed with no space for framing. Include source headers and separators in instructionInput")
+	}
 	total := len(instructionInput(bytes.Repeat([]byte("p"), personalAgentsAllowance), root))
 	if err := checkAgentsBytesWithin(root, rootAgentsBudget, total); err != nil {
 		t.Fatalf("combined input at the limit was refused (%v); check the combined comparison", err)
