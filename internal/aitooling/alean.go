@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -148,8 +149,15 @@ func (e *Engine) aleanCandidateFilter() func(string) bool {
 		if !ok {
 			return false
 		}
-		_, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(final)), ".claude-plugin"))
-		return filepath.Base(filepath.Dir(final)) != "bin" || err != nil
+		// A plugin's wrapper: its directory is the bin beside .claude-plugin,
+		// compared by identity so BIN on a case-insensitive volume matches.
+		root := filepath.Dir(filepath.Dir(final))
+		if _, err := os.Stat(filepath.Join(root, ".claude-plugin")); err != nil {
+			return true
+		}
+		dir, err1 := os.Stat(filepath.Dir(final))
+		bin, err2 := os.Stat(filepath.Join(root, "bin"))
+		return err1 == nil && (err2 != nil || !os.SameFile(dir, bin))
 	}
 }
 
@@ -219,9 +227,10 @@ func repositoryRoot(dir string) string {
 	}
 }
 
+// executableFile reports a regular file this account may run.
 func executableFile(p string) bool {
 	st, err := os.Stat(p)
-	return err == nil && !st.IsDir() && st.Mode()&0111 != 0
+	return err == nil && st.Mode().IsRegular() && unix.Access(p, unix.X_OK) == nil
 }
 
 func isSuiteLauncher(p string) bool {
@@ -328,7 +337,9 @@ func (e *Engine) enableClaudePlugin(ctx context.Context, r *ItemResult, selector
 	enable := e.claudePluginCommand("enable " + selector + " --scope user")
 	check := e.claudePluginCommand("list --json")
 	switch {
-	case op == Inspect:
+	case op != Ensure:
+		// Only setup, the person's selection, enables it: status and
+		// update, scheduled or not, keep a plugin the person turned off.
 		r.Status = "disabled"
 		r.Detail = "installed but not enabled in the Claude Code profile " + e.profile("claude") + "; run " + enable
 	case e.opts.DryRun:

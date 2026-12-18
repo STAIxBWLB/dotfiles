@@ -168,14 +168,12 @@ func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation
 		}
 	} else {
 		if _, err = e.run(ctx, bin, "plugin", "marketplace", "add", spec.source); err != nil {
-			r.Status = "failed"
-			r.Detail = err.Error()
+			e.pluginStepFailed(&r, agent, []string{"plugin", "marketplace", "add", spec.source}, err)
 			return r
 		}
 	}
 	if _, err = e.run(ctx, bin, cmds[len(cmds)-2]...); err != nil {
-		r.Status = "failed"
-		r.Detail = err.Error()
+		e.pluginStepFailed(&r, agent, cmds[len(cmds)-2], err)
 		return r
 	}
 	if candidate := e.pluginCandidateVersion(ctx, agent, spec); candidate != latest || !stableVersion.MatchString(candidate) {
@@ -184,8 +182,7 @@ func (e *Engine) plugin(ctx context.Context, id, agent, pin string, op Operation
 		return r
 	}
 	if _, err = e.run(ctx, bin, cmds[len(cmds)-1]...); err != nil {
-		r.Status = "failed"
-		r.Detail = err.Error()
+		e.pluginStepFailed(&r, agent, cmds[len(cmds)-1], err)
 		return r
 	}
 	after, afterPath := e.pluginVersion(ctx, agent, spec.selector)
@@ -974,4 +971,17 @@ func (e *Engine) pluginCandidateVersion(ctx context.Context, agent string, spec 
 		return p.Version
 	}
 	return ""
+}
+
+// pluginStepFailed names the native plugin step that failed and, for Claude,
+// the profile and the commands that show why: a marketplace policy or Git
+// access to the source can block any step.
+func (e *Engine) pluginStepFailed(r *ItemResult, agent string, args []string, err error) {
+	r.Status = "failed"
+	step := agent + " " + strings.Join(args, " ")
+	if agent != "claude" {
+		r.Detail = fmt.Sprintf("%s failed (%v)", step, err)
+		return
+	}
+	r.Detail = fmt.Sprintf("%s failed in the Claude Code profile %s (%v); a marketplace policy or Git access to the source can block it. Check the marketplaces with %s and the installed plugins with %s, then rerun", step, e.profile("claude"), err, e.claudePluginCommand("marketplace list"), e.claudePluginCommand("list --json"))
 }

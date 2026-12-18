@@ -42,8 +42,11 @@ saved selection as `deferred-conflict` until setup saves only one of them. A
 selection with one whose Claude profile's `settings.json` still enables the
 other plugin is reported as `deferred-conflict` with the `claude plugin
 disable` command for that profile. Managed and project settings are not read,
-so a plugin enabled there is not seen. Reselecting alean or ponytail enables its plugin if the profile has it
-installed but not enabled. `CLAUDE_CODE_PLUGIN_CACHE_DIR` moves plugin files
+so a plugin enabled there is not seen. Reselecting alean or ponytail with
+`dot ai setup` enables its plugin if the profile has it installed but not
+enabled; `dot ai update`, scheduled or not, leaves it off and reports it as
+`disabled`. A scheduled update keeps the `CLAUDE_CODE_PLUGIN_CACHE_DIR` it was
+enabled with. `CLAUDE_CODE_PLUGIN_CACHE_DIR` moves plugin files
 outside the profile, so a run that inherits it defers the Claude plugins, and
 an explicit `--home` run drops it. Status shows the binary and plugin versions
 as separate items; with Claude Code selected the binary is the one the plugin

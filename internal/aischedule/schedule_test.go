@@ -136,12 +136,12 @@ func TestPersistentPATHDropsTemporaryMultishell(t *testing.T) {
 
 func TestAdoptEnvironmentPreservesSelectedProfilePathsOnly(t *testing.T) {
 	home := t.TempDir()
-	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
 		t.Setenv(key, filepath.Join(home, key))
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "never-copy-this-secret")
 	env := adoptEnvironment(home)
-	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
 		if env[key] != filepath.Join(home, key) {
 			t.Fatalf("profile %s missing", key)
 		}

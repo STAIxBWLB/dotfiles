@@ -2,6 +2,7 @@ package aitooling
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,6 +213,12 @@ func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Inspect)
 	if plugin.Status != "disabled" || !strings.Contains(plugin.Detail, "claude plugin enable alean@agent-lean") {
 		t.Fatalf("inspect = %+v", plugin)
+	}
+	// An update, scheduled or not, keeps a plugin the person turned off.
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "updated"}
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Update)
+	if plugin.Status != "disabled" {
+		t.Fatalf("update = %+v", plugin)
 	}
 	// A partial install keeps its own failure; nothing is enabled.
 	plugin = ItemResult{ID: "alean/claude", Installed: "0.4.0", Status: "partial", Detail: "unverified"}
@@ -451,5 +458,18 @@ func TestAleanDryRunShowsClaudePluginCommands(t *testing.T) {
 	}
 	if b := findItem(t, r, "alean"); b.Status != "missing" || !strings.Contains(b.Detail, "dot ai family") {
 		t.Fatalf("binary = %+v", b)
+	}
+}
+
+// A blocked native plugin step names the step, the profile and the commands
+// that show why.
+func TestPluginStepFailureNamesStepAndProfile(t *testing.T) {
+	e := testEngine(t)
+	var r ItemResult
+	e.pluginStepFailed(&r, "claude", []string{"plugin", "marketplace", "add", "STAIxBWLB/agent-lean"}, errors.New("exit status 1"))
+	for _, want := range []string{"claude plugin marketplace add STAIxBWLB/agent-lean failed", e.profile("claude"), "plugin marketplace list", "plugin list --json"} {
+		if r.Status != "failed" || !strings.Contains(r.Detail, want) {
+			t.Fatalf("missing %q in %+v", want, r)
+		}
 	}
 }

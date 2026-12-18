@@ -304,7 +304,7 @@ func Render(home string, s State) string {
 }
 func adoptEnvironment(home string) map[string]string {
 	env := map[string]string{"HOME": home}
-	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
 		if value := os.Getenv(key); value != "" && filepath.IsAbs(value) {
 			env[key] = value
 		}
