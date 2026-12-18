@@ -71,13 +71,16 @@ self-updates, so update operations defer rather than reinstall.
 - `~/.maru/settings.json` and `~/.maru/sites.json` only during explicit AI
   backup/restore operations
 - the global AGENTS fan-out targets, one per registered tool:
-  `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+  `~/.claude/CLAUDE.md`, `~/.grok/rules/dotfiles.md`, `~/.codex/AGENTS.md`,
   `~/.kiro/steering/AGENTS.md`, `~/.kimi-code/AGENTS.md`,
   `~/.pi/agent/AGENTS.md`, `~/.qwen/AGENTS.md`, `~/.gemini/GEMINI.md`,
   `~/.copilot/copilot-instructions.md`, `~/.aider.conf.md`, and
-  `~/.config/opencode/AGENTS.md`. Each is
-  the whole file, rendered from the agents SSOT; registering a tool adds
-  a target here or the boundary test fails. Session transcripts
+  `~/.config/opencode/AGENTS.md`. Each is a whole file rendered from the
+  agents SSOT. The Grok file contains only the blocks omitted from Claude.
+  When those blocks disappear, dot removes the unchanged rules file and
+  requires `--force` and a backup to remove an edited one. Other files in
+  `~/.grok/rules/` and Grok's `config.toml` are outside this grant.
+  Registering a tool adds a target here or the boundary test fails. Session transcripts
   (`~/.pi/agent/sessions/**`, `~/.qwen/projects/**/chats/**`) are
   read-only scan surfaces (`amem ingest` reads them; dot never does) and are
   never written. Selected Codex and Kimi targets honor `CODEX_HOME` and

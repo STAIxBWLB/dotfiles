@@ -96,6 +96,12 @@ func TestAgentsApplyCopiesSSOTToTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(target)
+		if tool.ID == "grok" {
+			if !os.IsNotExist(err) {
+				t.Fatalf("Grok should receive no file for ordinary instructions: %q, %v", got, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("read %s: %v", target, err)
 		}
@@ -483,10 +489,14 @@ func TestAgentsRenderClaudeOmitsAlean(t *testing.T) {
 	const rest = "<!-- dotfiles:asuite:other:start -->\r\nkeep\r\n<!-- dotfiles:asuite:other:end -->\r\n"
 	mustWriteFile(t, mgr.SSOTPath(), shared+block+rest)
 	mustWriteFile(t, filepath.Join(mgr.SSOTDirPath(), "overlays", "claude.md"), "claude only\n")
+	mustWriteFile(t, filepath.Join(mgr.SSOTDirPath(), "overlays", "grok.md"), "ignored\n")
 	for _, tool := range RegisteredAgentTools() {
 		want := agentsManagedHeader + "\n\n" + shared + block + rest
-		if tool.ID == "claude" {
+		switch tool.ID {
+		case "claude":
 			want = agentsManagedHeader + "\n\n" + shared + rest + "\n<!-- overlay:claude -->\nclaude only\n"
+		case "grok":
+			want = agentsManagedHeader + "\n\n" + strings.TrimSuffix(block, "\r\n")
 		}
 		got, err := mgr.Render(tool.ID)
 		if err != nil || got != want {
@@ -501,9 +511,11 @@ func TestAgentsRenderClaudeOmitsAlean(t *testing.T) {
 		strings.Replace(rest, "keep", block, 1),
 	} {
 		mustWriteFile(t, mgr.SSOTPath(), shared+broken)
-		if _, err := mgr.Render("claude"); err == nil || !strings.Contains(err.Error(), "alean") ||
-			!strings.Contains(err.Error(), mgr.SSOTPath()) {
-			t.Fatalf("expected a marker error naming the source, got %v", err)
+		for _, id := range []string{"claude", "grok"} {
+			if _, err := mgr.Render(id); err == nil || !strings.Contains(err.Error(), "alean") ||
+				!strings.Contains(err.Error(), mgr.SSOTPath()) {
+				t.Fatalf("%s: expected a marker error naming the source, got %v", id, err)
+			}
 		}
 	}
 }
@@ -526,7 +538,7 @@ func TestAgentsRejectAleanInsideAnotherBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, st := range statuses {
-		if (st.Drift == "source-invalid") != (st.Tool.ID == "claude") {
+		if (st.Drift == "source-invalid") != (st.Tool.ID == "claude" || st.Tool.ID == "grok") {
 			t.Errorf("%s drift = %q", st.Tool.ID, st.Drift)
 		}
 	}
@@ -544,7 +556,7 @@ func TestAgentsRejectAleanInsideAnotherBlock(t *testing.T) {
 	}
 }
 
-func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
+func TestAgentsBrokenAleanMarkersAffectClaudeAndGrok(t *testing.T) {
 	mgr, _ := testAgentsManager(t)
 	const block = "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
 	mustWriteFile(t, mgr.SSOTPath(), "# shared\n\n"+block+block)
@@ -555,7 +567,7 @@ func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
 	}
 	for _, st := range statuses {
 		invalid := st.Drift == "source-invalid"
-		if invalid != (st.Tool.ID == "claude") {
+		if invalid != (st.Tool.ID == "claude" || st.Tool.ID == "grok") {
 			t.Errorf("%s drift = %q", st.Tool.ID, st.Drift)
 		}
 		if invalid && !strings.Contains(st.Detail, mgr.SSOTPath()) {
@@ -574,12 +586,12 @@ func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
 	if len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, "\n"), "claude left unchanged") {
 		t.Fatalf("warnings = %v", result.Warnings)
 	}
-	if len(result.Skipped) != 1 || result.Skipped[0] != "claude" {
+	if len(result.Skipped) != 2 || !containsAgentID(result.Skipped, "claude") || !containsAgentID(result.Skipped, "grok") {
 		t.Fatalf("skipped = %v", result.Skipped)
 	}
 	for _, item := range result.Items {
-		if item.ToolID == "claude" {
-			t.Fatalf("claude was applied: %+v", item)
+		if item.ToolID == "claude" || item.ToolID == "grok" {
+			t.Fatalf("invalid source was applied: %+v", item)
 		}
 		if !snapshotFile(t, item.TargetPath).exists {
 			t.Fatalf("%s not written", item.ToolID)
@@ -592,6 +604,200 @@ func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
 	// Asking for Claude alone still fails, so a scripted apply notices.
 	if _, err := mgr.Apply(ApplyOptions{Tools: []string{"claude"}}); err == nil {
 		t.Fatal("claude-only apply succeeded on a broken source")
+	}
+}
+
+const grokRulesBlock = "<!-- dotfiles:asuite:alean:start -->\n  keep spacing  \n<!-- dotfiles:asuite:alean:end -->\n"
+
+func TestAgentsGrokRules(t *testing.T) {
+	m, home := testAgentsManager(t)
+	m.SelectedTools = []string{"grok"}
+	t.Setenv("HOME", home)
+	t.Setenv("GROK_HOME", t.TempDir())
+	skills, err := NewSkillsManager(home).TargetRoot("grok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := m.TargetPath("grok")
+	if err != nil || rules != filepath.Join(filepath.Dir(skills), "rules", "dotfiles.md") {
+		t.Fatalf("Grok rules = %q, skills = %q, err = %v", rules, skills, err)
+	}
+	claude, _ := m.TargetPath("claude")
+	const common = "# shared\n"
+	const want = agentsManagedHeader + "\n\n" + grokRulesBlock
+	mustWriteFile(t, m.SSOTPath(), common+"\n"+grokRulesBlock)
+	mustWriteFile(t, filepath.Join(m.SSOTDirPath(), "overlays", "grok.md"), "ignored\n")
+	opts := ApplyOptions{Tools: []string{"grok"}}
+	res, err := m.Apply(opts)
+	if err != nil || len(res.Items) != 1 || res.Items[0].TargetPath != rules || snapshotFile(t, claude).exists {
+		t.Fatalf("explicit apply should write only Grok: %+v, %v", res, err)
+	}
+	if got := snapshotFile(t, rules).body; got != want {
+		t.Fatalf("Grok file = %q, want %q", got, want)
+	}
+	if _, err := m.Apply(ApplyOptions{}); err != nil || snapshotFile(t, claude).body != agentsManagedHeader+"\n\n"+common {
+		t.Fatalf("Claude compat render = %q, %v", snapshotFile(t, claude).body, err)
+	}
+	if got, err := m.Render("grok"); err != nil || got != want {
+		t.Fatalf("Grok render = %q, %v", got, err)
+	}
+	source := snapshotFile(t, m.SSOTPath()).body
+	if _, err := m.Pull(PullOptions{FromTool: "grok", Yes: true}); err == nil || !strings.Contains(err.Error(), "dot ai agents edit") ||
+		snapshotFile(t, m.SSOTPath()).body != source {
+		t.Fatalf("partial rules must not replace the shared source: %v", err)
+	}
+	mustWriteFile(t, m.SSOTPath(), strings.TrimSuffix(source, "<!-- dotfiles:asuite:alean:end -->\n"))
+	before := snapshotTree(t, home)
+	rows, err := m.Status()
+	if err != nil || len(rows) != 2 || rows[1].Drift != "source-invalid" || !strings.Contains(rows[1].Detail, m.SSOTPath()) {
+		t.Fatalf("invalid marker status: %+v, %v", rows, err)
+	}
+	var marker *SourceMarkerError
+	if _, err := m.Apply(ApplyOptions{Tools: opts.Tools, Force: true}); !errors.As(err, &marker) || !sameTree(before, snapshotTree(t, home)) {
+		t.Fatalf("broken marker changed the rules or failed to report the source: %v", err)
+	}
+}
+
+func TestAgentsGrokRemoval(t *testing.T) {
+	m, home := testAgentsManager(t)
+	m.SelectedTools = []string{"grok"}
+	rules := filepath.Join(home, ".grok", "rules", "dotfiles.md")
+	opts := ApplyOptions{Tools: []string{"grok"}}
+	mustWriteFile(t, m.SSOTPath(), "common\n")
+	checkStatus := func(drift string) {
+		t.Helper()
+		rows, err := m.Status()
+		if err != nil || len(rows) != 2 || rows[1].TargetPath != rules || rows[1].Drift != drift {
+			t.Fatalf("want Grok %s, got %+v, %v", drift, rows, err)
+		}
+	}
+	checkStatus("in-sync")
+	if res, err := m.Apply(opts); err != nil || len(res.Items) != 1 || res.Items[0].Changed || snapshotFile(t, rules).exists {
+		t.Fatalf("absent rules should be a no-op: %+v, %v", res, err)
+	}
+	if snapshotFile(t, m.StatePath()).exists {
+		t.Fatal("absent rules created an ownership record")
+	}
+	mustWriteFile(t, m.SSOTPath(), grokRulesBlock)
+	checkStatus("target-missing")
+	if _, err := m.Apply(opts); err != nil {
+		t.Fatal(err)
+	}
+	checkStatus("in-sync")
+	mustWriteFile(t, m.SSOTPath(), "common\n")
+	checkStatus("removal-pending")
+	before := snapshotTree(t, home)
+	if res, err := m.Apply(ApplyOptions{Tools: opts.Tools, DryRun: true}); err != nil || len(res.Items) != 1 ||
+		!res.Items[0].Changed || !strings.Contains(res.Items[0].Diff, "-<!-- dotfiles:asuite:alean:start") || !sameTree(before, snapshotTree(t, home)) {
+		t.Fatalf("removal preview: %+v, %v", res, err)
+	}
+	if _, err := m.Apply(opts); err != nil || snapshotFile(t, rules).exists {
+		t.Fatalf("unchanged rules were not removed: %v", err)
+	}
+	checkStatus("in-sync")
+	state, err := m.readState()
+	if err != nil || state.LastApplied["grok"] != "" {
+		t.Fatalf("stale Grok ownership after cleanup: %+v, %v", state, err)
+	}
+}
+
+func TestAgentsGrokRemovalRequiresPreviousWrite(t *testing.T) {
+	m, home := testAgentsManager(t)
+	m.SelectedTools = []string{"grok"}
+	rules := filepath.Join(home, ".grok", "rules", "dotfiles.md")
+	opts := ApplyOptions{Tools: []string{"grok"}}
+	// A matching file from elsewhere did not come from this machine's apply.
+	block := strings.TrimSuffix(grokRulesBlock, "\n")
+	mustWriteFile(t, m.SSOTPath(), block)
+	mustWriteFile(t, rules, agentsManagedHeader+"\n\n"+block)
+	if res, err := m.Apply(opts); err != nil || len(res.Items) != 1 || res.Items[0].Changed {
+		t.Fatalf("matching rules should be untouched: %+v, %v", res, err)
+	}
+	mustWriteFile(t, m.SSOTPath(), "no rules\n")
+	for _, contents := range []string{agentsManagedHeader + "\n\n" + block, ""} {
+		mustWriteFile(t, rules, contents)
+		before := snapshotTree(t, home)
+		var conflict *ProtectedWriteConflictError
+		if _, err := m.Apply(opts); !errors.As(err, &conflict) || !sameTree(before, snapshotTree(t, home)) {
+			t.Fatalf("untracked rules must be protected, got %v", err)
+		}
+		if diff, err := m.Diff("grok"); err != nil || diff == "" {
+			t.Fatalf("pending removal missing from diff: %q, %v", diff, err)
+		}
+	}
+}
+
+func TestAgentsGrokProtectsEdits(t *testing.T) {
+	for _, action := range []string{"remove", "overwrite", "remove linked file"} {
+		t.Run(action, func(t *testing.T) {
+			m, home := testAgentsManager(t)
+			m.SelectedTools = []string{"grok"}
+			rules := filepath.Join(home, ".grok", "rules", "dotfiles.md")
+			mustWriteFile(t, m.SSOTPath(), grokRulesBlock)
+			opts := ApplyOptions{Tools: []string{"grok"}}
+			if _, err := m.Apply(opts); err != nil {
+				t.Fatal(err)
+			}
+			// Removing just the header is an edit too.
+			const edited = grokRulesBlock
+			personal := filepath.Join(home, "personal.md")
+			if action == "remove linked file" {
+				if err := os.Rename(rules, personal); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(personal, rules); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustWriteFile(t, rules, edited)
+			if action != "overwrite" {
+				mustWriteFile(t, m.SSOTPath(), "shared\n")
+			}
+			before := snapshotTree(t, home)
+			var conflict *ProtectedWriteConflictError
+			if _, err := m.Apply(opts); !errors.As(err, &conflict) || !strings.Contains(err.Error(), "--tool grok --force") ||
+				!sameTree(before, snapshotTree(t, home)) {
+				t.Fatalf("missing protected conflict or changed files: %v", err)
+			}
+			opts.Force = true
+			res, err := m.Apply(opts)
+			if err != nil || len(res.Items) != 1 || !res.Items[0].BackedUp || snapshotFile(t, res.Items[0].BackupPath).body != edited {
+				t.Fatalf("forced %s did not preserve original bytes: %+v, %v", action, res, err)
+			}
+			if action == "overwrite" {
+				if snapshotFile(t, rules).body != agentsManagedHeader+"\n\n"+grokRulesBlock {
+					t.Fatal("forced write did not restore the managed header")
+				}
+			} else if _, err := os.Lstat(rules); !os.IsNotExist(err) {
+				t.Fatalf("rules entry still exists after forced removal: %v", err)
+			}
+			if action == "remove linked file" && snapshotFile(t, personal).body != edited {
+				t.Fatal("cleanup removed or changed the link destination")
+			}
+		})
+	}
+}
+
+func TestAgentsGrokSharedFile(t *testing.T) {
+	m, home := testAgentsManager(t)
+	m.SelectedTools = []string{"grok"}
+	claude, _ := m.TargetPath("claude")
+	rules := filepath.Join(home, ".grok", "rules", "dotfiles.md")
+	mustWriteFile(t, claude, "original\n")
+	if err := os.MkdirAll(filepath.Dir(rules), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(claude, rules); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{grokRulesBlock, "no rules\n"} {
+		mustWriteFile(t, m.SSOTPath(), source)
+		before := snapshotTree(t, home)
+		_, err := m.Apply(ApplyOptions{Tools: []string{"grok"}, Force: true})
+		if err == nil || !strings.Contains(err.Error(), "same file") || !strings.Contains(err.Error(), rules) ||
+			!strings.Contains(err.Error(), claude) || !sameTree(before, snapshotTree(t, home)) {
+			t.Fatalf("shared target must block before backup or write: %v", err)
+		}
 	}
 }
 

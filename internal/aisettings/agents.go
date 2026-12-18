@@ -35,6 +35,9 @@ const (
 	claudeRulesPlugin = "alean"
 )
 
+// Grok reads the Claude render plus exactly the family blocks omitted here.
+var claudeOmittedBlocks = []string{claudeRulesPlugin}
+
 var defaultAgentSections = []string{
 	"Identity",
 	"How I Work",
@@ -117,11 +120,12 @@ type ApplyResult struct {
 	DryRun  bool
 }
 
-// AgentApplyItem captures one tool target write.
+// AgentApplyItem captures one planned or applied target change.
 type AgentApplyItem struct {
 	ToolID       string
 	TargetPath   string
 	Changed      bool
+	Remove       bool
 	BackedUp     bool
 	BackupPath   string
 	Conflict     bool
@@ -206,8 +210,6 @@ type agentApplyPlan struct {
 	target       string
 	rendered     string
 	renderedHash string
-	targetExists bool
-	targetHash   string
 	changed      bool
 	item         AgentApplyItem
 	conflict     bool
@@ -292,8 +294,7 @@ func (m *AgentsManager) DefaultApplyTools() []string {
 }
 
 // toolSelected reports whether a registered target belongs to the saved
-// selection. A selected Grok selects Claude's file: Grok reads the SSOT from
-// ~/.claude/CLAUDE.md through its Claude compat.
+// selection. Grok also reads ~/.claude/CLAUDE.md through Claude compatibility.
 func (m *AgentsManager) toolSelected(id string) bool {
 	return containsAgentID(m.SelectedTools, id) || (id == "claude" && containsAgentID(m.SelectedTools, "grok"))
 }
@@ -359,14 +360,16 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 			case err != nil:
 				return nil, err
 			default:
-				st.RenderedHash = normalizedHash([]byte(rendered))
+				if rendered != "" {
+					st.RenderedHash = agentTargetHash(tool.ID, []byte(rendered))
+				}
 				st.OverlayExists = overlayExists
 			}
 		}
 		targetBytes, err := os.ReadFile(target)
 		if err == nil {
 			st.TargetExists = true
-			st.TargetHash = normalizedHash(targetBytes)
+			st.TargetHash = agentTargetHash(tool.ID, targetBytes)
 		} else if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("read target %s: %w. Check the target's links and permissions and make sure it is a readable file", target, err)
 		}
@@ -376,6 +379,10 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 			st.Drift = "ssot-missing"
 		case st.Detail != "":
 			st.Drift = "source-invalid"
+		case st.RenderedHash == "" && st.TargetExists:
+			st.Drift = "removal-pending"
+		case st.RenderedHash == "":
+			st.Drift = "in-sync"
 		case !st.TargetExists:
 			st.Drift = "target-missing"
 		case st.TargetHash == st.RenderedHash:
@@ -530,14 +537,21 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 }
 
 func removeInstructionBlock(content, name, startMarker, endMarker string) (string, error) {
+	rest, _, err := splitInstructionBlock(content, name, startMarker, endMarker)
+	return rest, err
+}
+
+// Keep the original marker lines and their line endings. Surrounding blank
+// lines belong to the source layout, not to the extracted rules.
+func splitInstructionBlock(content, name, startMarker, endMarker string) (string, string, error) {
 	starts, ends := strings.Count(content, startMarker), strings.Count(content, endMarker)
 	if starts == 0 && ends == 0 {
-		return content, nil
+		return content, "", nil
 	}
 	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
 	if starts != 1 || ends != 1 || end < start+len(startMarker) ||
 		nestedInstructionBlock(content[:start], content[start+len(startMarker):end]) {
-		return "", fmt.Errorf("malformed, duplicate or nested %s markers; edit the file so the block has one start and one end marker, then apply again", name)
+		return "", "", fmt.Errorf("malformed, duplicate or nested %s markers; edit the file so the block has one start and one end marker, then apply again", name)
 	}
 	head, tail := content[:start], content[end+len(endMarker):]
 	newline := "\n"
@@ -545,6 +559,7 @@ func removeInstructionBlock(content, name, startMarker, endMarker string) (strin
 		newline = "\r\n"
 	}
 	tail = strings.TrimPrefix(tail, newline)
+	block := content[start : len(content)-len(tail)]
 	if head == "" || strings.HasSuffix(head, newline+newline) {
 		tail = strings.TrimPrefix(tail, newline)
 	}
@@ -553,7 +568,7 @@ func removeInstructionBlock(content, name, startMarker, endMarker string) (strin
 	if name == claudeRulesPlugin && tail == "" && strings.HasSuffix(head, newline) {
 		head = strings.TrimSuffix(head, newline)
 	}
-	return head + tail, nil
+	return head + tail, block, nil
 }
 
 func suiteBlockMarkers(tool string) (string, string) {
@@ -862,19 +877,25 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		renderedHash := normalizedHash([]byte(rendered))
+		// A missing file has no hash. An existing zero-byte file has a
+		// real hash and still needs conflict protection before removal.
+		var renderedHash, targetHash string
+		if rendered != "" {
+			renderedHash = agentTargetHash(id, []byte(rendered))
+		}
 		targetBytes, targetErr := os.ReadFile(target)
-		targetExists := targetErr == nil
-		if targetErr != nil && !os.IsNotExist(targetErr) {
+		if targetErr == nil {
+			targetHash = agentTargetHash(id, targetBytes)
+		} else if !os.IsNotExist(targetErr) {
 			return nil, fmt.Errorf("read target %s: %w. Check the target's links and permissions and make sure it is a readable file", target, targetErr)
 		}
-		targetHash := normalizedHash(targetBytes)
-		changed := !targetExists || targetHash != renderedHash
+		changed := targetHash != renderedHash
 
 		item := AgentApplyItem{
 			ToolID:     id,
 			TargetPath: target,
 			Changed:    changed,
+			Remove:     changed && renderedHash == "",
 		}
 		if changed {
 			item.Diff = unifiedTextDiff("target/"+id, "rendered/"+id, string(targetBytes), rendered)
@@ -885,13 +906,11 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 			target:       target,
 			rendered:     rendered,
 			renderedHash: renderedHash,
-			targetExists: targetExists,
-			targetHash:   targetHash,
 			changed:      changed,
 			item:         item,
 		}
 		expectedHash := m.lastAppliedHash(state, id)
-		if changed && targetExists && targetHash != "" && targetHash != expectedHash {
+		if changed && targetHash != "" && targetHash != expectedHash {
 			item.Conflict = true
 			item.ExpectedHash = expectedHash
 			item.ActualHash = targetHash
@@ -958,9 +977,31 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		}
 	}
 
-	for i := range plans {
-		plan := plans[i]
-		if plan.changed && !result.DryRun {
+	saveState := false
+	for _, plan := range plans {
+		if result.DryRun {
+			continue
+		}
+		key := m.stateKey(plan.id)
+		if plan.renderedHash == "" {
+			if plan.item.Remove {
+				// Remove only the registered entry, never a link's destination.
+				if err := m.runner().Remove(plan.target); err != nil {
+					return result, fmt.Errorf("remove obsolete %s rules %s: %w. Check write access to the rules directory, then apply again", plan.id, plan.target, err)
+				}
+			}
+			if _, tracked := state.LastApplied[key]; tracked {
+				delete(state.LastApplied, key)
+				saveState = true
+			}
+			continue
+		}
+		if plan.id == "grok" && !plan.changed {
+			// Matching an existing file does not grant permission to delete
+			// it later. Keep only the baseline from an actual Grok write.
+			continue
+		}
+		if plan.changed {
 			dir := filepath.Dir(plan.target)
 			if plan.id == "codex" && codexDir != "" {
 				dir = codexDir
@@ -972,14 +1013,13 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 				return nil, fmt.Errorf("write target %s: %w. Check the target's links and permissions and make sure its destination directory exists, then apply again", plan.target, err)
 			}
 		}
-		if !result.DryRun && (!plan.changed || plan.targetExists || plan.renderedHash != "") {
-			state.LastApplied[m.stateKey(plan.id)] = plan.renderedHash
-			for _, alias := range m.toolAliases(plan.id) {
-				delete(state.LastApplied, alias)
-			}
+		state.LastApplied[key] = plan.renderedHash
+		saveState = true
+		for _, alias := range m.toolAliases(plan.id) {
+			delete(state.LastApplied, alias)
 		}
 	}
-	if !result.DryRun {
+	if saveState {
 		if err := m.writeState(state); err != nil {
 			return nil, err
 		}
@@ -1002,6 +1042,9 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 func (m *AgentsManager) Pull(opts PullOptions) (*PullResult, error) {
 	if opts.FromTool == "" {
 		return nil, fmt.Errorf("--from is required")
+	}
+	if tool, ok := m.Tool(opts.FromTool); ok && tool.ID == "grok" {
+		return nil, fmt.Errorf("cannot import Grok rules because they contain only the blocks omitted from Claude. Use dot ai agents edit to update the complete shared source")
 	}
 	source, err := m.TargetPath(opts.FromTool)
 	if err != nil {
@@ -1162,6 +1205,9 @@ func (m *AgentsManager) Diff(toolID string) (string, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
+	if err == nil && rendered == "" && len(live) == 0 {
+		return fmt.Sprintf("would remove empty file %s\n", target), nil
+	}
 	return unifiedTextDiff("target/"+toolID, "rendered/"+toolID, string(live), rendered), nil
 }
 
@@ -1248,12 +1294,24 @@ func (m *AgentsManager) authorInteractive() (*AuthorResult, error) {
 
 func (m *AgentsManager) renderTool(tool AgentTool, ssotBytes []byte) (string, bool, error) {
 	body := string(stripManagedHeader(ssotBytes))
-	if tool.ID == "claude" {
-		start, end := suiteBlockMarkers(claudeRulesPlugin)
-		var err error
-		body, err = removeInstructionBlock(body, claudeRulesPlugin, start, end)
-		if err != nil {
-			return "", false, &SourceMarkerError{Path: m.SSOTPath(), Err: err}
+	if tool.ID == "claude" || tool.ID == "grok" {
+		var omitted []string
+		for _, name := range claudeOmittedBlocks {
+			start, end := suiteBlockMarkers(name)
+			rest, block, err := splitInstructionBlock(body, name, start, end)
+			if err != nil {
+				return "", false, &SourceMarkerError{Path: m.SSOTPath(), Err: err}
+			}
+			body = rest
+			if block != "" {
+				omitted = append(omitted, block)
+			}
+		}
+		if tool.ID == "grok" {
+			if len(omitted) == 0 {
+				return "", false, nil // The rules file should be absent.
+			}
+			return agentsManagedHeader + "\n\n" + strings.Join(omitted, "\n"), false, nil
 		}
 	}
 	overlay, overlayName, err := m.readOverlay(tool)
@@ -1473,6 +1531,15 @@ func (m *AgentsManager) expandHome(path string) string {
 		return m.homeDir()
 	}
 	return path
+}
+
+func agentTargetHash(id string, data []byte) string {
+	// Grok rules can be removed. Even a header-only edit must protect them.
+	if id == "grok" {
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	return normalizedHash(data)
 }
 
 func normalizedHash(data []byte) string {

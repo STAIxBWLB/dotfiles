@@ -172,25 +172,30 @@ func TestAIModuleInvalidAgentSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var invalid, codex bool
+	invalid := map[string]int{}
+	var codex bool
 	for _, change := range res.Changes {
-		if change.Command == "dot ai agents apply --tool claude" {
-			t.Error("Claude-only apply cannot repair the shared source")
+		if change.Command == "dot ai agents apply --tool claude" || change.Command == "dot ai agents apply --tool grok" {
+			t.Error("a single-agent apply cannot repair the shared source")
 		}
 		if change.Command == "dot ai agents apply --tool codex" {
 			codex = true
 		}
 		if strings.Contains(change.Description, "source-invalid") {
-			invalid = true
-			for _, want := range []string{"claude", ssot, "alean", "edit"} {
+			if change.Command != "" {
+				t.Errorf("invalid source should have no apply command: %+v", change)
+			}
+			id, _, _ := strings.Cut(change.Description, " ")
+			invalid[id]++
+			for _, want := range []string{ssot, "alean", "edit"} {
 				if !strings.Contains(change.Description, want) {
 					t.Errorf("missing %q in %s", want, change.Description)
 				}
 			}
 		}
 	}
-	if !invalid || !codex {
-		t.Fatalf("expected a repair step for Claude and ordinary Codex drift: %+v", res.Changes)
+	if len(invalid) != 2 || invalid["claude"] != 1 || invalid["grok"] != 1 || !codex {
+		t.Fatalf("expected Claude and Grok repair steps and ordinary Codex drift: %+v", res.Changes)
 	}
 }
 

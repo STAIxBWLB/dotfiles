@@ -13,9 +13,24 @@ running sessions: before replacing a tool, the update lists its live processes
 in the result, they keep the files they started with, and new sessions get the
 new version.
 
-Workspace context for Grok and agy: Grok reads the agents SSOT through its
-Claude compat (`~/.claude/CLAUDE.md`). agy gets `~/.gemini/GEMINI.md`
-from `dot ai agents apply --tool antigravity`. To configure amem for Antigravity,
+Grok reads the common instructions from `~/.claude/CLAUDE.md` through
+Claude compatibility. It reads alean rules separately from
+`~/.grok/rules/dotfiles.md` because the Claude plugin supplies those
+rules to Claude only. If you disable Grok's Claude compatibility for
+instruction files, Grok receives only the alean rules from `dot`.
+
+Selecting Grok includes both files. `dot ai agents apply --tool grok`
+updates only the rules file, which has no overlay. It contains just
+part of the shared instructions, so you cannot use it as a source for
+`dot ai agents pull` or `--from-current`.
+
+When the shared source no longer contains the alean block, `dot` removes
+the rules file if it still matches what `dot` last wrote. Review edits with
+`dot ai agents diff --tool grok` before using `--force`, which backs up
+the file before replacing or removing it.
+
+agy gets `~/.gemini/GEMINI.md` from `dot ai agents apply --tool antigravity`.
+To configure amem for Antigravity,
 run `amem setup agy --apply` inside each repository that uses it.
 
 ```bash

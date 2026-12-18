@@ -113,6 +113,7 @@ var allowedBoundaryRoots = []string{
 	// one is what makes a newly registered tool a documented grant rather
 	// than a silent one (see TestAgentTargetsResolveUnderAllowedRoots).
 	"~/.codex/AGENTS.md",
+	"~/.grok/rules/dotfiles.md",
 	"~/.config/opencode/AGENTS.md",
 	"~/.kiro/steering/AGENTS.md",
 	"~/.kimi-code/AGENTS.md",

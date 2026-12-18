@@ -200,13 +200,13 @@ func TestOpenCodeUsesCanonicalConfigHome(t *testing.T) {
 	}
 }
 
-// Grok has no target of its own; selecting it must still render the
-// ~/.claude/CLAUDE.md file Grok reads through its Claude compat.
+// Grok reads the common instructions through Claude and the omitted rules
+// from its own file. A selection includes both, even when no rules are active.
 func TestSelectedGrokRendersClaudeTarget(t *testing.T) {
 	home := t.TempDir()
 	m := NewAgentsManager(nil, home)
 	m.SelectedTools = []string{"grok"}
-	if got := m.DefaultApplyTools(); len(got) != 1 || got[0] != "claude" {
+	if got := m.DefaultApplyTools(); len(got) != 2 || got[0] != "claude" || got[1] != "grok" {
 		t.Fatalf("apply set = %v", got)
 	}
 	if err := os.MkdirAll(filepath.Dir(m.SSOTPath()), 0o755); err != nil {
@@ -221,5 +221,8 @@ func TestSelectedGrokRendersClaudeTarget(t *testing.T) {
 	target, _ := m.TargetPath("claude")
 	if raw, err := os.ReadFile(target); err != nil || !IsManagedAgentsFile(target) {
 		t.Fatalf("claude target not rendered: %q %v", raw, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".grok")); !os.IsNotExist(err) {
+		t.Fatalf("created Grok files without an omitted block: %v", err)
 	}
 }

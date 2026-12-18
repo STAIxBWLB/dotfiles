@@ -25,6 +25,14 @@ func TestRegisteredInstructionToolsFiltersUnregisteredAgents(t *testing.T) {
 	if got := registeredInstructionTools(mgr, []string{"gencode"}); len(got) != 0 {
 		t.Fatalf("got %v", got)
 	}
+	if got := registeredInstructionTools(mgr, []string{"gemini"}); !reflect.DeepEqual(got, []string{"gemini"}) {
+		t.Fatalf("lost the registered alias: %v", got)
+	}
+	for _, ids := range [][]string{{"grok"}, {"claude", "grok"}} {
+		if got := registeredInstructionTools(mgr, ids); !reflect.DeepEqual(got, []string{"claude", "grok"}) {
+			t.Errorf("selection %v should include both instruction inputs once: %v", ids, got)
+		}
+	}
 }
 
 func TestAgentSharedFilePreviews(t *testing.T) {
