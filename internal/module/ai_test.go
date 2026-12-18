@@ -289,6 +289,7 @@ type claudeProfileLayout struct {
 	ambient  string   // CLAUDE_CONFIG_DIR; "" leaves it unset
 	rendered string   // path dot would render settings.json to
 	profile  string   // the directory whose settings.json must survive
+	absent   bool     // the profile has not written its settings.json yet
 }
 
 // A profile dot never chose is still Claude Code's: the default profile under
@@ -337,6 +338,23 @@ func TestAIModuleLeavesEveryClaudeProfileSettingsAlone(t *testing.T) {
 			},
 		},
 		{
+			// A profile Claude Code has created but not configured yet: the
+			// rendered file is a link into it, so the write that follows would
+			// create the profile's settings.json through the dangling link.
+			name: "default profile whose settings file does not exist yet",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, ".claude")
+				if err := os.MkdirAll(profile, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return claudeProfileLayout{
+					rendered: symlinkClaudeProfileSettings(t, home, profile),
+					profile:  profile,
+					absent:   true,
+				}
+			},
+		},
+		{
 			name: "listed profile written with a ~ spelling",
 			setup: func(t *testing.T, home string) claudeProfileLayout {
 				profile := filepath.Join(home, "Orca Profile")
@@ -378,6 +396,12 @@ func TestAIModuleLeavesEveryClaudeProfileSettingsAlone(t *testing.T) {
 						t.Fatalf("Apply: %v", err)
 					}
 					profileSettings := filepath.Join(layout.profile, "settings.json")
+					if layout.absent {
+						if _, err := os.Stat(profileSettings); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("Apply created the profile's settings through the link: %v", err)
+						}
+						return
+					}
 					if got, err := os.ReadFile(profileSettings); err != nil || string(got) != liveClaudeProfileSettings {
 						t.Fatalf("%s changed:\n%s\n%v", profileSettings, got, err)
 					}

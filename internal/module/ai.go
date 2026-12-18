@@ -105,16 +105,29 @@ func sameFile(a, b string) bool {
 	return fileutil.SameDirectory(a, b) || resolveExisting(a) == resolveExisting(b)
 }
 
-// resolveExisting resolves symlinks in path, falling back to its directory for
-// a file that does not exist yet.
+// resolveExisting resolves path to the name it holds once it exists: the
+// directory chain is resolved and a symlink in the final component is followed
+// even when its target is missing, so a settings.json linked into a profile
+// that has not written one yet names that profile's file rather than the link.
 func resolveExisting(path string) string {
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		return p
 	}
-	if p, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(p, filepath.Base(path))
+	resolved := filepath.Clean(path)
+	for range 8 {
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(resolved)); err == nil {
+			resolved = filepath.Join(dir, filepath.Base(resolved))
+		}
+		target, err := os.Readlink(resolved)
+		if err != nil {
+			return resolved
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(resolved), target)
+		}
+		resolved = filepath.Clean(target)
 	}
-	return filepath.Clean(path)
+	return resolved
 }
 
 func aiSelectsClaude(selection *config.AIToolingConfig) bool {
