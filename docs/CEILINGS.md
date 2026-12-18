@@ -297,17 +297,18 @@ drop the injection.
 
 `internal/admission/uncovered.go` attributes uncovered heavy work to a
 repository by the process's cwd. A process caught only by the CPU rule counts
-as host load when its cwd lies outside every repository (#294) or when the
-cwd is unreadable and `ps` confirms a different user owns the process (#608).
-For example, a busy system daemon with an unreadable cwd can still raise
-host pressure without blocking every repository as uncovered work.
+as host load when its cwd lies outside every repository (#294) or when a
+completed probe cannot read its cwd and `ps` confirms another user owns the
+process (#608). These exceptions only clear the unknown-ownership check.
+Install, update, upgrade, sync and CI work still block the maintenance slot
+in both cases (#611).
 
 With an unobserved cwd, a build, test or install shape still blocks for any
 owner. CPU-only work also blocks if the caller owns it or the UID is unknown.
 If the cwd is readable but Git identity lookup fails, ownership remains
 unknown and the job blocks. On macOS, one unreadable PID leaves other
-readable cwds intact. A timed-out, killed or truncated probe leaves every
-cwd in the batch unobserved.
+readable cwds intact. If the probe times out, is killed or returns truncated
+output, every job in the batch blocks admission, regardless of its owner.
 
 So unshaped work that builds or tests a repository from a directory outside it,
 such as a Gradle daemon under `~/.gradle`, a VM process running a container

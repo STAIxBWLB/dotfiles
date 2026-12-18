@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -34,6 +35,7 @@ type HeavyJob struct {
 	// OutsideRepository: the cwd was observed and lies outside every repository.
 	OutsideRepository bool `json:"outside_repository,omitempty"`
 	otherUser         bool // Only true for a known UID different from the caller's.
+	cwdProbeComplete  bool // Includes a completed lookup denied by permissions.
 }
 
 // Describe renders a job for a defer reason.
@@ -43,8 +45,8 @@ func (j HeavyJob) Describe() string {
 
 // FindUncovered lists heavy work that blocks a slot for projectDir: work in
 // the same repository, maintenance-shaped work for the maintenance class,
-// and work of unknown ownership. Another user's CPU-only work with an
-// unreadable cwd counts as host load. The caller's own ancestors and
+// and work of unknown ownership. The CPU-only exceptions affect only
+// unknown ownership. The caller's own ancestors and
 // direct children, and the process trees of the leased PIDs (jobs that hold a
 // slot), are never counted. settings decides whether the scan runs at all, the
 // CPU-only rule's threshold (0 turns it off) and the process names it never
@@ -85,14 +87,12 @@ func (u UncoveredSettings) Coverage() string {
 func filterUncovered(jobs []HeavyJob, project string, maintenance bool) []string {
 	var out []string
 	for _, j := range jobs {
-		// CPU-only work outside repositories (#294) or owned by another user
-		// with an unreadable cwd (#608) contributes to host pressure. A failed
-		// Git lookup for an observed cwd still leaves ownership unknown.
+		// A completed probe can establish host load (#294, #608). Neither
+		// exception clears a maintenance collision or a failed probe.
 		// ponytail: known ceiling. See docs/CEILINGS.md (cwd as the owner of busy unshaped work).
-		if j.CPUOnly && j.otherUser && j.Directory == "" && j.Repository == "" {
-			continue
-		}
-		unknown := j.Repository == "" && (!j.CPUOnly || !j.OutsideRepository)
+		unreadable := j.cwdProbeComplete && j.Directory == "" && j.otherUser
+		hostLoad := j.CPUOnly && (j.OutsideRepository || unreadable)
+		unknown := j.Repository == "" && !hostLoad
 		sameRepository := j.Repository != "" && j.Repository == project
 		if unknown || (!maintenance && sameRepository) || (maintenance && j.Maintenance) {
 			out = append(out, j.Describe())
@@ -247,15 +247,22 @@ func parseProcessTable(out string) ([]processRow, map[int]int, error) {
 		if e != nil {
 			continue
 		}
-		uid, uidErr := strconv.ParseUint(f[2], 10, 32)
 		cpu, _ := strconv.ParseFloat(f[3], 64)
 		rows = append(rows, processRow{
-			pid: pid, ppid: ppid, cpu: cpu, otherUser: uidErr == nil && uid != uint64(caller),
+			pid: pid, ppid: ppid, cpu: cpu, otherUser: otherProcessUser(f[2], caller),
 			name: filepath.Base(f[4]), args: strings.Join(f[4:], " "),
 		})
 		parents[pid] = ppid
 	}
 	return rows, parents, scan.Err()
+}
+
+// macOS ps can print a 32-bit UID as a signed number (e.g. -2 for nobody).
+// Compare the same bits in either spelling. An unknown owner gets no exemption.
+func otherProcessUser(raw string, caller int) bool {
+	uid, err := strconv.ParseInt(raw, 10, 64)
+	return err == nil && uid >= math.MinInt32 && uid <= math.MaxUint32 &&
+		caller != -1 && uint32(uid) != uint32(caller)
 }
 
 func heavyweight(name, args string) bool {
@@ -313,7 +320,7 @@ func containsWord(s string, words ...string) bool {
 func resolveJobDirectories(ctx context.Context, jobs []HeavyJob) []HeavyJob {
 	if runtime.GOOS == "linux" {
 		for i := range jobs {
-			jobs[i].Directory, _ = os.Readlink(filepath.Join("/proc", strconv.Itoa(jobs[i].PID), "cwd"))
+			jobs[i].setProcCWD(os.Readlink(filepath.Join("/proc", strconv.Itoa(jobs[i].PID), "cwd")))
 		}
 	}
 	if runtime.GOOS == "darwin" && len(jobs) > 0 {
@@ -324,10 +331,7 @@ func resolveJobDirectories(ctx context.Context, jobs []HeavyJob) []HeavyJob {
 		// One bounded lsof invocation for at most 20 jobs. A permission
 		// failure for one PID leaves just that cwd unobserved.
 		out, err := boundedOutput(ctx, "/usr/sbin/lsof", "-a", "-p", strings.Join(ids, ","), "-d", "cwd", "-Fn")
-		cwd := lsofDirectories(out, err)
-		for i := range jobs {
-			jobs[i].Directory = cwd[jobs[i].PID]
-		}
+		applyLsofDirectories(jobs, out, err)
 	}
 	type identity struct {
 		repo    string
@@ -351,14 +355,28 @@ func resolveJobDirectories(ctx context.Context, jobs []HeavyJob) []HeavyJob {
 	return jobs
 }
 
-// lsof exits 1 when some PIDs are unreadable. Keep the complete records for
-// the others. A signal, failed probe or cut-off record invalidates the batch.
+func (j *HeavyJob) setProcCWD(dir string, err error) {
+	j.Directory = dir
+	j.cwdProbeComplete = err == nil || errors.Is(err, os.ErrPermission)
+}
+
+func applyLsofDirectories(jobs []HeavyJob, out string, probeErr error) {
+	cwd := lsofDirectories(out, probeErr)
+	for i := range jobs {
+		jobs[i].Directory = cwd[jobs[i].PID]
+		jobs[i].cwdProbeComplete = cwd != nil
+	}
+}
+
+// lsof exits 1 when some PIDs are unreadable, with no output if all are.
+// An empty map means the probe completed. A signal, failed probe or cut-off
+// record invalidates the batch and returns nil.
 func lsofDirectories(out string, probeErr error) map[int]string {
 	var exitErr *osexec.ExitError
 	if probeErr != nil && (!errors.As(probeErr, &exitErr) || exitErr.ExitCode() != 1) {
 		return nil
 	}
-	if !strings.HasSuffix(out, "\n") {
+	if out != "" && !strings.HasSuffix(out, "\n") {
 		return nil
 	}
 	cwd := map[int]string{}

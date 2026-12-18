@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -113,9 +114,14 @@ func TestUncoveredProcessOwners(t *testing.T) {
 	if err != nil || len(jobs) != 4 {
 		t.Fatalf("before cwd lookup got %+v, err=%v, want all four jobs", jobs, err)
 	}
-	// Only a confirmed different owner exempts CPU-only work with no cwd.
-	want := []string{"node(pid=102,parent=1,repo=)", "make(pid=103,parent=1,repo=)", "worker(pid=104,parent=1,repo=)"}
+	// The probe completed without any readable directories.
+	applyLsofDirectories(jobs, "", nil)
+	unknown := []string{"node(pid=102,parent=1,repo=)", "make(pid=103,parent=1,repo=)", "worker(pid=104,parent=1,repo=)"}
 	for _, maintenance := range []bool{false, true} {
+		want := unknown
+		if maintenance {
+			want = append([]string{"daemon(pid=101,parent=1,repo=)"}, unknown...)
+		}
 		if got := filterUncovered(jobs, "/repo/.git", maintenance); !slices.Equal(got, want) {
 			t.Errorf("maintenance=%v: blockers=%v, want %v", maintenance, got, want)
 		}
@@ -130,6 +136,58 @@ func TestUncoveredProcessOwners(t *testing.T) {
 	}
 }
 
+func TestUncoveredMaintenance(t *testing.T) {
+	jobs := []HeavyJob{{PID: 101, Name: "apt", CPUOnly: true, otherUser: true, Maintenance: true}}
+	applyLsofDirectories(jobs, "", nil)
+	if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 0 {
+		t.Errorf("unreadable foreign cwd blocked a project slot: %v", got)
+	}
+	if got := filterUncovered(jobs, "", true); len(got) != 1 {
+		t.Errorf("upgrade missed by the maintenance slot: %v", got)
+	}
+}
+
+func TestProcessTableNegativeUID(t *testing.T) {
+	rows, _, err := parseProcessTable("101 1 -2 100.0 /usr/sbin/daemon\n")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v, err=%v", rows, err)
+	}
+	const nobody = 4294967294 // -2 as an unsigned 32-bit UID
+	if rows[0].otherUser != (uint32(os.Geteuid()) != nobody) {
+		t.Errorf("wrong owner for UID -2, caller UID %d", os.Geteuid())
+	}
+	for _, raw := range []string{"-2", "4294967294"} {
+		if !otherProcessUser(raw, 501) || otherProcessUser(raw, -2) {
+			t.Errorf("inconsistent signed and unsigned owner comparison for %s", raw)
+		}
+	}
+	for _, raw := range []string{"?", "", "-2147483649", "4294967296"} {
+		if otherProcessUser(raw, 501) {
+			t.Errorf("invalid UID %q granted an exemption", raw)
+		}
+	}
+}
+
+func TestUncoveredCWDProbe(t *testing.T) {
+	jobs := []HeavyJob{{PID: 123, CPUOnly: true, otherUser: true}}
+	applyLsofDirectories(jobs, "p123\nn/other/repository\n", context.DeadlineExceeded)
+	if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 1 {
+		t.Errorf("failed probe exempted another user's job: %v", got)
+	}
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{syscall.EACCES, 0}, {syscall.EPERM, 0},
+		{syscall.ENOENT, 1}, {syscall.EIO, 1},
+	} {
+		jobs[0].setProcCWD("", &os.PathError{Op: "readlink", Path: "/proc/123/cwd", Err: tc.err})
+		if got := filterUncovered(jobs, "/repo/.git", false); len(got) != tc.want {
+			t.Errorf("readlink %v: blockers=%v, want %d", tc.err, got, tc.want)
+		}
+	}
+}
+
 func TestLsofDirectoriesExitStatus(t *testing.T) {
 	mixed, exitOne := boundedOutput(t.Context(), "/bin/sh", "-c",
 		"printf 'p123\\nfcwd\\nn/other/repository\\np456\\n'; printf 'n/diagnostic\\n' >&2; exit 1")
@@ -140,6 +198,13 @@ func TestLsofDirectoriesExitStatus(t *testing.T) {
 	if dirs := lsofDirectories(mixed, exitOne); len(dirs) != 1 || dirs[123] != "/other/repository" {
 		t.Errorf("mixed batch returned %v, want only the cwd of PID 123", dirs)
 	}
+	jobs := []HeavyJob{{PID: 456, CPUOnly: true, otherUser: true}}
+	for _, out := range []string{mixed, ""} {
+		applyLsofDirectories(jobs, out, exitOne)
+		if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 0 {
+			t.Errorf("unreadable PID in completed probe blocked admission: %v", got)
+		}
+	}
 	for _, tc := range []struct {
 		name, out string
 		err       error
@@ -149,8 +214,12 @@ func TestLsofDirectoriesExitStatus(t *testing.T) {
 		{"other exit", mixed, exec.Command("/bin/sh", "-c", "exit 2").Run()},
 		{"failed start", mixed, exec.ErrNotFound},
 	} {
-		if dirs := lsofDirectories(tc.out, tc.err); len(dirs) != 0 {
+		if dirs := lsofDirectories(tc.out, tc.err); dirs != nil {
 			t.Errorf("%s: trusted incomplete batch %v", tc.name, dirs)
+		}
+		applyLsofDirectories(jobs, tc.out, tc.err)
+		if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 1 {
+			t.Errorf("%s: trusted incomplete batch, blockers=%v", tc.name, got)
 		}
 	}
 }
