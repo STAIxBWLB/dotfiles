@@ -2,6 +2,8 @@ package admission
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -70,7 +72,7 @@ func TestFindUncoveredDefaultsKeepCPUOnlyRule(t *testing.T) {
 	repo := fixtureRepository(t)
 	previous := processTable
 	processTable = func(context.Context) (string, error) {
-		return "  4242     1  100.0 /usr/bin/node /repo/server.js\n", nil
+		return fmt.Sprintf("2000000424 1 %d 100.0 /usr/bin/node /repo/server.js\n", os.Geteuid()), nil
 	}
 	defer func() { processTable = previous }()
 	jobs, err := FindUncovered(context.Background(), repo, false, nil, DefaultUncoveredSettings())

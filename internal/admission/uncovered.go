@@ -33,6 +33,7 @@ type HeavyJob struct {
 	CPUOnly bool `json:"cpu_only,omitempty"`
 	// OutsideRepository: the cwd was observed and lies outside every repository.
 	OutsideRepository bool `json:"outside_repository,omitempty"`
+	otherUser         bool // Only true for a known UID different from the caller's.
 }
 
 // Describe renders a job for a defer reason.
@@ -42,7 +43,8 @@ func (j HeavyJob) Describe() string {
 
 // FindUncovered lists heavy work that blocks a slot for projectDir: work in
 // the same repository, maintenance-shaped work for the maintenance class,
-// and any work whose repository is unknown. The caller's own ancestors and
+// and work of unknown ownership. Another user's CPU-only work with an
+// unreadable cwd counts as host load. The caller's own ancestors and
 // direct children, and the process trees of the leased PIDs (jobs that hold a
 // slot), are never counted. settings decides whether the scan runs at all, the
 // CPU-only rule's threshold (0 turns it off) and the process names it never
@@ -83,9 +85,13 @@ func (u UncoveredSettings) Coverage() string {
 func filterUncovered(jobs []HeavyJob, project string, maintenance bool) []string {
 	var out []string
 	for _, j := range jobs {
-		// A busy process with no heavy shape, in no repository, is host load, not
-		// work of unknown ownership (#294).
+		// CPU-only work outside repositories (#294) or owned by another user
+		// with an unreadable cwd (#608) contributes to host pressure. A failed
+		// Git lookup for an observed cwd still leaves ownership unknown.
 		// ponytail: known ceiling. See docs/CEILINGS.md (cwd as the owner of busy unshaped work).
+		if j.CPUOnly && j.otherUser && j.Directory == "" && j.Repository == "" {
+			continue
+		}
 		unknown := j.Repository == "" && (!j.CPUOnly || !j.OutsideRepository)
 		sameRepository := j.Repository != "" && j.Repository == project
 		if unknown || (!maintenance && sameRepository) || (maintenance && j.Maintenance) {
@@ -97,15 +103,17 @@ func filterUncovered(jobs []HeavyJob, project string, maintenance bool) []string
 
 // cappedBuffer bounds probe output even if a provider emits more than asked.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf   bytes.Buffer
 	limit int
+	err   error
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
-		return 0, fmt.Errorf("probe output exceeds %d bytes", b.limit)
+	if b.buf.Len()+len(p) > b.limit {
+		b.err = fmt.Errorf("probe output exceeds %d bytes", b.limit)
+		return 0, b.err
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 func boundedOutput(ctx context.Context, name string, args ...string) (string, error) {
@@ -114,23 +122,30 @@ func boundedOutput(ctx context.Context, name string, args ...string) (string, er
 	// Callers pass only the constants /bin/ps and /usr/sbin/lsof, with fixed
 	// flags and integer PIDs; no user input reaches the command.
 	c := osexec.CommandContext(ctx, name, args...) // nosemgrep: go.lang.security.audit.dangerous-exec-command
-	var b cappedBuffer
-	b.limit = 2 << 20
-	c.Stdout = &b
-	c.Stderr = &b
+	b := cappedBuffer{limit: 2 << 20}
+	c.Stdout = &b // Keep diagnostics out of the machine-readable records.
 	err := c.Run()
-	return b.String(), err
+	// Run can report the exit status in preference to a copy error. Neither
+	// a canceled probe nor a truncated buffer is a completed lsof batch.
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if b.err != nil {
+		return "", b.err
+	}
+	return b.buf.String(), err
 }
 
 type processRow struct {
 	pid, ppid  int
 	name, args string
 	cpu        float64
+	otherUser  bool
 }
 
 // processTable is the scan's `ps` read; tests replace it.
 var processTable = func(ctx context.Context) (string, error) {
-	return boundedOutput(ctx, "/bin/ps", "-axo", "pid=,ppid=,%cpu=,args=")
+	return boundedOutput(ctx, "/bin/ps", "-axo", "pid=,ppid=,uid=,%cpu=,args=")
 }
 
 func scanHeavyJobs(ctx context.Context, leased []int, settings UncoveredSettings) ([]HeavyJob, error) {
@@ -178,7 +193,11 @@ func unownedHeavyJobs(rows []processRow, parents map[int]int, self int, leased [
 		}
 		shaped := heavyweight(r.name, r.args)
 		if shaped || settings.UnshapedCPU(r.cpu) {
-			found = append(found, HeavyJob{PID: r.pid, ParentPID: r.ppid, Name: r.name, CPUOnly: !shaped, Maintenance: containsWord(ownArgs(r.name, r.args), "install", "update", "upgrade", "sync", "ci")})
+			found = append(found, HeavyJob{
+				PID: r.pid, ParentPID: r.ppid, Name: r.name,
+				CPUOnly: !shaped, otherUser: r.otherUser,
+				Maintenance: containsWord(ownArgs(r.name, r.args), "install", "update", "upgrade", "sync", "ci"),
+			})
 			if len(found) > 20 {
 				return nil, fmt.Errorf("heavy process inventory exceeds 20 jobs; ownership cannot be established safely")
 			}
@@ -206,17 +225,18 @@ func LeasedPIDs(store *Store) []int {
 	return pids
 }
 
-// parseProcessTable reads `ps -axo pid=,ppid=,%cpu=,args=` output. The name
+// parseProcessTable reads `ps -axo pid=,ppid=,uid=,%cpu=,args=` output. The name
 // is argv[0]'s base name: macOS truncates the comm column to 16 characters,
 // so /opt/homebrew/bin/go would read as "bi" and escape the name rules.
 func parseProcessTable(out string) ([]processRow, map[int]int, error) {
+	caller := os.Geteuid()
 	var rows []processRow
 	parents := map[int]int{}
 	scan := bufio.NewScanner(strings.NewReader(out))
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	for scan.Scan() {
 		f := strings.Fields(scan.Text())
-		if len(f) < 4 {
+		if len(f) < 5 {
 			continue
 		}
 		pid, e := strconv.Atoi(f[0])
@@ -227,8 +247,12 @@ func parseProcessTable(out string) ([]processRow, map[int]int, error) {
 		if e != nil {
 			continue
 		}
-		cpu, _ := strconv.ParseFloat(f[2], 64)
-		rows = append(rows, processRow{pid: pid, ppid: ppid, cpu: cpu, name: filepath.Base(f[3]), args: strings.Join(f[3:], " ")})
+		uid, uidErr := strconv.ParseUint(f[2], 10, 32)
+		cpu, _ := strconv.ParseFloat(f[3], 64)
+		rows = append(rows, processRow{
+			pid: pid, ppid: ppid, cpu: cpu, otherUser: uidErr == nil && uid != uint64(caller),
+			name: filepath.Base(f[4]), args: strings.Join(f[4:], " "),
+		})
 		parents[pid] = ppid
 	}
 	return rows, parents, scan.Err()
@@ -297,9 +321,8 @@ func resolveJobDirectories(ctx context.Context, jobs []HeavyJob) []HeavyJob {
 		for _, j := range jobs {
 			ids = append(ids, strconv.Itoa(j.PID))
 		}
-		// One bounded lsof invocation for at most 20 jobs; permission failures
-		// leave ownership unknown and therefore block rather than assuming
-		// another repo.
+		// One bounded lsof invocation for at most 20 jobs. A permission
+		// failure for one PID leaves just that cwd unobserved.
 		out, err := boundedOutput(ctx, "/usr/sbin/lsof", "-a", "-p", strings.Join(ids, ","), "-d", "cwd", "-Fn")
 		cwd := lsofDirectories(out, err)
 		for i := range jobs {
@@ -328,11 +351,14 @@ func resolveJobDirectories(ctx context.Context, jobs []HeavyJob) []HeavyJob {
 	return jobs
 }
 
-// lsofDirectories trusts only a complete batch: a failed or timed-out run can
-// emit valid rows before failing, and every job stays unknown until one
-// complete observation.
+// lsof exits 1 when some PIDs are unreadable. Keep the complete records for
+// the others. A signal, failed probe or cut-off record invalidates the batch.
 func lsofDirectories(out string, probeErr error) map[int]string {
-	if probeErr != nil {
+	var exitErr *osexec.ExitError
+	if probeErr != nil && (!errors.As(probeErr, &exitErr) || exitErr.ExitCode() != 1) {
+		return nil
+	}
+	if !strings.HasSuffix(out, "\n") {
 		return nil
 	}
 	cwd := map[int]string{}
