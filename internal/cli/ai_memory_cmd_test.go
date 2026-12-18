@@ -14,6 +14,7 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/admission"
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // The tests here run the real root command with --home, the way a person does, against a temp home.
@@ -519,20 +520,26 @@ func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
 // agent instructions and receipts, but it must keep the add-on files, the
 // staged skill link and the retired install records, and run no add-on command.
 func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
-	for _, dry := range []bool{true, false} {
-		t.Run(fmt.Sprintf("dry-run=%v", dry), func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dry   bool
+		saved bool
+	}{
+		{name: "dry-run=true", dry: true},
+		{name: "dry-run=false"},
+		{name: "saved-selection", saved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ps, err := exec.LookPath("ps")
 			if err != nil {
 				t.Skip("ps is required to take the maintenance slot")
 			}
 			offlineToolingHost(t)
-			// The maintenance slot checks its own start time with ps; nothing
-			// else is on PATH.
+			// The maintenance slot needs ps. All other executables on PATH are spies.
 			bin := t.TempDir()
 			if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("PATH", bin)
 			// The maintenance slot lives under the caller's own home, so the
 			// caller gets a scratch one; --home names the target fixture.
 			caller := t.TempDir()
@@ -541,19 +548,29 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
 			t.Setenv(admission.NestedEnv, "")
 			home := t.TempDir()
+			t.Setenv("PATH", strings.Join([]string{
+				bin, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".opencode", "bin"),
+			}, string(os.PathListSeparator)))
 			spyLog := filepath.Join(t.TempDir(), "calls.log")
 			t.Setenv("DOT_TEST_SPY_LOG", spyLog)
 			// The agents sit at their native install paths and report the
 			// fixed latest version, so they are current and nothing installs.
 			stubs := map[string]string{"claude": ".local/bin/claude", "opencode": ".opencode/bin/opencode"}
-			for _, name := range []string{"ripwire", "ocr", "gsd", "npm", "bun"} {
+			for _, name := range []string{"ripwire", "ocr", "gsd", "npm", "npx", "bun"} {
 				stubs[name] = ".local/bin/" + name
 			}
-			for _, rel := range stubs {
+			// The ripwire installer ran via /bin/bash with this script's absolute path.
+			stubs["install.sh"] = ".local/share/ripwire/skills/install.sh"
+			for name, rel := range stubs {
 				path := filepath.Join(home, rel)
 				writeCLITestFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> \"$DOT_TEST_SPY_LOG\" || exit 97\necho 1.0.0\n")
 				if err := os.Chmod(path, 0o755); err != nil {
 					t.Fatal(err)
+				}
+				if name != "install.sh" {
+					if got, err := exec.LookPath(name); err != nil || got != path {
+						t.Fatalf("PATH lookup for %s = %q, %v, want spy %q", name, got, err, path)
+					}
 				}
 			}
 			executables := map[string]bool{}
@@ -603,11 +620,16 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeCLITestFile(t, receiptsPath, string(seed))
-			cfg := filepath.Join(t.TempDir(), "dot.yaml")
+			// Omit --config to exercise migration of a saved selection on real apply.
+			cfg := config.StatePathForHome(home)
+			args := []string{"--home", home, "ai", "tools", "apply", "--json"}
+			if !tc.saved {
+				cfg = filepath.Join(t.TempDir(), "dot.yaml")
+				args = append(args, "--config", cfg)
+			}
 			writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\", \"ripwire\", \"ocr\", \"gsd\"]\n      pins:\n        gsd-pi: \"1.0.0\"\n")
 			before := treeOf(t, home)
-			args := []string{"--home", home, "--config", cfg, "ai", "tools", "apply", "--json"}
-			if dry {
+			if tc.dry {
 				args = append([]string{"--dry-run"}, args...)
 			}
 			out, errOut, err := runDotForTest(args...)
@@ -652,7 +674,7 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			if len(probed) != 2 {
 				t.Fatalf("the agents were not probed through the spies:\n%s", calls)
 			}
-			if dry && !reflect.DeepEqual(before, treeOf(t, home)) {
+			if tc.dry && !reflect.DeepEqual(before, treeOf(t, home)) {
 				t.Fatal("the dry run changed the home holding installed add-ons")
 			}
 			for path, body := range addonFiles {
