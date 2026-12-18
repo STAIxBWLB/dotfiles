@@ -135,7 +135,7 @@ func statusPrintModules(p *Printer, cmd *cobra.Command, state *config.UserState,
 		p.Line("  %s", ui.StyleHint.Render("(could not load config: "+err.Error()+")"))
 		return ui.CheckSummary{Unknown: 1}
 	}
-	config.ApplyStateToConfig(cfg, state)
+	applyStateWithToolingAuthority(cfg, state, configPath != "")
 	config.ApplyEnvOverrides(cfg)
 
 	ctx := context.Background()

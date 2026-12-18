@@ -1147,3 +1147,38 @@ func ApplyStateToConfig(cfg *Config, state *UserState) {
 		cfg.Modules.Container.DNS = append([]string(nil), c.DNS...)
 	}
 }
+
+// ApplyStateWithToolingAuthority merges user state into cfg under one rule for
+// the AI tooling selection: a config file supplied explicitly (explicit) owns
+// it, whether the file names agents or selects none (#585).
+//
+// ApplyStateToConfig cannot carry this rule: it lets any non-nil saved
+// selection win. After a retired add-on migrates (#582) the saved selection is
+// empty but non-nil, so `dot status --config FILE` checked no agent while
+// `dot apply` and `dot diff` with the same file targeted the selection the
+// file names. This function exists to remove that split instead of restating
+// the rule per caller. With no explicit file the saved selection keeps today's
+// meaning: empty selects nothing, and no saved block leaves the profile's
+// selection alone.
+//
+// The policy and the Claude config directories travel with the selection. A
+// file that selects nothing must not borrow a saved policy or saved profile
+// dirs to act on, which is why they are restored beside the tooling.
+func ApplyStateWithToolingAuthority(cfg *Config, state *UserState, explicit bool) {
+	selected := cfg.Modules.AI.Tooling.Clone()
+	policy := cfg.Modules.AI.Policy.Clone()
+	hasPolicy := policy != nil && policy.Enabled
+	enabled := cfg.Modules.AI.Enabled
+	hasSelection := selected != nil
+	claudeDirs := cfg.Modules.AI.ClaudeConfigDirs
+	ApplyStateToConfig(cfg, state)
+	if explicit {
+		cfg.Modules.AI.ClaudeConfigDirs = claudeDirs
+		cfg.Modules.AI.Policy = policy
+		if selected == nil {
+			selected = &AIToolingConfig{Agents: []string{}}
+		}
+		cfg.Modules.AI.Tooling = selected
+		cfg.Modules.AI.Enabled = enabled || hasSelection || hasPolicy
+	}
+}

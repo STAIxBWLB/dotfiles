@@ -412,6 +412,41 @@ func TestLoadState_AISkillsPersistsAndEnablesAI(t *testing.T) {
 	}
 }
 
+// #585 item 2: a saved tooling selection that is empty but non-nil -- what a
+// retired add-on migration leaves behind -- must not hide the selection an
+// explicit config file carries, and must still mean "nothing selected" when no
+// file was supplied.
+func TestApplyStateWithToolingAuthorityKeepsExplicitSelection(t *testing.T) {
+	emptySaved := func() *UserState {
+		state := &UserState{}
+		state.Modules.AI.Enabled = true
+		state.Modules.AI.Tooling = &AIToolingConfig{Agents: []string{}}
+		return state
+	}
+
+	t.Run("explicit file keeps its selection", func(t *testing.T) {
+		cfg := &Config{Modules: ModulesConfig{AI: AIConfig{
+			Enabled: true,
+			Tooling: &AIToolingConfig{Agents: []string{"claude"}},
+		}}}
+		ApplyStateWithToolingAuthority(cfg, emptySaved(), true)
+		if cfg.Modules.AI.Tooling == nil || strings.Join(cfg.Modules.AI.Tooling.Agents, ",") != "claude" {
+			t.Fatalf("the file's selection was lost: %#v", cfg.Modules.AI.Tooling)
+		}
+	})
+
+	t.Run("saved empty selection selects nothing without a file", func(t *testing.T) {
+		cfg := &Config{Modules: ModulesConfig{AI: AIConfig{
+			Enabled: true,
+			Tooling: &AIToolingConfig{Agents: []string{"claude"}},
+		}}}
+		ApplyStateWithToolingAuthority(cfg, emptySaved(), false)
+		if cfg.Modules.AI.Tooling == nil || len(cfg.Modules.AI.Tooling.Agents) != 0 {
+			t.Fatalf("a saved empty selection should select nothing: %#v", cfg.Modules.AI.Tooling)
+		}
+	})
+}
+
 func TestValidate_AISkillsConfig(t *testing.T) {
 	tests := []struct {
 		name   string
