@@ -82,7 +82,7 @@ type AgentStatus struct {
 	TargetHash    string
 	Drift         string
 	OverlayExists bool
-	// Detail explains a source-invalid drift: which file to fix and why.
+	// Detail explains how to repair a source-invalid or shared-file drift.
 	Detail string
 }
 
@@ -368,7 +368,7 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 			st.TargetExists = true
 			st.TargetHash = normalizedHash(targetBytes)
 		} else if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("read target %s: %w", target, err)
+			return nil, fmt.Errorf("read target %s: %w. Check the target's links and permissions and make sure it is a readable file", target, err)
 		}
 
 		switch {
@@ -386,7 +386,7 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 		out = append(out, st)
 	}
 	if !m.profilePass && (m.SelectedTools == nil || containsAgentID(m.SelectedTools, "codex")) {
-		if extra := m.codexStandardProfile(); extra != nil {
+		if extra, _ := m.codexProfilePlan(); extra != nil {
 			extra.Tools = []AgentTool{{ID: "codex", DisplayName: "Codex standard profile", TargetPath: "~/.codex/AGENTS.md", OverlayFile: "codex.md"}}
 			statuses, err := extra.Status()
 			if err != nil {
@@ -395,7 +395,18 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 			out = append(out, statuses...)
 		}
 	}
+	conflicts, err := m.sharedAgentTargets()
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
+		for _, conflict := range conflicts {
+			if out[i].TargetPath == conflict.first.path || out[i].TargetPath == conflict.second.path {
+				out[i].Drift = "shared-file"
+				out[i].Detail = conflict.Error()
+				break
+			}
+		}
 		if out[i].Tool.ID == "qwen" && out[i].Drift == "in-sync" {
 			ready, err := m.qwenContextReady()
 			if err != nil {
@@ -635,14 +646,123 @@ func agentTargetLocation(path string) (os.FileInfo, string, error) {
 	}
 }
 
-// Check the whole selection before planning even a skipped render. A write
-// through another name would also change the target we promise to skip.
-func (m *AgentsManager) checkAgentTargets(ids []string) error {
-	type target struct {
-		id, path, suffix string
-		info             os.FileInfo
+// codexProfilePlan extends codexStandardProfile to dangling links. Require
+// the same existing parent and the exact same missing suffix.
+// An empty suffix identifies an existing inode, which can have two hard links.
+func (m *AgentsManager) codexProfilePlan() (extra *AgentsManager, createDir string) {
+	extra = m.codexStandardProfile()
+	if extra == nil {
+		return nil, ""
 	}
-	var seen []target
+	active, err := m.TargetPath("codex")
+	if err != nil {
+		return extra, "" // The managed target check reports resolution errors.
+	}
+	parent, suffix, err := agentTargetLocation(active)
+	if err != nil || suffix == "" {
+		return extra, ""
+	}
+	standard := filepath.Join(m.homeDir(), ".codex", "AGENTS.md")
+	base, rest, err := agentTargetLocation(standard)
+	if err != nil || suffix != rest || !os.SameFile(parent, base) {
+		return extra, ""
+	}
+	// A link in the active directory can predate the standard directory.
+	// Only create that managed directory, never arbitrary link destinations.
+	dir := filepath.Dir(standard)
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		return nil, dir
+	}
+	return nil, ""
+}
+
+type agentTarget struct {
+	id, path, suffix string
+	info             os.FileInfo
+}
+
+type agentTargetConflict struct {
+	first, second agentTarget
+	repair        string
+}
+
+func (c agentTargetConflict) Error() string {
+	return fmt.Sprintf("%s target %s and %s target %s resolve to the same file. %s, then apply again",
+		c.first.id, c.first.path, c.second.id, c.second.path, c.repair)
+}
+
+// Replacing a file link cannot separate two names for the same directory
+// entry. Compare the directories without following either final file link.
+func sameAgentEntry(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if filepath.Base(a) != filepath.Base(b) {
+		return false
+	}
+	left, leftSuffix, err := agentTargetLocation(filepath.Dir(a))
+	if err != nil {
+		return false
+	}
+	right, rightSuffix, err := agentTargetLocation(filepath.Dir(b))
+	return err == nil && strings.EqualFold(leftSuffix, rightSuffix) && os.SameFile(left, right)
+}
+
+func (m *AgentsManager) agentTargetRepair(a, b agentTarget) string {
+	// The standard Codex directory stays managed even if the user moves
+	// CODEX_HOME or removes an active profile link to the standard file.
+	standard := filepath.Join(m.homeDir(), ".codex", "AGENTS.md")
+	if b.id == "codex" {
+		a, b = b, a
+	}
+	if a.id == "codex" && b.id != "codex" && a.path != standard && sameAgentEntry(standard, b.path) {
+		a.path = standard
+	}
+	if !sameAgentEntry(a.path, b.path) {
+		return "Replace the link with a separate regular file"
+	}
+	if a.id == "codex" && b.id == "codex" {
+		return "Set CODEX_HOME to the standard directory or choose a directory that differs by more than letter case"
+	}
+	step := "Give the agents separate directories"
+	if a.suffix != b.suffix {
+		step += " with names that differ by more than letter case"
+	}
+	actual, _ := os.UserHomeDir()
+	if !m.ExplicitHome && filepath.Clean(m.homeDir()) == filepath.Clean(actual) {
+		var settings []string
+		if a.id == "codex" && (a.path != standard || os.Getenv("CODEX_HOME") == filepath.Dir(standard)) {
+			settings = append(settings, "CODEX_HOME")
+		}
+		if a.id == "kimi" || b.id == "kimi" {
+			settings = append(settings, "KIMI_CODE_HOME")
+		}
+		if a.id == "opencode" || b.id == "opencode" {
+			key := "OPENCODE_CONFIG_DIR"
+			if os.Getenv(key) == "" {
+				key = "XDG_CONFIG_HOME"
+			}
+			settings = append(settings, key)
+		}
+		if len(settings) > 0 {
+			step += " (check " + strings.Join(settings, " and ") + ")"
+		}
+	}
+	return step + " or change the selection with dot ai setup --agents"
+}
+
+// Inspect the full managed selection even for a single-tool apply. A write
+// through another name can change a file the command promised to leave alone.
+func (m *AgentsManager) sharedAgentTargets() ([]agentTargetConflict, error) {
+	if m.profilePass {
+		return nil, nil // The outer manager includes the standard Codex profile.
+	}
+	ids, err := m.resolveToolIDs(nil)
+	if err != nil {
+		return nil, err
+	}
+	var seen []agentTarget
+	var conflicts []agentTargetConflict
 	check := func(manager *AgentsManager, id string) error {
 		path, err := manager.TargetPath(id)
 		if err != nil {
@@ -650,37 +770,62 @@ func (m *AgentsManager) checkAgentTargets(ids []string) error {
 		}
 		info, suffix, err := agentTargetLocation(path)
 		if err != nil {
-			return fmt.Errorf("cannot resolve %s target %s: %w. Check the target's links and permissions before applying", id, path, err)
+			return fmt.Errorf("cannot resolve %s target %s: %w. Check the target's links and permissions and make sure its parent is a directory before applying", id, path, err)
 		}
+		current := agentTarget{id, path, suffix, info}
 		for _, prev := range seen {
-			if suffix == prev.suffix && os.SameFile(info, prev.info) {
-				return fmt.Errorf("%s target %s and %s target %s resolve to the same file. Give each target a separate file before applying", prev.id, prev.path, id, path)
+			// ponytail: this also refuses distinct missing names on case-sensitive
+			// volumes. Probe the parent volume as in #612 if that becomes a problem.
+			if strings.EqualFold(suffix, prev.suffix) && os.SameFile(info, prev.info) {
+				conflicts = append(conflicts, agentTargetConflict{prev, current, m.agentTargetRepair(prev, current)})
 			}
 		}
-		seen = append(seen, target{id, path, suffix, info})
+		seen = append(seen, current)
 		return nil
 	}
 	for _, id := range ids {
 		if err := check(m, id); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if containsAgentID(ids, "codex") {
-		if extra := m.codexStandardProfile(); extra != nil {
-			return check(extra, "codex")
+		if extra, _ := m.codexProfilePlan(); extra != nil {
+			if err := check(extra, "codex"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return conflicts, nil
+}
+
+func (m *AgentsManager) checkAgentTargets(ids []string) error {
+	conflicts, err := m.sharedAgentTargets()
+	if err != nil {
+		return err
+	}
+	for _, c := range conflicts {
+		if containsAgentID(ids, c.first.id) || containsAgentID(ids, c.second.id) {
+			return c
 		}
 	}
 	return nil
+}
+
+// CheckApplyTargets lets a caller refuse shared files before refreshing the
+// source. Apply checks again at the write boundary for every caller.
+func (m *AgentsManager) CheckApplyTargets(tools []string) error {
+	ids, err := m.applyToolIDs(tools)
+	if err != nil {
+		return err
+	}
+	return m.checkAgentTargets(ids)
 }
 
 // Apply renders the SSOT to the selected tool targets. An empty Tools list
 // applies to every registered tool; command callers can pass DefaultApplyTools
 // when they want a narrower CLI default.
 func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
-	if m.SelectionError != nil {
-		return nil, fmt.Errorf("read tooling selection: %w", m.SelectionError)
-	}
-	ids, err := m.resolveToolIDs(opts.Tools)
+	ids, err := m.applyToolIDs(opts.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -721,7 +866,7 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		targetBytes, targetErr := os.ReadFile(target)
 		targetExists := targetErr == nil
 		if targetErr != nil && !os.IsNotExist(targetErr) {
-			return nil, fmt.Errorf("read target %s: %w", target, targetErr)
+			return nil, fmt.Errorf("read target %s: %w. Check the target's links and permissions and make sure it is a readable file", target, targetErr)
 		}
 		targetHash := normalizedHash(targetBytes)
 		changed := !targetExists || targetHash != renderedHash
@@ -772,8 +917,11 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	if firstConflict != nil {
 		return result, firstConflict
 	}
+	var extra *AgentsManager
+	var codexDir string
 	if !m.profilePass && containsAgentID(ids, "codex") {
-		if extra := m.codexStandardProfile(); extra != nil {
+		extra, codexDir = m.codexProfilePlan()
+		if extra != nil {
 			preflight, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: true, Force: opts.Force, PreviewSSOT: opts.PreviewSSOT})
 			if err != nil {
 				return result, err
@@ -813,11 +961,15 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	for i := range plans {
 		plan := plans[i]
 		if plan.changed && !result.DryRun {
-			if err := m.runner().MkdirAll(filepath.Dir(plan.target), 0o755); err != nil {
-				return nil, fmt.Errorf("create target dir: %w", err)
+			dir := filepath.Dir(plan.target)
+			if plan.id == "codex" && codexDir != "" {
+				dir = codexDir
+			}
+			if err := m.runner().MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("create target dir %s: %w. Check directory links and make sure the path points to a writable directory, then apply again", dir, err)
 			}
 			if err := m.runner().WriteFile(plan.target, []byte(plan.rendered), 0o644); err != nil {
-				return nil, fmt.Errorf("write target %s: %w", plan.target, err)
+				return nil, fmt.Errorf("write target %s: %w. Check the target's links and permissions and make sure its destination directory exists, then apply again", plan.target, err)
 			}
 		}
 		if !result.DryRun && (!plan.changed || plan.targetExists || plan.renderedHash != "") {
@@ -832,17 +984,15 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 			return nil, err
 		}
 	}
-	if !m.profilePass && containsAgentID(ids, "codex") {
-		if extra := m.codexStandardProfile(); extra != nil {
-			opts.Tools = []string{"codex"}
-			other, err := extra.Apply(opts)
-			if other != nil {
-				result.Items = append(result.Items, other.Items...)
-				result.Warnings = append(result.Warnings, other.Warnings...)
-			}
-			if err != nil {
-				return result, err
-			}
+	if extra != nil {
+		opts.Tools = []string{"codex"}
+		other, err := extra.Apply(opts)
+		if other != nil {
+			result.Items = append(result.Items, other.Items...)
+			result.Warnings = append(result.Warnings, other.Warnings...)
+		}
+		if err != nil {
+			return result, err
 		}
 	}
 	return result, nil
@@ -1119,6 +1269,13 @@ func (m *AgentsManager) renderTool(tool AgentTool, ssotBytes []byte) (string, bo
 	return agentsManagedHeader + "\n\n" + strings.TrimLeft(body, "\n"), overlayExists, nil
 }
 
+func (m *AgentsManager) applyToolIDs(ids []string) ([]string, error) {
+	if m.SelectionError != nil {
+		return nil, fmt.Errorf("read tooling selection: %w. Check the selected configuration file and its modules.ai.tooling.agents list before applying", m.SelectionError)
+	}
+	return m.resolveToolIDs(ids)
+}
+
 func (m *AgentsManager) resolveToolIDs(ids []string) ([]string, error) {
 	if len(ids) == 0 && m.SelectedTools != nil {
 		return m.DefaultApplyTools(), nil
@@ -1146,7 +1303,7 @@ func (m *AgentsManager) resolveToolIDs(ids []string) ([]string, error) {
 		}
 		tool, ok := m.Tool(id)
 		if !ok {
-			return nil, fmt.Errorf("unknown agents tool %q", id)
+			return nil, fmt.Errorf("unknown agents tool %q. Run dot ai agents list and choose a listed ID for --tool", id)
 		}
 		if seen[tool.ID] {
 			continue
@@ -1244,14 +1401,16 @@ func (m *AgentsManager) writeState(st *agentsState) error {
 
 func (m *AgentsManager) backupTarget(toolID, path string) (string, error) {
 	dst := m.backupTargetPath(toolID + "-" + normalizedHash([]byte(path))[:12])
-	info, err := os.Lstat(path)
+	// WriteFile follows a target link. Save the bytes it will replace.
+	info, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot back up %s target %s: %w. Check the target's links and permissions, then apply again", toolID, path, err)
 	}
-	eng := &Engine{Runner: m.runner(), HomeDir: m.homeDir()}
-	_, _, err = eng.copyTree(path, dst, info, filepath.Join("agents", toolID))
-	if err != nil {
-		return "", err
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("cannot back up %s target %s: expected a regular file. Replace the link or other entry at this path with a separate regular file, then apply again", toolID, path)
+	}
+	if _, err := copyFile(m.runner(), path, dst, info.Mode()); err != nil {
+		return "", fmt.Errorf("cannot back up %s target %s to %s: %w. Make sure the source is readable and the backup parent is a writable directory with enough free space, then apply again", toolID, path, dst, err)
 	}
 	return dst, nil
 }

@@ -252,6 +252,33 @@ askill and inspect its active skills under `~/.agenthub/skills`. Selected
 deployment stays additive. Dot leaves retargeting, source updates and
 unrelated plugins to explicit provider commands.
 
+## One instruction file per agent
+
+`dot ai agents status` reports `shared-file` with both agents and paths
+when two managed targets point to one file. Even if their contents match,
+`dot ai agents apply --tool claude` checks Claude's file against every
+managed target. `--force` cannot override this check. A pair outside the
+command does not block an unrelated agent.
+
+Save any edits you need before separating the files.
+
+- If both agents use the same directory, check their home settings. For
+  example, give `CODEX_HOME` and `KIMI_CODE_HOME` separate directories.
+  OpenCode uses `OPENCODE_CONFIG_DIR` or the `opencode` directory under
+  `XDG_CONFIG_HOME`. Check for directory links too. For missing files,
+  choose paths that differ by more than letter case.
+- If a symbolic link or hard link joins two files, replace the link at
+  one reported path with a separate regular file.
+
+To manage only one of the agents, change the selection with
+`dot ai setup --agents`. Run `dot ai agents status` to check the paths,
+then run `dot ai agents apply` again.
+
+An active Codex profile that resolves through a symbolic link to the
+standard profile counts once, even before the first apply creates
+`~/.codex/AGENTS.md`. A hard link between `$CODEX_HOME/AGENTS.md`
+and `~/.codex/AGENTS.md` needs the same separation as any other shared file.
+
 ## Adaptive Work Policies
 
 `modules.ai.policy` describes validated operating choices separately from agent
