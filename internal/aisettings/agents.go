@@ -1310,7 +1310,7 @@ func (m *AgentsManager) backupTarget(toolID, path string) (string, error) {
 		return "", err
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("cannot back up %s target %s: expected a regular file", toolID, path)
+		return "", fmt.Errorf("cannot back up %s target %s: expected a regular file. Replace the link or other entry at this path with a separate regular file, then apply again", toolID, path)
 	}
 	if _, err := copyFile(m.runner(), path, dst, info.Mode()); err != nil {
 		return "", err

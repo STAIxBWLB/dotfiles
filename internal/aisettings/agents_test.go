@@ -841,6 +841,34 @@ func TestAgentsSharedFileBackupOfUnsharedLink(t *testing.T) {
 	}
 }
 
+func TestAgentsApplyNonRegularBackupRefusal(t *testing.T) {
+	m, home := testAgentsManager(t)
+	mustWriteFile(t, m.SSOTPath(), "new instructions\n")
+	target, err := m.TargetPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(os.DevNull, target); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTree(t, home)
+	_, err = m.Apply(ApplyOptions{Tools: []string{"claude"}, Force: true})
+	if err == nil {
+		t.Fatal("forced apply accepted a non-regular backup source")
+	}
+	for _, want := range []string{"cannot back up claude target " + target, "expected a regular file", "Replace the link", "separate regular file", "apply again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in refusal: %v", want, err)
+		}
+	}
+	if !sameTree(before, snapshotTree(t, home)) {
+		t.Fatal("backup refusal changed the target, backups or state")
+	}
+}
+
 func TestAgentsApplyUnresolvableTarget(t *testing.T) {
 	mgr, home := testAgentsManager(t)
 	mustWriteFile(t, mgr.SSOTPath(), "# shared\n")
