@@ -47,17 +47,27 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 
 // activeClaudeProfileSettings reports whether dest is the active Claude
 // profile's settings.json. CLAUDE_CONFIG_DIR names that profile; a directory
-// reached through a symlink, and a settings file that is itself a symlink into
+// reached through a symlink or, on a case-insensitive volume, through a
+// differently cased spelling, and a settings file that is itself a link into
 // the profile, name the same file.
 func activeClaudeProfileSettings(home, dest string) bool {
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(home, ".claude")
 	}
-	if fileutil.SameDirectory(filepath.Dir(dest), dir) {
-		return true
+	return sameFile(filepath.Dir(dest), dir) || sameFile(dest, filepath.Join(dir, "settings.json"))
+}
+
+// sameFile compares two paths by inode once both exist, which also sees a hard
+// link and a case-variant spelling, and falls back to their resolved names for
+// a path that is not there yet.
+func sameFile(a, b string) bool {
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	if errA == nil && errB == nil {
+		return os.SameFile(ai, bi)
 	}
-	return resolveExisting(dest) == resolveExisting(filepath.Join(dir, "settings.json"))
+	return fileutil.SameDirectory(a, b) || resolveExisting(a) == resolveExisting(b)
 }
 
 // resolveExisting resolves symlinks in path, falling back to its directory for

@@ -270,6 +270,21 @@ func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
 			},
 		},
 		{
+			// macOS keeps case apart from case only when the volume asks it to,
+			// so this case runs where the directory really is reachable under
+			// another spelling and skips elsewhere.
+			name: "profile directory differs from the rendered one in case",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, ".config", "claude")
+				seedClaudeProfileSettings(t, filepath.Join(dir, "settings.json"))
+				alias := filepath.Join(home, ".config", "Claude")
+				if _, err := os.Stat(alias); err != nil {
+					t.Skipf("volume keeps case apart: %v", err)
+				}
+				return alias, filepath.Join(dir, "settings.json")
+			},
+		},
+		{
 			name: "rendered settings.json is a symlink into the default profile",
 			// The profile directory is ~/.claude because CLAUDE_CONFIG_DIR is
 			// unset, so this case is what pins that fallback.

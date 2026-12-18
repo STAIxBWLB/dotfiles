@@ -47,10 +47,11 @@ self-updates, so update operations defer rather than reinstall.
 - `~/.claude/keybindings.json`
 - `~/.config/claude/**`, except its `settings.json` when that file is the
   active Claude profile's (`$CLAUDE_CONFIG_DIR`, else `~/.claude`, including a
-  symlinked spelling of either directory or of the file itself). That file is
-  Claude Code's: `dot apply` does not render its settings template over it, and
-  `dot apply --dry-run`, `dot diff` and `dot status` do not report that render
-  as pending. The managed `# dot-hook:<name>` entries above still apply
+  symlinked spelling of either directory or of the file itself, and a
+  differently cased spelling of either on a case-insensitive volume). That
+  file is Claude Code's: `dot apply` does not render its settings template over
+  it, and `dot apply --dry-run`, `dot diff` and `dot status` do not report that
+  render as pending. The managed `# dot-hook:<name>` entries above still apply
 - `~/.config/git/gitignore.global` — the global git excludes file
   (`core.excludesFile`), deployed whole by the `git` module from
   `internal/template/templates/git/gitignore.global`. The legacy
