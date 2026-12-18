@@ -196,7 +196,10 @@ jobs:
         # Verbose so named Linux scheduler, lock, and service-domain
         # PASS/no-SKIP evidence is auditable (BUG-18); packages, race mode,
         # count, and coverage file are unchanged.
-        run: go test ./... -race -count=1 -v -coverprofile=coverage.out
+        # internal/syncer takes 500-575s on the macOS runner against Go's 10m
+        # default package timeout (#605), so the budget is explicit with
+        # headroom while timeout-minutes: 15 still bounds a real hang.
+        run: go test ./... -race -count=1 -timeout=12m -v -coverprofile=coverage.out
       # `go test ./...` prints `ok` for a package whose test skipped, so a guard
       # that never runs is indistinguishable from one that passed. GUARD-03's Go
       # half skips on any host carrying a Homebrew prefix, which is every hosted
