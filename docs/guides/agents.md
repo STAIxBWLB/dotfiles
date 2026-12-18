@@ -43,7 +43,7 @@ selection with one whose Claude profile's `settings.json` still enables the
 other plugin is reported as `deferred-conflict` with the `claude plugin
 disable` command for that profile. Managed and project settings are not read,
 so a plugin enabled there is not seen. Reselecting alean or ponytail with
-`dot ai setup` enables its plugin if the profile has it installed but not
+`dot ai setup` (through `--tools` or the interactive list) enables its plugin if the profile has it installed but not
 enabled; `dot ai tools apply`, `dot apply` and `dot ai update`, scheduled or
 not, leave it off and report it as `disabled` (an update still updates its
 files). A scheduled update keeps the `CLAUDE_CODE_PLUGIN_CACHE_DIR` it was

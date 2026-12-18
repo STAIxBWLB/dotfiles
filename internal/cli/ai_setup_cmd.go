@@ -138,7 +138,7 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-	return runToolingSelection(cmd, *selection, aitooling.Ensure, true)
+	return runToolingSelection(cmd, *selection, aitooling.Ensure, toolsChosenNow(cmd.Flags().Changed("tools"), unattended))
 }
 
 func askillSkillChoices(cmd *cobra.Command) ([]string, error) {
@@ -164,4 +164,12 @@ func detectedSetupAgents(cmd *cobra.Command) []string {
 		}
 	}
 	return agents
+}
+
+// toolsChosenNow reports whether this setup run had the person choose the
+// add-ons, through --tools or the interactive list. Only then may it turn a
+// rules plugin they switched off back on; a run that keeps the saved add-ons
+// leaves it off.
+func toolsChosenNow(toolsFlag, unattended bool) bool {
+	return toolsFlag || !unattended
 }

@@ -446,3 +446,13 @@ func TestAISetupRefusesBothRulesPlugins(t *testing.T) {
 		t.Fatalf("refusal does not name both: %v\n%s", err, errOut)
 	}
 }
+
+// Setup re-enables a rules plugin only when the person picked the add-ons now.
+func TestSetupReselectsOnlyChosenTools(t *testing.T) {
+	if toolsChosenNow(false, true) {
+		t.Fatal("unattended setup without --tools re-enabled saved plugins")
+	}
+	if !toolsChosenNow(true, true) || !toolsChosenNow(false, false) {
+		t.Fatal("--tools or the interactive list must count as a choice")
+	}
+}
