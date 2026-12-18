@@ -141,30 +141,33 @@ func TestAgentsIsACITestInput(t *testing.T) {
 }
 
 func TestAgentsDecisionFilters(t *testing.T) {
-	const workflow = `env:
-  TEST_INPUTS: '^AGENTS\.md$'
+	const workflow = `env: {%s}
 jobs:
   decision:
-    env:
-      TEST_IGNORE: ^AGENTS
+    env: {%s}
     steps:
       - id: decide
-        env:
-          TEST_INPUTS: %s
-          TEST_IGNORE: %s
+        env: {%s}
 `
+	const include = `TEST_INPUTS: '^AGENTS\.md$'`
+	const ignore = `TEST_IGNORE: '^AGENTS'`
 	for _, tc := range []struct {
-		inputs, ignore string
-		want           bool
+		name, workflowEnv, jobEnv, stepEnv string
+		want                               bool
 	}{
-		{"^docs/", "''", false},
-		{"^AGENTS", "^AGENTS", false},
-		{"^AGENTS", "''", true},
+		{"step narrows inputs", include, ignore, "TEST_INPUTS: '^docs/', TEST_IGNORE: ''", false},
+		{"step ignores root", include, "", include + ", " + ignore, false},
+		{"step clears job ignore", include, ignore, include + ", TEST_IGNORE: ''", true},
+		{"inherit job ignore", include, ignore, include, false},
+		{"inherit workflow ignore", ignore, "", include, false},
 	} {
-		got, err := agentsTestInput(fmt.Appendf(nil, workflow, tc.inputs, tc.ignore))
-		if err != nil || got != tc.want {
-			t.Errorf("TEST_INPUTS=%q TEST_IGNORE=%q: got %v, %v, want %v", tc.inputs, tc.ignore, got, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			data := fmt.Appendf(nil, workflow, tc.workflowEnv, tc.jobEnv, tc.stepEnv)
+			got, err := agentsTestInput(data)
+			if err != nil || got != tc.want {
+				t.Errorf("agentsTestInput = %v, %v, want %v\n%s", got, err, tc.want, data)
+			}
+		})
 	}
 }
 
