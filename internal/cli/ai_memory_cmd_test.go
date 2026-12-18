@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/STAIxBWLB/dotfiles/internal/admission"
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 )
 
@@ -532,6 +533,13 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin)
+			// The maintenance slot lives under the caller's own home, so the
+			// caller gets a scratch one; --home names the target fixture.
+			caller := t.TempDir()
+			t.Setenv("HOME", caller)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
+			t.Setenv(admission.IgnoreEnv, "pressure,uncovered")
+			t.Setenv(admission.NestedEnv, "")
 			home := t.TempDir()
 			spyLog := filepath.Join(t.TempDir(), "calls.log")
 			// The agents sit at their native install paths and report the
@@ -545,6 +553,12 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 				writeCLITestFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> '"+spyLog+"'\necho 1.0.0\n")
 				if err := os.Chmod(path, 0o755); err != nil {
 					t.Fatal(err)
+				}
+			}
+			executables := map[string]bool{}
+			for name, rel := range stubs {
+				if name != "claude" && name != "opencode" {
+					executables[filepath.Join(home, rel)] = true
 				}
 			}
 			addonFiles := map[string]string{
@@ -568,6 +582,7 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 				"ripwire":         json.RawMessage(`{"provider":"installer","path":"` + filepath.Join(home, ".local", "bin", "ripwire") + `","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
 				"ocr":             json.RawMessage(`{"provider":"npm","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
 				"ocr/claude":      json.RawMessage(`{"provider":"native-plugin","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+				"gsd/core/claude": json.RawMessage(`{"provider":"gsd-core","path":"` + filepath.Join(home, ".claude") + `","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
 				"gsd":             json.RawMessage(`{"provider":"installer","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
 				"gsd-pi":          json.RawMessage(`{"provider":"npm","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
 				"ponytail/claude": json.RawMessage(`{"provider":"native-plugin","version":"2.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
@@ -625,6 +640,12 @@ func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
 			for path, body := range addonFiles {
 				if got, err := os.ReadFile(path); err != nil || string(got) != body {
 					t.Fatalf("apply changed %s: %q %v", path, got, err)
+				}
+			}
+			for path := range executables {
+				info, err := os.Stat(path)
+				if err != nil || info.Mode().Perm() != 0o755 || mustReadFile(t, path) != before[path] {
+					t.Fatalf("apply changed the installed %s: %v", filepath.Base(path), err)
 				}
 			}
 			if got, err := os.Readlink(link); err != nil || got != linkTarget {
