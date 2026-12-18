@@ -186,3 +186,45 @@ func TestLoadState_DropsTheRetiredMirrorPathKeyOnceItIsMoot(t *testing.T) {
 		t.Errorf("rewritten file still reports a retired value: %q", got)
 	}
 }
+
+// dotfiles#582: a retired add-on is named once per ID, whether the selection,
+// the pin or both still carry it, and a second save in the same run says
+// nothing more.
+func TestLoadState_RetiredAddonNotedOncePerID(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml, want string
+	}{
+		{"selection and pin", "      tools: [ponytail]\n      pins:\n        ponytail: 2.0.0\n", "modules.ai.tooling.tools=ponytail"},
+		{"pin only", "      tools: [ocr]\n      pins:\n        ponytail: 2.0.0\n", "modules.ai.tooling.pins.ponytail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			yaml := "name: Test\nprofile: full\nmodules:\n  ai:\n    tooling:\n      agents: [claude]\n" + tc.yaml
+			if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := loadStateAt(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := captureStderr(t, func() {
+				if err := saveStateAt(path, loaded); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if strings.Count(out, "ponytail") != 1 || !strings.Contains(out, tc.want) {
+				t.Fatalf("want one note naming %s, got:\n%s", tc.want, out)
+			}
+			if again := captureStderr(t, func() {
+				if err := saveStateAt(path, loaded); err != nil {
+					t.Fatal(err)
+				}
+			}); strings.Contains(again, "ponytail") {
+				t.Fatalf("second save repeated the note:\n%s", again)
+			}
+			if data, _ := os.ReadFile(path); strings.Contains(string(data), "ponytail") {
+				t.Fatalf("saved file still names ponytail:\n%s", data)
+			}
+		})
+	}
+}

@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -349,6 +351,7 @@ func writeAgentsConfig(t *testing.T, home string, agents ...string) string {
 // A saved selection that still lists a retired add-on keeps working, without it. `tools status`
 // loads the selection and validates it against the catalog, which is what `dot apply` does.
 func TestSavedSelectionNamingARetiredAddonKeepsWorking(t *testing.T) {
+	offlineToolingHost(t)
 	for _, id := range []string{"claude-mem", "ponytail"} {
 		t.Run(id, func(t *testing.T) {
 			home := t.TempDir()
@@ -365,38 +368,91 @@ func TestSavedSelectionNamingARetiredAddonKeepsWorking(t *testing.T) {
 	}
 }
 
-// dotfiles#582: dot stops managing ponytail but leaves every installed copy alone.
+// offlineToolingHost answers every release-metadata request with 1.0.0 and
+// empties PATH, so a tooling test sees neither the network nor the agents
+// installed on the machine running it. http.DefaultTransport is what the
+// tooling engine's client falls back to; it is restored on cleanup.
+func offlineToolingHost(t *testing.T) {
+	t.Helper()
+	prev := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	http.DefaultTransport = fixedMetadata{}
+	t.Setenv("PATH", t.TempDir())
+}
+
+type fixedMetadata struct{}
+
+func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"version":"1.0.0","tag_name":"v1.0.0"}`))}, nil
+}
+
+// dotfiles#582: dot stops managing ponytail but leaves every installed copy
+// alone. Claude and OpenCode are selected, so the agent paths that once
+// installed ponytail run; a dry run keeps the agents themselves uninstalled.
 func TestToolsApplyLeavesAnInstalledPonytailAlone(t *testing.T) {
+	offlineToolingHost(t)
 	home := t.TempDir()
 	writeCLITestFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}]}}`)
 	writeCLITestFile(t, filepath.Join(home, ".claude", "settings.json"), `{"enabledPlugins":{"ponytail@ponytail":true}}`)
 	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"), `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`)
 	cfg := filepath.Join(t.TempDir(), "dot.yaml")
-	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: []\n      tools: [\"ponytail\"]\n")
-	claude, opencode := treeOf(t, filepath.Join(home, ".claude")), treeOf(t, filepath.Join(home, ".config", "opencode"))
-	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "tools", "apply", "--json")
+	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\"]\n")
+	before := treeOf(t, home)
+	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "--dry-run", "ai", "tools", "apply", "--json")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, errOut)
 	}
-	if strings.Contains(out, `"ponytail`) {
-		t.Fatalf("apply still manages ponytail:\n%s", out)
+	var report struct {
+		Items []struct{ ID, Kind string }
 	}
-	if !reflect.DeepEqual(claude, treeOf(t, filepath.Join(home, ".claude"))) || !reflect.DeepEqual(opencode, treeOf(t, filepath.Join(home, ".config", "opencode"))) {
-		t.Fatal("apply changed an installed ponytail")
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	agents := map[string]bool{}
+	for _, item := range report.Items {
+		if item.Kind == "agent" {
+			agents[item.ID] = true
+		}
+	}
+	if !agents["claude"] || !agents["opencode"] {
+		t.Fatalf("the agent paths did not run:\n%s", out)
+	}
+	if strings.Contains(out+errOut, "ponytail") {
+		t.Fatalf("apply still manages ponytail:\n%s\n%s", out, errOut)
+	}
+	if !reflect.DeepEqual(before, treeOf(t, home)) {
+		t.Fatal("apply changed the home holding an installed ponytail")
 	}
 }
 
-func TestRetiredPonytailIsRefusedWithTheReason(t *testing.T) {
-	cfg := filepath.Join(t.TempDir(), "dot.yaml")
-	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: []\n")
-	for _, args := range [][]string{
-		{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ponytail", "--dry-run"},
-		{"ai", "update", "--dry-run", "--tool", "ponytail"},
+// A retired ID named on the command line is refused with its reason as a
+// usage error (exit 2), before any saved selection or prompt is consulted.
+func TestRetiredAddonIsRefusedWithTheReason(t *testing.T) {
+	configured := filepath.Join(t.TempDir(), "dot.yaml")
+	writeCLITestFile(t, configured, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: []\n")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"setup, saved selection", []string{"--config", configured, "ai", "setup", "--non-interactive", "--agents=", "--tools", "ponytail", "--dry-run"}, "dot no longer manages it"},
+		{"update, saved selection", []string{"--config", configured, "ai", "update", "--dry-run", "--tool", "ponytail"}, "dot no longer manages it"},
+		{"setup, fresh home, no --agents", []string{"ai", "setup", "--non-interactive", "--tools", "ponytail", "--dry-run"}, "dot no longer manages it"},
+		{"update, fresh home", []string{"ai", "update", "--dry-run", "--tool", "ponytail"}, "dot no longer manages it"},
+		{"update, claude-mem", []string{"ai", "update", "--dry-run", "--tool", "claude-mem"}, "dot ai family install amem"},
+		{"update, unknown", []string{"--config", configured, "ai", "update", "--dry-run", "--tool", "nope"}, "unknown tool"},
+		{"update, empty --tool", []string{"--config", configured, "ai", "update", "--dry-run", "--tool="}, "resolved to no tools"},
 	} {
-		_, errOut, err := runDotForTest(append([]string{"--home", t.TempDir(), "--config", cfg}, args...)...)
-		if err == nil || !strings.Contains(err.Error()+errOut, "dot no longer manages it") {
-			t.Fatalf("%v: err=%v\n%s", args, err, errOut)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			_, errOut, err := runDotForTest(append([]string{"--home", t.TempDir()}, tc.args...)...)
+			if err == nil || !strings.Contains(err.Error()+errOut, tc.want) {
+				t.Fatalf("want %q: err=%v\n%s", tc.want, err, errOut)
+			}
+			if got := ErrorExitCode(err); got != 2 {
+				t.Fatalf("exit code %d, want 2 (usage): %v", got, err)
+			}
+		})
 	}
 }
 

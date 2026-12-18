@@ -158,16 +158,28 @@ func rewriteRetiredValues(state *UserState) {
 		skills.Tools = kept
 	}
 	if tooling := state.Modules.AI.Tooling; tooling != nil {
+		// One note per retired ID: a pin is named only when the selection did
+		// not already name the same add-on.
+		noted := map[string]bool{}
 		for _, tool := range tooling.Tools {
-			if RetiredTool(tool) != "" {
+			if RetiredTool(tool) != "" && !noted[tool] {
+				noted[tool] = true
 				state.carriedLegacy = append(state.carriedLegacy, "modules.ai.tooling.tools="+tool)
 			}
 		}
 		tooling.Tools = withoutRetiredTools(tooling.Tools)
+		var pins []string
 		for id := range tooling.Pins {
 			if RetiredTool(id) != "" {
 				delete(tooling.Pins, id)
+				if !noted[id] {
+					pins = append(pins, id)
+				}
 			}
+		}
+		slices.Sort(pins)
+		for _, id := range pins {
+			state.carriedLegacy = append(state.carriedLegacy, "modules.ai.tooling.pins."+id)
 		}
 	}
 	for _, list := range []*[]string{&state.Modules.MacApps.Casks, &state.Modules.MacApps.CasksExtra, &state.Modules.MacApps.BackupApps} {
@@ -873,9 +885,12 @@ func saveStateAtForHome(path string, state *UserState, home string) error {
 	// The write choke point is the smallest correct site for this notice: it
 	// fires once per write, from every write command, and no read path can
 	// reach it. Informational notices use the shared UI prefix without a level word.
+	// Cleared once printed, like retiredKeys below: the file now holds the
+	// canonical form, so a second save in the same run has nothing to report.
 	if len(state.carriedLegacy) > 0 {
 		ui.WriteNote(os.Stderr, fmt.Sprintf("migrated legacy state keys to their canonical form: %s",
 			strings.Join(state.carriedLegacy, ", ")))
+		state.carriedLegacy = nil
 	}
 	// A retired key is the other half of the same notice: nothing replaces its
 	// value, so the note has to name the command that sets the replacement.

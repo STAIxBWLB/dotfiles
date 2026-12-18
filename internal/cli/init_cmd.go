@@ -168,7 +168,10 @@ func runInitFlow(cmd *cobra.Command, skipExistingGate bool) error {
 // interactive wizard and --detect (#378).
 func saveStateAndSummarize(cmd *cobra.Command, homeOverride string, state *config.UserState, heading string) error {
 	p := printerFrom(cmd)
-	if homeOverride != "" {
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	if dry {
+		heading = "Dry run: configuration not saved."
+	} else if homeOverride != "" {
 		if err := config.SaveStateForHome(homeOverride, state); err != nil {
 			return fmt.Errorf("saving state: %w", err)
 		}
@@ -182,8 +185,10 @@ func saveStateAndSummarize(cmd *cobra.Command, homeOverride string, state *confi
 	p.Line("%s", heading)
 	p.Line("  State file: %s", statePathFor(homeOverride))
 	configure.PrintStateSummary(state)
-	p.Line("")
-	p.Line("Run 'dot apply' to apply the configuration.")
+	if !dry {
+		p.Line("")
+		p.Line("Run 'dot apply' to apply the configuration.")
+	}
 	return nil
 }
 

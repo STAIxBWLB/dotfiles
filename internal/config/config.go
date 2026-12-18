@@ -867,7 +867,7 @@ func (c *AIToolingConfig) Clone() *AIToolingConfig {
 // claude-mem was replaced by amem (dotfiles#255), and ponytail stays wherever
 // the person installed it (dotfiles#582).
 var retiredTools = map[string]string{
-	"claude-mem": "it was replaced by amem",
+	"claude-mem": "it was replaced by amem; drop it from the list and install or update amem with dot ai family install amem or dot ai family update amem",
 	"ponytail":   "dot no longer manages it; keep, update or remove it with each agent's own plugin command",
 }
 

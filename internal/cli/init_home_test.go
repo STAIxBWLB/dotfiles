@@ -127,3 +127,36 @@ func TestInitHomeFlagOutranksDotfilesHome(t *testing.T) {
 		t.Fatalf("DOTFILES_HOME target was written despite --home, stat err=%v", err)
 	}
 }
+
+// A preview writes no state: `dot init --dry-run` creates no state file, and
+// `dot profile root --reset --dry-run` leaves an existing one byte-identical,
+// retired add-on and migration note included (dotfiles#582).
+func TestStateWritingCommandsHonorDryRun(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), ".config"))
+
+	fresh := t.TempDir()
+	if _, errOut, err := runDotForTest("--home", fresh, "--yes", "--dry-run", "init"); err != nil {
+		t.Fatalf("dot init --dry-run: %v\nstderr=%s", err, errOut)
+	}
+	if _, err := os.Stat(config.StatePathForHome(fresh)); !os.IsNotExist(err) {
+		t.Fatalf("dot init --dry-run wrote %s (err=%v)", config.StatePathForHome(fresh), err)
+	}
+
+	saved := t.TempDir()
+	path := config.StatePathForHome(saved)
+	body := "name: Test\nprofile: full\nmodules:\n  macapps:\n    backup_root: /srv/backup\n  ai:\n    tooling:\n      agents: [claude]\n      tools: [ponytail]\n      pins:\n        ponytail: 2.0.0\n"
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, err := runDotForTest("--home", saved, "--dry-run", "profile", "root", "--reset")
+	if err != nil {
+		t.Fatalf("dot profile root --reset --dry-run: %v\nstderr=%s", err, errOut)
+	}
+	if got, _ := os.ReadFile(path); string(got) != body {
+		t.Fatalf("the preview rewrote the state file:\n%s", got)
+	}
+}

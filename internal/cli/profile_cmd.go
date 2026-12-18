@@ -136,6 +136,10 @@ func runProfileRoot(cmd *cobra.Command, args []string) error {
 }
 
 func persistProfileState(cmd *cobra.Command, state *config.UserState) error {
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		printerFrom(cmd).Line("dry run: state not saved")
+		return nil
+	}
 	homeOverride, _ := cmd.Flags().GetString("home")
 	if homeOverride != "" {
 		return config.SaveStateForHome(homeOverride, state)

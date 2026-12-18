@@ -23,6 +23,11 @@ func newAISetupCmd() *cobra.Command {
 }
 
 func runAISetup(cmd *cobra.Command, _ []string) error {
+	// Named IDs are checked before any saved selection or prompt, so a retired
+	// or unknown one is refused with its reason on every path.
+	if err := checkNamedSetupIDs(cmd); err != nil {
+		return err
+	}
 	state, err := loadStateForCmd(cmd)
 	if err != nil {
 		return err
@@ -136,6 +141,22 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	return runToolingSelection(cmd, *selection, aitooling.Ensure)
+}
+
+func checkNamedSetupIDs(cmd *cobra.Command) error {
+	named := config.AIToolingConfig{}
+	if cmd.Flags().Changed("agents") {
+		raw, _ := cmd.Flags().GetString("agents")
+		named.Agents = parseAgentToolIDs(raw)
+	}
+	if cmd.Flags().Changed("tools") {
+		raw, _ := cmd.Flags().GetString("tools")
+		named.Tools = parseAgentToolIDs(raw)
+	}
+	if err := aitooling.ValidateSelection(named); err != nil {
+		return usageError(cmd, err)
+	}
+	return nil
 }
 
 func askillSkillChoices(cmd *cobra.Command) ([]string, error) {
