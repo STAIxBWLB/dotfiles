@@ -202,7 +202,7 @@ func TestAleanStatusPrefersTheStandaloneThePluginRuns(t *testing.T) {
 // setting decides. Without the CLI the profile's settings.json is read.
 func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 	e := testEngine(t)
-	e.opts.DryRun = true
+	e.opts.DryRun, e.opts.Reselect = true, true
 	writeClaudeSettings(t, e, `{"enabledPlugins":{"alean@agent-lean":false}}`)
 	plugin := ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
 	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Ensure)
@@ -214,12 +214,22 @@ func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 	if plugin.Status != "disabled" || !strings.Contains(plugin.Detail, "claude plugin enable alean@agent-lean") {
 		t.Fatalf("inspect = %+v", plugin)
 	}
-	// An update, scheduled or not, keeps a plugin the person turned off.
-	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "updated"}
+	// An update, scheduled or not, keeps a plugin the person turned off and
+	// still shows the update it plans.
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.4.0", Status: "planned", Detail: "would run: claude plugin update alean@agent-lean"}
 	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Update)
-	if plugin.Status != "disabled" {
-		t.Fatalf("update = %+v", plugin)
+	if plugin.Status != "planned" || !strings.Contains(plugin.Detail, "plugin update") || !strings.Contains(plugin.Detail, "stays disabled") {
+		t.Fatalf("update preview = %+v", plugin)
 	}
+	// dot ai tools apply and dot apply run Ensure without the person's
+	// selection: the plugin stays off.
+	e.opts.Reselect = false
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "installed"}
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Ensure)
+	if plugin.Status != "disabled" {
+		t.Fatalf("apply = %+v", plugin)
+	}
+	e.opts.Reselect = true
 	// A partial install keeps its own failure; nothing is enabled.
 	plugin = ItemResult{ID: "alean/claude", Installed: "0.4.0", Status: "partial", Detail: "unverified"}
 	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Ensure)
@@ -469,6 +479,12 @@ func TestPluginStepFailureNamesStepAndProfile(t *testing.T) {
 	e.pluginStepFailed(&r, "claude", []string{"plugin", "marketplace", "add", "STAIxBWLB/agent-lean"}, errors.New("exit status 1"))
 	for _, want := range []string{"claude plugin marketplace add STAIxBWLB/agent-lean failed", e.profile("claude"), "plugin marketplace list", "plugin list --json"} {
 		if r.Status != "failed" || !strings.Contains(r.Detail, want) {
+			t.Fatalf("missing %q in %+v", want, r)
+		}
+	}
+	e.pluginStepFailed(&r, "codex", []string{"plugin", "marketplace", "add", "x/ponytail"}, errors.New("exit status 1"))
+	for _, want := range []string{"codex plugin marketplace add x/ponytail failed", "CODEX_HOME=", "codex plugin marketplace list"} {
+		if !strings.Contains(r.Detail, want) {
 			t.Fatalf("missing %q in %+v", want, r)
 		}
 	}

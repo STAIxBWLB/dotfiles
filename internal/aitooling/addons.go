@@ -979,6 +979,10 @@ func (e *Engine) pluginCandidateVersion(ctx context.Context, agent string, spec 
 func (e *Engine) pluginStepFailed(r *ItemResult, agent string, args []string, err error) {
 	r.Status = "failed"
 	step := agent + " " + strings.Join(args, " ")
+	if agent == "codex" {
+		r.Detail = fmt.Sprintf("%s failed in the Codex home %s (%v); Git access to the source can block it. Check the marketplaces with %sCODEX_HOME=%s codex plugin marketplace list, fix access to the source, then rerun", step, e.profile("codex"), err, e.SuiteCommandPrefix(), doctorShellQuote(e.profile("codex")))
+		return
+	}
 	if agent != "claude" {
 		r.Detail = fmt.Sprintf("%s failed (%v)", step, err)
 		return

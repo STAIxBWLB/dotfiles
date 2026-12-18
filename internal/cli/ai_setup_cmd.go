@@ -138,7 +138,7 @@ func runAISetup(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-	return runToolingSelection(cmd, *selection, aitooling.Ensure)
+	return runToolingSelection(cmd, *selection, aitooling.Ensure, true)
 }
 
 func askillSkillChoices(cmd *cobra.Command) ([]string, error) {

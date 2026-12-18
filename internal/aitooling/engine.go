@@ -28,8 +28,11 @@ const (
 type Options struct {
 	HomeDir                         string
 	ExplicitHome, DryRun, Scheduled bool
-	Out                             io.Writer
-	Only                            []string
+	// Reselect marks a run of dot ai setup: the person chose this selection
+	// now, so a rules plugin they turned off is turned back on.
+	Reselect bool
+	Out      io.Writer
+	Only     []string
 }
 type ItemResult struct {
 	ID        string `json:"id"`

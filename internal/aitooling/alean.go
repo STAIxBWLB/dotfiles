@@ -337,11 +337,18 @@ func (e *Engine) enableClaudePlugin(ctx context.Context, r *ItemResult, selector
 	enable := e.claudePluginCommand("enable " + selector + " --scope user")
 	check := e.claudePluginCommand("list --json")
 	switch {
-	case op != Ensure:
-		// Only setup, the person's selection, enables it: status and
-		// update, scheduled or not, keep a plugin the person turned off.
-		r.Status = "disabled"
-		r.Detail = "installed but not enabled in the Claude Code profile " + e.profile("claude") + "; run " + enable
+	case op != Ensure || !e.opts.Reselect:
+		// Only setup, the person's selection, enables it: status, apply and
+		// update, scheduled or not, keep a plugin the person turned off and
+		// keep reporting the step they plan or ran.
+		off := "the plugin stays disabled in the Claude Code profile " + e.profile("claude") + "; select it again with dot ai setup, or run " + enable
+		switch r.Status {
+		case "planned", "updated", "pending-trust":
+			r.Detail += "; " + off
+		default:
+			r.Status = "disabled"
+			r.Detail = "installed but " + off
+		}
 	case e.opts.DryRun:
 		if r.Status == "planned" {
 			r.Detail += "; " + enable

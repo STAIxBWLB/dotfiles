@@ -153,6 +153,11 @@ func TestAdoptEnvironmentPreservesSelectedProfilePathsOnly(t *testing.T) {
 	if _, exists := adoptEnvironment(home)["CLAUDE_CONFIG_DIR"]; exists {
 		t.Fatal("relative profile adopted")
 	}
+	// A plugin cache override defers plugin changes whatever its value.
+	t.Setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", "relative-cache")
+	if adoptEnvironment(home)["CLAUDE_CODE_PLUGIN_CACHE_DIR"] != "relative-cache" {
+		t.Fatal("relative plugin cache dropped")
+	}
 }
 
 func TestWeeklyRetryBudgetSurvivesReloadAndResetsAtCalendarBoundary(t *testing.T) {

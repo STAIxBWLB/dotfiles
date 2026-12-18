@@ -22,7 +22,7 @@ func TestAISelectedManagedFilesExcludeUnselectedClaude(t *testing.T) {
 }
 
 func TestToolingStatusConvergence(t *testing.T) {
-	for _, status := range []string{"installed", "up-to-date", "pinned", "update-available"} {
+	for _, status := range []string{"installed", "up-to-date", "pinned", "update-available", "disabled"} {
 		if !toolingStatusSatisfied(aitooling.ItemResult{Status: status, Installed: "1.2.3"}) {
 			t.Fatal(status)
 		}

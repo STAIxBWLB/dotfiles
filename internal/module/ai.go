@@ -324,7 +324,8 @@ func newModuleToolingEngine(rc *RunContext) *aitooling.Engine {
 
 func toolingStatusSatisfied(item aitooling.ItemResult) bool {
 	switch item.Status {
-	case "installed", "ready", "in-sync", "up-to-date", "pinned", "updated":
+	case "installed", "ready", "in-sync", "up-to-date", "pinned", "updated", "disabled":
+		// disabled: a rules plugin the person turned off stays off.
 		return true
 	case "update-available":
 		return item.Installed != ""

@@ -305,7 +305,9 @@ func Render(home string, s State) string {
 func adoptEnvironment(home string) map[string]string {
 	env := map[string]string{"HOME": home}
 	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"} {
-		if value := os.Getenv(key); value != "" && filepath.IsAbs(value) {
+		// A plugin cache override defers plugin changes whatever its value,
+		// so keep a relative one too: the scheduled run defers the same way.
+		if value := os.Getenv(key); value != "" && (filepath.IsAbs(value) || key == "CLAUDE_CODE_PLUGIN_CACHE_DIR") {
 			env[key] = value
 		}
 	}

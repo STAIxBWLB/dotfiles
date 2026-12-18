@@ -51,7 +51,7 @@ func newAIToolsCmd() *cobra.Command {
 			if selection == nil {
 				return fmt.Errorf("no tooling selection configured; run dot ai setup")
 			}
-			return runToolingSelection(cmd, *selection, op)
+			return runToolingSelection(cmd, *selection, op, false)
 		}}
 		child.Flags().Bool("json", false, "print JSON")
 		c.AddCommand(child)
@@ -59,10 +59,10 @@ func newAIToolsCmd() *cobra.Command {
 	return c
 }
 
-func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, op aitooling.Operation) error {
+func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, op aitooling.Operation, reselect bool) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	over := homeOverrideFrom(cmd)
-	engine := aitooling.New(aitooling.Options{HomeDir: homeFromCmd(cmd), ExplicitHome: over != "", DryRun: dry, Out: cmd.ErrOrStderr()})
+	engine := aitooling.New(aitooling.Options{HomeDir: homeFromCmd(cmd), ExplicitHome: over != "", DryRun: dry, Reselect: reselect, Out: cmd.ErrOrStderr()})
 	if err := aitooling.ValidateSelection(selection); err != nil {
 		return err
 	}
