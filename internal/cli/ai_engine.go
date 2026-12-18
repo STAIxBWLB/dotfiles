@@ -151,25 +151,10 @@ func effectiveToolingForCmd(cmd *cobra.Command) (*config.AIToolingConfig, error)
 	return state.Modules.AI.Tooling.Clone(), nil
 }
 
-// Explicit config owns both selection presence and AI enablement. Empty tooling
-// blocks stop legacy fanout without enabling an omitted/disabled AI module.
+// applyStateWithToolingAuthority keeps the cli call sites on the one rule in
+// config, so apply, diff, status and the container command merge alike.
 func applyStateWithToolingAuthority(cfg *config.Config, state *config.UserState, explicit bool) {
-	selected := cfg.Modules.AI.Tooling.Clone()
-	policy := cfg.Modules.AI.Policy.Clone()
-	hasPolicy := policy != nil && policy.Enabled
-	enabled := cfg.Modules.AI.Enabled
-	hasSelection := selected != nil
-	claudeDirs := cfg.Modules.AI.ClaudeConfigDirs
-	config.ApplyStateToConfig(cfg, state)
-	if explicit {
-		cfg.Modules.AI.ClaudeConfigDirs = claudeDirs
-		cfg.Modules.AI.Policy = policy
-		if selected == nil {
-			selected = &config.AIToolingConfig{Agents: []string{}}
-		}
-		cfg.Modules.AI.Tooling = selected
-		cfg.Modules.AI.Enabled = enabled || hasSelection || hasPolicy
-	}
+	config.ApplyStateWithToolingAuthority(cfg, state, explicit)
 }
 
 // familyToolPath checks the selected home's launcher before the process PATH.
