@@ -83,6 +83,9 @@ func loadFromFile(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parsing config %q: %w", path, err)
 	}
+	// Clone drops retired add-on IDs and their pins, as state and profile
+	// merges do, so an older file still loads (dotfiles#582).
+	cfg.Modules.AI.Tooling = cfg.Modules.AI.Tooling.Clone()
 	return &cfg, nil
 }
 

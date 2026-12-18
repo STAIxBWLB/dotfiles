@@ -213,7 +213,9 @@ func runAppsInstall(cmd *cobra.Command, args []string) error {
 		extra := splitTokenList(extraRaw)
 		want = sliceutil.Dedupe(append(append([]string(nil), selected...), extra...))
 
-		if !noSave {
+		if dryRun && !noSave {
+			p.DryRun("offer to save this selection to state")
+		} else if !noSave {
 			save, err := ui.ConfirmBool("Save this selection to state?", true, false)
 			if err != nil {
 				return err
@@ -249,8 +251,12 @@ func splitTokenList(s string) []string {
 	return sliceutil.Dedupe(parts)
 }
 
-// persistUserState writes user state honoring the --home override.
+// persistUserState writes user state honoring the --home override. Under
+// --dry-run it writes nothing: a preview never changes saved state.
 func persistUserState(cmd *cobra.Command, state *config.UserState) error {
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		return nil
+	}
 	homeOverride, _ := cmd.Flags().GetString("home")
 	if homeOverride != "" {
 		return config.SaveStateForHome(homeOverride, state)

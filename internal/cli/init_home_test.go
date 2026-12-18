@@ -152,11 +152,27 @@ func TestStateWritingCommandsHonorDryRun(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, errOut, err := runDotForTest("--home", saved, "--dry-run", "profile", "root", "--reset")
+	out, errOut, err := runDotForTest("--home", saved, "--dry-run", "profile", "root", "--reset")
 	if err != nil {
 		t.Fatalf("dot profile root --reset --dry-run: %v\nstderr=%s", err, errOut)
 	}
 	if got, _ := os.ReadFile(path); string(got) != body {
 		t.Fatalf("the preview rewrote the state file:\n%s", got)
+	}
+	if !strings.Contains(out, "state not saved") || strings.Contains(out, "backup root cleared") {
+		t.Fatalf("the preview must say nothing was saved, not report the root cleared:\n%s", out)
+	}
+
+	// reconfigure ends a preview at the summary: there is no saved
+	// configuration to apply or to point `dot apply` at.
+	out, errOut, err = runDotForTest("--home", saved, "--yes", "--dry-run", "reconfigure")
+	if err != nil {
+		t.Fatalf("dot reconfigure --dry-run: %v\nstderr=%s", err, errOut)
+	}
+	if got, _ := os.ReadFile(path); string(got) != body {
+		t.Fatalf("the reconfigure preview rewrote the state file:\n%s", got)
+	}
+	if strings.Contains(out, "dot apply") || strings.Contains(out, "Apply updated configuration") {
+		t.Fatalf("the reconfigure preview offered an apply of unsaved settings:\n%s", out)
 	}
 }
