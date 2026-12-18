@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
@@ -36,8 +37,8 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 	if !aiSelectsClaude(rc.Config.Modules.AI.Tooling) {
 		return files[:1]
 	}
-	if activeClaudeProfileSettings(rc.HomeDir, files[1].destPath) {
-		// The live profile's settings.json belongs to Claude Code and its
+	if protectedClaudeProfileSettings(rc, files[1].destPath) {
+		// A Claude profile's settings.json belongs to Claude Code and its
 		// add-ons; the template does not carry enabledPlugins, hooks or the
 		// status line, so writing it would drop them.
 		return files[:1]
@@ -45,17 +46,51 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 	return files
 }
 
-// activeClaudeProfileSettings reports whether dest is the active Claude
-// profile's settings.json. CLAUDE_CONFIG_DIR names that profile; a directory
-// reached through a symlink or, on a case-insensitive volume, through a
-// differently cased spelling, and a settings file that is itself a link into
-// the profile, name the same file.
-func activeClaudeProfileSettings(home, dest string) bool {
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(home, ".claude")
+// protectedClaudeProfileSettings reports whether dest is a Claude profile's
+// settings.json rather than a file dot owns. Check and Apply read this one list,
+// so --dry-run, dot diff and dot status agree with the write that follows. A
+// directory reached through a symlink or, on a case-insensitive volume, through
+// a differently cased spelling, and a settings file that is itself a link into
+// the profile, name the same profile.
+func protectedClaudeProfileSettings(rc *RunContext, dest string) bool {
+	for _, dir := range claudeProfileDirs(rc) {
+		if sameFile(filepath.Dir(dest), dir) || sameFile(dest, filepath.Join(dir, "settings.json")) {
+			return true
+		}
 	}
-	return sameFile(filepath.Dir(dest), dir) || sameFile(dest, filepath.Join(dir, "settings.json"))
+	return false
+}
+
+// claudeProfileDirs names the profiles whose settings.json dot leaves alone:
+// the default profile under the selected home, the directory $CLAUDE_CONFIG_DIR
+// names, and every modules.ai.claude_config_dirs entry.
+func claudeProfileDirs(rc *RunContext) []string {
+	dirs := []string{filepath.Join(rc.HomeDir, ".claude")}
+	// An explicit home (--home or $DOTFILES_HOME) manages that home's profiles
+	// only: the ambient variable names the invoking user's profile, which is not
+	// dot's to protect in a tree it was told to manage.
+	if !rc.ExplicitHome {
+		if dir := os.Getenv("CLAUDE_CONFIG_DIR"); filepath.IsAbs(dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, dir := range rc.Config.Modules.AI.ClaudeConfigDirs {
+		if dir = expandProfileHome(dir, rc.HomeDir); dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// expandProfileHome resolves the ~ and $HOME spellings claude_config_dirs
+// accepts, the prefixes the Claude hooks manager expands its targets with.
+func expandProfileHome(path, home string) string {
+	for _, prefix := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if strings.HasPrefix(path, prefix) {
+			return filepath.Join(home, path[len(prefix):])
+		}
+	}
+	return path
 }
 
 // sameFile compares two paths by inode once both exist, which also sees a hard

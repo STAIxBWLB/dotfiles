@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
+	"github.com/STAIxBWLB/dotfiles/internal/module"
 	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 )
 
@@ -210,6 +211,62 @@ func TestStatusHomePrecedence(t *testing.T) {
 			t.Errorf("$DOTFILES_HOME outranked the --home flag:\n%s", out)
 		}
 	})
+}
+
+// TestStatusReportsExplicitHomeToModuleChecks pins the RunContext `dot status`
+// hands its module checks: a --home or $DOTFILES_HOME run chose that home, and
+// an ambient-home run did not. The AI module reads the flag to decide whether
+// the invoking user's CLAUDE_CONFIG_DIR is one of the profiles it must leave
+// alone, so without it status reports a settings.json render as pending that
+// `dot apply --home` writes, and the three read-only surfaces disagree.
+func TestStatusReportsExplicitHomeToModuleChecks(t *testing.T) {
+	invoker, target := newStatusHomeFixture(t)
+
+	oldDetect, oldCheck := statusDetectSystem, statusCheckModules
+	statusDetectSystem = func() (*config.SystemInfo, error) {
+		return &config.SystemInfo{OS: "linux", Arch: "test", Hostname: "fixture", Shell: "fixture"}, nil
+	}
+	t.Cleanup(func() { statusDetectSystem, statusCheckModules = oldDetect, oldCheck })
+
+	contextFor := func(args ...string) *module.RunContext {
+		t.Helper()
+		var got *module.RunContext
+		statusCheckModules = func(_ context.Context, _ []module.Module, rc *module.RunContext) (map[string]*module.CheckResult, error) {
+			got = rc
+			return map[string]*module.CheckResult{}, nil
+		}
+		if _, stderr, err := runDotForTest(append(args, "status")...); err != nil {
+			t.Fatalf("%v: %v\nstderr=%s", args, err, stderr)
+		}
+		if got == nil {
+			t.Fatalf("%v: status ran no module check", args)
+		}
+		return got
+	}
+
+	cases := []struct {
+		name     string
+		args     []string
+		env      string
+		home     string
+		explicit bool
+	}{
+		{name: "--home flag", args: []string{"--home", target}, home: target, explicit: true},
+		{name: "$DOTFILES_HOME", env: target, home: target, explicit: true},
+		{name: "process home", home: invoker},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DOTFILES_HOME", tc.env)
+			rc := contextFor(tc.args...)
+			if rc.ExplicitHome != tc.explicit {
+				t.Errorf("RunContext.ExplicitHome = %v, want %v", rc.ExplicitHome, tc.explicit)
+			}
+			if rc.HomeDir != tc.home {
+				t.Errorf("RunContext.HomeDir = %q, want %q", rc.HomeDir, tc.home)
+			}
+		})
+	}
 }
 
 // assertKV asserts that the line carrying `key` also carries `want`. Matching

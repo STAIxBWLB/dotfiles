@@ -268,7 +268,7 @@ func seedClaudeProfileSettings(t *testing.T, path string) {
 	}
 }
 
-func aiModuleContext(home string) *RunContext {
+func aiModuleContext(home string, explicit bool) *RunContext {
 	return &RunContext{
 		Config: &config.Config{Modules: config.ModulesConfig{AI: config.AIConfig{
 			Enabled: true,
@@ -276,13 +276,217 @@ func aiModuleContext(home string) *RunContext {
 		Runner:       dotexec.NewRunner(false, slog.Default()),
 		Template:     template.NewEngine(),
 		HomeDir:      home,
-		ExplicitHome: true,
+		ExplicitHome: explicit,
 	}
+}
+
+// claudeProfileLayout is one profile dot has to leave alone: the profile's
+// directory, how the run reaches it (the ambient variable, a
+// modules.ai.claude_config_dirs entry, or the default ~/.claude under the
+// home), and where the settings.json dot would render lands.
+type claudeProfileLayout struct {
+	dirs     []string // modules.ai.claude_config_dirs
+	ambient  string   // CLAUDE_CONFIG_DIR; "" leaves it unset
+	rendered string   // path dot would render settings.json to
+	profile  string   // the directory whose settings.json must survive
+}
+
+// A profile dot never chose is still Claude Code's: the default profile under
+// the selected home and every modules.ai.claude_config_dirs entry own their
+// settings.json whether or not CLAUDE_CONFIG_DIR happens to name them, because
+// rendering the template over one drops the enabledPlugins, hooks and
+// statusLine keys dot's template does not carry.
+func TestAIModuleLeavesEveryClaudeProfileSettingsAlone(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, home string) claudeProfileLayout
+	}{
+		{
+			// The rendered directory is a symlink to the default profile, and
+			// the variable names an unrelated third profile.
+			name: "default profile reached through a symlinked directory",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, ".claude")
+				seedClaudeProfileSettings(t, filepath.Join(profile, "settings.json"))
+				third := filepath.Join(home, "third-profile")
+				seedClaudeProfileSettings(t, filepath.Join(third, "settings.json"))
+				rendered := filepath.Join(home, ".config", "claude")
+				if err := os.MkdirAll(filepath.Dir(rendered), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(profile, rendered); err != nil {
+					t.Fatal(err)
+				}
+				return claudeProfileLayout{
+					ambient:  third,
+					rendered: filepath.Join(rendered, "settings.json"),
+					profile:  profile,
+				}
+			},
+		},
+		{
+			name: "profile listed in claude_config_dirs",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, "Orca Profile")
+				seedClaudeProfileSettings(t, filepath.Join(profile, "settings.json"))
+				return claudeProfileLayout{
+					dirs:     []string{profile},
+					rendered: symlinkClaudeProfileSettings(t, home, profile),
+					profile:  profile,
+				}
+			},
+		},
+		{
+			name: "listed profile written with a ~ spelling",
+			setup: func(t *testing.T, home string) claudeProfileLayout {
+				profile := filepath.Join(home, "Orca Profile")
+				seedClaudeProfileSettings(t, filepath.Join(profile, "settings.json"))
+				return claudeProfileLayout{
+					dirs:     []string{"~/Orca Profile"},
+					rendered: symlinkClaudeProfileSettings(t, home, profile),
+					profile:  profile,
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, explicit := range []bool{true, false} {
+				name := "ambient home"
+				if explicit {
+					name = "explicit home"
+				}
+				t.Run(name, func(t *testing.T) {
+					home := t.TempDir()
+					layout := tc.setup(t, home)
+					t.Setenv("CLAUDE_CONFIG_DIR", layout.ambient)
+					t.Setenv("XDG_CONFIG_HOME", "")
+					rc := aiModuleContext(home, explicit)
+					rc.Config.Modules.AI.ClaudeConfigDirs = layout.dirs
+
+					res, err := (&AIModule{}).Check(context.Background(), rc)
+					if err != nil {
+						t.Fatalf("Check: %v", err)
+					}
+					for _, c := range res.Changes {
+						if strings.Contains(c.Description, layout.rendered) {
+							t.Fatalf("Check reported the profile's settings as pending: %+v", c)
+						}
+					}
+
+					if _, err := (&AIModule{}).Apply(context.Background(), rc); err != nil {
+						t.Fatalf("Apply: %v", err)
+					}
+					profileSettings := filepath.Join(layout.profile, "settings.json")
+					if got, err := os.ReadFile(profileSettings); err != nil || string(got) != liveClaudeProfileSettings {
+						t.Fatalf("%s changed:\n%s\n%v", profileSettings, got, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// symlinkClaudeProfileSettings points the rendered settings.json at a profile's
+// file, the layout a profile directory registered elsewhere leaves behind.
+func symlinkClaudeProfileSettings(t *testing.T, home, profileDir string) string {
+	t.Helper()
+	dest := filepath.Join(home, ".config", "claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(profileDir, "settings.json"), dest); err != nil {
+		t.Fatal(err)
+	}
+	return dest
+}
+
+// A run that chose its home (--home or $DOTFILES_HOME) manages that home's
+// profiles only: the invoking user's CLAUDE_CONFIG_DIR names someone else's
+// profile, so dot still owns the file it would render there - and Check must
+// say so, because the write that follows takes the file over.
+func TestAIModuleTreatsAmbientProfileAccordingToTheChosenHome(t *testing.T) {
+	cases := []struct {
+		name     string
+		explicit bool
+	}{
+		{name: "explicit home ignores the ambient profile", explicit: true},
+		{name: "ambient profile is protected without an explicit home"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			profile := filepath.Join(home, "ambient-profile")
+			seedClaudeProfileSettings(t, filepath.Join(profile, "settings.json"))
+			dest := symlinkClaudeProfileSettings(t, home, profile)
+			t.Setenv("CLAUDE_CONFIG_DIR", profile)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			rc := aiModuleContext(home, tc.explicit)
+
+			res, err := (&AIModule{}).Check(context.Background(), rc)
+			if err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+			pending := false
+			for _, c := range res.Changes {
+				if strings.Contains(c.Description, dest) {
+					pending = true
+				}
+			}
+			if pending != tc.explicit {
+				t.Fatalf("Check reported %s as pending = %v, want %v", dest, pending, tc.explicit)
+			}
+
+			if _, err := (&AIModule{}).Apply(context.Background(), rc); err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			got, err := os.ReadFile(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.explicit {
+				if string(got) != liveClaudeProfileSettings {
+					t.Fatalf("ambient home changed the profile's settings:\n%s", got)
+				}
+				return
+			}
+			if !strings.Contains(string(got), "autoCompact") || strings.Contains(string(got), "enabledPlugins") {
+				t.Fatalf("explicit home did not take the file over:\n%s", got)
+			}
+		})
+	}
+}
+
+// A relative $CLAUDE_CONFIG_DIR names a path in whatever directory dot was
+// started from, not a profile the invoking user pointed at, so the ambient read
+// takes an absolute path only and the file the template targets stays dot's.
+// The variable here spells the profile correctly relative to the working
+// directory, which is what a guard that accepted it would resolve.
+func TestAIModuleIgnoresRelativeAmbientProfile(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(home, "ambient-profile")
+	seedClaudeProfileSettings(t, filepath.Join(profile, "settings.json"))
+	dest := symlinkClaudeProfileSettings(t, home, profile)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Base(profile))
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Chdir(home)
+
+	res, err := (&AIModule{}).Check(context.Background(), aiModuleContext(home, false))
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	for _, c := range res.Changes {
+		if strings.Contains(c.Description, dest) {
+			return
+		}
+	}
+	t.Fatalf("Check hid the render at %s behind a relative $CLAUDE_CONFIG_DIR: %+v", dest, res.Changes)
 }
 
 // A settings.json that is the live Claude profile belongs to Claude Code and
 // its add-ons: a real apply must leave it alone, and Check must agree so
-// --dry-run, dot diff and dot status do not report it as pending.
+// --dry-run, dot diff and dot status do not report it as pending. These rows
+// spell the profile through CLAUDE_CONFIG_DIR, so the run has no explicit home.
 func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
 	cases := []struct {
 		name string
@@ -382,7 +586,7 @@ func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
 			profileDir, dest := tc.setup(t, home)
 			t.Setenv("CLAUDE_CONFIG_DIR", profileDir)
 			t.Setenv("XDG_CONFIG_HOME", "")
-			rc := aiModuleContext(home)
+			rc := aiModuleContext(home, false)
 
 			res, err := (&AIModule{}).Check(context.Background(), rc)
 			if err != nil {
@@ -405,7 +609,8 @@ func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
 }
 
 // When CLAUDE_CONFIG_DIR is unset or names another directory, the rendered
-// settings.json is not the live profile and dot keeps owning it.
+// settings.json is neither the live profile nor the home's default profile, and
+// dot keeps owning it.
 func TestAIModuleWritesSettingsWhenProfileIsElsewhere(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -426,7 +631,7 @@ func TestAIModuleWritesSettingsWhenProfileIsElsewhere(t *testing.T) {
 			}
 			t.Setenv("CLAUDE_CONFIG_DIR", profileDir)
 			t.Setenv("XDG_CONFIG_HOME", "")
-			rc := aiModuleContext(home)
+			rc := aiModuleContext(home, false)
 
 			res, err := (&AIModule{}).Check(context.Background(), rc)
 			if err != nil {
