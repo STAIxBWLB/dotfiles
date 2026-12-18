@@ -10,6 +10,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
 // AIModule manages AI CLI/config helper shell configs and Claude settings.
@@ -35,7 +36,40 @@ func (m *AIModule) managedFiles(rc *RunContext) []templatedFile {
 	if !aiSelectsClaude(rc.Config.Modules.AI.Tooling) {
 		return files[:1]
 	}
+	if activeClaudeProfileSettings(rc.HomeDir, files[1].destPath) {
+		// The live profile's settings.json belongs to Claude Code and its
+		// add-ons; the template does not carry enabledPlugins, hooks or the
+		// status line, so writing it would drop them.
+		return files[:1]
+	}
 	return files
+}
+
+// activeClaudeProfileSettings reports whether dest is the active Claude
+// profile's settings.json. CLAUDE_CONFIG_DIR names that profile; a directory
+// reached through a symlink, and a settings file that is itself a symlink into
+// the profile, name the same file.
+func activeClaudeProfileSettings(home, dest string) bool {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(home, ".claude")
+	}
+	if fileutil.SameDirectory(filepath.Dir(dest), dir) {
+		return true
+	}
+	return resolveExisting(dest) == resolveExisting(filepath.Join(dir, "settings.json"))
+}
+
+// resolveExisting resolves symlinks in path, falling back to its directory for
+// a file that does not exist yet.
+func resolveExisting(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	if p, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(p, filepath.Base(path))
+	}
+	return filepath.Clean(path)
 }
 
 func aiSelectsClaude(selection *config.AIToolingConfig) bool {
