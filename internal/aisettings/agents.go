@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,6 +30,9 @@ const (
 
 	agentsManagedHeader  = "<!-- managed by dot ai agents - edit ~/.config/dotfiles/agents/AGENTS.md -->"
 	agentsOverlayPattern = "<!-- overlay:%s -->"
+
+	// Claude's plugin delivers these rules per profile. All profiles share one render.
+	claudeRulesPlugin = "alean"
 )
 
 var defaultAgentSections = []string{
@@ -78,20 +82,39 @@ type AgentStatus struct {
 	TargetHash    string
 	Drift         string
 	OverlayExists bool
+	// Detail explains a source-invalid drift: which file to fix and why.
+	Detail string
 }
+
+// SourceMarkerError reports managed block markers in the shared source that a
+// target's render cannot resolve. Only that target is affected.
+type SourceMarkerError struct {
+	Path string
+	Err  error
+}
+
+func (e *SourceMarkerError) Error() string {
+	return fmt.Sprintf("%s: %v", e.Path, e.Err)
+}
+
+func (e *SourceMarkerError) Unwrap() error { return e.Err }
 
 // ApplyOptions controls AgentsManager.Apply.
 type ApplyOptions struct {
 	Tools  []string
 	DryRun bool
 	Force  bool
+	// PreviewSSOT replaces the on-disk source only for a dry run. Nil reads the file.
+	PreviewSSOT []byte
 }
 
 // ApplyResult summarizes an agents apply operation.
 type ApplyResult struct {
 	Items    []AgentApplyItem
 	Warnings []string
-	DryRun   bool
+	// Skipped lists targets left unchanged because their render failed.
+	Skipped []string
+	DryRun  bool
 }
 
 // AgentApplyItem captures one tool target write.
@@ -329,11 +352,16 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 		if ssotExists {
 			st.SSOTHash = normalizedHash(ssotBytes)
 			rendered, overlayExists, err := m.renderTool(tool, ssotBytes)
-			if err != nil {
+			var markerErr *SourceMarkerError
+			switch {
+			case errors.As(err, &markerErr):
+				st.Detail = err.Error()
+			case err != nil:
 				return nil, err
+			default:
+				st.RenderedHash = normalizedHash([]byte(rendered))
+				st.OverlayExists = overlayExists
 			}
-			st.RenderedHash = normalizedHash([]byte(rendered))
-			st.OverlayExists = overlayExists
 		}
 		targetBytes, err := os.ReadFile(target)
 		if err == nil {
@@ -346,6 +374,8 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 		switch {
 		case !ssotExists:
 			st.Drift = "ssot-missing"
+		case st.Detail != "":
+			st.Drift = "source-invalid"
 		case !st.TargetExists:
 			st.Drift = "target-missing"
 		case st.TargetHash == st.RenderedHash:
@@ -381,13 +411,20 @@ func (m *AgentsManager) Status() ([]AgentStatus, error) {
 
 // Render returns the SSOT rendered for one tool, including its optional overlay.
 func (m *AgentsManager) Render(toolID string) (string, error) {
+	return m.render(toolID, nil)
+}
+
+func (m *AgentsManager) render(toolID string, ssotBytes []byte) (string, error) {
 	tool, ok := m.Tool(toolID)
 	if !ok {
 		return "", fmt.Errorf("unknown agents tool %q", toolID)
 	}
-	ssotBytes, err := os.ReadFile(m.SSOTPath())
-	if err != nil {
-		return "", fmt.Errorf("read SSOT: %w", err)
+	if ssotBytes == nil {
+		var err error
+		ssotBytes, err = os.ReadFile(m.SSOTPath())
+		if err != nil {
+			return "", fmt.Errorf("read SSOT: %w", err)
+		}
 	}
 	rendered, _, err := m.renderTool(tool, ssotBytes)
 	return rendered, err
@@ -400,13 +437,39 @@ type SuiteInstructionBlock struct {
 }
 
 type SuiteBlockResult struct {
-	Changed bool
-	Warning string
-	Backup  string
+	Changed     bool
+	Warning     string
+	Backup      string
+	PreviewSSOT []byte // proposed source when a dry run would change it
 }
 
 var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 var dotBlockMarker = regexp.MustCompile(`<!-- dotfiles:[^\r\n]*?:(?:start|end) -->`)
+
+// Match each end to its own start. An unrelated end cannot close an
+// enclosing block or make its headings editable.
+type openInstructionBlocks map[string]int
+
+func (open openInstructionBlocks) scan(text string) {
+	for _, marker := range dotBlockMarker.FindAllString(text, -1) {
+		if name, start := strings.CutSuffix(marker, ":start -->"); start {
+			open[name]++
+		} else {
+			name := strings.TrimSuffix(marker, ":end -->")
+			if open[name] > 1 {
+				open[name]--
+			} else {
+				delete(open, name)
+			}
+		}
+	}
+}
+
+func nestedInstructionBlock(before, body string) bool {
+	open := openInstructionBlocks{}
+	open.scan(before)
+	return len(open) != 0 || dotBlockMarker.MatchString(body)
+}
 
 // ApplySuiteBlocks updates the returned blocks and removes the retired
 // claude-mem block. It backs up the source once before replacing it. A malformed
@@ -435,7 +498,7 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 		}
 	}
-	next, err = removeRetiredMemoryBlock(next)
+	next, err = removeInstructionBlock(next, "claude-mem", legacyMemoryBlockStart, legacyMemoryBlockEnd)
 	if err != nil {
 		return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 	}
@@ -443,7 +506,7 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 		return SuiteBlockResult{}, nil
 	}
 	if dryRun || m.runner().DryRun {
-		return SuiteBlockResult{Changed: true}, nil
+		return SuiteBlockResult{Changed: true, PreviewSSOT: []byte(next)}, nil
 	}
 	backup, err := m.backupSSOT()
 	if err != nil {
@@ -455,17 +518,17 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 	return SuiteBlockResult{Changed: true, Backup: backup}, nil
 }
 
-func removeRetiredMemoryBlock(content string) (string, error) {
-	starts, ends := strings.Count(content, legacyMemoryBlockStart), strings.Count(content, legacyMemoryBlockEnd)
+func removeInstructionBlock(content, name, startMarker, endMarker string) (string, error) {
+	starts, ends := strings.Count(content, startMarker), strings.Count(content, endMarker)
 	if starts == 0 && ends == 0 {
 		return content, nil
 	}
-	start, end := strings.Index(content, legacyMemoryBlockStart), strings.Index(content, legacyMemoryBlockEnd)
-	if starts != 1 || ends != 1 || end < start+len(legacyMemoryBlockStart) ||
-		dotBlockMarker.MatchString(content[start+len(legacyMemoryBlockStart):end]) {
-		return "", fmt.Errorf("malformed, duplicate or nested claude-mem markers; reconcile them before applying")
+	start, end := strings.Index(content, startMarker), strings.Index(content, endMarker)
+	if starts != 1 || ends != 1 || end < start+len(startMarker) ||
+		nestedInstructionBlock(content[:start], content[start+len(startMarker):end]) {
+		return "", fmt.Errorf("malformed, duplicate or nested %s markers; edit the file so the block has one start and one end marker, then apply again", name)
 	}
-	head, tail := content[:start], content[end+len(legacyMemoryBlockEnd):]
+	head, tail := content[:start], content[end+len(endMarker):]
 	newline := "\n"
 	if strings.HasPrefix(tail, "\r\n") {
 		newline = "\r\n"
@@ -474,18 +537,26 @@ func removeRetiredMemoryBlock(content string) (string, error) {
 	if head == "" || strings.HasSuffix(head, newline+newline) {
 		tail = strings.TrimPrefix(tail, newline)
 	}
+	// patchSuiteInstructionBlock appends the Claude rules block after exactly
+	// one separator; dropping it restores the source's own ending.
+	if name == claudeRulesPlugin && tail == "" && strings.HasSuffix(head, newline) {
+		head = strings.TrimSuffix(head, newline)
+	}
 	return head + tail, nil
 }
 
-func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (string, error) {
-	markerID := "asuite:" + block.Tool
-	switch block.Tool {
+func suiteBlockMarkers(tool string) (string, string) {
+	markerID := "asuite:" + tool
+	switch tool {
 	case "amem", "vmem", "ares":
 		// Reuse the existing dot markers for the three legacy compiled blocks.
-		markerID = block.Tool
+		markerID = tool
 	}
-	start := "<!-- dotfiles:" + markerID + ":start -->"
-	end := "<!-- dotfiles:" + markerID + ":end -->"
+	return "<!-- dotfiles:" + markerID + ":start -->", "<!-- dotfiles:" + markerID + ":end -->"
+}
+
+func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (string, error) {
+	start, end := suiteBlockMarkers(block.Tool)
 	text := block.Text
 	trimmed := strings.TrimRight(text, "\r\n")
 	if strings.HasPrefix(trimmed, start) && strings.HasSuffix(trimmed, end) {
@@ -509,8 +580,15 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 	}
 	replacement += end
 	if !strings.Contains(content, start) && !strings.Contains(content, end) {
+		if nestedInstructionBlock(content, "") {
+			return "", fmt.Errorf("cannot append %s inside an unclosed managed block; restore its end marker before applying", block.Tool)
+		}
 		separator := ""
-		if content != "" {
+		if content != "" && block.Tool == claudeRulesPlugin {
+			// One separator, whatever the ending, so the Claude render can
+			// remove the block and get back the exact source.
+			separator = newline
+		} else if content != "" {
 			if !strings.HasSuffix(content, newline) {
 				separator = newline + newline
 			} else if !strings.HasSuffix(content, newline+newline) {
@@ -520,7 +598,7 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 		return content + separator + replacement + newline, nil
 	}
 	i, j := strings.Index(content, start), strings.Index(content, end)
-	if i >= 0 && j >= i+len(start) && dotBlockMarker.MatchString(content[i+len(start):j]) {
+	if i >= 0 && j >= i+len(start) && nestedInstructionBlock(content[:i], content[i+len(start):j]) {
 		return "", fmt.Errorf("nested managed markers for %s; reconcile them before applying", block.Tool)
 	}
 	return patchBlock(content, start, end, replacement)
@@ -545,6 +623,9 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		return nil, err
 	}
 	effectiveDryRun := opts.DryRun || m.runner().DryRun
+	if !effectiveDryRun {
+		opts.PreviewSSOT = nil
+	}
 	result := &ApplyResult{DryRun: effectiveDryRun}
 	plans := make([]agentApplyPlan, 0, len(ids))
 	var firstConflict *ProtectedWriteConflictError
@@ -553,7 +634,14 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		rendered, err := m.Render(id)
+		rendered, err := m.render(id, opts.PreviewSSOT)
+		var markerErr *SourceMarkerError
+		if errors.As(err, &markerErr) && len(ids) > 1 {
+			// One target's unresolvable block must not stop the others.
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s left unchanged: %v", id, err))
+			result.Skipped = append(result.Skipped, id)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -614,7 +702,7 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	}
 	if !m.profilePass && containsAgentID(ids, "codex") {
 		if extra := m.codexStandardProfile(); extra != nil {
-			preflight, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: true, Force: opts.Force})
+			preflight, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: true, Force: opts.Force, PreviewSSOT: opts.PreviewSSOT})
 			if err != nil {
 				return result, err
 			}
@@ -674,7 +762,8 @@ func (m *AgentsManager) Apply(opts ApplyOptions) (*ApplyResult, error) {
 	}
 	if !m.profilePass && containsAgentID(ids, "codex") {
 		if extra := m.codexStandardProfile(); extra != nil {
-			other, err := extra.Apply(ApplyOptions{Tools: []string{"codex"}, DryRun: opts.DryRun, Force: opts.Force})
+			opts.Tools = []string{"codex"}
+			other, err := extra.Apply(opts)
 			if other != nil {
 				result.Items = append(result.Items, other.Items...)
 				result.Warnings = append(result.Warnings, other.Warnings...)
@@ -866,7 +955,10 @@ func (m *AgentsManager) authorSection(section, value string) (*AuthorResult, err
 	if err != nil {
 		return nil, err
 	}
-	next := setMarkdownSection(string(data), section, value)
+	next, err := setMarkdownSection(string(data), section, value)
+	if err != nil {
+		return nil, err
+	}
 	changed := normalizedHash(data) != normalizedHash([]byte(next))
 	if changed {
 		if err := m.runner().WriteFile(path, []byte(next), 0o644); err != nil {
@@ -901,14 +993,20 @@ func (m *AgentsManager) authorInteractive() (*AuthorResult, error) {
 		case "r", "replace":
 			fmt.Fprint(m.out(), "New value: ")
 			value, _ := reader.ReadString('\n')
-			doc = setMarkdownSection(doc, section, strings.TrimRight(value, "\r\n"))
+			doc, err = setMarkdownSection(doc, section, value)
+			if err != nil {
+				return nil, err
+			}
 			changed = append(changed, section)
 		case "e", "edit":
 			value, err := editTextInEditor(current)
 			if err != nil {
 				return nil, err
 			}
-			doc = setMarkdownSection(doc, section, value)
+			doc, err = setMarkdownSection(doc, section, value)
+			if err != nil {
+				return nil, err
+			}
 			changed = append(changed, section)
 		case "d", "delete":
 			doc = deleteMarkdownSection(doc, section)
@@ -928,6 +1026,14 @@ func (m *AgentsManager) authorInteractive() (*AuthorResult, error) {
 
 func (m *AgentsManager) renderTool(tool AgentTool, ssotBytes []byte) (string, bool, error) {
 	body := string(stripManagedHeader(ssotBytes))
+	if tool.ID == "claude" {
+		start, end := suiteBlockMarkers(claudeRulesPlugin)
+		var err error
+		body, err = removeInstructionBlock(body, claudeRulesPlugin, start, end)
+		if err != nil {
+			return "", false, &SourceMarkerError{Path: m.SSOTPath(), Err: err}
+		}
+	}
 	overlay, overlayName, err := m.readOverlay(tool)
 	overlayExists := false
 	if err != nil {
@@ -1177,11 +1283,14 @@ func stripManagedHeader(data []byte) []byte {
 	return []byte(s)
 }
 
-func setMarkdownSection(doc, section, value string) string {
+func setMarkdownSection(doc, section, value string) (string, error) {
 	section = strings.TrimSpace(section)
 	value = strings.TrimRight(value, "\r\n")
 	lines := splitMarkdownLines(strings.TrimRight(doc, "\r\n"))
-	start, end := findMarkdownSection(lines, section)
+	start, end, err := editableMarkdownSection(lines, section)
+	if err != nil {
+		return doc, err
+	}
 	replacement := []string{"## " + section}
 	if value != "" {
 		replacement = append(replacement, strings.Split(value, "\n")...)
@@ -1190,12 +1299,12 @@ func setMarkdownSection(doc, section, value string) string {
 		next := append([]string{}, lines[:start]...)
 		next = append(next, replacement...)
 		next = append(next, lines[end:]...)
-		return strings.TrimRight(strings.Join(next, "\n"), "\n") + "\n"
+		return strings.TrimRight(strings.Join(next, "\n"), "\n") + "\n", nil
 	}
 	if len(lines) == 1 && lines[0] == "" {
-		return strings.Join(replacement, "\n") + "\n"
+		return strings.Join(replacement, "\n") + "\n", nil
 	}
-	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + strings.Join(replacement, "\n") + "\n"
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n\n" + strings.Join(replacement, "\n") + "\n", nil
 }
 
 func deleteMarkdownSection(doc, section string) string {
@@ -1219,20 +1328,34 @@ func markdownSection(doc, section string) string {
 }
 
 func findMarkdownSection(lines []string, section string) (int, int) {
+	// For reads and deletes a managed heading is not a user section.
+	start, end, _ := editableMarkdownSection(lines, section)
+	return start, end
+}
+
+func editableMarkdownSection(lines []string, section string) (int, int, error) {
 	needle := strings.ToLower(strings.TrimSpace(section))
 	start := -1
+	open := openInstructionBlocks{}
+	managed := false
 	for i, line := range lines {
+		open.scan(line)
 		heading, ok := h2HeadingName(line)
-		if !ok {
+		if !ok || strings.ToLower(heading) != needle {
 			continue
 		}
-		if strings.ToLower(heading) == needle {
-			start = i
-			break
+		if len(open) != 0 {
+			managed = true
+			continue
 		}
+		start = i
+		break
 	}
 	if start < 0 {
-		return -1, -1
+		if managed {
+			return -1, -1, fmt.Errorf("section %q belongs to a managed block; choose a different --section for your instructions", section)
+		}
+		return -1, -1, nil
 	}
 	end := len(lines)
 	for i := start + 1; i < len(lines); i++ {
@@ -1240,8 +1363,17 @@ func findMarkdownSection(lines []string, section string) (int, int) {
 			end = i
 			break
 		}
+		// A managed block after the section is not part of it: keep its
+		// start marker and the blank lines before it.
+		if dotBlockMarker.MatchString(lines[i]) {
+			end = i
+			for end > start+1 && strings.TrimSpace(lines[end-1]) == "" {
+				end--
+			}
+			break
+		}
 	}
-	return start, end
+	return start, end, nil
 }
 
 func h2HeadingName(line string) (string, bool) {

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,6 +76,9 @@ func newAIAgentsListCmd(verbose bool) *cobra.Command {
 				}
 				p.Bullet(style.Render(marker), fmt.Sprintf("%-8s %-14s %s%s%s",
 					ui.StyleValue.Render(st.Tool.ID), st.Drift, st.TargetPath, opt, overlay))
+				if st.Detail != "" {
+					p.Line("      %s", st.Detail)
+				}
 				if verbose {
 					p.Line("      rendered:%s target:%s", shortHash(st.RenderedHash), shortHash(st.TargetHash))
 				}
@@ -239,10 +244,13 @@ func newAIAgentsApplyCmd() *cobra.Command {
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
 			}
-			if err := ensureSuiteBlocks(cmd, mgr, dryRun); err != nil {
+			preview, err := ensureSuiteBlocks(cmd, mgr, dryRun)
+			if err != nil {
 				return err
 			}
-			result, err := mgr.Apply(aisettings.ApplyOptions{Tools: ids, DryRun: dryRun, Force: force})
+			result, err := mgr.Apply(aisettings.ApplyOptions{
+				Tools: ids, DryRun: dryRun, Force: force, PreviewSSOT: preview,
+			})
 			if err != nil {
 				return err
 			}
@@ -309,13 +317,23 @@ func newAIAgentsDiffCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			toolFlag, _ := cmd.Flags().GetString("tool")
 			mgr := newAgentsManagerFromCmd(cmd)
-			ids := parseAgentToolIDs(toolFlag)
+			var ids []string
+			for _, id := range parseAgentToolIDs(toolFlag) {
+				if !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
 			if len(ids) == 0 {
 				ids = mgr.DefaultApplyTools()
 			}
 			p := printerFrom(cmd)
 			for _, id := range ids {
 				diff, err := mgr.Diff(id)
+				var markerErr *aisettings.SourceMarkerError
+				if errors.As(err, &markerErr) && len(ids) > 1 {
+					p.Warn("%s: %v", id, err)
+					continue
+				}
 				if err != nil {
 					return err
 				}
@@ -368,7 +386,10 @@ func printAgentsApplyResult(p *Printer, result *aisettings.ApplyResult) {
 			p.Line("%s", item.Diff)
 		}
 	}
-	if changed == 0 {
+	for _, id := range result.Skipped {
+		p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-8s %-10s", ui.StyleValue.Render(id), "skipped"))
+	}
+	if changed == 0 && len(result.Skipped) == 0 {
 		p.Success("all selected targets already match")
 	}
 }
@@ -388,7 +409,7 @@ func agentDriftMarker(drift string) (string, interface{ Render(...string) string
 	switch drift {
 	case "in-sync":
 		return ui.MarkPresent, ui.StyleSuccess
-	case "out-of-sync":
+	case "out-of-sync", "source-invalid":
 		return ui.MarkWarn, ui.StyleWarning
 	case "target-missing", "ssot-missing":
 		return ui.MarkAbsent, ui.StyleHint
@@ -407,12 +428,12 @@ func shortHash(hash string) string {
 	return hash[:12]
 }
 
-func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) error {
+func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun bool) ([]byte, error) {
 	p := printerFrom(cmd)
 	blocks := readSuiteBlocks(cmd, mgr)
 	res, err := mgr.ApplySuiteBlocks(blocks, dryRun)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch {
 	case res.Warning != "":
@@ -422,7 +443,7 @@ func ensureSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager, dryRun
 	case res.Changed:
 		p.Line("updated family instruction blocks in %s (backup: %s)", mgr.SSOTPath(), res.Backup)
 	}
-	return nil
+	return res.PreviewSSOT, nil
 }
 
 func readSuiteBlocks(cmd *cobra.Command, mgr *aisettings.AgentsManager) []aisettings.SuiteInstructionBlock {

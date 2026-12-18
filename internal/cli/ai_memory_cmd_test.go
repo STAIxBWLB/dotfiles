@@ -158,6 +158,128 @@ func testRetiredClaudeMemCleanup(t *testing.T, missingSuite bool) {
 	}
 }
 
+func TestCoauthorGuardApplyReportsSkippedClaude(t *testing.T) {
+	for _, version := range []string{"2.53.0", "2.54.0"} {
+		t.Run(version, func(t *testing.T) {
+			home, bin := t.TempDir(), t.TempDir()
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho git version "+version+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ssot := ssotFor(t, home)
+			claude := filepath.Join(home, ".claude", "CLAUDE.md")
+			args := []string{"--home", home, "ai", "coauthor-guard", "apply", "--apply-agents"}
+			writeCLITestFile(t, ssot, "## Tool-Specific Notes\noriginal\n")
+			if _, stderr, err := runDotForTest(args...); err != nil {
+				t.Fatalf("initial apply: %v\n%s", err, stderr)
+			}
+			original := readFile(t, claude)
+			writeCLITestFile(t, ssot, "## Tool-Specific Notes\nupdated\n\n<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n")
+			for attempt := 0; attempt < 2; attempt++ {
+				out, stderr, err := runDotForTest(args...)
+				if err != nil {
+					t.Fatalf("apply: %v\n%s", err, stderr)
+				}
+				for _, want := range []string{"claude left unchanged", ssot, "alean", "one start and one end marker"} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("warning missing %q: %s", want, stderr)
+					}
+				}
+				if strings.Contains(stderr, "upgrade git") != (version == "2.53.0") || strings.Count(stderr, "upgrade git") > 1 {
+					t.Errorf("wrong Git warning: %s", stderr)
+				}
+				if strings.Contains(out, "agent targets reapplied") || !strings.Contains(out, "skipped agent targets: claude") ||
+					strings.Contains(out, "other targets updated") != (attempt == 0) {
+					t.Errorf("misleading partial apply result: %s", out)
+				}
+				if readFile(t, claude) != original || !strings.Contains(readFile(t, filepath.Join(home, ".codex", "AGENTS.md")), "updated") {
+					t.Fatal("expected Claude preserved and Codex updated")
+				}
+			}
+			// After repair, a clean apply reports the update without a stale skip.
+			writeCLITestFile(t, ssot, readFile(t, ssot)+"<!-- dotfiles:asuite:alean:end -->\n")
+			out, stderr, err := runDotForTest(args...)
+			if err != nil || !strings.Contains(out, "agent targets reapplied") || strings.Contains(out+stderr, "skipped") ||
+				strings.Contains(stderr, "claude left unchanged") || !strings.Contains(readFile(t, claude), "updated") {
+				t.Fatalf("after repair: %q %q, %v", out, stderr, err)
+			}
+		})
+	}
+}
+
+func TestAgentsDiffRepeatedClaudeReportsBrokenMarkers(t *testing.T) {
+	home := t.TempDir()
+	writeCLITestFile(t, ssotFor(t, home), "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n")
+	for _, tools := range []string{"claude", "claude,CLAUDE"} {
+		_, _, err := runDotForTest("--home", home, "ai", "agents", "diff", "--tool", tools)
+		if err == nil || !strings.Contains(err.Error(), "alean") {
+			t.Errorf("diff --tool %s should fail with the marker error, got %v", tools, err)
+		}
+	}
+	out, stderr, err := runDotForTest("--home", home, "ai", "agents", "diff", "--tool", "claude,codex,claude")
+	if err != nil || !strings.Contains(out, "rendered/codex") || strings.Count(out+stderr, "malformed, duplicate or nested alean") != 1 {
+		t.Fatalf("expected one warning and a Codex diff: %q %q, %v", out, stderr, err)
+	}
+}
+
+func TestAgentsApplyPreviewsSuiteBlocks(t *testing.T) {
+	home := t.TempDir()
+	ssot := ssotFor(t, home)
+	claude := filepath.Join(home, ".claude", "CLAUDE.md")
+	codex := filepath.Join(home, ".codex", "AGENTS.md")
+	settings := filepath.Join(home, ".claude", "settings.json")
+	const plugins = `{"enabledPlugins":{"alean@agent-lean":true}}`
+	writeCLITestFile(t, settings, plugins)
+	const original = "# rules\n\n" +
+		"<!-- dotfiles:amem:start -->\nmemory\n<!-- dotfiles:amem:end -->\n\n" +
+		"<!-- dotfiles:vmem:start -->\nvault\n<!-- dotfiles:vmem:end -->\n\n" +
+		"<!-- dotfiles:ares:start -->\nresearch\n<!-- dotfiles:ares:end -->\n"
+	writeCLITestFile(t, ssot, original)
+	apply := func(dryRun bool) string {
+		t.Helper()
+		args := []string{"--home", home, "ai", "agents", "apply", "--tool", "claude,codex"}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		out, stderr, err := runDotForTest(args...)
+		if err != nil {
+			t.Fatalf("apply (dry-run %v): %v\n%s", dryRun, err, stderr)
+		}
+		return out
+	}
+
+	// Start with both targets in sync. Only the Suite report changes.
+	stubSuiteBlocks(t, "[]", 0)
+	apply(false)
+	beforeClaude, beforeCodex := readFile(t, claude), readFile(t, codex)
+	stubSuiteBlocks(t, `[{"tool":"alean","text":"## agent-lean rules\n"}]`, 0)
+	before := snapshotTree(t, home)
+	out := apply(true)
+	if snapshotTree(t, home) != before {
+		t.Fatal("preview changed the home")
+	}
+	if !strings.Contains(lineWith(out, codex), "would write") || !strings.Contains(lineWith(out, claude), "in-sync") ||
+		!strings.Contains(out, "+++ rendered/codex") || strings.Count(out, "+## agent-lean rules") != 1 {
+		t.Fatalf("expected only a pending Codex diff:\n%s", out)
+	}
+
+	apply(false)
+	const added = "\n<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
+	for path, want := range map[string]string{ssot: original + added, codex: beforeCodex + added, claude: beforeClaude, settings: plugins} {
+		if got := readFile(t, path); got != want {
+			t.Fatalf("apply diverged from preview for %s: got %q, want %q", path, got, want)
+		}
+	}
+	after := snapshotTree(t, home)
+	if out := apply(true); !strings.Contains(out, "all selected targets already match") ||
+		strings.Contains(out, "would update") || snapshotTree(t, home) != after {
+		t.Fatalf("unexpected follow-up preview:\n%s", out)
+	}
+	if out := apply(false); !strings.Contains(out, "all selected targets already match") || strings.Contains(out, "updated family") {
+		t.Fatalf("second apply was not a no-op:\n%s", out)
+	}
+}
+
 func TestAgentsApplyDryRunWritesNeitherTheSSOTNorTargets(t *testing.T) {
 	stubSuiteBlocks(t, `[{"tool":"amem","text":"new memory instruction"}]`, 0)
 	home := t.TempDir()

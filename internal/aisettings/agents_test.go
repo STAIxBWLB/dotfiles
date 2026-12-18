@@ -418,6 +418,36 @@ func TestAgentsAuthorNonInteractiveSection(t *testing.T) {
 	}
 }
 
+func TestAgentsAuthorProtectsManagedHeadings(t *testing.T) {
+	mgr, _ := testAgentsManager(t)
+	const block = "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\nrules\n## Custom\nmanaged\n<!-- dotfiles:asuite:alean:end -->\n"
+	const doc = "## style\nfirst\n\n" + block
+	mustWriteFile(t, mgr.SSOTPath(), doc)
+	edit := func(section string) error {
+		_, err := mgr.Author(AuthorOptions{NonInteractive: true, Section: section, Value: "second"})
+		return err
+	}
+	for _, section := range []string{"agent-lean rules", "CUSTOM"} {
+		if err := edit(section); err == nil || !strings.Contains(err.Error(), "managed") {
+			t.Fatalf("editing %q: expected a managed section error, got %v", section, err)
+		}
+		if got, err := os.ReadFile(mgr.SSOTPath()); err != nil || string(got) != doc {
+			t.Fatalf("refused edit changed the source: %q, %v", got, err)
+		}
+	}
+	if got := deleteMarkdownSection(doc, "Custom"); got != doc {
+		t.Fatalf("delete changed a managed section: %q", got)
+	}
+	// A user heading with the same name after the block is still editable.
+	mustWriteFile(t, mgr.SSOTPath(), doc+"\n## Custom\nold\n")
+	if err := edit("Custom"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(mgr.SSOTPath()); err != nil || string(got) != doc+"\n## Custom\nsecond\n" {
+		t.Fatalf("wrong section changed: %q, %v", got, err)
+	}
+}
+
 func TestDeleteMarkdownSectionRemovesHeadingAndBody(t *testing.T) {
 	doc := "preface\n\n## Identity\nKeep me\n\n## How I Work\nold\n\n## Custom\nTail\n"
 	got := deleteMarkdownSection(doc, "How I Work")
@@ -443,6 +473,154 @@ func TestAgentsRenderIncludesOverlayMarker(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "<!-- overlay:claude -->") {
 		t.Fatalf("overlay marker missing: %q", rendered)
+	}
+}
+
+func TestAgentsRenderClaudeOmitsAlean(t *testing.T) {
+	mgr, _ := testAgentsManager(t)
+	const shared = "# shared\r\n\r\n"
+	const block = "<!-- dotfiles:asuite:alean:start -->\r\n## agent-lean rules\r\n<!-- dotfiles:asuite:alean:end -->\r\n\r\n"
+	const rest = "<!-- dotfiles:asuite:other:start -->\r\nkeep\r\n<!-- dotfiles:asuite:other:end -->\r\n"
+	mustWriteFile(t, mgr.SSOTPath(), shared+block+rest)
+	mustWriteFile(t, filepath.Join(mgr.SSOTDirPath(), "overlays", "claude.md"), "claude only\n")
+	for _, tool := range RegisteredAgentTools() {
+		want := agentsManagedHeader + "\n\n" + shared + block + rest
+		if tool.ID == "claude" {
+			want = agentsManagedHeader + "\n\n" + shared + rest + "\n<!-- overlay:claude -->\nclaude only\n"
+		}
+		got, err := mgr.Render(tool.ID)
+		if err != nil || got != want {
+			t.Errorf("Render(%s) = %q, %v, want %q", tool.ID, got, err, want)
+		}
+	}
+
+	// Ambiguous markers must not swallow another block or leak the rules.
+	for _, broken := range []string{
+		block + block,
+		strings.Replace(block, "## agent-lean rules", rest, 1),
+		strings.Replace(rest, "keep", block, 1),
+	} {
+		mustWriteFile(t, mgr.SSOTPath(), shared+broken)
+		if _, err := mgr.Render("claude"); err == nil || !strings.Contains(err.Error(), "alean") ||
+			!strings.Contains(err.Error(), mgr.SSOTPath()) {
+			t.Fatalf("expected a marker error naming the source, got %v", err)
+		}
+	}
+}
+
+func TestAgentsRejectAleanInsideAnotherBlock(t *testing.T) {
+	mgr, _ := testAgentsManager(t)
+	const doc = "<!-- dotfiles:amem:start -->\nkeep\n" +
+		"<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n" +
+		"<!-- dotfiles:amem:end -->\n"
+	mustWriteFile(t, mgr.SSOTPath(), doc)
+	blocks := []SuiteInstructionBlock{{Tool: claudeRulesPlugin, Text: "new rules"}}
+	if result, err := mgr.ApplySuiteBlocks(blocks, false); err != nil || result.Changed || !strings.Contains(result.Warning, "nested") {
+		t.Fatalf("refresh should warn without changing the source: %+v, %v", result, err)
+	}
+	if got, err := os.ReadFile(mgr.SSOTPath()); err != nil || string(got) != doc {
+		t.Fatalf("nested source changed: %q, %v", got, err)
+	}
+	statuses, err := mgr.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range statuses {
+		if (st.Drift == "source-invalid") != (st.Tool.ID == "claude") {
+			t.Errorf("%s drift = %q", st.Tool.ID, st.Drift)
+		}
+	}
+	if _, err := mgr.Apply(ApplyOptions{Tools: []string{"claude"}}); err == nil {
+		t.Fatal("Claude-only apply accepted nested markers")
+	}
+	target, _ := mgr.TargetPath("claude")
+	if snapshotFile(t, target).exists {
+		t.Fatal("wrote a partial Claude render")
+	}
+	// Appending a missing block must not create the same nesting.
+	mustWriteFile(t, mgr.SSOTPath(), "<!-- dotfiles:amem:start -->\nunfinished\n")
+	if result, err := mgr.ApplySuiteBlocks(blocks, false); err != nil || result.Changed || result.Warning == "" {
+		t.Fatalf("appended inside an unclosed block: %+v, %v", result, err)
+	}
+}
+
+func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
+	mgr, _ := testAgentsManager(t)
+	const block = "<!-- dotfiles:asuite:alean:start -->\n## agent-lean rules\n<!-- dotfiles:asuite:alean:end -->\n"
+	mustWriteFile(t, mgr.SSOTPath(), "# shared\n\n"+block+block)
+
+	statuses, err := mgr.Status()
+	if err != nil {
+		t.Fatalf("status must not fail for every tool: %v", err)
+	}
+	for _, st := range statuses {
+		invalid := st.Drift == "source-invalid"
+		if invalid != (st.Tool.ID == "claude") {
+			t.Errorf("%s drift = %q", st.Tool.ID, st.Drift)
+		}
+		if invalid && !strings.Contains(st.Detail, mgr.SSOTPath()) {
+			t.Errorf("detail does not name the source: %q", st.Detail)
+		}
+	}
+
+	ids := mgr.DefaultApplyTools()
+	if !containsAgentID(ids, "claude") || len(ids) < 2 {
+		t.Skipf("default apply set %v does not cover claude and another target", ids)
+	}
+	result, err := mgr.Apply(ApplyOptions{Tools: ids})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, "\n"), "claude left unchanged") {
+		t.Fatalf("warnings = %v", result.Warnings)
+	}
+	if len(result.Skipped) != 1 || result.Skipped[0] != "claude" {
+		t.Fatalf("skipped = %v", result.Skipped)
+	}
+	for _, item := range result.Items {
+		if item.ToolID == "claude" {
+			t.Fatalf("claude was applied: %+v", item)
+		}
+		if !snapshotFile(t, item.TargetPath).exists {
+			t.Fatalf("%s not written", item.ToolID)
+		}
+	}
+	claude, _ := mgr.TargetPath("claude")
+	if snapshotFile(t, claude).exists {
+		t.Fatal("claude target written from a broken source")
+	}
+	// Asking for Claude alone still fails, so a scripted apply notices.
+	if _, err := mgr.Apply(ApplyOptions{Tools: []string{"claude"}}); err == nil {
+		t.Fatal("claude-only apply succeeded on a broken source")
+	}
+}
+
+func TestAgentsApplyPreviewUsesBothCodexProfiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "active"))
+	mgr := NewAgentsManager(nil, home)
+	mustWriteFile(t, mgr.SSOTPath(), "saved\n")
+	opts := ApplyOptions{Tools: []string{"codex"}, DryRun: true, PreviewSSOT: []byte("proposed\n")}
+	result, err := mgr.Apply(opts)
+	if err != nil || len(result.Items) != 2 {
+		t.Fatalf("preview = %+v, %v", result, err)
+	}
+	for _, item := range result.Items {
+		if !strings.Contains(item.Diff, "+proposed") || snapshotFile(t, item.TargetPath).exists {
+			t.Fatalf("expected an unwritten preview: %+v", item)
+		}
+	}
+	// Reusing the options for a real apply must still read the saved source.
+	opts.DryRun = false
+	if _, err := mgr.Apply(opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range result.Items {
+		if got := snapshotFile(t, item.TargetPath).body; got != agentsManagedHeader+"\n\nsaved\n" {
+			t.Fatalf("applied %q to %s", got, item.TargetPath)
+		}
 	}
 }
 
@@ -673,5 +851,51 @@ func TestIsManagedAgentsFile(t *testing.T) {
 
 	if IsManagedAgentsFile(filepath.Join(dir, "missing.md")) {
 		t.Error("missing file misdetected as managed")
+	}
+}
+
+// The Claude render drops the alean block and must get back the source's own
+// ending, so an imported file does not show a whitespace-only change.
+func TestAleanBlockRoundTripKeepsSourceEnding(t *testing.T) {
+	block := SuiteInstructionBlock{Tool: claudeRulesPlugin, Text: "## agent-lean rules\n\nrules\n"}
+	start, end := suiteBlockMarkers(claudeRulesPlugin)
+	for _, src := range []string{"", "X", "X\n", "X\n\n", "X\n\n\n", "X\r\n", "X\r\n\r\n"} {
+		patched, err := patchSuiteInstructionBlock(src, block)
+		if err != nil {
+			t.Fatalf("%q: patch: %v", src, err)
+		}
+		got, err := removeInstructionBlock(patched, claudeRulesPlugin, start, end)
+		if err != nil || got != src {
+			t.Fatalf("%q: round trip = %q, %v (patched %q)", src, got, err, patched)
+		}
+	}
+}
+
+// Editing the last user section with `dot ai agents author` must not swallow
+// the start marker of the managed block that follows it.
+func TestSectionEditKeepsFollowingManagedBlock(t *testing.T) {
+	block := SuiteInstructionBlock{Tool: claudeRulesPlugin, Text: "## agent-lean rules\n\nrules\n"}
+	start, end := suiteBlockMarkers(claudeRulesPlugin)
+	doc, err := setMarkdownSection("", "style", "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err = patchSuiteInstructionBlock(doc, block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err = setMarkdownSection(doc, "style", "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(doc, start) != 1 || strings.Count(doc, end) != 1 {
+		t.Fatalf("markers lost:\n%s", doc)
+	}
+	got, err := removeInstructionBlock(doc, claudeRulesPlugin, start, end)
+	if err != nil || got != "## style\nsecond\n" {
+		t.Fatalf("claude source = %q, %v", got, err)
+	}
+	if markdownSection(doc, "style") != "second" {
+		t.Fatalf("section = %q", markdownSection(doc, "style"))
 	}
 }
