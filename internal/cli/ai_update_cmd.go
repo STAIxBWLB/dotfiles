@@ -47,7 +47,7 @@ func runAIUpdate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if selectedConfig == nil {
-		return fmt.Errorf("AI tooling is not configured; run 'dot ai setup' to choose agents and tools")
+		return fmt.Errorf("AI tooling is not configured; run 'dot ai setup' to choose agents and shared skills")
 	}
 	selection := *selectedConfig
 	if cmd.Flags().Changed("tool") {

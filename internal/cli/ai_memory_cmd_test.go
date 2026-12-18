@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -511,46 +512,138 @@ func (fixedMetadata) RoundTrip(*http.Request) (*http.Response, error) {
 
 // dotfiles#582, dotfiles#588: dot stops managing ponytail, ripwire, Open Code
 // Review and GSD but leaves every installed copy alone. Claude and OpenCode are
-// selected, so the agent paths that once installed them run; a dry run keeps
-// the agents themselves uninstalled.
+// selected, so the agent paths that once installed them run. Every CLI an
+// add-on path would call is a spy that logs its arguments outside the home.
+// The dry run must leave the whole home as it was. The real apply may write
+// agent instructions and receipts, but it must keep the add-on files, the
+// staged skill link and the retired install records, and run no add-on command.
 func TestToolsApplyLeavesInstalledAddonsAlone(t *testing.T) {
-	offlineToolingHost(t)
-	home := t.TempDir()
-	writeCLITestFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}],"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`)
-	writeCLITestFile(t, filepath.Join(home, ".claude", "settings.json"), `{"enabledPlugins":{"ponytail@ponytail":true,"open-code-review@open-code-review":true}}`)
-	writeCLITestFile(t, filepath.Join(home, ".claude", "gsd-file-manifest.json"), `{"version":"1.0.0","files":{}}`)
-	writeCLITestFile(t, filepath.Join(home, ".local", "bin", "ripwire"), "#!/bin/sh\necho 1.0.0\n")
-	writeCLITestFile(t, filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router", "SKILL.md"), "fixture\n")
-	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"), `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`)
-	cfg := filepath.Join(t.TempDir(), "dot.yaml")
-	writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\", \"ripwire\", \"ocr\", \"gsd\"]\n      pins:\n        gsd-pi: \"1.0.0\"\n")
-	before := treeOf(t, home)
-	out, errOut, err := runDotForTest("--home", home, "--config", cfg, "--dry-run", "ai", "tools", "apply", "--json")
-	if err != nil {
-		t.Fatalf("%v\n%s", err, errOut)
-	}
-	var report struct {
-		Items []struct{ ID, Kind string }
-	}
-	if err := json.Unmarshal([]byte(out), &report); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	agents := map[string]bool{}
-	for _, item := range report.Items {
-		if item.Kind == "agent" {
-			agents[item.ID] = true
-		}
-		// Item IDs, not the whole output: detail fields carry home paths.
-		switch owner, _, _ := strings.Cut(item.ID, "/"); owner {
-		case "ponytail", "ripwire", "ocr", "gsd", "gsd-pi":
-			t.Fatalf("apply still manages %s:\n%s", item.ID, out)
-		}
-	}
-	if !agents["claude"] || !agents["opencode"] {
-		t.Fatalf("the agent paths did not run:\n%s", out)
-	}
-	if !reflect.DeepEqual(before, treeOf(t, home)) {
-		t.Fatal("apply changed the home holding installed add-ons")
+	for _, dry := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dry-run=%v", dry), func(t *testing.T) {
+			ps, err := exec.LookPath("ps")
+			if err != nil {
+				t.Skip("ps is required to take the maintenance slot")
+			}
+			offlineToolingHost(t)
+			// The maintenance slot checks its own start time with ps; nothing
+			// else is on PATH.
+			bin := t.TempDir()
+			if err := os.Symlink(ps, filepath.Join(bin, "ps")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			home := t.TempDir()
+			spyLog := filepath.Join(t.TempDir(), "calls.log")
+			// The agents sit at their native install paths and report the
+			// fixed latest version, so they are current and nothing installs.
+			stubs := map[string]string{"claude": ".local/bin/claude", "opencode": ".opencode/bin/opencode"}
+			for _, name := range []string{"ripwire", "ocr", "gsd", "npm", "bun"} {
+				stubs[name] = ".local/bin/" + name
+			}
+			for _, rel := range stubs {
+				path := filepath.Join(home, rel)
+				writeCLITestFile(t, path, "#!/bin/sh\necho \"${0##*/} $*\" >> '"+spyLog+"'\necho 1.0.0\n")
+				if err := os.Chmod(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			addonFiles := map[string]string{
+				filepath.Join(home, ".claude", "plugins", "installed_plugins.json"):                       `{"plugins":{"ponytail@ponytail":[{"scope":"user","version":"2.0.0","installPath":"/fixture"}],"open-code-review@open-code-review":[{"scope":"user","version":"1.0.0","installPath":"/fixture"}]}}`,
+				filepath.Join(home, ".claude", "gsd-file-manifest.json"):                                  `{"version":"1.0.0","files":{}}`,
+				filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router", "SKILL.md"): "fixture\n",
+				filepath.Join(home, ".config", "opencode", "opencode.json"):                               `{"plugin":["@dietrichgebert/ponytail@2.0.0"]}`,
+			}
+			for path, body := range addonFiles {
+				writeCLITestFile(t, path, body)
+			}
+			link := filepath.Join(home, ".claude", "skills", "ripwire-router")
+			linkTarget := filepath.Join(home, ".local", "share", "ripwire", "skills", "ripwire-router")
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(linkTarget, link); err != nil {
+				t.Fatal(err)
+			}
+			retiredReceipts := map[string]json.RawMessage{
+				"ripwire":         json.RawMessage(`{"provider":"installer","path":"` + filepath.Join(home, ".local", "bin", "ripwire") + `","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+				"ocr":             json.RawMessage(`{"provider":"npm","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+				"ocr/claude":      json.RawMessage(`{"provider":"native-plugin","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+				"gsd":             json.RawMessage(`{"provider":"installer","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+				"gsd-pi":          json.RawMessage(`{"provider":"npm","version":"1.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+				"ponytail/claude": json.RawMessage(`{"provider":"native-plugin","version":"2.0.0","status":"installed","checkedAt":"2026-01-01T00:00:00Z"}`),
+			}
+			receiptsPath := filepath.Join(home, ".local", "share", "dotfiles", "ai", "tooling-state.json")
+			seed, _ := json.Marshal(retiredReceipts)
+			writeCLITestFile(t, receiptsPath, string(seed))
+			cfg := filepath.Join(t.TempDir(), "dot.yaml")
+			writeCLITestFile(t, cfg, "modules:\n  ai:\n    enabled: true\n    tooling:\n      agents: [\"claude\", \"opencode\"]\n      tools: [\"ponytail\", \"ripwire\", \"ocr\", \"gsd\"]\n      pins:\n        gsd-pi: \"1.0.0\"\n")
+			before := treeOf(t, home)
+			args := []string{"--home", home, "--config", cfg, "ai", "tools", "apply", "--json"}
+			if dry {
+				args = append([]string{"--dry-run"}, args...)
+			}
+			out, errOut, err := runDotForTest(args...)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, errOut)
+			}
+			var report struct {
+				Items []struct{ ID, Kind string }
+			}
+			if err := json.Unmarshal([]byte(out), &report); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			agents := map[string]bool{}
+			for _, item := range report.Items {
+				if item.Kind == "resource" {
+					t.Fatalf("admission deferred the apply, so nothing was tested:\n%s", out)
+				}
+				if item.Kind == "agent" {
+					agents[item.ID] = true
+				}
+				// Item IDs, not the whole output: detail fields carry home paths.
+				switch owner, _, _ := strings.Cut(item.ID, "/"); owner {
+				case "ponytail", "ripwire", "ocr", "gsd", "gsd-pi":
+					t.Fatalf("apply still manages %s:\n%s", item.ID, out)
+				}
+			}
+			if !agents["claude"] || !agents["opencode"] {
+				t.Fatalf("the agent paths did not run:\n%s", out)
+			}
+			calls, _ := os.ReadFile(spyLog)
+			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				if call == "" || call == "claude --version" || call == "opencode --version" {
+					continue
+				}
+				t.Fatalf("apply ran an add-on command: %q\nall calls:\n%s", call, calls)
+			}
+			if dry {
+				if !reflect.DeepEqual(before, treeOf(t, home)) {
+					t.Fatal("the dry run changed the home holding installed add-ons")
+				}
+				return
+			}
+			for path, body := range addonFiles {
+				if got, err := os.ReadFile(path); err != nil || string(got) != body {
+					t.Fatalf("apply changed %s: %q %v", path, got, err)
+				}
+			}
+			if got, err := os.Readlink(link); err != nil || got != linkTarget {
+				t.Fatalf("apply changed the staged ripwire skill link: %q %v", got, err)
+			}
+			var after map[string]json.RawMessage
+			raw, err := os.ReadFile(receiptsPath)
+			if err != nil || json.Unmarshal(raw, &after) != nil {
+				t.Fatalf("receipts unreadable after apply: %v\n%s", err, raw)
+			}
+			for id, want := range retiredReceipts {
+				var wantV, gotV any
+				_ = json.Unmarshal(want, &wantV)
+				_ = json.Unmarshal(after[id], &gotV)
+				if !reflect.DeepEqual(wantV, gotV) {
+					t.Fatalf("apply changed the %s install record: %s", id, after[id])
+				}
+			}
+		})
 	}
 }
 
