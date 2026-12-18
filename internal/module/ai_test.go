@@ -270,6 +270,24 @@ func TestAIModuleLeavesActiveClaudeProfileSettingsAlone(t *testing.T) {
 			},
 		},
 		{
+			// A hard link is not a symlink, so this case is what pins the inode
+			// comparison on a case-sensitive filesystem too.
+			name: "rendered settings.json is a hard link to the profile's file",
+			setup: func(t *testing.T, home string) (string, string) {
+				dir := filepath.Join(home, "profile")
+				profile := filepath.Join(dir, "settings.json")
+				seedClaudeProfileSettings(t, profile)
+				dest := filepath.Join(home, ".config", "claude", "settings.json")
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(profile, dest); err != nil {
+					t.Fatalf("hard link: %v", err)
+				}
+				return dir, dest
+			},
+		},
+		{
 			// macOS keeps case apart from case only when the volume asks it to,
 			// so this case runs where the directory really is reachable under
 			// another spelling and skips elsewhere.
