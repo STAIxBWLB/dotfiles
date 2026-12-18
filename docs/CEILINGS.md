@@ -296,12 +296,18 @@ drop the injection.
 ## Cwd as the owner of busy unshaped work
 
 `internal/admission/uncovered.go` attributes uncovered heavy work to a
-repository by the process's cwd. A process that matches no build, test or
-install shape and is caught only by the CPU rule no longer blocks admission as
-unknown ownership when its cwd is observed to lie outside every repository
-(#294): an app launched from `/`, or a tool's state directory such as
-claude-mem's observer sessions. A job whose cwd could not be observed, or whose
-resolution failed for any other reason, still blocks.
+repository by the process's cwd. A process caught only by the CPU rule counts
+as host load when its cwd lies outside every repository (#294) or when the
+cwd is unreadable and `ps` confirms a different user owns the process (#608).
+For example, a busy system daemon with an unreadable cwd can still raise
+host pressure without blocking every repository as uncovered work.
+
+With an unobserved cwd, a build, test or install shape still blocks for any
+owner. CPU-only work also blocks if the caller owns it or the UID is unknown.
+If the cwd is readable but Git identity lookup fails, ownership remains
+unknown and the job blocks. On macOS, one unreadable PID leaves other
+readable cwds intact. A timed-out, killed or truncated probe leaves every
+cwd in the batch unobserved.
 
 So unshaped work that builds or tests a repository from a directory outside it,
 such as a Gradle daemon under `~/.gradle`, a VM process running a container

@@ -3,10 +3,12 @@ package admission
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +96,73 @@ func TestUncoveredJobsAreScopedButUnknownBlocks(t *testing.T) {
 	}
 }
 
+func TestUncoveredProcessOwners(t *testing.T) {
+	caller, other := os.Geteuid(), 0
+	if caller == 0 {
+		other = 1
+	}
+	table := fmt.Sprintf("101 1 %d 100.0 /usr/sbin/daemon sync\n"+
+		"102 1 %d 100.0 /usr/bin/node server.js\n"+
+		"103 1 %d 100.0 /usr/bin/make test\n"+
+		"104 1 ? 100.0 /usr/bin/worker\n", other, caller, other)
+	rows, parents, err := parseProcessTable(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := unownedHeavyJobs(rows, parents, 999, nil, DefaultUncoveredSettings())
+	if err != nil || len(jobs) != 4 {
+		t.Fatalf("before cwd lookup got %+v, err=%v, want all four jobs", jobs, err)
+	}
+	// Only a confirmed different owner exempts CPU-only work with no cwd.
+	want := []string{"node(pid=102,parent=1,repo=)", "make(pid=103,parent=1,repo=)", "worker(pid=104,parent=1,repo=)"}
+	for _, maintenance := range []bool{false, true} {
+		if got := filterUncovered(jobs, "/repo/.git", maintenance); !slices.Equal(got, want) {
+			t.Errorf("maintenance=%v: blockers=%v, want %v", maintenance, got, want)
+		}
+	}
+	// A readable cwd still counts, even if resolving its Git identity failed.
+	jobs[0].Directory = "/repo"
+	for _, repo := range []string{"", "/repo/.git"} {
+		jobs[0].Repository = repo
+		if got := filterUncovered(jobs[:1], "/repo/.git", false); len(got) != 1 {
+			t.Errorf("observed cwd with repo=%q lost its blocker", repo)
+		}
+	}
+}
+
+func TestLsofDirectoriesExitStatus(t *testing.T) {
+	mixed, exitOne := boundedOutput(t.Context(), "/bin/sh", "-c",
+		"printf 'p123\\nfcwd\\nn/other/repository\\np456\\n'; printf 'n/diagnostic\\n' >&2; exit 1")
+	var exitErr *exec.ExitError
+	if !errors.As(exitOne, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("expected lsof exit 1, got %v", exitOne)
+	}
+	if dirs := lsofDirectories(mixed, exitOne); len(dirs) != 1 || dirs[123] != "/other/repository" {
+		t.Errorf("mixed batch returned %v, want only the cwd of PID 123", dirs)
+	}
+	for _, tc := range []struct {
+		name, out string
+		err       error
+	}{
+		{"truncated", mixed + "n/partial", exitOne},
+		{"killed", mixed, exec.Command("/bin/sh", "-c", "kill -KILL $$").Run()},
+		{"other exit", mixed, exec.Command("/bin/sh", "-c", "exit 2").Run()},
+		{"failed start", mixed, exec.ErrNotFound},
+	} {
+		if dirs := lsofDirectories(tc.out, tc.err); len(dirs) != 0 {
+			t.Errorf("%s: trusted incomplete batch %v", tc.name, dirs)
+		}
+	}
+}
+
+func TestBoundedOutputRejectsTruncatedProbe(t *testing.T) {
+	// The child exits 1 even if the reader hits the output cap first.
+	out, err := boundedOutput(t.Context(), "/bin/sh", "-c", "head -c 2097153 /dev/zero; exit 1")
+	if out != "" || err == nil || !strings.Contains(err.Error(), "probe output exceeds") {
+		t.Fatalf("got %d bytes and %v, want no records and a size error", len(out), err)
+	}
+}
+
 func TestFailedLsofBatchDiscardsPartialOwnership(t *testing.T) {
 	dirs := lsofDirectories("p123\nn/other/repository\np456\n", context.DeadlineExceeded)
 	if len(dirs) != 0 {
@@ -120,7 +189,7 @@ func TestUserStateRootFollowsHome(t *testing.T) {
 // TestParseProcessTableNamesFromArgv0: tools started by absolute path are
 // classified by their real name, not a truncated comm column.
 func TestParseProcessTableNamesFromArgv0(t *testing.T) {
-	rows, parents, err := parseProcessTable("  101     1   5.0 /opt/homebrew/bin/go test ./...\n  102   101  99.0 /usr/bin/make -j2\n  103     1   0.1 /opt/homebrew/bin/dot ai memory bridge\n")
+	rows, parents, err := parseProcessTable("  101     1 501   5.0 /opt/homebrew/bin/go test ./...\n  102   101 501  99.0 /usr/bin/make -j2\n  103     1 501   0.1 /opt/homebrew/bin/dot ai memory bridge\n")
 	if err != nil || len(rows) != 3 || parents[102] != 101 {
 		t.Fatalf("rows=%+v parents=%v err=%v", rows, parents, err)
 	}
@@ -135,12 +204,12 @@ func TestParseProcessTableNamesFromArgv0(t *testing.T) {
 // no owner accounts for is uncovered.
 func TestUnownedHeavyJobsSkipsLeasedTrees(t *testing.T) {
 	rows, parents, err := parseProcessTable("" +
-		"  100     1   0.5 /opt/homebrew/bin/dot ai update\n" + // leased supervisor
-		"  101   100  50.0 /usr/local/bin/npm install -g x\n" + // its child: owned
-		"  102   101  90.0 /usr/local/bin/node install.js install\n" + // grandchild: owned
-		"  200     1  40.0 /opt/homebrew/bin/go test ./...\n" + // nobody's: uncovered
-		"  300     1   1.0 /bin/zsh\n" + // self's parent
-		"  301   300  80.0 /usr/bin/make -j2\n") // self's own child
+		"  100     1 501   0.5 /opt/homebrew/bin/dot ai update\n" + // leased supervisor
+		"  101   100 501  50.0 /usr/local/bin/npm install -g x\n" + // its child: owned
+		"  102   101 501  90.0 /usr/local/bin/node install.js install\n" + // grandchild: owned
+		"  200     1 501  40.0 /opt/homebrew/bin/go test ./...\n" + // nobody's: uncovered
+		"  300     1 501   1.0 /bin/zsh\n" + // self's parent
+		"  301   300 501  80.0 /usr/bin/make -j2\n") // self's own child
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,9 +232,9 @@ func TestFindUncoveredExcludesLeasedTrees(t *testing.T) {
 	t.Cleanup(func() { processTable = orig })
 	processTable = func(context.Context) (string, error) {
 		return "" +
-			"2000000100          1   0.5 /opt/homebrew/bin/dot ai update\n" +
-			"2000000101 2000000100  50.0 /usr/local/bin/npm install -g x\n" +
-			"2000000200          1  40.0 /opt/homebrew/bin/go test ./...\n", nil
+			"2000000100          1 501   0.5 /opt/homebrew/bin/dot ai update\n" +
+			"2000000101 2000000100 501  50.0 /usr/local/bin/npm install -g x\n" +
+			"2000000200          1 501  40.0 /opt/homebrew/bin/go test ./...\n", nil
 	}
 	got, err := FindUncovered(context.Background(), fixtureRepository(t), false, []int{2000000100}, DefaultUncoveredSettings())
 	if err != nil || len(got) != 1 || !strings.Contains(got[0], "pid=2000000200") {
@@ -197,8 +266,8 @@ func TestLeasedPIDsSkipsExpiredLeases(t *testing.T) {
 // slot (#267). Under its background lease the whole tree is covered.
 func TestBackgroundSyncLeaseCoversItsRsyncChild(t *testing.T) {
 	const self, dot, rsync = 9000, 4100, 4101
-	table := "4100 1 0.0 /opt/homebrew/bin/dot peer sync\n" +
-		"4101 4100 100.0 /opt/homebrew/bin/rsync -a --delete /Users/u/work/ peer:/Users/u/work/\n"
+	table := "4100 1 501 0.0 /opt/homebrew/bin/dot peer sync\n" +
+		"4101 4100 501 100.0 /opt/homebrew/bin/rsync -a --delete /Users/u/work/ peer:/Users/u/work/\n"
 	rows, parents, err := parseProcessTable(table)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +297,7 @@ func TestBackgroundSyncLeaseCoversItsRsyncChild(t *testing.T) {
 
 // A busy process with no build or test shape, whose cwd is known and lies
 // outside every repository, is host load: it never blocks as unknown ownership
-// (#294). Everything else that is unknown still blocks.
+// (#294). An unobserved cwd with no known owner still blocks.
 func TestCPUOnlyWorkOutsideRepositoriesDoesNotBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -294,7 +363,8 @@ func TestResolveJobDirectoriesMarksOutsideRepository(t *testing.T) {
 	if err := os.Remove(gone); err != nil {
 		t.Fatal(err)
 	}
-	jobs := resolveJobDirectories(context.Background(), []HeavyJob{{PID: os.Getpid()}, {PID: outside}, {PID: removed}})
+	// Include a missing PID to exercise a real mixed lsof batch on macOS.
+	jobs := resolveJobDirectories(t.Context(), []HeavyJob{{PID: os.Getpid()}, {PID: outside}, {PID: removed}, {PID: 2000000100}})
 	if jobs[0].Repository == "" || jobs[0].OutsideRepository {
 		t.Errorf("own process (in this repository): %+v, want a repository", jobs[0])
 	}
@@ -303,6 +373,9 @@ func TestResolveJobDirectoriesMarksOutsideRepository(t *testing.T) {
 	}
 	if jobs[2].OutsideRepository {
 		t.Errorf("child whose cwd was removed: %+v, want unknown ownership, not outside", jobs[2])
+	}
+	if jobs[3].Directory != "" {
+		t.Errorf("missing PID inherited a cwd: %+v", jobs[3])
 	}
 }
 
@@ -326,8 +399,8 @@ func TestExemptJobDoesNotMatchAnEmptyProject(t *testing.T) {
 
 func TestUnownedHeavyJobsMarksCPUOnly(t *testing.T) {
 	rows, parents, err := parseProcessTable("" +
-		"  400     1 150.0 /Users/x/.local/bin/claude --max-turns=1 --model=fast\n" +
-		"  401     1 150.0 /opt/homebrew/bin/cargo build --release\n")
+		"  400     1 501 150.0 /Users/x/.local/bin/claude --max-turns=1 --model=fast\n" +
+		"  401     1 501 150.0 /opt/homebrew/bin/cargo build --release\n")
 	if err != nil {
 		t.Fatal(err)
 	}
