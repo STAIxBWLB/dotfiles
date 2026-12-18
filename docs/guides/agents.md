@@ -114,6 +114,10 @@ contents. The asuite 0.1.3 default catalog installs the releases that supply
 these blocks: amem 0.45.0, vmem 0.18.0 and ares 0.7.0. If asuite is
 unavailable, apply warns and preserves the existing family blocks. It
 still removes the retired claude-mem block after backing up the source.
+`dot ai agents apply --dry-run` uses the saved blocks and previews that
+cleanup. It skips the refresh because starting the asuite launcher can
+write a lease. A real apply may therefore include newer instructions.
+
 amem has no resident worker, so dot writes no LaunchAgent for it. Clients
 without the setup hooks reach it through `amem ingest <agent>`.
 Curated handoffs below are separate from amem.
