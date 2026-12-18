@@ -595,6 +595,99 @@ func TestAgentsBrokenAleanMarkersAffectOnlyClaude(t *testing.T) {
 	}
 }
 
+func TestAgentsApplySharedTarget(t *testing.T) {
+	for _, name := range []string{"symlink", "hard link", "dangling symlink", "standard profile", "linked directory"} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("CODEX_HOME", "")
+			if name == "standard profile" {
+				t.Setenv("CODEX_HOME", filepath.Join(home, "active"))
+			}
+			mgr := NewAgentsManager(nil, home)
+			mustWriteFile(t, mgr.SSOTPath(), "# shared\n\n<!-- dotfiles:asuite:alean:start -->\nrules\n<!-- dotfiles:asuite:alean:end -->\n")
+			codex := filepath.Join(home, ".codex", "AGENTS.md")
+			other := filepath.Join(home, ".claude", "CLAUDE.md")
+			tools := []string{"qwen", "codex", "claude"}
+			if err := os.MkdirAll(filepath.Dir(codex), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if name == "linked directory" {
+				// The directory exists but neither name for the file does.
+				other = filepath.Join(home, ".qwen", "AGENTS.md")
+				if err := os.Symlink(".codex", filepath.Dir(other)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if name != "dangling symlink" {
+					mustWriteFile(t, codex, "user edit\n")
+				}
+				if name == "hard link" {
+					if err := os.Link(codex, other); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Symlink("../.codex/AGENTS.md", other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := snapshotTree(t, home)
+			for _, opts := range []ApplyOptions{{DryRun: true}, {}, {Force: true}} {
+				opts.Tools = tools
+				_, err := mgr.Apply(opts)
+				if err == nil || !strings.Contains(err.Error(), "same file") ||
+					!strings.Contains(err.Error(), codex) || !strings.Contains(err.Error(), other) {
+					t.Errorf("dry=%v force=%v: expected both conflicting paths, got %v", opts.DryRun, opts.Force, err)
+				}
+				if !sameTree(before, snapshotTree(t, home)) {
+					t.Fatal("shared target caused partial writes, state changes or backups")
+				}
+			}
+		})
+	}
+}
+
+func TestAgentsApplyUnresolvableTarget(t *testing.T) {
+	mgr, home := testAgentsManager(t)
+	mustWriteFile(t, mgr.SSOTPath(), "# shared\n")
+	claude, _ := mgr.TargetPath("claude")
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(claude, claude); err != nil {
+		t.Fatal(err)
+	}
+	_, err := mgr.Apply(ApplyOptions{Tools: []string{"codex", "claude"}, Force: true})
+	if err == nil || !strings.Contains(err.Error(), claude) || !strings.Contains(err.Error(), "links and permissions") {
+		t.Fatalf("expected a repair hint for the symlink loop, got %v", err)
+	}
+	if snapshotFile(t, mgr.StatePath()).exists || snapshotFile(t, filepath.Join(home, ".codex", "AGENTS.md")).exists {
+		t.Fatal("wrote state or another target before resolving the symlink loop")
+	}
+}
+
+func TestAgentsApplyDistinctLinkedTarget(t *testing.T) {
+	mgr, home := testAgentsManager(t)
+	mustWriteFile(t, mgr.SSOTPath(), "# shared\n")
+	claude, _ := mgr.TargetPath("claude")
+	if err := os.MkdirAll(filepath.Dir(claude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(home, "personal.md")
+	if err := os.Symlink(other, claude); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Apply(ApplyOptions{Tools: []string{"claude", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(snapshotFile(t, other).body, "# shared") {
+		t.Fatal("did not write through the independent Claude link")
+	}
+}
+
 func TestAgentsApplyPreviewUsesBothCodexProfiles(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
