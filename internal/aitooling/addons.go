@@ -22,8 +22,8 @@ func (e *Engine) addon(ctx context.Context, en Entry, s config.AIToolingConfig, 
 	var results []ItemResult
 	for _, agent := range s.Agents {
 		r := ItemResult{ID: en.ID + "/" + agent, Kind: "integration"}
-		switch {
-		case agent == "claude" || agent == "codex":
+		switch agent {
+		case "claude", "codex":
 			r = e.plugin(ctx, en.ID, agent, s.Pins[en.ID], op)
 		default:
 			r.Status = "partial"

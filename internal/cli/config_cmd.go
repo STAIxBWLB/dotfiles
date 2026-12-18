@@ -68,6 +68,10 @@ func runConfigExport(cmd *cobra.Command, args []string) error {
 	}
 
 	path := args[0]
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		p.DryRun("write the configuration to %s", path)
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("creating directory: %w", err)
 	}

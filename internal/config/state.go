@@ -825,10 +825,7 @@ func saveStateAt(path string, state *UserState) error {
 // writes another user's state, and the retired destination is judged against
 // that home's detected default, never the invoking user's.
 func saveStateAtForHome(path string, state *UserState, home string) error {
-	if err := state.Validate(); err != nil {
-		return fmt.Errorf("refusing to save invalid state: %w", err)
-	}
-	if err := checkSchemaDowngrade(path); err != nil {
+	if err := CheckSave(path, state); err != nil {
 		return err
 	}
 
@@ -969,6 +966,15 @@ func yamlMappingChild(mapping *yaml.Node, key string) *yaml.Node {
 // environment-variable table, because an escape hatch that appears only inside
 // an error message is a worse outcome than the refusal it relieves (D-20).
 const schemaForceEnv = "DOT_SCHEMA_FORCE"
+
+// CheckSave runs the checks a save of state to path makes before it writes,
+// so a preview refuses what the save would refuse.
+func CheckSave(path string, state *UserState) error {
+	if err := state.Validate(); err != nil {
+		return fmt.Errorf("refusing to save invalid state: %w", err)
+	}
+	return checkSchemaDowngrade(path)
+}
 
 // checkSchemaDowngrade refuses to overwrite a state file written by a newer
 // dot. yaml.v3 drops keys it does not know with a nil error, so the loss would

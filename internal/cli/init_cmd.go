@@ -170,6 +170,9 @@ func saveStateAndSummarize(cmd *cobra.Command, homeOverride string, state *confi
 	p := printerFrom(cmd)
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	if dry {
+		if err := config.CheckSave(statePathFor(homeOverride), state); err != nil {
+			return err
+		}
 		heading = "Dry run: configuration not saved."
 	} else if homeOverride != "" {
 		if err := config.SaveStateForHome(homeOverride, state); err != nil {

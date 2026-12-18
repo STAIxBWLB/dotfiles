@@ -175,4 +175,42 @@ func TestStateWritingCommandsHonorDryRun(t *testing.T) {
 	if strings.Contains(out, "dot apply") || strings.Contains(out, "Apply updated configuration") {
 		t.Fatalf("the reconfigure preview offered an apply of unsaved settings:\n%s", out)
 	}
+
+	// config export previews the write: an existing file is left as is and
+	// a missing directory is not created.
+	export := filepath.Join(t.TempDir(), "export.yaml")
+	if err := os.WriteFile(export, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "new", "export.yaml")
+	for _, target := range []string{export, missing} {
+		if _, errOut, err := runDotForTest("--home", saved, "--dry-run", "config", "export", target); err != nil {
+			t.Fatalf("dot config export --dry-run %s: %v\nstderr=%s", target, err, errOut)
+		}
+	}
+	if got, _ := os.ReadFile(export); string(got) != "old\n" {
+		t.Fatalf("the export preview rewrote %s:\n%s", export, got)
+	}
+	if _, err := os.Stat(filepath.Dir(missing)); !os.IsNotExist(err) {
+		t.Fatalf("the export preview created %s (err=%v)", filepath.Dir(missing), err)
+	}
+
+	// A preview refuses what the save would refuse: a state file from a
+	// newer dot stays as is and the reason is reported.
+	newer := t.TempDir()
+	newerPath := config.StatePathForHome(newer)
+	newerBody := "schema_version: 999\nname: Test\n"
+	if err := os.MkdirAll(filepath.Dir(newerPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newerPath, []byte(newerBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, err = runDotForTest("--home", newer, "--yes", "--dry-run", "init", "--detect", "--force")
+	if err == nil || !strings.Contains(err.Error()+errOut, "newer dot") {
+		t.Fatalf("dot init --detect --force --dry-run over a newer state: err=%v stderr=%s", err, errOut)
+	}
+	if got, _ := os.ReadFile(newerPath); string(got) != newerBody {
+		t.Fatalf("the init preview rewrote the newer state file:\n%s", got)
+	}
 }
