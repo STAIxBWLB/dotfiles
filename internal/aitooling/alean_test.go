@@ -221,6 +221,13 @@ func TestDisabledRulesPluginIsEnabled(t *testing.T) {
 	if plugin.Status != "planned" || !strings.Contains(plugin.Detail, "plugin update") || !strings.Contains(plugin.Detail, "stays disabled") {
 		t.Fatalf("update preview = %+v", plugin)
 	}
+	// After a real update a plugin that stays off counts as disabled, not as
+	// pending trust, and keeps the version it was updated to.
+	plugin = ItemResult{ID: "alean/claude", Installed: "0.5.0", Status: "pending-trust"}
+	e.enableClaudePlugin(context.Background(), &plugin, aleanSelector, Update)
+	if plugin.Status != "disabled" || !strings.Contains(plugin.Detail, "updated to 0.5.0") {
+		t.Fatalf("update = %+v", plugin)
+	}
 	// dot ai tools apply and dot apply run Ensure without the person's
 	// selection: the plugin stays off.
 	e.opts.Reselect = false

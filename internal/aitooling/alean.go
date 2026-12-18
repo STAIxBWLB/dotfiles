@@ -343,8 +343,13 @@ func (e *Engine) enableClaudePlugin(ctx context.Context, r *ItemResult, selector
 		// keep reporting the step they plan or ran.
 		off := "the plugin stays disabled in the Claude Code profile " + e.profile("claude") + "; select it again with dot ai setup, or run " + enable
 		switch r.Status {
-		case "planned", "updated", "pending-trust":
+		case "planned":
 			r.Detail += "; " + off
+		case "updated", "pending-trust":
+			// Its files were updated; a plugin that stays off has no hook
+			// to trust, so it counts as disabled, not pending.
+			r.Status = "disabled"
+			r.Detail = "updated to " + r.Installed + " but " + off
 		default:
 			r.Status = "disabled"
 			r.Detail = "installed but " + off
