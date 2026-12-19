@@ -20,16 +20,16 @@ func TestResolveKey(t *testing.T) {
 	dir := t.TempDir()
 	src := KeySource{Env: "DOT_MODELS_FIXTURE_UNSET_626", DotEnv: filepath.Join(dir, "keys.env")}
 	t.Setenv("OTHER_TOKEN", "unchanged")
-	if got := resolveKey(src); got != "" {
+	if got := resolveKey("qwen", src); got != "" {
 		t.Fatal("absent env file supplied a key")
 	}
-	if resolveKey(KeySource{Env: src.Env, DotEnv: dir}) != "" {
+	if resolveKey("qwen", KeySource{Env: src.Env, DotEnv: dir}) != "" {
 		t.Fatal("accepted non-file key source")
 	}
 	if err := os.WriteFile(src.DotEnv, []byte("OTHER_TOKEN=other\nexport "+src.Env+" = 'file#key=value'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if resolveKey(src) != "file#key=value" {
+	if resolveKey("qwen", src) != "file#key=value" {
 		t.Fatal("named assignment missing")
 	}
 	if os.Getenv("OTHER_TOKEN") != "unchanged" {
@@ -37,19 +37,19 @@ func TestResolveKey(t *testing.T) {
 	}
 	for _, line := range []string{"OTHER_TOKEN=other", src.Env + "='unclosed", src.Env + "= # empty"} {
 		modelFile(t, src.DotEnv, line)
-		if resolveKey(src) != "" {
+		if resolveKey("qwen", src) != "" {
 			t.Fatal("missing or malformed key was accepted")
 		}
 	}
 	t.Setenv(src.Env, "environment")
-	if resolveKey(src) != "environment" {
+	if resolveKey("qwen", src) != "environment" {
 		t.Fatal("env must win over file")
 	}
 	t.Setenv(src.Env, "")
-	if resolveKey(src) != "" {
+	if resolveKey("qwen", src) != "" {
 		t.Fatal("an empty but set variable must not fall back to the file")
 	}
-	if resolveKey(KeySource{Literal: testKey}) != testKey {
+	if resolveKey("qwen", KeySource{Literal: testKey}) != testKey {
 		t.Fatal("missing literal")
 	}
 }
@@ -92,11 +92,14 @@ func TestProbeAgentKeyFile(t *testing.T) {
 	}{
 		{"qwen", "duplicate", name + "=old\n" + name + "=current", "current"},
 		{"qwen", "comment", name + "=current#comment", "current"},
+		{"qwen", "backticks", name + "=`current#inside` #outside", "current#inside"},
 		{"qwen", "quoted", name + "=old\nexport " + name + " = \"current#inside\" #outside", "current#inside"},
 		{"qwen", "cleared", name + "=old\n" + name + "=#cleared", ""},
 		{"qwen", "unrelated multiline", "OTHER='long\n" + name + "=wrong\nvalue'", ""},
 		{"jcode", "duplicate", name + "=first\n" + name + "=second", "first"},
+		{"jcode", "empty", name + "=''", ""},
 		{"jcode", "literal hash", name + "=first #suffix", "first #suffix"},
+		{"jcode", "boundary", name + "=" + string(utf8BOM) + "'current' ", "current"},
 		{"jcode", "exact assignment", "export " + name + "=old\n " + name + "=other\n" + name + " =wrong\n" + name + "=current", "current"},
 		{"jcode", "first usable", name + "=''\n" + name + "=\" first \"\n" + name + "=second", "first"},
 	} {
@@ -125,6 +128,27 @@ func TestProbeAgentKeyFile(t *testing.T) {
 	}
 }
 
+func TestResolveKeyInvalidFile(t *testing.T) {
+	const name = "DOT_MODELS_INVALID_633"
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	modelFile(t, "relative.env", name+"=relative\n")
+	if resolveKey("qwen", KeySource{Env: name, DotEnv: "relative.env"}) != "" {
+		t.Fatal("accepted a relative key file")
+	}
+	src := KeySource{Env: name, DotEnv: filepath.Join(t.TempDir(), "large.env")}
+	modelFile(t, src.DotEnv, name+"=stale\n"+strings.Repeat(" ", 4<<20))
+	if resolveKey("qwen", src) != "" {
+		t.Fatal("partial file supplied a stale key")
+	}
+	if jcodeFileKey("export KEY=other", "export KEY") != "" {
+		t.Fatal("invalid jcode variable name was accepted")
+	}
+}
+
 func TestProbeCacheQuery(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +173,9 @@ func TestProbeCacheQuery(t *testing.T) {
 		t.Fatal("query slashes must distinguish routes and path slashes must not")
 	}
 	target.BaseURL = other.BaseURL
-	report = inspectFixture(t, opts, target)
+	invalid := target
+	invalid.Agent, invalid.BaseURL = "opencode", "https://private-user:private-pass@example.invalid/private-route?route=/"
+	report = inspectFixture(t, opts, target, invalid)
 	if len(report.History) != 1 || report.History[0].Field != "resolved_model" {
 		t.Fatal("expected a recorded model change")
 	}
@@ -161,7 +187,7 @@ func TestProbeCacheQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, private := range []string{testKey, "private-route", "route="} {
+	for _, private := range []string{testKey, "private-user", "private-pass", "private-route", "route="} {
 		if strings.Contains(string(out)+string(raw), private) {
 			t.Fatal("request data escaped into the report or state")
 		}

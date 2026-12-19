@@ -1,7 +1,6 @@
 package aimodels
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,11 +13,13 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Look up only the configured name. Never source a shell file or add its
 // assignments to the process environment.
-func resolveKey(source KeySource) string {
+func resolveKey(agent string, source KeySource) string {
 	if source.Env == "" {
 		return strings.TrimSpace(source.Literal)
 	}
@@ -34,30 +35,80 @@ func resolveKey(source KeySource) string {
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	f, err := os.Open(source.DotEnv)
+	// Use discovery's bounded read. A partial file could hide a later
+	// assignment that clears or replaces a key.
+	data, _, err := readAgentFile(source.DotEnv)
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
-	lines := bufio.NewScanner(f)
-	for lines.Scan() {
-		name, value, ok := strings.Cut(strings.TrimSpace(lines.Text()), "=")
-		if !ok || strings.TrimSpace(strings.TrimPrefix(name, "export ")) != source.Env {
-			continue
+	if agent == "jcode" {
+		return jcodeFileKey(string(data), source.Env)
+	}
+	return qwenFileKey(string(bytes.TrimPrefix(data, utf8BOM)), source.Env)
+}
+
+// Match whole dotenv assignments, including quoted lines belonging to
+// other names. An apparent assignment inside such a value is just text.
+var dotenvAssignment = regexp.MustCompile(
+	`(?m)^[ \t]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=|:[ \t]+)[ \t]*` +
+		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|` + "`(?:\\\\`|[^`])*`" + `|[^#\n]*)[ \t]*(?:#[^\n]*)?$`)
+
+func qwenFileKey(data, name string) string {
+	data = strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n")
+	var value string
+	for {
+		match := dotenvAssignment.FindStringSubmatchIndex(data)
+		if match == nil {
+			break
 		}
-		value = strings.TrimSpace(value)
-		if len(value) > 0 && (value[0] == '"' || value[0] == '\'') {
-			quoted, _, closed := strings.Cut(value[1:], value[:1])
-			if !closed {
-				return ""
-			}
-			return quoted
+		if data[match[2]:match[3]] == name {
+			value = strings.TrimSpace(data[match[4]:match[5]])
 		}
-		if strings.HasPrefix(value, "#") {
+		data = data[match[1]:]
+	}
+	if len(value) > 0 && strings.ContainsAny(value[:1], "'\"`") {
+		if len(value) < 2 || value[0] != value[len(value)-1] {
 			return ""
 		}
-		literal, _, _ := strings.Cut(value, " #")
-		return strings.TrimSpace(literal)
+		quoted := value[1 : len(value)-1]
+		if value[0] == '"' {
+			quoted = strings.ReplaceAll(strings.ReplaceAll(quoted, `\n`, "\n"), `\r`, "\r")
+		}
+		return quoted
+	}
+	return value
+}
+
+var jcodeKeyName = regexp.MustCompile(`^[A-Z0-9_]+$`)
+
+// Match the exact set of invisible boundaries used by jcode-provider-env.
+func jcodeKeyBoundary(r rune) bool {
+	const (
+		zeroWidthSpace     = '​'
+		zeroWidthNonJoiner = '‌'
+		zeroWidthJoiner    = '‍'
+		wordJoiner         = '⁠'
+	)
+	bom, _ := utf8.DecodeRune(utf8BOM)
+	return unicode.IsSpace(r) || r == bom || r == zeroWidthSpace ||
+		r == zeroWidthNonJoiner || r == zeroWidthJoiner || r == wordJoiner
+}
+
+// jcode-provider-env accepts the first usable literal NAME= line. It
+// strips boundary whitespace and quotes, but treats # as part of the key.
+func jcodeFileKey(data, name string) string {
+	if !jcodeKeyName.MatchString(name) || !utf8.ValidString(data) {
+		return ""
+	}
+	prefix := name + "="
+	for line := range strings.SplitSeq(data, "\n") {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			value = strings.Trim(strings.TrimFunc(value, jcodeKeyBoundary), `"`)
+			value = strings.TrimFunc(strings.Trim(value, "'"), jcodeKeyBoundary)
+			if value != "" {
+				return value
+			}
+		}
 	}
 	return ""
 }
@@ -150,11 +201,14 @@ func unknownModel(body []byte) bool {
 		Error   json.RawMessage
 		Message string
 		Code    string
+		Detail  any
 	}
 	if json.Unmarshal(body, &response) != nil {
 		return missingModel.Match(body)
 	}
-	return missingModel.Match(response.Error) || missingModel.MatchString(response.Code) || missingModel.MatchString(response.Message)
+	detail, _ := response.Detail.(string)
+	return missingModel.Match(response.Error) || missingModel.MatchString(response.Code) ||
+		missingModel.MatchString(response.Message) || missingModel.MatchString(detail)
 }
 
 type requestID struct{ base, model, key string }
@@ -164,13 +218,22 @@ type probeResult struct {
 }
 type probeCache map[requestID]probeResult
 
+// Keep the raw query intact. A slash there can select a different backend.
+func probeBase(base string) string {
+	end := strings.IndexAny(base, "?#")
+	if end < 0 {
+		end = len(base)
+	}
+	return strings.TrimRight(base[:end], "/") + base[end:]
+}
+
 // Cache failures too. A shared alias may be billed even if the response is lost.
 func (probes probeCache) run(ctx context.Context, t Target, timeout time.Duration) probeResult {
-	key := resolveKey(t.Key)
+	key := resolveKey(t.Agent, t.Key)
 	if key == "" {
 		return probeResult{failure: &probeError{status: "auth-missing"}}
 	}
-	id := requestID{strings.TrimRight(t.BaseURL, "/"), t.Model, key}
+	id := requestID{probeBase(t.BaseURL), t.Model, key}
 	if res, ok := probes[id]; ok {
 		return res
 	}
