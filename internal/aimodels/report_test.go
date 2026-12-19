@@ -1,7 +1,9 @@
 package aimodels
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -210,6 +212,85 @@ func TestInterleavedModelProbes(t *testing.T) {
 		len(saved.History) != 2 || saved.History[0] != second.Changes[0] || saved.History[1] != first.report.Changes[0] ||
 		!slices.Equal(saved.History, first.report.History) || calls.Load() != 3 {
 		t.Fatal("overlapping writes lost an observation or its history")
+	}
+}
+
+// A second run can refresh the same route while the first waits for a
+// different agent. Finishing last must not roll that newer result back.
+func TestInterleavedModelProbesSameRoute(t *testing.T) {
+	opts := Options{Home: t.TempDir(), Probe: true}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 2 {
+			other := Target{Agent: "pi", BaseURL: "http://" + r.Host, Model: "first", Key: KeySource{Literal: testKey}}
+			report, err := Inspect(r.Context(), []Target{other}, opts)
+			if err != nil || len(report.Agents) != 1 || report.Agents[0].ResolvedModel != "model-3" {
+				t.Error("concurrent refresh failed")
+			}
+		}
+		fmt.Fprintf(w, `{"model":"model-%d"}`, n)
+	}))
+	defer server.Close()
+	first := Target{Agent: "pi", BaseURL: server.URL, Model: "first", Key: KeySource{Literal: testKey}}
+	second := Target{Agent: "qwen", BaseURL: server.URL, Model: "second", Key: KeySource{Literal: testKey}}
+	run := inspectFixture(t, opts, first, second)
+	if run.Agents[0].ResolvedModel != "model-1" || len(run.Changes) != 0 {
+		t.Fatal("the late run must report its own sample without a backwards change")
+	}
+	saved := inspectFixture(t, Options{Home: opts.Home, History: true}, first, second)
+	if saved.Agents[0].ResolvedModel != "model-3" || saved.Agents[1].ResolvedModel != "model-2" || len(saved.History) != 0 {
+		t.Fatal("an older sample replaced a newer observation or introduced a backwards change")
+	}
+}
+
+func TestModelStateLockContention(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ai", "models.json")
+	release, err := lockModelState(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	unexpected, err := lockModelState(ctx, file)
+	release()
+	if unexpected != nil {
+		unexpected()
+		t.Fatal("two writers acquired the same lock")
+	}
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("expected an actionable lock cancellation, got %v", err)
+	}
+	release, err = lockModelState(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	modelFile(t, file, "blocked")
+	if release, err := lockModelState(t.Context(), filepath.Join(file, "state")); err == nil {
+		release()
+		t.Fatal("accepted a regular file as the lock directory")
+	}
+}
+
+func TestModelStateRechecksVersionBeforeSave(t *testing.T) {
+	opts := Options{Home: t.TempDir(), Probe: true}
+	file := filepath.Join(opts.Home, ".local", "share", "dotfiles", "ai", "models.json")
+	modelFile(t, file, `{"version":1,"last":{},"records":{}}`)
+	const newer = `{"version":2,"last":{},"records":{}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := os.WriteFile(file, []byte(newer), 0600); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"model":"demo"}`)
+	}))
+	defer server.Close()
+	target := Target{Agent: "pi", BaseURL: server.URL, Model: "demo", Key: KeySource{Literal: testKey}}
+	if _, err := Inspect(t.Context(), []Target{target}, opts); err == nil || !strings.Contains(err.Error(), "unsupported") {
+		t.Fatal("did not refuse a newer state written during the probe")
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != newer {
+		t.Fatal("probe overwrote the newer state")
 	}
 }
 
