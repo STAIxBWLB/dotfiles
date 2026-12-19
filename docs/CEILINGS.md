@@ -310,11 +310,13 @@ unknown and the job blocks. On macOS, one unreadable PID leaves other
 readable cwds intact. If the probe times out, is killed or returns truncated
 output, every job in the batch blocks admission, regardless of its owner. A
 root caller can read every cwd, so `lsof` exiting 1 with no record at all is
-not a completed probe there either: every job in the batch blocks once
+not a completed probe there either: every job in the batch blocks that
+attempt, and every later attempt while `lsof` keeps failing the same way
 (#616). The same exit and silence also appear when every probed process has
-already exited, and telling those apart would mean reading `lsof`'s stderr;
-the next attempt no longer sees those processes, so that single refused
-attempt is the accepted cost.
+already exited, and telling those apart would mean reading `lsof`'s stderr.
+Those processes are gone from the next scan, so a job that merely finished
+costs one refused attempt; a refusal that repeats is the accepted cost of
+never trusting an empty answer about a root caller's batch.
 
 So unshaped work that builds or tests a repository from a directory outside it,
 such as a Gradle daemon under `~/.gradle`, a VM process running a container
