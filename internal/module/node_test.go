@@ -58,7 +58,7 @@ func TestNodeModule_CheckReportsMissingBunfig(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("Check did not report the missing global bunfig as %q; changes: %+v", want, res.Changes)
+	t.Fatalf("missing %q in Check changes %+v", want, res.Changes)
 }
 
 func TestNodeModule_ApplyWritesBunfigOnce(t *testing.T) {
@@ -70,7 +70,7 @@ func TestNodeModule_ApplyWritesBunfigOnce(t *testing.T) {
 		t.Fatalf("first Apply: %v", err)
 	}
 	if !slices.Contains(first.Messages, "wrote "+dest) {
-		t.Errorf("first Apply did not report writing %s; messages: %q", dest, first.Messages)
+		t.Errorf("missing write of %s in first Apply messages %q", dest, first.Messages)
 	}
 	body, err := os.ReadFile(dest)
 	if err != nil {
@@ -93,7 +93,7 @@ func TestNodeModule_ApplyWritesBunfigOnce(t *testing.T) {
 		t.Fatalf("second Apply: %v", err)
 	}
 	if slices.Contains(second.Messages, "wrote "+dest) {
-		t.Errorf("second Apply rewrote %s; messages: %q", dest, second.Messages)
+		t.Errorf("second Apply reported another write of %s", dest)
 	}
 	after, err := os.ReadFile(dest)
 	if err != nil {

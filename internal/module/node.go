@@ -14,7 +14,7 @@ var globalNpmPackages = []string{
 	"@tobilu/qmd", // local search engine for markdown/docs
 }
 
-// NodeModule manages npm/pnpm configuration and global tools.
+// NodeModule manages npm, pnpm and Bun configuration and global tools.
 type NodeModule struct{}
 
 func (m *NodeModule) Name() string { return "node" }
@@ -33,6 +33,19 @@ func pnpmNpmrcFile(rc *RunContext) templatedFile {
 	}
 }
 
+func bunfigPath(rc *RunContext) string {
+	return filepath.Join(rc.HomeDir, ".bunfig.toml")
+}
+
+func bunfigFile(rc *RunContext) templatedFile {
+	return templatedFile{
+		templatePath: "node/bunfig.toml.tmpl",
+		destPath:     bunfigPath(rc),
+		isTemplate:   true,
+		perm:         0644,
+	}
+}
+
 // pnpmDirs returns the directories pnpm expects for its virtual-store/store/cache.
 func pnpmDirs(rc *RunContext) []string {
 	return []string{
@@ -44,7 +57,7 @@ func pnpmDirs(rc *RunContext) []string {
 }
 
 func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
-	changes, err := checkTemplatedFiles(rc, []templatedFile{pnpmNpmrcFile(rc)})
+	changes, err := checkTemplatedFiles(rc, []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)})
 	if err != nil {
 		return nil, err
 	}
@@ -161,8 +174,8 @@ func (m *NodeModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, e
 		}
 	}
 
-	// Render and write pnpm npmrc
-	fileMessages, err := applyTemplatedFiles(rc, []templatedFile{pnpmNpmrcFile(rc)})
+	// Render and write the pnpm npmrc and the global bunfig
+	fileMessages, err := applyTemplatedFiles(rc, []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)})
 	if err != nil {
 		return nil, err
 	}
