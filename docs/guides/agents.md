@@ -355,6 +355,14 @@ directories. With neither set, Qwen, pi and jcode honor `QWEN_HOME`,
 `OPENCODE_CONFIG_DIR` or the `opencode` directory under `XDG_CONFIG_HOME`.
 The location map follows the same XDG configuration root as `dot`.
 
+Before probing, check the endpoint and key source in each config. If the
+named key is unset, `dot` looks for it in Qwen's `.env` or the jcode
+provider's `env_file`. For jcode, `dot` uses absolute paths as given and
+resolves relative names under the jcode home's `config/jcode/`. A missing
+file gives `auth-missing`. The native client may use a different directory
+when `JCODE_HOME` is unset or skip an absolute or nonstandard filename.
+Set the named environment variable to use the same key in both.
+
 ## Adaptive Work Policies
 
 `modules.ai.policy` describes validated operating choices separately from agent

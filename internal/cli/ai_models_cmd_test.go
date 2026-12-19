@@ -134,6 +134,38 @@ func TestAIModelsUsageAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestAIModelsMissingJcodeEnvFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	for _, name := range []string{"DOTFILES_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(name, "")
+	}
+	const name = "DOT_TEST_MISSING_JCODE_KEY"
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	writeCLITestFile(t, filepath.Join(home, ".jcode", "config.toml"), fmt.Sprintf(`[provider]
+default_provider = "lab"
+default_model = "coding"
+[providers.lab]
+base_url = %q
+api_key_env = %q
+env_file = "lab.env"
+`, srv.URL, name))
+	// The path supplied by Discover is missing. Never search a different
+	// config directory for a file of the same name.
+	writeCLITestFile(t, filepath.Join(home, ".config", "jcode", "lab.env"), name+"=unrelated-key\n")
+	out, diag, err := runDotForTest("ai", "models", "--probe", "--json")
+	if err != nil || calls.Load() != 0 || !strings.Contains(out, `"status":"auth-missing"`) || strings.Contains(out+diag, "unrelated-key") {
+		t.Fatalf("missing jcode env_file must report auth-missing without a request (calls %d)", calls.Load())
+	}
+}
+
 func TestAIModelsDiscoveryToProbe(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
