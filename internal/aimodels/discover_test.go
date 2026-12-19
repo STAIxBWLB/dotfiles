@@ -98,6 +98,9 @@ func TestDiscoverMalformedConfigKeepsReading(t *testing.T) {
 		if strings.Contains(err.Error(), "MALFORMED_TEST_TOKEN") {
 			t.Errorf("error leaks the key value: %v", err)
 		}
+		if !strings.Contains(err.Error(), "fix the file so discovery reads this agent again") {
+			t.Errorf("error names no next step: %v", err)
+		}
 	}
 	want := []Target{
 		{
@@ -331,6 +334,47 @@ func TestDiscoverQwenLegacyAuthBaseURL(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(targets, want) {
 		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+// TestDiscoverQwenReadsCommentsAndBOM pins the loader qwen-code uses,
+// JSON.parse(stripJsonComments(stripUtf8Bom(raw))): a file that loader reads
+// cannot be one discovery calls malformed.
+func TestDiscoverQwenReadsCommentsAndBOM(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), "\xef\xbb\xbf"+`{
+  // qwen-code strips this comment before parsing
+  "model": {"name": "coding"},
+  "security": {"auth": {"selectedType": "qwen-oauth", "baseUrl": "http://commented.gateway.test:8443/v1"}}
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("comment and BOM failed the file: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "qwen",
+		BaseURL: "http://commented.gateway.test:8443/v1",
+		Model:   "coding",
+		Source:  filepath.Join(home, ".qwen", "settings.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+// TestDiscoverQwenUnterminatedCommentNamesFile pins that the comment stripping
+// qwen-code does before parsing fails on that input too, naming the file rather
+// than leaving the agent out silently.
+func TestDiscoverQwenUnterminatedCommentNamesFile(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".qwen", "settings.json")
+	writeFixture(t, path, `{"model": {"name": "coding"}} /* unterminated`)
+	targets, errs := Discover(home, noEnv)
+	if len(targets) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
+		t.Fatalf("want one error naming %s, got targets %#v, errors %v", path, targets, errs)
+	}
+	if !strings.Contains(errs[0].Error(), "close it with */") {
+		t.Fatalf("error names no next step: %v", errs[0])
 	}
 }
 
@@ -606,6 +650,37 @@ func TestDiscoverOpencodeEmbeddedEnvReferenceNamesNoKey(t *testing.T) {
 	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
   "model": "lab/coding",
   "provider": {"lab": {"options": {"baseURL": "http://opencode.gateway.test:8443/v1", "apiKey": "Bearer {env:OPENCODE_TEST_KEY}"}}}
+}`)
+	getenv := func(name string) string {
+		if name == "OPENCODE_CONFIG_DIR" {
+			return dir
+		}
+		return ""
+	}
+	targets, errs := Discover(t.TempDir(), getenv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "opencode",
+		BaseURL: "http://opencode.gateway.test:8443/v1",
+		Model:   "coding",
+		Key:     KeySource{},
+		Source:  filepath.Join(dir, "opencode.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+// TestDiscoverOpencodeTwoEnvReferencesNameNoKey pins that two references
+// written back to back are not one reference: the name between them would carry
+// a `}`, so discovery reports no key instead of a malformed name.
+func TestDiscoverOpencodeTwoEnvReferencesNameNoKey(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
+  "model": "lab/coding",
+  "provider": {"lab": {"options": {"baseURL": "http://opencode.gateway.test:8443/v1", "apiKey": "{env:OPENCODE_TEST_KEY}{env:OTHER_TEST_KEY}"}}}
 }`)
 	getenv := func(name string) string {
 		if name == "OPENCODE_CONFIG_DIR" {

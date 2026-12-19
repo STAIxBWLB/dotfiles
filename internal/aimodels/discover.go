@@ -182,8 +182,15 @@ func discoverQwen(home string) ([]Target, error) {
 		return nil, err
 	}
 	var settings qwenSettings
-	if err := json.Unmarshal(data, &settings); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	// qwen-code loads settings.json with JSON.parse(stripJsonComments(
+	// stripUtf8Bom(raw))), so a comment or a byte order mark it accepts cannot
+	// be a file discovery calls malformed.
+	document, err := stripJSONComments(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if err != nil {
+		return nil, unreadableConfig(path, err)
+	}
+	if err := json.Unmarshal(document, &settings); err != nil {
+		return nil, unreadableConfig(path, err)
 	}
 	if settings.Model.Name == "" {
 		return nil, nil
@@ -281,7 +288,7 @@ func discoverPi(home string) ([]Target, error) {
 	}
 	var settings piSettings
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return nil, fmt.Errorf("%s: %w", settingsPath, err)
+		return nil, unreadableConfig(settingsPath, err)
 	}
 	if settings.DefaultProvider == "" || settings.DefaultModel == "" {
 		return nil, nil
@@ -293,7 +300,7 @@ func discoverPi(home string) ([]Target, error) {
 	}
 	var models piModels
 	if err := json.Unmarshal(data, &models); err != nil {
-		return nil, fmt.Errorf("%s: %w", modelsPath, err)
+		return nil, unreadableConfig(modelsPath, err)
 	}
 	provider, ok := models.Providers[settings.DefaultProvider]
 	if !ok || provider.BaseURL == "" {
@@ -408,7 +415,9 @@ func envReference(value string) (string, bool) {
 		return "", false
 	}
 	name := strings.TrimSpace(value[len(prefix) : len(value)-1])
-	if name == "" {
+	// A name that holds `}` means two references were written back to back, so
+	// this value is not one reference and holds no key.
+	if name == "" || strings.ContainsRune(name, '}') {
 		return "", false
 	}
 	return name, true
@@ -422,7 +431,7 @@ func discoverJcode(home string) ([]Target, error) {
 	}
 	config, err := jcodeTables(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, unreadableConfig(path, err)
 	}
 	provider := config.scalars["provider"]["default_provider"]
 	if provider == "" {
@@ -500,10 +509,10 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 		var layer opencodeSettings
 		document, err := jsoncDocument(data)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, unreadableConfig(path, err)
 		}
 		if err := json.Unmarshal(document, &layer); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, unreadableConfig(path, err)
 		}
 		mergeOpencode(&settings, layer, path, endpointSource)
 	}
@@ -593,49 +602,22 @@ func readAgentFile(path string) (data []byte, present bool, err error) {
 	return data, true, nil
 }
 
+// unreadableConfig names the file and the next step: discovery leaves this
+// agent out until the file parses.
+func unreadableConfig(path string, err error) error {
+	return fmt.Errorf("%s: %w; fix the file so discovery reads this agent again", path, err)
+}
+
 // jsoncDocument strips the comments and trailing commas opencode accepts
 // (JSONC), leaving everything else byte for byte so json errors still point at
 // the original text.
 func jsoncDocument(data []byte) ([]byte, error) {
-	stripped := make([]byte, 0, len(data))
-	inString, escaped := false, false
-	for i := 0; i < len(data); i++ {
-		char := data[i]
-		if inString {
-			stripped = append(stripped, char)
-			switch {
-			case escaped:
-				escaped = false
-			case char == '\\':
-				escaped = true
-			case char == '"':
-				inString = false
-			}
-			continue
-		}
-		switch {
-		case char == '"':
-			inString = true
-			stripped = append(stripped, char)
-		case char == '/' && i+1 < len(data) && data[i+1] == '/':
-			for i < len(data) && data[i] != '\n' {
-				i++
-			}
-			if i < len(data) {
-				stripped = append(stripped, '\n')
-			}
-		case char == '/' && i+1 < len(data) && data[i+1] == '*':
-			end := bytes.Index(data[i+2:], []byte("*/"))
-			if end < 0 {
-				return nil, errors.New("unterminated block comment")
-			}
-			i += end + 3
-		default:
-			stripped = append(stripped, char)
-		}
+	stripped, err := stripJSONComments(data)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]byte, 0, len(stripped))
-	inString, escaped = false, false
+	inString, escaped := false, false
 	for i := 0; i < len(stripped); i++ {
 		char := stripped[i]
 		if inString {
@@ -667,6 +649,50 @@ func jsoncDocument(data []byte) ([]byte, error) {
 		out = append(out, char)
 	}
 	return out, nil
+}
+
+// stripJSONComments removes the comments a JSONC document may carry, leaving
+// everything else byte for byte so json errors still point at the original
+// text. Trailing commas are left in place: only opencode accepts those.
+func stripJSONComments(data []byte) ([]byte, error) {
+	stripped := make([]byte, 0, len(data))
+	inString, escaped := false, false
+	for i := 0; i < len(data); i++ {
+		char := data[i]
+		if inString {
+			stripped = append(stripped, char)
+			switch {
+			case escaped:
+				escaped = false
+			case char == '\\':
+				escaped = true
+			case char == '"':
+				inString = false
+			}
+			continue
+		}
+		switch {
+		case char == '"':
+			inString = true
+			stripped = append(stripped, char)
+		case char == '/' && i+1 < len(data) && data[i+1] == '/':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			if i < len(data) {
+				stripped = append(stripped, '\n')
+			}
+		case char == '/' && i+1 < len(data) && data[i+1] == '*':
+			end := bytes.Index(data[i+2:], []byte("*/"))
+			if end < 0 {
+				return nil, errors.New("unterminated block comment; close it with */")
+			}
+			i += end + 3
+		default:
+			stripped = append(stripped, char)
+		}
+	}
+	return stripped, nil
 }
 
 // jcodeConfig is the part of jcode's config.toml discovery reads: scalar keys
