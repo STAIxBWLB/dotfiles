@@ -67,6 +67,9 @@ self-updates, so update operations defer rather than reinstall.
   includes when a GitHub user is configured. `dot git transport` rewrites it
   atomically when its probe picks the other mode; `dot apply` writes ssh mode
   only when the file is missing and never replaces an existing mode
+- `~/.bunfig.toml` and `~/.config/pnpm/npmrc` are managed by the `node` module.
+  It creates missing files. If a file differs from its template, the module
+  backs up the existing file before replacing it in full.
 - `~/.config/shell/30-ai.sh`
 - `~/.maru/settings.json` and `~/.maru/sites.json` only during explicit AI
   backup/restore operations
