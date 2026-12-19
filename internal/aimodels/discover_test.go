@@ -1404,6 +1404,114 @@ func TestDiscoverPiUnknownProviderYieldsNoTarget(t *testing.T) {
 	}
 }
 
+// TestDiscoverPiModelEndpointWins pins pi's endpoint resolution,
+// definition.baseUrl ?? providerConfig.baseUrl: the default model's own
+// endpoint is the one pi calls, a model entry that names none leaves the
+// provider's endpoint in place, and a provider that sets the endpoint only on
+// its model still yields a target.
+func TestDiscoverPiModelEndpointWins(t *testing.T) {
+	cases := []struct {
+		name    string
+		models  string
+		wantURL string
+	}{
+		{
+			name: "the model entry's endpoint answers",
+			models: `{"providers": {"lab": {"baseUrl": "http://provider.gateway.test:8443/v1",
+  "models": [{"id": "coding", "baseUrl": "http://model.gateway.test:8443/v1"}]}}}`,
+			wantURL: "http://model.gateway.test:8443/v1",
+		},
+		{
+			name: "a model entry without an endpoint leaves the provider's",
+			models: `{"providers": {"lab": {"baseUrl": "http://provider.gateway.test:8443/v1",
+  "models": [{"id": "coding"}]}}}`,
+			wantURL: "http://provider.gateway.test:8443/v1",
+		},
+		{
+			name: "a provider that sets the endpoint only on its model",
+			models: `{"providers": {"lab": {
+  "models": [{"id": "coding", "baseUrl": "http://model.gateway.test:8443/v1"}]}}}`,
+			wantURL: "http://model.gateway.test:8443/v1",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeFixture(t, filepath.Join(home, ".pi", "agent", "settings.json"), `{"defaultProvider": "lab", "defaultModel": "coding"}`)
+			writeFixture(t, filepath.Join(home, ".pi", "agent", "models.json"), c.models)
+			targets, errs := Discover(home, noEnv)
+			if len(errs) != 0 {
+				t.Fatalf("Discover returned errors: %v", errs)
+			}
+			want := []Target{{
+				Agent:   "pi",
+				BaseURL: c.wantURL,
+				Model:   "coding",
+				Source:  filepath.Join(home, ".pi", "agent", "models.json"),
+			}}
+			if !reflect.DeepEqual(targets, want) {
+				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+			}
+		})
+	}
+}
+
+// TestDiscoverPiReadsTheFormsPiParses pins the loader pi uses on each file.
+// models.json goes through stripJsonComments(stripBom(...)) with pi's comment
+// rule, so a byte order mark, a `//` line comment and a trailing comma are all
+// read, while a block comment fails to parse in pi and here alike.
+// settings.json takes the byte order mark only, so a comment there still fails.
+func TestDiscoverPiReadsTheFormsPiParses(t *testing.T) {
+	t.Run("models.json keeps a byte order mark, a line comment and a trailing comma", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".pi", "agent")
+		writeFixture(t, filepath.Join(dir, "settings.json"), `{"defaultProvider": "lab", "defaultModel": "coding"}`)
+		writeFixture(t, filepath.Join(dir, "models.json"), "\ufeff"+`{
+  // the lab gateway, comment and comma as pi writes them
+  "providers": {
+    "lab": {"baseUrl": "http://pi.gateway.test:8443/v1", "models": [{"id": "coding", "name": "Coding"},]},
+  },
+}`)
+		targets, errs := Discover(home, noEnv)
+		if len(errs) != 0 {
+			t.Fatalf("Discover returned errors: %v", errs)
+		}
+		want := []Target{{
+			Agent:   "pi",
+			BaseURL: "http://pi.gateway.test:8443/v1",
+			Model:   "coding",
+			Label:   "Coding",
+			Source:  filepath.Join(dir, "models.json"),
+		}}
+		if !reflect.DeepEqual(targets, want) {
+			t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+		}
+	})
+	t.Run("settings.json keeps a byte order mark", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".pi", "agent")
+		writeFixture(t, filepath.Join(dir, "settings.json"), "\ufeff"+`{"defaultProvider": "lab", "defaultModel": "coding"}`)
+		writeFixture(t, filepath.Join(dir, "models.json"), `{"providers": {"lab": {"baseUrl": "http://pi.gateway.test:8443/v1"}}}`)
+		targets, errs := Discover(home, noEnv)
+		if len(errs) != 0 || len(targets) != 1 || targets[0].Agent != "pi" {
+			t.Fatalf("got targets %#v, errors %v", targets, errs)
+		}
+	})
+	t.Run("a block comment fails as it does in pi", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".pi", "agent")
+		writeFixture(t, filepath.Join(dir, "settings.json"), `{"defaultProvider": "lab", "defaultModel": "coding"}`)
+		path := filepath.Join(dir, "models.json")
+		writeFixture(t, path, `{ /* pi does not strip this */
+  "providers": {"lab": {"baseUrl": "http://pi.gateway.test:8443/v1"}}
+}`)
+		targets, errs := Discover(home, noEnv)
+		if len(targets) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
+			t.Fatalf("want one error naming %s, got targets %#v, errors %v", path, targets, errs)
+		}
+	})
+}
+
 // TestDiscoverJcodeSpacedTableHeader pins the TOML spelling `[providers . lab]`
 // and `[[providers . lab . models]]`: only the spacing around the dots differs
 // from the tables discovery reads.

@@ -67,6 +67,9 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 	return targets, errs
 }
 
+// utf8BOM is the byte order mark pi strips from the files it parses.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 // tildeExpanded are the overrides whose agent expands a leading `~` itself, so
 // the value does name a directory that agent reads: `dot ai suite doctor`
 // expands QWEN_HOME, and pi's getAgentDir runs PI_CODING_AGENT_DIR through its
@@ -371,12 +374,15 @@ type piModels struct {
 }
 
 type piProvider struct {
+	BaseURL string    `json:"baseUrl"`
+	APIKey  string    `json:"apiKey"`
+	Models  []piModel `json:"models"`
+}
+
+type piModel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
 	BaseURL string `json:"baseUrl"`
-	APIKey  string `json:"apiKey"`
-	Models  []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"models"`
 }
 
 func discoverPi(dir string) ([]Target, error) {
@@ -386,7 +392,7 @@ func discoverPi(dir string) ([]Target, error) {
 		return nil, err
 	}
 	var settings piSettings
-	if err := json.Unmarshal(data, &settings); err != nil {
+	if err := json.Unmarshal(bytes.TrimPrefix(data, utf8BOM), &settings); err != nil {
 		return nil, unreadableConfig(settingsPath, err)
 	}
 	if settings.DefaultProvider == "" || settings.DefaultModel == "" {
@@ -398,20 +404,29 @@ func discoverPi(dir string) ([]Target, error) {
 		return nil, err
 	}
 	var models piModels
-	if err := json.Unmarshal(data, &models); err != nil {
+	if err := json.Unmarshal(piJSON(data), &models); err != nil {
 		return nil, unreadableConfig(modelsPath, err)
 	}
 	provider, ok := models.Providers[settings.DefaultProvider]
-	if !ok || provider.BaseURL == "" {
+	if !ok {
 		return nil, nil
 	}
 	target := Target{Agent: "pi", BaseURL: provider.BaseURL, Model: settings.DefaultModel, Source: modelsPath}
 	target.Key = piKey(provider.APIKey)
 	for _, model := range provider.Models {
-		if model.ID == settings.DefaultModel {
-			target.Label = model.Name
-			break
+		if model.ID != settings.DefaultModel {
+			continue
 		}
+		target.Label = model.Name
+		// pi resolves the endpoint as the model entry's baseUrl, else the
+		// provider's, so a model entry naming one is the endpoint pi calls.
+		if model.BaseURL != "" {
+			target.BaseURL = model.BaseURL
+		}
+		break
+	}
+	if target.BaseURL == "" {
+		return nil, nil
 	}
 	return []Target{target}, nil
 }
@@ -724,10 +739,24 @@ func jsoncDocument(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, len(stripped))
+	return stripTrailingCommas(stripped), nil
+}
+
+// piJSON reads a pi file the way pi does: the byte order mark and `//` line
+// comments go, and so does a comma before a closing bracket. pi leaves a block
+// comment where it is, so one still fails to parse here exactly where pi's own
+// parse fails.
+func piJSON(data []byte) []byte {
+	return stripTrailingCommas(stripLineComments(bytes.TrimPrefix(data, utf8BOM)))
+}
+
+// stripTrailingCommas drops a comma that sits just before a closing bracket,
+// the trailing commas pi and opencode accept and strict JSON does not.
+func stripTrailingCommas(data []byte) []byte {
+	out := make([]byte, 0, len(data))
 	inString, escaped := false, false
-	for i := 0; i < len(stripped); i++ {
-		char := stripped[i]
+	for i := 0; i < len(data); i++ {
+		char := data[i]
 		if inString {
 			out = append(out, char)
 			switch {
@@ -747,22 +776,33 @@ func jsoncDocument(data []byte) ([]byte, error) {
 		}
 		if char == ',' {
 			next := i + 1
-			for next < len(stripped) && strings.ContainsRune(" \t\r\n", rune(stripped[next])) {
+			for next < len(data) && strings.ContainsRune(" \t\r\n", rune(data[next])) {
 				next++
 			}
-			if next < len(stripped) && (stripped[next] == '}' || stripped[next] == ']') {
+			if next < len(data) && (data[next] == '}' || data[next] == ']') {
 				continue
 			}
 		}
 		out = append(out, char)
 	}
-	return out, nil
+	return out
 }
 
 // stripJSONComments removes the comments a JSONC document may carry, leaving
 // everything else byte for byte so json errors still point at the original
 // text. Trailing commas are left in place: only opencode accepts those.
 func stripJSONComments(data []byte) ([]byte, error) {
+	return stripComments(data, true)
+}
+
+// stripLineComments removes `//` comments only, the comment form pi's loader
+// accepts, and leaves a block comment for the decoder to refuse.
+func stripLineComments(data []byte) []byte {
+	stripped, _ := stripComments(data, false)
+	return stripped
+}
+
+func stripComments(data []byte, blocks bool) ([]byte, error) {
 	stripped := make([]byte, 0, len(data))
 	inString, escaped := false, false
 	for i := 0; i < len(data); i++ {
@@ -790,7 +830,7 @@ func stripJSONComments(data []byte) ([]byte, error) {
 			if i < len(data) {
 				stripped = append(stripped, '\n')
 			}
-		case char == '/' && i+1 < len(data) && data[i+1] == '*':
+		case blocks && char == '/' && i+1 < len(data) && data[i+1] == '*':
 			end := bytes.Index(data[i+2:], []byte("*/"))
 			if end < 0 {
 				return nil, errors.New("unterminated block comment; close it with */")
