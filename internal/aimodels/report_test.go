@@ -302,6 +302,60 @@ func TestInterleavedModelProbesAliasSwitch(t *testing.T) {
 	}
 }
 
+// B commits a selection while A is in flight. A still owns its backend
+// changes, even if it also proposed a switch from a third alias.
+func TestInterleavedModelProbesAliasBackendHistory(t *testing.T) {
+	original := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Omniroute-Provider", "old-provider")
+		fmt.Fprint(w, `{"model":"old-backend"}`)
+	}))
+	defer original.Close()
+	for _, previous := range []string{"a", "c"} {
+		t.Run("from "+previous, func(t *testing.T) {
+			opts := Options{Home: t.TempDir(), Probe: true, History: true}
+			opts.LocationFile = filepath.Join(opts.Home, "locations.yaml")
+			modelFile(t, opts.LocationFile, "locations:\n  old-provider: here\n  new-provider: there\n")
+			b := Target{Agent: "pi", Model: "b", BaseURL: original.URL, Key: KeySource{Literal: testKey}}
+			seed := b
+			seed.Model = previous
+			inspectFixture(t, opts, seed)
+			moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := Inspect(r.Context(), []Target{b}, opts); err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("X-Omniroute-Provider", "new-provider")
+				fmt.Fprint(w, `{"model":"new-backend"}`)
+			}))
+			defer moved.Close()
+			a := b
+			a.Model, a.BaseURL = "a", moved.URL
+			late := inspectFixture(t, opts, a)
+			offline := opts
+			offline.Probe = false
+			saved := inspectFixture(t, offline, b)
+			if len(saved.Changes) != 0 || saved.Agents[0].ResolvedModel != "old-backend" {
+				t.Fatal("the late probe displaced alias B")
+			}
+			want := [][3]string{
+				{"configured_model", previous, "b"},
+				{"endpoint", original.URL, moved.URL},
+				{"resolved_model", "old-backend", "new-backend"},
+				{"provider", "old-provider", "new-provider"},
+				{"location", "here", "there"},
+			}
+			if len(saved.History) != len(want) || !slices.Equal(late.History, saved.History) {
+				t.Fatalf("expected the switch and all four backend changes in history, got %+v", saved.History)
+			}
+			for i, entry := range saved.History {
+				if [3]string{entry.Field, entry.Was, entry.Now} != want[i] ||
+					(i > 0 && !slices.Contains(late.Changes, entry)) {
+					t.Errorf("unexpected history change %d: %+v", i, entry)
+				}
+			}
+		})
+	}
+}
+
 // A samples first but waits on another agent. It commits after B reads
 // the initial state, so the new selection must be ordered by probe time.
 func TestInterleavedModelProbesOlderAliasCommitsDuringSwitch(t *testing.T) {
