@@ -1,0 +1,195 @@
+// Package aimodels compares configured model routes with observations from
+// explicitly requested, one-token chat completions.
+package aimodels
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const DefaultTimeout = 20 * time.Second
+
+type Options struct {
+	Home         string
+	LocationFile string
+	Probe        bool
+	History      bool
+	Timeout      time.Duration
+}
+
+// Observation contains only the model and routing metadata. Never serialize
+// a Target, which can contain credentials and a private base URL.
+type Observation struct {
+	ResolvedModel string    `json:"resolved_model"`
+	GatewayModel  string    `json:"gateway_model"`
+	Provider      string    `json:"provider"`
+	ObservedAt    time.Time `json:"observed_at,omitzero"`
+}
+
+type Agent struct {
+	Agent           string `json:"agent"`
+	Endpoint        string `json:"endpoint"`
+	ConfiguredModel string `json:"configured_model"`
+	Label           string `json:"label"`
+	Observation
+	ObservedEndpoint string `json:"observed_endpoint"`
+	AgeSeconds       int64  `json:"age_seconds"`
+	Location         string `json:"location"`
+	Status           string `json:"status"`
+	LabelMismatch    bool   `json:"label_mismatch"`
+	HTTPStatus       int    `json:"http_status,omitempty"`
+}
+
+type Change struct {
+	Agent string    `json:"agent"`
+	Field string    `json:"field"`
+	Was   string    `json:"was"`
+	Now   string    `json:"now"`
+	At    time.Time `json:"at"`
+}
+
+type Report struct {
+	Schema  string   `json:"schema"`
+	Agents  []Agent  `json:"agents"`
+	Changes []Change `json:"changes"`
+	History []Change `json:"history,omitempty"`
+	Warning string   `json:"-"`
+}
+
+func readLocations(file string) (map[string]string, string) {
+	data, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		return nil, ""
+	}
+	if err != nil {
+		return nil, fmt.Sprintf("cannot read %s. Check read permissions to show locations", file)
+	}
+	var doc struct {
+		Locations map[string]string `yaml:"locations"`
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if decoder.Decode(&doc) != nil || doc.Locations == nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, fmt.Sprintf("invalid location map %s. Set locations to a mapping of provider or model IDs to labels", file)
+	}
+	return doc.Locations, ""
+}
+
+func (o Observation) location(locations map[string]string) string {
+	for _, id := range []string{o.Provider, o.ResolvedModel} {
+		if label := locations[id]; id != "" && label != "" {
+			return label
+		}
+	}
+	return "unmapped"
+}
+
+// Inspect compares each target with the last successful probe. Reading or
+// failing to probe must never advance that baseline.
+func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error) {
+	report := Report{Schema: "dot.ai.models/v1", Agents: []Agent{}, Changes: []Change{}}
+	if opts.Timeout == 0 {
+		opts.Timeout = DefaultTimeout
+	}
+	stateFile := filepath.Join(opts.Home, ".local", "share", "dotfiles", "ai", "models.json")
+	s, err := loadState(stateFile)
+	if err != nil {
+		return report, err
+	}
+	if opts.LocationFile == "" {
+		opts.LocationFile = filepath.Join(opts.Home, ".config", "dotfiles", "ai-locations.yaml")
+	}
+	locations, warning := readLocations(opts.LocationFile)
+	report.Warning = warning
+	probes := probeCache{}
+	save := false
+	for _, t := range targets {
+		cached := s.Records[t.Agent][t.Model]
+		row := Agent{
+			Agent: t.Agent, ConfiguredModel: t.Model, Label: t.Label,
+			Observation: cached.Observation, ObservedEndpoint: cached.Endpoint,
+		}
+		if base := parseBaseURL(t.BaseURL); base != nil {
+			row.Endpoint = base.Scheme + "://" + base.Host
+		}
+		fresh := false
+		if opts.Probe {
+			res := probes.run(ctx, t, opts.Timeout)
+			if res.failure != nil {
+				row.Status = res.failure.status
+				row.HTTPStatus = res.failure.code
+			} else {
+				row.Observation = res.Observation
+				row.ObservedEndpoint = row.Endpoint
+				fresh = true
+			}
+		}
+		if !row.ObservedAt.IsZero() {
+			row.AgeSeconds = max(0, int64(time.Since(row.ObservedAt).Seconds()))
+			if warning == "" {
+				row.Location = row.location(locations)
+			}
+			row.LabelMismatch = row.Label != "" && !strings.Contains(strings.ToLower(row.Label), strings.ToLower(path.Base(row.ResolvedModel)))
+		}
+		changes := s.compare(row, fresh)
+		if row.Status == "" {
+			switch {
+			case len(changes) > 0:
+				row.Status = "changed"
+			case row.ObservedAt.IsZero():
+				row.Status = "not-probed"
+			case row.LabelMismatch:
+				row.Status = "label-mismatch"
+			default:
+				row.Status = "ok"
+			}
+		}
+		report.Agents = append(report.Agents, row)
+		report.Changes = append(report.Changes, changes...)
+		if fresh {
+			s.remember(row, changes)
+			save = true
+		}
+	}
+	if opts.History {
+		report.History = s.History
+	}
+	if save {
+		err = saveState(stateFile, s)
+	}
+	return report, err
+}
+
+func (s state) compare(row Agent, fresh bool) []Change {
+	previous, ok := s.Last[row.Agent]
+	if !ok {
+		return nil
+	}
+	last := s.Records[row.Agent][previous]
+	var changes []Change
+	now := time.Now().UTC()
+	add := func(field, was, current string) {
+		if was != current {
+			changes = append(changes, Change{row.Agent, field, was, current, now})
+		}
+	}
+	add("endpoint", last.Endpoint, row.Endpoint)
+	add("configured_model", previous, row.ConfiguredModel)
+	if fresh {
+		add("resolved_model", last.ResolvedModel, row.ResolvedModel)
+		add("provider", last.Provider, row.Provider)
+	}
+	if (fresh || previous == row.ConfiguredModel) && last.Location != "" && row.Location != "" {
+		add("location", last.Location, row.Location)
+	}
+	return changes
+}

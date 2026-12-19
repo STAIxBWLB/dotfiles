@@ -296,6 +296,73 @@ standard profile counts once, even before the first apply creates
 `~/.codex/AGENTS.md`. A hard link between `$CODEX_HOME/AGENTS.md`
 and `~/.codex/AGENTS.md` needs the same separation as any other shared file.
 
+## Which model answered?
+
+`dot ai models` shows the configured endpoint, model ID and label for
+Qwen, pi, jcode and OpenCode alongside the last successful observation and
+its age. It works offline. A new endpoint or model ID appears as
+`was X, now Y` even before the next probe. The observed endpoint and time
+tell you which route the cached answer came from.
+
+```bash
+dot ai models
+dot ai models --probe --timeout 20s
+dot ai models --history --json
+```
+
+Only `--probe` sends a chat completion. It requests one output token and
+**may incur charges**. Agents sharing the same base URL, model ID and key
+share one request. Each request has a 20-second timeout by default.
+`--dry-run` skips all requests and writes. A successful probe records the
+response body's model ID and any `x-omniroute-model` and
+`x-omniroute-provider` headers. An alias may select a different backend on
+the next request.
+
+To name backends, create `~/.config/dotfiles/ai-locations.yaml` with
+the provider IDs or resolved model IDs from the report. For example,
+
+```yaml
+locations:
+  provider-a: Lab GPU
+  vendor/model-b: Shared service
+```
+
+The provider ID wins over the model ID. An unknown location shows as
+`unmapped` alongside the provider ID. A malformed map produces one warning
+and leaves locations blank. The labels are yours to maintain. A provider
+ID alone does not identify a physical host.
+
+The report flags a `label-mismatch` when the final part of the resolved
+model ID is missing from a nonempty label, ignoring case. It reports
+changes in the endpoint, configured model, resolved model, provider and
+location. `--history` includes the last 50 changes recorded by successful
+probes. The JSON schema is `dot.ai.models/v1`, with `agents` and `changes`
+arrays. A changed or failed route is a report row. Usage errors and state
+I/O failures return a nonzero exit status.
+
+| Status | What to check |
+| --- | --- |
+| `not-probed` | Run `dot ai models --probe` to make the first observation. |
+| `auth-missing` | Check the configured key, named environment variable or env file. No request was sent. |
+| `auth-rejected` | Verify access to the endpoint with the configured key (HTTP 401 or 403). |
+| `model-unknown` | Check the model ID against the endpoint's catalog. |
+| `unreachable` | Check the HTTP status, endpoint and connection, or increase `--timeout`. |
+
+Failed probes preserve the last successful result. Use `--home` or
+`DOTFILES_HOME` to inspect a separate home and ignore the shell's config
+directories. With neither set, Qwen, pi and jcode honor `QWEN_HOME`,
+`PI_CODING_AGENT_DIR` and `JCODE_HOME`, respectively. OpenCode uses
+`OPENCODE_CONFIG_DIR` or the `opencode` directory under `XDG_CONFIG_HOME`.
+The location map follows the same XDG configuration root as `dot`.
+
+Before probing, check the endpoint and key source in each config. If the
+named key is unset, `dot` looks for it in Qwen's `.env` or the jcode
+provider's `env_file`. For jcode, `dot` uses absolute paths as given and
+resolves relative names under the jcode home's `config/jcode/`. A missing
+file gives `auth-missing`. The native client may use a different directory
+when `JCODE_HOME` is unset or skip an absolute or nonstandard filename.
+Set the named environment variable to use the same key in both.
+
 ## Adaptive Work Policies
 
 `modules.ai.policy` describes validated operating choices separately from agent
