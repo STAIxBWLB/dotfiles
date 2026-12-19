@@ -20,10 +20,12 @@
 package noindex
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/STAIxBWLB/dotfiles/internal/clean"
 )
@@ -54,21 +56,22 @@ var cacheRootNames = []string{
 }
 
 // DefaultWalkRoots returns the project trees to scan, dropping any that do
-// not exist on this machine.
+// not exist on this machine. A root that cannot be checked is kept, so Scan
+// reports it as unreadable instead of the report reading clean.
 func DefaultWalkRoots(home string) []string {
-	return existingDirs(home, walkRootNames)
+	return presentPaths(home, walkRootNames)
 }
 
 // DefaultCacheRoots returns the cache trees to judge at the top.
 func DefaultCacheRoots(home string) []string {
-	return existingDirs(home, cacheRootNames)
+	return presentPaths(home, cacheRootNames)
 }
 
-func existingDirs(home string, names []string) []string {
+func presentPaths(home string, names []string) []string {
 	var out []string
 	for _, n := range names {
 		p := filepath.Join(home, n)
-		if isDir(p) {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
 			out = append(out, p)
 		}
 	}
@@ -132,34 +135,50 @@ type Finding struct {
 	Kind string // KindWorktree, KindCache or the matched clean pattern name
 }
 
-// Result is what a scan found, plus the directories it could not list: with
-// any of those, an empty Findings does not mean the tree is clean.
+// Result is what a scan found, plus the directories it could not check:
+// with any of those, an empty Findings does not mean the tree is clean.
 type Result struct {
-	Findings   []Finding
-	Unreadable []string
+	Findings []Finding
+	// Unreadable holds one error per directory that could not be checked or
+	// listed; each names its path.
+	Unreadable []error
 }
 
 // Scan judges the cache roots and walks the project roots. It reads only.
-// Overlapping roots, or two names for one root, report each directory once.
+// Overlapping roots, or two names for one directory (a symlink, or another
+// letter case on a case-insensitive volume), report each directory once.
 func Scan(opts Options) Result {
 	var res Result
-	seen := map[string]bool{}
+	seen := map[any]bool{}
 	add := func(path, kind string) {
-		if !seen[path] {
-			seen[path] = true
+		if k := identity(path); !seen[k] {
+			seen[k] = true
 			res.Findings = append(res.Findings, Finding{Path: path, Kind: kind})
 		}
 	}
+	// usable stats a root: a missing root or one that is not a directory is
+	// skipped, any other failure is recorded, so the report is not read as
+	// clean.
+	usable := func(root string) bool {
+		info, err := os.Stat(root)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				res.Unreadable = append(res.Unreadable, err)
+			}
+			return false
+		}
+		return info.IsDir() && !Protected(root)
+	}
 
 	for _, root := range opts.CacheRoots {
-		if isDir(root) && !Protected(root) {
+		if usable(root) {
 			add(realPath(root), KindCache)
 		}
 	}
 
 	pats := dirPatterns()
 	for _, root := range opts.WalkRoots {
-		if !isDir(root) || Protected(root) {
+		if !usable(root) {
 			continue
 		}
 		// WalkDir lstats the root, so a symlinked root (which `dot apply` will
@@ -172,7 +191,7 @@ func Scan(opts Options) Result {
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if d != nil && d.IsDir() {
-					res.Unreadable = append(res.Unreadable, path)
+					res.Unreadable = append(res.Unreadable, err)
 					return fs.SkipDir
 				}
 				return nil
@@ -188,11 +207,15 @@ func Scan(opts Options) Result {
 			if path != root && hiddenName(name) {
 				return fs.SkipDir
 			}
-			// A checkout first: a worktree named env, dist or target is a
-			// worktree, not build output.
-			if linkedWorktree(path) {
-				add(path, KindWorktree)
-				return fs.SkipDir
+			// A checkout first: a worktree or submodule named env, dist or
+			// target is a checkout, not build output. A linked worktree is a
+			// second copy and is reported; any other checkout is walked.
+			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+				if linkedWorktree(path) {
+					add(path, KindWorktree)
+					return fs.SkipDir
+				}
+				return nil
 			}
 			if p, ok := pats[name]; ok {
 				// env/ is too generic to trust on the name alone.
@@ -241,19 +264,26 @@ func linkedWorktree(dir string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// realPath returns path made absolute with its symlinks resolved, or as far
-// as that succeeds.
+// realPath returns path with its symlinks resolved and made absolute, or as
+// far as that succeeds. Links are resolved before the path is cleaned, so
+// link/.. is the link target's parent, not the directory holding the link.
 func realPath(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
 	}
 	return path
 }
 
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
+// identity keys a directory by device and inode where the platform has them,
+// so two spellings of one directory compare equal; otherwise by its path.
+func identity(path string) any {
+	if info, err := os.Stat(path); err == nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			return [2]uint64{uint64(st.Dev), st.Ino} // #nosec G115 -- Dev is a device number, never negative
+		}
+	}
+	return path
 }

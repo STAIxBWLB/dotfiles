@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -33,8 +36,8 @@ whose name ends in .noindex, judged on the real path. The
 longer keep it out (macOS 27), so the fix is where the directory lives:
 
   - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache);
-    move a linked worktree with git worktree move, or run git worktree
-    repair after a plain mv, so Git keeps track of it, or
+    move a linked worktree with git worktree move so Git keeps track of
+    it (after a plain mv: git -C <repo> worktree repair <new path>), or
   - keep the real directory dot-prefixed or *.noindex and leave a visible
     symlink where an app expects a fixed path:
       mv ~/orca/workspaces ~/orca/.workspaces
@@ -72,6 +75,11 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 			if strings.HasPrefix(a, "~/") {
 				a = filepath.Join(home, a[2:])
 			}
+			// Resolve links before absPath cleans the path, so link/.. is
+			// the target's parent, not the directory holding the link.
+			if resolved, err := filepath.EvalSymlinks(a); err == nil {
+				a = resolved
+			}
 			path := absPath(a)
 			if _, err := os.Stat(path); err != nil {
 				return fmt.Errorf("path does not exist: %s", path)
@@ -90,7 +98,11 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 	res := noindex.Scan(opts)
 	found := res.Findings
 	if n := len(res.Unreadable); n > 0 {
-		p.Warn("%d directories could not be read, so the report is incomplete: %s", n, strings.Join(res.Unreadable, ", "))
+		p.Warn("%d directories could not be read, so the report is incomplete:", n)
+		for _, err := range res.Unreadable {
+			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), err.Error())
+		}
+		p.Next("check access with ls -ld on those paths, then re-run as the user who owns them")
 	}
 	if len(found) == 0 {
 		if len(res.Unreadable) == 0 {
@@ -171,7 +183,7 @@ func newNoindexUninstallCmd() *cobra.Command {
 				p.DryRun("remove %s", plist)
 				return nil
 			}
-			if sameUserHome(c) {
+			if sameUserHome(c) && noindexLaunchd {
 				if err := bootoutNoindex(c.Context()); err != nil {
 					return err
 				}
@@ -190,26 +202,60 @@ func newNoindexUninstallCmd() *cobra.Command {
 	}
 }
 
-// bootoutNoindex unloads the job from the invoking user's GUI domain and
-// waits until launchd no longer knows it. A job that was never loaded passes:
-// bootout fails and print already fails. One that stays loaded is an error,
-// and the plist is kept so the report keeps naming it.
+// noindexLaunchd is whether there is a launchd to ask; on Linux an older
+// release never installed the job.
+var noindexLaunchd = runtime.GOOS == "darwin"
+
+// launchctlNoSuchService is launchctl print's exit status for a service its
+// domain does not have.
+const launchctlNoSuchService = 113
+
+// noindexLaunchctl runs launchctl and returns its exit status. err is set only
+// when there is no status: launchctl did not start, or ctx ended.
+var noindexLaunchctl = func(ctx context.Context, args ...string) (int, error) {
+	err := osexec.CommandContext(ctx, "launchctl", args...).Run() // #nosec G204 -- fixed binary, fixed verbs
+	var exitErr *osexec.ExitError
+	if errors.As(err, &exitErr) && ctx.Err() == nil {
+		return exitErr.ExitCode(), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return 0, nil
+}
+
+var noindexPollInterval = 100 * time.Millisecond
+
+// bootoutNoindex unloads the job from the invoking user's GUI domain and waits
+// until launchctl print says the domain no longer has it. Only that answer
+// counts as gone: a job still loaded, or a probe that gives no answer, is an
+// error, and the caller keeps the plist so the report keeps naming the job.
 func bootoutNoindex(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	run := guardRunner(false)
 	target := guiTarget() + "/" + noindexLabel
-	// bootout can fail while the job is still exiting; whether it left the
-	// domain is what decides.
-	_, _ = run.Run(ctx, "launchctl", "bootout", target)
+	retry := fmt.Sprintf("the plist is kept; run `launchctl bootout %s`, then `dot noindex uninstall` again", target)
+	// bootout fails for a job that is not loaded and can fail while one is
+	// still exiting; the print below decides.
+	_, _ = noindexLaunchctl(ctx, "bootout", target)
 	for range 50 {
-		if _, err := run.Run(ctx, "launchctl", "print", target); err != nil {
+		code, err := noindexLaunchctl(ctx, "print", target)
+		switch {
+		case err != nil:
+			return fmt.Errorf("could not check whether %s is still loaded (launchctl print: %v); %s", noindexLabel, err, retry)
+		case code == launchctlNoSuchService:
 			return nil
+		case code != 0:
+			return fmt.Errorf("launchctl print %s exited %d, so whether the job is gone is unknown; %s", target, code, retry)
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("stopped before %s left launchd: %v; %s", noindexLabel, ctx.Err(), retry)
+		case <-time.After(noindexPollInterval):
+		}
 	}
-	return fmt.Errorf("%s is still loaded after launchctl bootout; run `launchctl bootout %s` and then `dot noindex uninstall` again", noindexLabel, target)
+	return fmt.Errorf("%s is still loaded after launchctl bootout; %s", noindexLabel, retry)
 }
 
 func noindexPlistPath(home string) string {

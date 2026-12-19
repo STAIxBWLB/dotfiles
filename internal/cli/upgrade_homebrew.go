@@ -151,7 +151,7 @@ func upgradeHomebrew(ctx context.Context, p *Printer, h homebrewDot, current, la
 			// Once the tap retires the formula, brew update moves a formula
 			// install to the cask itself (tap_migrations.json, #344).
 			if cask := (homebrewDot{prefix: h.prefix, formula: h.formula, cask: true}); !h.cask && caskInstalled(cask) {
-				p.Line("Homebrew moved %s from the formula to the cask. Guard hooks and the container shim can still run the formula's opt link: re-run `dot guard enable` and `dot apply` where you use them, run `dot noindex uninstall` if an older release scheduled the noindex sweep, then remove the old keg with `brew uninstall --formula --force %s`.", h.formula, h.formula)
+				p.Line("Homebrew moved %s from the formula to the cask. Guard hooks and the container shim can still run the formula's opt link: re-run `dot guard enable` and `dot apply` where you use them, run `dot noindex uninstall` as each user for whom an older release scheduled the noindex sweep, then remove the old keg with `brew uninstall --formula --force %s`.", h.formula, h.formula)
 				h = cask
 			}
 			if info, err = brewInfo(ctx, h); err != nil {

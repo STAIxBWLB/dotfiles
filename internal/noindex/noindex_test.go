@@ -1,6 +1,8 @@
 package noindex
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -50,6 +52,20 @@ func found(root string, fs []Finding) []string {
 }
 
 func scan(o Options) []Finding { return Scan(o).Findings }
+
+// unreadable returns the paths Scan could not check.
+func unreadable(res Result) []string {
+	var out []string
+	for _, err := range res.Unreadable {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			out = append(out, pe.Path)
+		} else {
+			out = append(out, err.Error())
+		}
+	}
+	return out
+}
 
 // worktree makes dir a linked worktree of a repository whose gitdir is under
 // root/repo/.git, the way git worktree add lays it out.
@@ -197,7 +213,62 @@ func TestScanNamesUnreadableDirs(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	res := Scan(Options{WalkRoots: []string{root}})
 	equal(t, found(root, res.Findings), nil)
-	equal(t, res.Unreadable, []string{locked})
+	equal(t, unreadable(res), []string{locked})
+}
+
+// A home the caller cannot traverse hides every default root behind a
+// permission error, not a missing directory: that is an incomplete scan.
+func TestScanNamesDefaultRootsItCannotCheck(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can traverse any directory")
+	}
+	home := tree(t, "workspace/proj/node_modules")
+	if err := os.Chmod(home, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0o755) })
+	res := Scan(Options{WalkRoots: DefaultWalkRoots(home), CacheRoots: DefaultCacheRoots(home)})
+	if len(res.Findings) != 0 || len(res.Unreadable) != len(walkRootNames)+len(cacheRootNames) {
+		t.Fatalf("findings %v, unreadable %v: want every default root named as unreadable", res.Findings, res.Unreadable)
+	}
+}
+
+// A submodule checked out at dist is a checkout, not build output: it is
+// walked, so what it holds is still reported.
+func TestScanWalksSubmoduleWithBuildName(t *testing.T) {
+	root := tree(t, "repo/dist/node_modules", "repo/.git/modules/dist")
+	write(t, filepath.Join(root, "repo/dist/.git"), "gitdir: ../.git/modules/dist\n")
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), []string{"node_modules repo/dist/node_modules"})
+}
+
+// On a case-insensitive volume, proj and PROJ are one directory.
+func TestScanDeduplicatesCaseSpellings(t *testing.T) {
+	root := tree(t, "proj/node_modules")
+	upper := filepath.Join(root, "PROJ")
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("volume is case-sensitive")
+	}
+	got := scan(Options{WalkRoots: []string{filepath.Join(root, "proj"), upper}})
+	if len(got) != 1 {
+		t.Fatalf("got %v, want one finding", got)
+	}
+}
+
+// link/.. is the parent of the link's target, as the shell's cd -P sees it,
+// so a link into a hidden tree does not turn its parent into the caller's
+// directory.
+func TestRealPathResolvesLinksBeforeDotDot(t *testing.T) {
+	root := tree(t, ".projects/current", "here")
+	link := filepath.Join(root, "here/workspace")
+	if err := os.Symlink(filepath.Join(root, ".projects/current"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got, want := realPath(link+"/.."), filepath.Join(root, ".projects"); got != want {
+		t.Fatalf("realPath(link/..) = %s, want %s", got, want)
+	}
+	if !Protected(link + "/..") {
+		t.Fatal("Protected(link/..) = false, want true")
+	}
 }
 
 func TestCacheRootsAreJudgedNotWalked(t *testing.T) {
