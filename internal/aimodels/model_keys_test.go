@@ -34,10 +34,14 @@ func TestModels645OpenCodeFiles(t *testing.T) {
 	}))
 	defer server.Close()
 	modelFile(t, filepath.Join(dir, "config.json"), fmt.Sprintf(`{"model":"lab/coding","provider":{"lab":{"options":{"baseURL":%q}}}}`, server.URL))
-	for _, tc := range []struct{ name, ref, filename string }{
-		{"relative", "keys/demo", filepath.Join(dir, "keys/demo")},
-		{"home", "~/credentials", filepath.Join(home, "credentials")},
-		{"absolute", filepath.Join(dir, "absolute"), filepath.Join(dir, "absolute")},
+	bom := string(utf8BOM)
+	for _, tc := range []struct{ name, ref, filename, padding string }{
+		{"relative", "keys/demo", filepath.Join(dir, "keys/demo"), " \t"},
+		{"home", "~/credentials", filepath.Join(home, "credentials"), " \t"},
+		{"absolute", filepath.Join(dir, "absolute"), filepath.Join(dir, "absolute"), " \t"},
+		{"BOM", "bom", filepath.Join(dir, "bom"), bom + " " + bom},
+		{"opening brace", "key{part", filepath.Join(dir, "key{part"), ""},
+		{"filename spaces", " key ", filepath.Join(dir, " key "), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			modelFile(t, filepath.Join(dir, "opencode.jsonc"), fmt.Sprintf(`{"provider":{"lab":{"options":{"apiKey":"{file:%s}"}}}}`, tc.ref))
@@ -47,7 +51,7 @@ func TestModels645OpenCodeFiles(t *testing.T) {
 			}
 			before := calls.Load()
 			// The key is fetched only on a probe, after discovery.
-			modelFile(t, tc.filename, " \t"+credential+"\r\n")
+			modelFile(t, tc.filename, tc.padding+credential+tc.padding+"\r\n")
 			report := inspectFixture(t, Options{Home: home, Probe: true}, targets...)
 			if calls.Load() != before+1 || report.Agents[0].Status != "ok" {
 				t.Fatal("expected one successful request")
@@ -58,6 +62,32 @@ func TestModels645OpenCodeFiles(t *testing.T) {
 				t.Fatal("missing state or credential leaked")
 			}
 		})
+	}
+}
+
+func TestModels645OpenCodeOversizedFile(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "oversized")
+	marker := rand.Text()
+	modelFile(t, file, marker+strings.Repeat(" ", 4<<20))
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("sent a request with an oversized key file")
+	}))
+	defer server.Close()
+	target := Target{Agent: "opencode", BaseURL: server.URL, Model: "demo", Key: KeySource{File: file}}
+	report := inspectFixture(t, Options{Home: home, Probe: true}, target)
+	row := report.Agents[0]
+	raw, err := json.Marshal(report)
+	if err != nil || row.Status != "auth-missing" || strings.Contains(row.KeyHint, marker) || strings.Contains(string(raw), marker) {
+		t.Fatal("expected a missing key report without file contents")
+	}
+	for _, want := range []string{file, "4 MiB", "trim", "move"} {
+		if !strings.Contains(row.KeyHint, want) {
+			t.Errorf("missing %q in the size limit hint", want)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
+		t.Fatal("wrote state on a failed key read")
 	}
 }
 
