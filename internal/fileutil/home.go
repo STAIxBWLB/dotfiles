@@ -166,10 +166,28 @@ func createHomeTemp(root *os.Root, name string) (string, *os.File, error) {
 	return "", nil, fmt.Errorf("no free temporary name beside %s", name)
 }
 
+// unchangedHomeFile proves name still denotes the file whose bytes were read,
+// so a destination replaced after the check is refused instead of replaced.
+// expected is nil for a file dot is creating, which must still be absent.
+func unchangedHomeFile(root *os.Root, name, path string, expected os.FileInfo) error {
+	current, err := root.Lstat(name)
+	switch {
+	case expected == nil && errors.Is(err, os.ErrNotExist):
+		return nil
+	case expected == nil:
+		return fmt.Errorf("%s appeared during apply. Check the file and retry", path)
+	case err != nil:
+		return fmt.Errorf("checking %s: %w. Check file permissions and retry", path, err)
+	case !os.SameFile(expected, current):
+		return fmt.Errorf("%s changed during apply. Check the file and retry", path)
+	}
+	return nil
+}
+
 // replaceHomeFile writes content beside name and renames it over name, so a
 // reader of the target sees either the old file or the new one and never a
 // partly written file.
-func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.FileMode) error {
+func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.FileMode, expected os.FileInfo) error {
 	tmpName, tmp, err := createHomeTemp(root, name)
 	if err != nil {
 		return fmt.Errorf("creating a temporary file beside %s: %w. Check write permission on its directory, then re-run the same dot apply command", path, err)
@@ -183,6 +201,9 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 	}
 	if err == nil {
 		err = root.Chmod(tmpName, mode)
+	}
+	if err == nil {
+		err = unchangedHomeFile(root, name, path, expected)
 	}
 	if err == nil {
 		err = renameHomeFile(root, tmpName, name)
@@ -246,7 +267,7 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		return HomeWrite{Changed: true}, nil
 	}
 	runner.Logger.Info("write file", "path", path, "size", len(content))
-	if err := replaceHomeFile(root, name, path, content, mode); err != nil {
+	if err := replaceHomeFile(root, name, path, content, mode, old); err != nil {
 		return HomeWrite{}, err
 	}
 	return HomeWrite{Changed: true, BackupPath: backupPath}, nil
