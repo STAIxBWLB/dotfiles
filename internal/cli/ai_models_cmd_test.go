@@ -80,14 +80,17 @@ func TestAIModels(t *testing.T) {
 		t.Fatalf("unexpected observation: %+v", row)
 	}
 	for _, args := range [][]string{{"--probe"}, {"--history"}} {
-		if out := run(args...); !strings.Contains(out, "was backend-1, now backend-2") || !strings.Contains(out, "location was Test lab, now unmapped") {
+		out := run(args...)
+		if !strings.Contains(out, "opencode  gateway provider changed") || strings.Contains(out, "backend-1") ||
+			strings.Contains(out, "backend-2") || !strings.Contains(out, "location was Test lab, now unmapped") {
 			t.Fatalf("provider or location change missing: %s", out)
 		}
 	}
 	var history struct {
 		History []struct{ Field, Was, Now string }
 	}
-	if err := json.Unmarshal([]byte(run("--history", "--json")), &history); err != nil || len(history.History) != 2 || history.History[0].Field != "provider" || history.History[1].Now != "unmapped" {
+	if err := json.Unmarshal([]byte(run("--history", "--json")), &history); err != nil || len(history.History) != 2 || history.History[0].Field != "provider" ||
+		history.History[0].Was != "backend-1" || history.History[0].Now != "backend-2" || history.History[1].Now != "unmapped" {
 		t.Fatalf("invalid JSON history: %v %v", history, err)
 	}
 	if out := run("--probe", "--json"); !strings.Contains(out, "unreachable") {
@@ -219,8 +222,29 @@ func TestAIModelsDiscoveryToProbe(t *testing.T) {
 	if strings.Contains(out+diag+fmt.Sprint(err), key) {
 		t.Fatal("credential in output")
 	}
-	if err != nil || calls.Load() != 1 || strings.Count(out, "deepseek-v4.1-flash") != 4 || strings.Count(out, "label-mismatch") != 4 || strings.Count(out, "fixture-provider") != 4 {
+	if err != nil || calls.Load() != 1 || strings.Count(out, "does not name deepseek-v4.1-flash") != 4 || strings.Contains(out, "fixture-provider") {
 		t.Fatalf("four-agent probe (%d requests): %s %s %v", calls.Load(), out, diag, err)
+	}
+	for _, agent := range []string{"qwen", "pi", "jcode", "opencode"} {
+		row := regexp.MustCompile(`(?m)^` + agent + `[ ]+coding[ ]+deepseek-v4.1-flash[ ]+.*label-mismatch$`)
+		if len(row.FindAllString(out, -1)) != 1 {
+			t.Errorf("expected one mismatch row for %s", agent)
+		}
+	}
+	offline, diag, err := runDotForTest("--home", home, "ai", "models", "--json")
+	if strings.Contains(offline+diag+fmt.Sprint(err), key) {
+		t.Fatal("credential in offline output")
+	}
+	var report struct {
+		Agents []struct{ Agent, Provider string }
+	}
+	if err != nil || json.Unmarshal([]byte(offline), &report) != nil || len(report.Agents) != 4 || calls.Load() != 1 {
+		t.Fatal("expected four cached observations without another request")
+	}
+	for i, agent := range []string{"qwen", "pi", "jcode", "opencode"} {
+		if report.Agents[i].Agent != agent || report.Agents[i].Provider != "fixture-provider" {
+			t.Errorf("missing cached provider for %s", agent)
+		}
 	}
 	after := treeOf(t, home)
 	statePath := filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json")

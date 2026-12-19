@@ -12,10 +12,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // KeySource is where an agent's config says its API key lives.
 type KeySource struct {
+	File    string // OpenCode whole-file reference, read only for a probe
 	Env     string // env var the agent config names; empty if none
 	Literal string // key written in the config; never printed or stored
 	DotEnv  string // absolute fallback file for Env: Qwen's .env or a valid jcode filename under JCODE_HOME/config/jcode or the platform config directory
@@ -23,12 +25,13 @@ type KeySource struct {
 
 // Target is the endpoint and model one agent is configured to use.
 type Target struct {
-	Agent   string // "qwen", "pi", "jcode", "opencode"
-	BaseURL string // as configured, e.g. http://host:port/v1
-	Model   string // model id sent to the endpoint
-	Label   string // display name from the agent config, may be empty
-	Key     KeySource
-	Source  string // config file the target came from
+	Agent      string // "qwen", "pi", "jcode", "opencode"
+	BaseURL    string // as configured, e.g. http://host:port/v1
+	Model      string // model id sent to the endpoint
+	Label      string // display name from the agent config, may be empty
+	Key        KeySource
+	Source     string // config file the target came from
+	keyCommand bool   // pi command present, without retaining its text
 }
 
 // Discover reads each agent's config under home, honoring the home override
@@ -433,6 +436,7 @@ func discoverPi(dir string) ([]Target, error) {
 		return nil, nil
 	}
 	target := Target{Agent: "pi", BaseURL: provider.BaseURL, Model: settings.DefaultModel, Source: modelsPath}
+	target.keyCommand = strings.HasPrefix(provider.APIKey, "!")
 	target.Key = piKey(provider.APIKey)
 	for _, model := range provider.Models {
 		if model.ID != settings.DefaultModel {
@@ -454,9 +458,9 @@ func discoverPi(dir string) ([]Target, error) {
 
 // piKey recognizes the key forms pi's models.json holds that KeySource can
 // carry. pi expands `$NAME` and `${NAME}` from the environment and runs a value
-// with a leading `!` as a command; discovery runs nothing and KeySource carries
-// one env name, so those yield no key and part B reports auth-missing. Anything
-// else is a literal, with pi's `$$` and `$!` escapes undone.
+// with a leading `!` as a command. Discovery only records the command marker
+// on Target and leaves its KeySource empty. It undoes pi's `$$` and `$!`
+// escapes in literal keys.
 func piKey(value string) KeySource {
 	if value == "" || strings.HasPrefix(value, "!") {
 		return KeySource{}
@@ -670,7 +674,7 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 		}
 		mergeOpencode(&settings, layer, path, endpointSource)
 	}
-	return opencodeTarget(settings, endpointSource), nil
+	return opencodeTarget(settings, endpointSource, home), nil
 }
 
 // mergeOpencode layers one opencode config file over what the earlier files
@@ -706,7 +710,7 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 	}
 }
 
-func opencodeTarget(settings opencodeSettings, endpointSource map[string]string) []Target {
+func opencodeTarget(settings opencodeSettings, endpointSource map[string]string, home string) []Target {
 	providerName, modelKey, ok := strings.Cut(settings.Model, "/")
 	if !ok || providerName == "" || modelKey == "" {
 		return nil
@@ -723,22 +727,33 @@ func opencodeTarget(settings opencodeSettings, endpointSource map[string]string)
 		}
 		target.Label = model.Name
 	}
-	// A `{file:...}` key names a file opencode reads itself, and an `{env:...}`
-	// inside a longer value is substituted before the request, so neither is a
-	// literal: KeySource carries no file reference, so it stays empty and part
-	// B reports auth-missing.
+	// All merged layers live in the same config directory. Keep only the
+	// path until a probe is requested. Mixed substitutions stay unsupported.
 	if name, ok := envReference(provider.Options.APIKey); ok {
 		target.Key.Env = name
+	} else if ref, ok := strings.CutPrefix(provider.Options.APIKey, "{file:"); ok {
+		if path, whole := strings.CutSuffix(ref, "}"); whole && !strings.ContainsRune(path, '}') {
+			switch {
+			case strings.HasPrefix(path, "~/"):
+				target.Key.File = filepath.Join(home, path[2:])
+			case filepath.IsAbs(path):
+				target.Key.File = path
+			case path != "":
+				target.Key.File = filepath.Join(filepath.Dir(target.Source), path)
+			}
+		}
 	} else if provider.Options.APIKey != "" && !strings.Contains(provider.Options.APIKey, "{") {
 		target.Key.Literal = provider.Options.APIKey
 	}
 	return []Target{target}
 }
 
-// readAgentFile reads one agent config file. A missing file is present=false
-// and no error: an agent that was never run has no config to report.
+var errAgentFileTooLarge = errors.New("file larger than 4 MiB. To retry, trim the file or move it aside")
+
+// readAgentFile reads bounded regular files. Open nonblocking so a FIFO
+// cannot stall discovery or key lookup before the probe timeout starts.
 func readAgentFile(path string) (data []byte, present bool, err error) {
-	file, err := os.Open(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -748,12 +763,15 @@ func readAgentFile(path string) (data []byte, present bool, err error) {
 		return nil, false, fmt.Errorf("%w; check that the file is readable so discovery includes this agent", err)
 	}
 	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("cannot read %s as a regular file. Choose a regular file and check that the file is readable", path)
+	}
 	data, err = io.ReadAll(io.LimitReader(file, (4<<20)+1))
 	if err != nil {
 		return nil, false, fmt.Errorf("%w; check that the file is readable so discovery includes this agent", err)
 	}
 	if len(data) > 4<<20 {
-		return nil, false, fmt.Errorf("%s: config larger than 4 MiB; trim the file or move it aside", path)
+		return nil, false, fmt.Errorf("%s: %w", path, errAgentFileTooLarge)
 	}
 	return data, true, nil
 }

@@ -205,8 +205,11 @@ Dot-owned state trees:
   `[A-Za-z0-9_.-]+`. Its directory is `$JCODE_HOME/config/jcode/` when
   overridden. Otherwise it is `~/Library/Application Support/jcode/` on
   macOS or `$XDG_CONFIG_HOME/jcode/` (default `~/.config/jcode/`) on Linux.
-  It never writes or backs up the map or either env file, and never
-  edits agent configs.
+  For a whole-value OpenCode `{file:path}` key, a probe reads the named
+  regular file (up to 4 MiB). A leading `~/` uses the selected home and a
+  relative path starts in the OpenCode config directory. The command never
+  executes pi key commands, edits agent configs, or writes or backs up
+  the map, env files or OpenCode key file.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local
   installation receipts: adopted provider/path/version/status/check time.
   Native provider files remain native-installer owned.

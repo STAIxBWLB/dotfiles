@@ -7,6 +7,10 @@ Compare configured models with the last observed backends
 Show configured model IDs, labels and the most recent observations for
 Qwen, pi, jcode and OpenCode. By default this command reads local files only.
 
+To label a location, add a provider ID, resolved model ID or configured
+server (for example https://llm.example) under locations in
+~/.config/dotfiles/ai-locations.yaml. The first matching key in that order wins.
+
 --probe sends one chat completion with max_tokens set to 1 for each distinct
 endpoint, model and key. This can incur charges. Successful observations and
 the last 50 changes are kept locally. --dry-run skips probes and writes.

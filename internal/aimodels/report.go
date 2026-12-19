@@ -50,6 +50,7 @@ type Agent struct {
 	Status           string `json:"status"`
 	LabelMismatch    bool   `json:"label_mismatch"`
 	HTTPStatus       int    `json:"http_status,omitempty"`
+	KeyHint          string `json:"-"`
 }
 
 type Change struct {
@@ -61,11 +62,12 @@ type Change struct {
 }
 
 type Report struct {
-	Schema  string   `json:"schema"`
-	Agents  []Agent  `json:"agents"`
-	Changes []Change `json:"changes"`
-	History []Change `json:"history,omitempty"`
-	Warning string   `json:"-"`
+	Schema              string   `json:"schema"`
+	Agents              []Agent  `json:"agents"`
+	Changes             []Change `json:"changes"`
+	History             []Change `json:"history,omitempty"`
+	Warning             string   `json:"-"`
+	MissingLocationFile string   `json:"-"`
 }
 
 func readLocations(file string) (map[string]string, string) {
@@ -82,18 +84,38 @@ func readLocations(file string) (map[string]string, string) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if decoder.Decode(&doc) != nil || doc.Locations == nil || decoder.Decode(new(any)) != io.EOF {
-		return nil, fmt.Sprintf("invalid location map %s. Set locations to a mapping of provider or model IDs to labels", file)
+		return nil, fmt.Sprintf("invalid location map %s. Set locations to a mapping of provider IDs, model IDs or servers to labels", file)
 	}
 	return doc.Locations, ""
 }
 
-func (o Observation) location(locations map[string]string) string {
-	for _, id := range []string{o.Provider, o.ResolvedModel} {
+func (a Agent) location(locations map[string]string) string {
+	if locations == nil {
+		return ""
+	}
+	for _, id := range []string{a.Provider, a.ResolvedModel, a.Endpoint} {
 		if label := locations[id]; id != "" && label != "" {
 			return label
 		}
 	}
 	return "unmapped"
+}
+
+// Only names of key sources may reach a report. Never include a literal,
+// command text or the contents of a referenced file.
+func (k KeySource) missingHint(cause error) string {
+	switch {
+	case k.File != "" && errors.Is(cause, errAgentFileTooLarge):
+		return k.File + ": " + errAgentFileTooLarge.Error()
+	case k.File != "":
+		return "Check that " + k.File + " is a readable regular file containing the key."
+	case k.Env != "" && k.DotEnv != "":
+		return "Check the environment variable " + k.Env + " or its entry in " + k.DotEnv + "."
+	case k.Env != "":
+		return "Set the environment variable " + k.Env + " and retry with --probe."
+	default:
+		return "Check the key source in the agent configuration and retry with --probe."
+	}
 }
 
 // Lock the directory containing models.json. Atomic replacement changes the
@@ -147,6 +169,9 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 	}
 	locations, warning := readLocations(opts.LocationFile)
 	report.Warning = warning
+	if locations == nil && warning == "" {
+		report.MissingLocationFile = opts.LocationFile
+	}
 	initial := s
 	// Check the original state before sending a billable request, but never
 	// keep a writer lock across the network or commit that initial snapshot.
@@ -188,17 +213,16 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 			if res.failure != nil {
 				row.Status = res.failure.status
 				row.HTTPStatus = res.failure.code
+				row.KeyHint = res.keyHint
 			} else {
 				row.Observation = res.Observation
 				row.ObservedEndpoint = row.Endpoint
 				fresh = true
 			}
 		}
+		row.Location = row.location(locations)
 		if !row.ObservedAt.IsZero() {
 			row.AgeSeconds = max(0, int64(time.Since(row.ObservedAt).Seconds()))
-			if warning == "" {
-				row.Location = row.location(locations)
-			}
 			row.LabelMismatch = row.Label != "" && !strings.Contains(strings.ToLower(row.Label), strings.ToLower(path.Base(row.ResolvedModel)))
 		}
 		// A concurrent probe can refresh this alias or switch the agent
