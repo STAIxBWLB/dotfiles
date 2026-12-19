@@ -343,6 +343,64 @@ func TestDiscoverQwenWithoutEndpointYieldsNoTarget(t *testing.T) {
 	}
 }
 
+// TestDiscoverQwenNonArrayFamilyIsSkipped pins that a family whose value is not
+// an array does not fail the file: the readable families are still read.
+func TestDiscoverQwenNonArrayFamilyIsSkipped(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding"},
+  "modelProviders": {
+    "openai": [
+      {"id": "coding", "name": "Readable Family", "baseUrl": "http://qwen.gateway.test:8443/v1", "apiKey": "qwen-literal-key"}
+    ],
+    "weird": {"id": "coding", "baseUrl": "http://weird.gateway.test:8443/v1"}
+  }
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("non-array family failed the file: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "qwen",
+		BaseURL: "http://qwen.gateway.test:8443/v1",
+		Model:   "coding",
+		Label:   "Readable Family",
+		Key:     KeySource{Literal: "qwen-literal-key"},
+		Source:  filepath.Join(home, ".qwen", "settings.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+// TestDiscoverQwenEntryWithoutEndpointKeepsModelBaseURL pins the fallback order:
+// a selected entry without baseUrl leaves the configured model.baseUrl in place
+// instead of dropping the endpoint the settings name.
+func TestDiscoverQwenEntryWithoutEndpointKeepsModelBaseURL(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding", "baseUrl": "http://qwen-model.gateway.test:8443/v1"},
+  "modelProviders": {"openai": [
+    {"id": "coding", "name": "No Endpoint", "apiKey": "qwen-literal-key"}
+  ]}
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "qwen",
+		BaseURL: "http://qwen-model.gateway.test:8443/v1",
+		Model:   "coding",
+		Label:   "No Endpoint",
+		Key:     KeySource{Literal: "qwen-literal-key"},
+		Source:  filepath.Join(home, ".qwen", "settings.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
 func TestDiscoverQwenWithoutModelNameYieldsNoTarget(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{"model": {"baseUrl": "http://qwen.gateway.test:8443/v1"}}`)
@@ -744,6 +802,8 @@ func TestJcodeTables(t *testing.T) {
 		{name: "multiline array", text: "[providers.lab]\ntools = [\n  \"shell\",\n]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "bracketed comment inside multiline array", text: "[providers.lab]\ntools = [\n  \"shell\", # see [notes\n]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "bracketed comment in skipped array table", text: "[[launch_hotkeys.entries]]\nchord = \"ctrl+;\" # see [notes\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "table header with trailing comment", text: "[providers.lab] # main\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "array table with trailing comment", text: "[[providers.lab.models]] # fast\nid = \"coding\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "multiline string refused", text: "[providers.lab]\nbase_url = \"\"\"x\"\"\"\n", wantErr: "multiline strings are not supported"},
 		{name: "unterminated array table", text: "[[providers.lab.models]\n", wantErr: "unterminated array table"},
 		{name: "unterminated table header", text: "[providers.lab\n", wantErr: "unterminated table header"},

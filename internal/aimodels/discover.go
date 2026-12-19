@@ -64,8 +64,8 @@ type qwenSettings struct {
 			BaseURL      string `json:"baseUrl"`
 		} `json:"auth"`
 	} `json:"security"`
-	ModelProviders   map[string][]qwenProvider `json:"modelProviders"`
-	ProviderProtocol map[string]string         `json:"providerProtocol"`
+	ModelProviders   map[string]json.RawMessage `json:"modelProviders"`
+	ProviderProtocol map[string]string          `json:"providerProtocol"`
 }
 
 type qwenProvider struct {
@@ -197,7 +197,14 @@ func discoverQwen(home string) ([]Target, error) {
 	var candidates []qwenCandidate
 	for _, family := range families {
 		protocol := qwenFamilyProtocol(family, settings.ProviderProtocol)
-		for _, entry := range settings.ModelProviders[family] {
+		var entries []qwenProvider
+		// A family whose value is not an array configures nothing qwen-code can
+		// read, and skipping it keeps one unknown family from failing the file
+		// and hiding the families that are readable.
+		if err := json.Unmarshal(settings.ModelProviders[family], &entries); err != nil {
+			continue
+		}
+		for _, entry := range entries {
 			if entry.ID != settings.Model.Name {
 				continue
 			}
@@ -222,7 +229,12 @@ func discoverQwen(home string) ([]Target, error) {
 		}
 		target.Label = c.entry.Name
 		target.Key = KeySource{Env: c.entry.EnvKey, Literal: c.entry.APIKey}
-		target.BaseURL = c.entry.BaseURL
+		// An entry without an endpoint leaves the configured model.baseUrl in
+		// place; qwen-code falls back the same way rather than dropping the
+		// endpoint the settings name.
+		if c.entry.BaseURL != "" {
+			target.BaseURL = c.entry.BaseURL
+		}
 		break
 	}
 	if target.Key.Env != "" {
@@ -672,9 +684,11 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 	skipped := false
 	depth := 0
 	for number, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
+		// The comment goes first, so a `#` after a table header, a key or an
+		// array element cannot hide a bracket or look like part of the header.
+		line := strings.TrimSpace(stripTomlComment(raw))
 		if depth > 0 {
-			depth += bracketDepth(stripTomlComment(line))
+			depth += bracketDepth(line)
 			continue
 		}
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -715,7 +729,7 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			return config, fmt.Errorf("line %d: expected key = value", number+1)
 		}
 		if skipped {
-			depth = bracketDepth(stripTomlComment(value))
+			depth = bracketDepth(value)
 			continue
 		}
 		key = strings.TrimSpace(key)
