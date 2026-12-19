@@ -113,6 +113,11 @@ func nodeDirs(rc *RunContext) []string {
 }
 
 func nodeHome(rc *RunContext) (*os.Root, error) {
+	// Without a home every path below would be relative to the working
+	// directory, so stop before building the file list at all.
+	if rc.HomeDir == "" {
+		return nil, errors.New("the node module needs a home to write into: set HOME or DOTFILES_HOME, or pass --home")
+	}
 	root, err := os.OpenRoot(rc.HomeDir)
 	if err != nil {
 		return nil, fmt.Errorf("opening node home %q: %w. Check the selected home and its permissions", rc.HomeDir, err)
