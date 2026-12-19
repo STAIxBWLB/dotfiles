@@ -66,7 +66,7 @@ func TestModels645KeyHints(t *testing.T) {
 		if err != nil || diag != "" || strings.Contains(out, "never-run-this") {
 			t.Fatal("unexpected diagnostics or command disclosure")
 		}
-		for _, s := range []string{"auth-missing", wanted, "key-command", "running a command", "$NAME", "models.json", "--probe"} {
+		for _, s := range []string{"auth-missing", wanted, "the key command in", "models.json", "--probe"} {
 			if !strings.Contains(out, s) {
 				t.Errorf("missing key guidance for %q", s)
 			}

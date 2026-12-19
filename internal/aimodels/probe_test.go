@@ -116,7 +116,7 @@ func TestProbeAgentKeyFile(t *testing.T) {
 			}))
 			defer srv.Close()
 			target := Target{Agent: tc.agent, BaseURL: srv.URL, Model: "coding", Key: KeySource{Env: name, DotEnv: file}}
-			got := (probeCache{}).run(t.Context(), target, time.Second)
+			got := newProbeCache().run(t.Context(), target, time.Second)
 			if tc.want == "" {
 				if calls.Load() != 0 || got.failure == nil || got.failure.status != "auth-missing" {
 					t.Fatal("missing or cleared key must prevent a request")

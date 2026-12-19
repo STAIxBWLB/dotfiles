@@ -178,7 +178,7 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 	var results []probeResult
 	save := false
 	if opts.Probe {
-		probes := probeCache{}
+		probes := newProbeCache()
 		results = make([]probeResult, len(targets))
 		for i, t := range targets {
 			results[i] = probes.run(ctx, t, opts.Timeout)

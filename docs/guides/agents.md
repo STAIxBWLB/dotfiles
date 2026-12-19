@@ -320,8 +320,13 @@ dot ai models --history --json
 Only `--probe` sends a chat completion. It requests one output token and
 **may incur charges**. Agents sharing the same base URL, model ID and key
 share one request. Each request has a 20-second timeout by default.
-`--dry-run` skips all requests and writes. A successful probe records the
-response body's model ID and any `x-omniroute-model` and
+The request also carries OpenCode's provider `options.headers` (for
+example an access proxy's service token), resolved like the key, without
+replacing dot's `Content-Type` or `Authorization`. A pi key written as
+`!command` is read by running the command through `/bin/sh` within the
+timeout. Header values, the command and its output are never shown or
+saved. `--dry-run` skips all requests, commands and writes. A successful
+probe records the response body's model ID and any `x-omniroute-model` and
 `x-omniroute-provider` headers. An alias may select a different backend on
 the next request.
 
@@ -359,8 +364,7 @@ I/O failures return a nonzero exit status.
 | Status | What to check |
 | --- | --- |
 | `not-probed` | Run `dot ai models --probe` to make the first observation. |
-| `auth-missing` | Check the named environment variable or key file. No request was sent. |
-| `key-command` | pi runs a command to get its key. Use an environment variable such as `$NAME` in `models.json` and rerun with `--probe`. |
+| `auth-missing` | Check the named environment variable, key file, pi key command or OpenCode provider header. No request was sent. |
 | `auth-rejected` | Verify access to the endpoint with the configured key (HTTP 401 or 403). |
 | `model-unknown` | Check the model ID against the endpoint's catalog. |
 | `unreachable` | Check the HTTP status, endpoint and connection, or increase `--timeout`. |

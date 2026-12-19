@@ -3,15 +3,21 @@ package aimodels
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -21,15 +27,100 @@ func (t Target) probeKey() (string, error) {
 	if t.Key.File == "" {
 		return resolveKey(t.Agent, t.Key), nil
 	}
-	data, _, err := readAgentFile(t.Key.File)
+	return readOpencodeFile(t.Key.File)
+}
+
+// readOpencodeFile reads a {file:path} value. OpenCode trims file contents
+// with JavaScript trim(), including BOMs.
+func readOpencodeFile(path string) (string, error) {
+	data, present, err := readAgentFile(path)
 	if err != nil {
 		return "", err
 	}
-	// OpenCode trims file contents with JavaScript trim(), including BOMs.
+	if !present {
+		return "", os.ErrNotExist
+	}
 	bom, _ := utf8.DecodeRune(utf8BOM)
 	return strings.TrimFunc(string(data), func(r rune) bool {
 		return r == bom || ('\t' <= r && r <= '\r') || unicode.Is(unicode.Z, r)
 	}), nil
+}
+
+// resolveHeaders resolves each opencode provider header. On failure it
+// returns the header that could not be resolved, never its value.
+func (t Target) resolveHeaders() ([][2]string, *providerHeader) {
+	resolved := make([][2]string, 0, len(t.headers))
+	for i, h := range t.headers {
+		if h.broken {
+			return nil, &t.headers[i]
+		}
+		var value string
+		switch {
+		case h.Value.File != "":
+			v, err := readOpencodeFile(h.Value.File)
+			if err != nil {
+				return nil, &t.headers[i]
+			}
+			value = v
+		case h.Value.Env != "":
+			v, ok := os.LookupEnv(h.Value.Env)
+			if !ok {
+				return nil, &t.headers[i]
+			}
+			value = v
+		default:
+			value = h.Value.Literal
+		}
+		resolved = append(resolved, [2]string{h.Name, value})
+	}
+	return resolved, nil
+}
+
+// headerHint names the header and the config file that set it, never the
+// value or the referenced file's content.
+func (h providerHeader) hint() string {
+	return "Check the provider header " + strconv.Quote(h.Name) + " in " + h.Source +
+		": its value must be one {env:NAME} that is set, one {file:path} naming a readable regular file, or a literal without {. Then retry with --probe."
+}
+
+// maxKeyCommandOutput bounds a pi key command's stdout.
+const maxKeyCommandOutput = 64 << 10
+
+// runKeyCommand runs a pi `!command` key the way pi does: through /bin/sh -c
+// with stdin closed and stderr discarded, using trimmed stdout as the key.
+// The command text and output never leave this function except as the key.
+func runKeyCommand(ctx context.Context, command string, timeout time.Duration) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	cmd.Stdin = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	out := &limitedBuffer{limit: maxKeyCommandOutput}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil || out.over || ctx.Err() != nil {
+		return "", false
+	}
+	key := strings.TrimSpace(out.buf.String())
+	return key, key != ""
+}
+
+// limitedBuffer keeps at most limit bytes and fails the write past it, which
+// ends the copy from the command's stdout.
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+	over  bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		b.over = true
+		return 0, errors.New("key command output exceeds 64 KiB")
+	}
+	return b.buf.Write(p)
 }
 
 // Look up the configured name and, for jcode, its legacy alias. Never
@@ -167,6 +258,12 @@ type probeError struct {
 func (e *probeError) Error() string { return e.status }
 
 func probe(ctx context.Context, target Target, key string) (Observation, error) {
+	return probeWithHeaders(ctx, target, key, nil)
+}
+
+// probeWithHeaders sends extra headers before dot's own Content-Type and
+// Authorization, so a configured header of either name cannot replace them.
+func probeWithHeaders(ctx context.Context, target Target, key string, headers [][2]string) (Observation, error) {
 	var empty Observation
 	failed := &probeError{status: "unreachable"}
 	u := parseBaseURL(target.BaseURL)
@@ -181,6 +278,12 @@ func probe(ctx context.Context, target Target, key string) (Observation, error) 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.JoinPath("chat", "completions").String(), bytes.NewReader(payload))
 	if err != nil {
 		return empty, failed
+	}
+	for _, h := range headers {
+		if strings.EqualFold(h[0], "Content-Type") || strings.EqualFold(h[0], "Authorization") {
+			continue
+		}
+		req.Header.Set(h[0], h[1])
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
@@ -218,9 +321,17 @@ func probe(ctx context.Context, target Target, key string) (Observation, error) 
 		Provider:      resp.Header.Get("X-Omniroute-Provider"),
 		ObservedAt:    time.Now().UTC(),
 	}
+	secrets := []string{key}
+	for _, h := range headers {
+		if h[1] != "" {
+			secrets = append(secrets, h[1])
+		}
+	}
 	for _, s := range []string{obs.ResolvedModel, obs.GatewayModel, obs.Provider} {
-		if strings.Contains(s, key) {
-			return empty, failed
+		for _, secret := range secrets {
+			if strings.Contains(s, secret) {
+				return empty, failed
+			}
 		}
 	}
 	return obs, nil
@@ -245,13 +356,40 @@ func unknownModel(body []byte) bool {
 		missingModel.MatchString(response.Message) || missingModel.MatchString(detail)
 }
 
-type requestID struct{ base, model, key string }
+// headers is a digest of the resolved header set, so routes that differ only
+// in headers are probed separately without keeping header values.
+type requestID struct{ base, model, key, headers string }
 type probeResult struct {
 	Observation
 	failure *probeError
 	keyHint string
 }
-type probeCache map[requestID]probeResult
+type keyCommandResult struct {
+	key string
+	ok  bool
+}
+
+// probeCache holds one probe run's results. Each distinct pi key command
+// runs at most once per run.
+type probeCache struct {
+	results  map[requestID]probeResult
+	commands map[string]keyCommandResult
+}
+
+func newProbeCache() probeCache {
+	return probeCache{results: map[requestID]probeResult{}, commands: map[string]keyCommandResult{}}
+}
+
+func headerDigest(headers [][2]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, pair := range headers {
+		fmt.Fprintf(h, "%d:%s%d:%s", len(pair[0]), pair[0], len(pair[1]), pair[1])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // Keep the raw query intact. A slash there can select a different backend.
 func probeBase(base string) string {
@@ -264,24 +402,39 @@ func probeBase(base string) string {
 
 // Cache failures too. A shared alias may be billed even if the response is lost.
 func (probes probeCache) run(ctx context.Context, t Target, timeout time.Duration) probeResult {
-	if t.keyCommand {
-		return probeResult{failure: &probeError{status: "key-command"}}
+	var key string
+	if t.keyCommand != "" {
+		res, ran := probes.commands[t.keyCommand]
+		if !ran {
+			res.key, res.ok = runKeyCommand(ctx, t.keyCommand, timeout)
+			probes.commands[t.keyCommand] = res
+		}
+		if !res.ok {
+			return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: "Check the key command in " + t.Source + ": it must exit 0 within --timeout and print a key of at most 64 KiB. Then retry with --probe."}
+		}
+		key = res.key
+	} else {
+		var keyErr error
+		key, keyErr = t.probeKey()
+		if keyErr != nil || key == "" {
+			return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: t.Key.missingHint(keyErr)}
+		}
 	}
-	key, keyErr := t.probeKey()
-	if keyErr != nil || key == "" {
-		return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: t.Key.missingHint(keyErr)}
+	headers, bad := t.resolveHeaders()
+	if bad != nil {
+		return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: bad.hint()}
 	}
-	id := requestID{probeBase(t.BaseURL), t.Model, key}
-	if res, ok := probes[id]; ok {
+	id := requestID{probeBase(t.BaseURL), t.Model, key, headerDigest(headers)}
+	if res, ok := probes.results[id]; ok {
 		return res
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	obs, err := probe(ctx, t, key)
+	obs, err := probeWithHeaders(ctx, t, key, headers)
 	res := probeResult{Observation: obs}
 	if err != nil && !errors.As(err, &res.failure) {
 		res.failure = &probeError{status: "unreachable"}
 	}
-	probes[id] = res
+	probes.results[id] = res
 	return res
 }
