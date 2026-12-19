@@ -47,14 +47,16 @@ func resolveKey(agent string, source KeySource) string {
 	return qwenFileKey(string(bytes.TrimPrefix(data, utf8BOM)), source.Env)
 }
 
-// Qwen's dotenv treats Unicode line and paragraph separators (Zl, Zp)
-// as boundaries after a closing quote or a comment. Both value patterns
-// consume them as data inside a value. Only Zs is inline Unicode spacing.
-var dotenvAssignment = regexp.MustCompile(strings.ReplaceAll(
-	`(?m)(?:^|[\p{Zl}\p{Zp}])\s*(?:export\s+)?([\w.-]+)(?:\s*=|:\s+)\s*`+
-		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`+"`(?:\\\\`|[^`])*`"+`|[^#\n]*)`+
-		`\s*(?:#[^\n\p{Zl}\p{Zp}]*)?(?:$|[\p{Zl}\p{Zp}])`,
-	`\s`, `[\t\v\f\p{Zs}`+string(utf8BOM)+`]`))
+// Qwen accepts all Unicode separators (\s) after export, on either side
+// of the equals sign and after a colon. Boundary padding (\h) excludes
+// Zl and Zp so they end quoted assignments and comments but stay in values.
+var dotenvAssignment = regexp.MustCompile(strings.NewReplacer(
+	`\s`, `[\t\v\f\p{Z}`+string(utf8BOM)+`]`,
+	`\h`, `[\t\v\f\p{Zs}`+string(utf8BOM)+`]`,
+).Replace(
+	`(?m)(?:^|[\p{Zl}\p{Zp}])\h*(?:export\s+)?([\w.-]+)(?:\s*=|:\s+)\s*` +
+		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|` + "`(?:\\\\`|[^`])*`" + `|[^#\n]*)` +
+		`\h*(?:#[^\n\p{Zl}\p{Zp}]*)?(?:$|[\p{Zl}\p{Zp}])`))
 
 func qwenFileKey(data, name string) string {
 	data = strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n")
