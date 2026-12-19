@@ -274,7 +274,7 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 	if err := config.ValidateAIPolicy(rc.Config.Modules.AI.Policy); err != nil {
 		return nil, err
 	}
-	changes, err := checkTemplatedFiles(rc, m.managedFiles(rc))
+	changes, _, err := checkTemplatedFiles(rc, m.managedFiles(rc))
 	if err != nil {
 		return nil, err
 	}

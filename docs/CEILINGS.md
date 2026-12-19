@@ -141,6 +141,27 @@ descriptor-anchored local operations and a corresponding remote protocol if
 directory replacement during sync is observed, or if multi-user/adversarial
 filesystem containment becomes a requirement.
 
+## Replacing a home file keeps a check-then-rename window
+
+`internal/fileutil/home.go` (`replaceHomeFile`) writes a changed home file
+beside the target and puts it in place from there. A file `dot` creates is
+published with a hard link (`publishNewHomeFile`), which refuses a target
+another process created after the check, so creation keeps the
+`O_CREATE|O_EXCL` guarantee it had before the temporary file existed. A file
+`dot` replaces is renamed over instead: `os.Root` has only `Rename`, which
+replaces whatever holds the name, and neither it nor the portable filesystem
+interfaces offer a rename that requires the name to still denote the inode that
+was read. `unchangedHomeFile` re-checks the target immediately before the
+rename, so a file another process creates or rewrites inside the instant after
+that check is overwritten by the replacement.
+
+The window is one rename within one directory, over a file `dot` manages in the
+owner's own home, and the replacement content is what that owner's config
+renders to. Replace this ceiling when a caller has to apply into a home other
+processes write concurrently, or when an atomic compare-and-swap rename is
+available on every platform `dot` supports: the replacement then publishes
+only against the inode that was read.
+
 ## host_merge read-merge-write race
 
 `internal/syncer/peer_host_merge.go` (`mergePeerHostFiles`) reads both copies

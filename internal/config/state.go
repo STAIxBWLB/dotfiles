@@ -693,9 +693,16 @@ func validateAISkillsConfig(skills AISkillsConfig) error {
 	return nil
 }
 
+// XDGConfigHome returns XDG_CONFIG_HOME. This is the one read of the variable
+// in the repository, so every package that resolves a path from that directory
+// agrees on the same source (internal/syncer's inventory test enforces it).
+func XDGConfigHome() string {
+	return os.Getenv("XDG_CONFIG_HOME")
+}
+
 // StateDir returns the path to the dotfiles config directory.
 func StateDir() string {
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+	if xdg := XDGConfigHome(); xdg != "" {
 		return filepath.Join(xdg, "dotfiles")
 	}
 	home, _ := os.UserHomeDir()

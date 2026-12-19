@@ -53,6 +53,12 @@ func (rc *RunContext) progressOut() io.Writer {
 type CheckResult struct {
 	Satisfied bool
 	Changes   []Change
+	// Notes are reports a module's Check owes the user beside what it changes: a
+	// file it leaves alone, a setting that keeps another program from reading
+	// what dot writes. Apply prints the same reports, and a run prints them where
+	// Apply is skipped or never reached, so a satisfied check and a preview both
+	// say what the next apply would.
+	Notes []string
 }
 
 // Change describes a single pending change.
@@ -163,6 +169,7 @@ func RunAll(ctx context.Context, modules []Module, rc *RunContext) error {
 		}
 		if check.Satisfied {
 			fmt.Fprintf(rc.progressOut(), "  %s %s: already satisfied\n", ui.MarkerColumn(ui.RenderMarker(ui.MarkPresent)), m.Name())
+			reportNotes(rc, m.Name(), check.Notes)
 			continue
 		}
 
@@ -171,6 +178,9 @@ func RunAll(ctx context.Context, modules []Module, rc *RunContext) error {
 		}
 
 		if rc.DryRun {
+			// Apply prints these beside its own messages, and a preview never
+			// reaches Apply, so the run that has them owes them here.
+			reportNotes(rc, m.Name(), check.Notes)
 			continue
 		}
 
@@ -190,6 +200,13 @@ func RunAll(ctx context.Context, modules []Module, rc *RunContext) error {
 		return fmt.Errorf("%d module(s) failed: %v", len(errors), errors)
 	}
 	return nil
+}
+
+// reportNotes prints the reports Check owed the user, in Apply's warning form.
+func reportNotes(rc *RunContext, name string, notes []string) {
+	for _, note := range notes {
+		fmt.Fprintf(rc.progressOut(), "  %s %s: %s\n", ui.MarkerColumn(ui.RenderMarker(ui.MarkWarn)), name, note)
+	}
 }
 
 // CheckAll runs Check on each module and returns results.

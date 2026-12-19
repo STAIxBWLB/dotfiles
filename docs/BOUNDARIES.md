@@ -68,10 +68,15 @@ self-updates, so update operations defer rather than reinstall.
   atomically when its probe picks the other mode; `dot apply` writes ssh mode
   only when the file is missing and never replaces an existing mode
 - `~/.bunfig.toml` and `~/.config/pnpm/npmrc` are managed by the `node` module.
-  It creates missing files. If a file differs from its template, the module
-  backs up the existing file before replacing it in full. Both files and
-  the pnpm directories must stay inside the selected home. The module
-  refuses symbolic links and hard links at either file.
+  With `XDG_CONFIG_HOME` set to an absolute directory inside the selected home,
+  the bunfig is `$XDG_CONFIG_HOME/.bunfig.toml` instead, the path Bun reads
+  once that variable is set; a value outside the home is reported and the home
+  file is managed instead. The module creates missing files and reports a
+  bunfig whose first line is not dot's header rather than replacing it. If a
+  file dot owns differs from its template, the module backs up the existing
+  file before replacing it in full. Both files and the pnpm directories must
+  stay inside the selected home. The module refuses symbolic links and hard
+  links at either file.
 - With an explicit home, state reads and writes to
   `~/.config/dotfiles/config.yaml` stay inside that home. The state file
   must be a regular file with a single link if it exists.

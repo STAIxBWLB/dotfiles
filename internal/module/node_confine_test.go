@@ -90,7 +90,10 @@ func TestNodeConfinesFiles(t *testing.T) {
 func TestNodeConfinesReplacementAfterCheck(t *testing.T) {
 	rc, dest := bunfigRunContext(t)
 	outside := filepath.Join(t.TempDir(), "outside")
-	for name, body := range map[string]string{dest: "checked", outside: "other home"} {
+	// The target carries dot's header, so the module owns it and replaces it;
+	// a bunfig without the header is left alone and never reached here.
+	const checked = bunfigBody + "# checked\n"
+	for name, body := range map[string]string{dest: checked, outside: "other home"} {
 		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +128,7 @@ func TestNodeConfinesReplacementAfterCheck(t *testing.T) {
 	if err != nil || len(copies) != 1 {
 		t.Fatalf("expected one backup of the checked file, got %v, %v", copies, err)
 	}
-	if got, err := os.ReadFile(copies[0]); err != nil || string(got) != "checked" {
+	if got, err := os.ReadFile(copies[0]); err != nil || string(got) != checked {
 		t.Fatalf("backed up unchecked bytes: %v", err)
 	}
 }

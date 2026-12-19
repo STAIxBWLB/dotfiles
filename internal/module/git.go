@@ -128,7 +128,7 @@ func transportFileMissing(rc *RunContext) (bool, error) {
 }
 
 func (m *GitModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
-	changes, err := checkTemplatedFiles(rc, m.files(rc))
+	changes, _, err := checkTemplatedFiles(rc, m.files(rc))
 	if err != nil {
 		return nil, err
 	}

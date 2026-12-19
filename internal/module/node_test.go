@@ -79,13 +79,9 @@ func TestNodeModule_ApplyWritesBunfigOnce(t *testing.T) {
 	if string(body) != bunfigBody {
 		t.Errorf("bunfig content = %q, want %q", string(body), bunfigBody)
 	}
-	info, err := os.Stat(dest)
-	if err != nil {
-		t.Fatalf("stat the written bunfig: %v", err)
-	}
-	if got := info.Mode().Perm(); got != 0644 {
-		t.Errorf("bunfig mode = %04o, want 0644", got)
-	}
+	// The created file's mode is pinned in bunfig_mode_test.go under a known
+	// umask: a restrictive umask belongs to the shell running the test rather
+	// than to dot's request.
 
 	// The unrelated missing-npm warning also sets ApplyResult.Changed.
 	second, err := m.Apply(t.Context(), rc)

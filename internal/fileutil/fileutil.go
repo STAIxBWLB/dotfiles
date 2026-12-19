@@ -12,6 +12,21 @@ import (
 
 const backupDir = ".local/share/dotfiles/backup"
 
+// BackupError reports a copy dot could not save before replacing Path. It
+// names the backup directory so the reader can fix that directory instead of
+// guessing where dot looked.
+type BackupError struct {
+	Path string
+	Dir  string
+	Err  error
+}
+
+func (e *BackupError) Error() string {
+	return fmt.Sprintf("backing up %s: %v. Check that %s is a real directory (not a file or symbolic link) you own, then re-run the same dot apply command", e.Path, e.Err, e.Dir)
+}
+
+func (e *BackupError) Unwrap() error { return e.Err }
+
 // EnsureFile writes content to path if it differs from current content.
 // Returns true if the file was written.
 func EnsureFile(runner *exec.Runner, home, path string, content []byte, perm os.FileMode) (bool, error) {
