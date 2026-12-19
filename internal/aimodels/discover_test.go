@@ -189,10 +189,12 @@ func TestDiscoverOpencodeOverrides(t *testing.T) {
 	}
 }
 
-// TestDiscoverAgentHomeOverrides pins the three agent-home overrides discovery
-// resolves the way `dot ai suite doctor` does: the variable moves where the
-// agent keeps its config, and `~` means home for QWEN_HOME, which is the one
-// override that command expands.
+// TestDiscoverAgentHomeOverrides pins the agent-home overrides discovery
+// resolves the way the agents themselves do: the variable moves where the agent
+// keeps its config, and `~` means home for QWEN_HOME, which `dot ai suite
+// doctor` expands, and for PI_CODING_AGENT_DIR, which pi's getAgentDir runs
+// through its own expandTildePath. JCODE_HOME and OPENCODE_CONFIG_DIR are taken
+// as written, so `~` there is the relative path it is.
 func TestDiscoverAgentHomeOverrides(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -242,6 +244,21 @@ func TestDiscoverAgentHomeOverrides(t *testing.T) {
 					`{"providers": {"lab": {"baseUrl": "http://pi-home.gateway.test:8443/v1"}}}`)
 				return map[string]string{"PI_CODING_AGENT_DIR": dir}, Target{
 					Agent: "pi", BaseURL: "http://pi-home.gateway.test:8443/v1", Model: "coding",
+					Source: filepath.Join(dir, "models.json"),
+				}
+			},
+		},
+		{
+			// pi expands this override itself rather than reading it raw, so a
+			// profile under ~ is one pi reads.
+			name: "PI_CODING_AGENT_DIR under ~ resolves below home",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				dir := filepath.Join(home, "pi-tilde")
+				writeFixture(t, filepath.Join(dir, "settings.json"), `{"defaultProvider": "lab", "defaultModel": "coding"}`)
+				writeFixture(t, filepath.Join(dir, "models.json"),
+					`{"providers": {"lab": {"baseUrl": "http://pi-tilde.gateway.test:8443/v1"}}}`)
+				return map[string]string{"PI_CODING_AGENT_DIR": "~/pi-tilde"}, Target{
+					Agent: "pi", BaseURL: "http://pi-tilde.gateway.test:8443/v1", Model: "coding",
 					Source: filepath.Join(dir, "models.json"),
 				}
 			},
@@ -648,10 +665,78 @@ func TestDiscoverQwenNonArrayFamilyIsSkipped(t *testing.T) {
 	}
 }
 
-// TestDiscoverQwenEntryWithoutEndpointKeepsModelBaseURL pins the fallback order:
-// a selected entry without baseUrl leaves the configured model.baseUrl in place
-// instead of dropping the endpoint the settings name.
-func TestDiscoverQwenEntryWithoutEndpointKeepsModelBaseURL(t *testing.T) {
+// TestDiscoverQwenFamilyOrder pins the order families are read in: the order
+// the file lists them, which is the order qwen-code's Object.entries answers
+// in. Two families that resolve to one protocol and name the same model must
+// answer for the family the file lists first, not the one that sorts first.
+func TestDiscoverQwenFamilyOrder(t *testing.T) {
+	cases := []struct {
+		name      string
+		providers string
+		wantLabel string
+		wantURL   string
+		wantEnv   string
+	}{
+		{
+			// "zeta" sorts after "openai", so an alphabetical walk would report
+			// the chat entry the file lists second.
+			name: "the family listed first answers",
+			providers: `{
+    "zeta": [{"id": "coding", "name": "Zeta Combo", "baseUrl": "http://zeta.gateway.test:8443/v1", "envKey": "ZETA_TEST_KEY"}],
+    "openai": [{"id": "coding", "name": "Chat Combo", "baseUrl": "http://chat.gateway.test:8443/v1", "envKey": "CHAT_TEST_KEY"}]
+  }`,
+			wantLabel: "Zeta Combo",
+			wantURL:   "http://zeta.gateway.test:8443/v1",
+			wantEnv:   "ZETA_TEST_KEY",
+		},
+		{
+			// JSON.parse keeps the place a repeated key first appeared in and
+			// the value written last, so the second list answers from the first
+			// family's place in the file.
+			name: "a repeated family keeps its place and its last value",
+			providers: `{
+    "zeta": [{"id": "coding", "name": "Zeta First Combo", "baseUrl": "http://zeta-first.gateway.test:8443/v1", "envKey": "ZETA_FIRST_KEY"}],
+    "openai": [{"id": "coding", "name": "Chat Combo", "baseUrl": "http://chat.gateway.test:8443/v1", "envKey": "CHAT_TEST_KEY"}],
+    "zeta": [{"id": "coding", "name": "Zeta Last Combo", "baseUrl": "http://zeta-last.gateway.test:8443/v1", "envKey": "ZETA_LAST_KEY"}]
+  }`,
+			wantLabel: "Zeta Last Combo",
+			wantURL:   "http://zeta-last.gateway.test:8443/v1",
+			wantEnv:   "ZETA_LAST_KEY",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding"},
+  "security": {"auth": {"selectedType": "openai"}},
+  "providerProtocol": {"zeta": "openai"},
+  "modelProviders": `+c.providers+`
+}`)
+			targets, errs := Discover(home, noEnv)
+			if len(errs) != 0 {
+				t.Fatalf("Discover returned errors: %v", errs)
+			}
+			want := []Target{{
+				Agent:   "qwen",
+				BaseURL: c.wantURL,
+				Model:   "coding",
+				Label:   c.wantLabel,
+				Key:     KeySource{Env: c.wantEnv, DotEnv: filepath.Join(home, ".qwen", ".env")},
+				Source:  filepath.Join(home, ".qwen", "settings.json"),
+			}}
+			if !reflect.DeepEqual(targets, want) {
+				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+			}
+		})
+	}
+}
+
+// TestDiscoverQwenUnmatchedModelBaseURLYieldsNoEntry pins that a configured
+// model.baseUrl no entry names selects no entry: qwen-code reads the entry by
+// model id plus endpoint, so the endpoint the settings name stays and no
+// other entry answers for it.
+func TestDiscoverQwenUnmatchedModelBaseURLYieldsNoEntry(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
   "model": {"name": "coding", "baseUrl": "http://qwen-model.gateway.test:8443/v1"},
@@ -667,8 +752,6 @@ func TestDiscoverQwenEntryWithoutEndpointKeepsModelBaseURL(t *testing.T) {
 		Agent:   "qwen",
 		BaseURL: "http://qwen-model.gateway.test:8443/v1",
 		Model:   "coding",
-		Label:   "No Endpoint",
-		Key:     KeySource{Literal: "qwen-literal-key"},
 		Source:  filepath.Join(home, ".qwen", "settings.json"),
 	}}
 	if !reflect.DeepEqual(targets, want) {
@@ -1087,20 +1170,16 @@ func TestQwenSelection(t *testing.T) {
 	cases := []struct {
 		name       string
 		selected   string
-		baseURL    string
-		setBaseURL bool
 		candidates []qwenCandidate
 		want       int
 		wantProto  string
 	}{
 		{name: "selected type wins inside the pool", selected: "openai", candidates: []qwenCandidate{chat, responses}, want: 0, wantProto: "openai"},
 		{name: "pool follows the selection", selected: "openai-responses", candidates: []qwenCandidate{chat, responses}, want: 1, wantProto: "openai-responses"},
-		{name: "persisted endpoint narrows the pool", selected: "openai", baseURL: "http://responses.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat, responses}, want: 1, wantProto: "openai-responses"},
 		// Two entries of one protocol differ only in endpoint, so a selection
 		// that reported the protocol alone would pick the first of them.
-		{name: "narrowed pool picks the entry itself", selected: "openai", baseURL: "http://second.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat, second}, want: 1, wantProto: "openai"},
-		{name: "empty persisted endpoint narrows to the entry without one", selected: "openai", setBaseURL: true, candidates: []qwenCandidate{chat, wireAPI}, want: 1, wantProto: "openai-responses"},
-		{name: "endpoint matching nothing leaves the pool whole", selected: "openai", baseURL: "http://elsewhere.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat}, want: 0, wantProto: "openai"},
+		{name: "a pool of one entry picks that entry", selected: "openai", candidates: []qwenCandidate{second}, want: 0, wantProto: "openai"},
+		{name: "a pool of one wireApi entry answers with its own type", selected: "openai", candidates: []qwenCandidate{wireAPI}, want: 0, wantProto: "openai-responses"},
 		{name: "no OpenAI-compatible entry keeps the selection", selected: "openai-responses", candidates: []qwenCandidate{chat}, want: -1, wantProto: "openai-responses"},
 		{name: "wireApi joins the pool under the selection", selected: "openai", candidates: []qwenCandidate{wireAPI}, want: 0, wantProto: "openai-responses"},
 		{name: "a native selection is used as it is", selected: "qwen-oauth", candidates: []qwenCandidate{chat}, want: -1, wantProto: "qwen-oauth"},
@@ -1110,13 +1189,33 @@ func TestQwenSelection(t *testing.T) {
 	for _, c := range cases {
 		settings := qwenSettings{}
 		settings.Security.Auth.SelectedType = c.selected
-		if c.setBaseURL {
-			settings.Model.BaseURL = &c.baseURL
-		}
 		chosen, protocol := qwenSelection(settings, c.candidates)
 		if chosen != c.want || protocol != c.wantProto {
 			t.Errorf("%s: qwenSelection = (%d, %q), want (%d, %q)", c.name, chosen, protocol, c.want, c.wantProto)
 		}
+	}
+}
+
+// TestQwenProvidersUnmarshalJSON pins the refusals of the ordered decode:
+// input that is not a JSON object, and an object whose family value does not
+// decode, are errors rather than a silently empty provider set.
+func TestQwenProvidersUnmarshalJSON(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty input", input: ``},
+		{name: "not an object", input: `["openai"]`},
+		{name: "family name is not a string", input: `{"openai": [], x}`},
+		{name: "family value does not decode", input: `{"openai": }`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var providers qwenProviders
+			if err := providers.UnmarshalJSON([]byte(c.input)); err == nil {
+				t.Fatalf("decode of %q returned no error", c.input)
+			}
+		})
 	}
 }
 

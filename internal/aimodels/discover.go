@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -68,13 +67,22 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 	return targets, errs
 }
 
+// tildeExpanded are the overrides whose agent expands a leading `~` itself, so
+// the value does name a directory that agent reads: `dot ai suite doctor`
+// expands QWEN_HOME, and pi's getAgentDir runs PI_CODING_AGENT_DIR through its
+// expandTildePath. JCODE_HOME is taken as written, by jcode and by that
+// command alike.
+var tildeExpanded = map[string]bool{
+	"QWEN_HOME":           true,
+	"PI_CODING_AGENT_DIR": true,
+}
+
 // agentHome is the directory an agent keeps its config in. An unset override
-// leaves the home-relative default; QWEN_HOME is expanded the way
-// `dot ai suite doctor` expands it, with `~` and `~/x` under home, while
-// PI_CODING_AGENT_DIR and JCODE_HOME are taken as written, as that command
-// takes them. An override that is set but not absolute names no directory
-// discovery can read, so it is reported rather than answered with the default
-// one, which is not the directory the agent reads.
+// leaves the home-relative default. A leading `~` is expanded for the overrides
+// whose agent expands it (see tildeExpanded), and taken as written for the rest.
+// An override that is set but not absolute names no directory discovery can
+// read, so it is reported rather than answered with the default one, which is
+// not the directory the agent reads.
 //
 // getenv answers the empty string for an unset variable and for one set to the
 // empty string alike, so an empty override is resolved as unset.
@@ -83,7 +91,7 @@ func agentHome(getenv func(string) string, variable, home, fallback string) (str
 	if override == "" {
 		return fallback, nil
 	}
-	if variable == "QWEN_HOME" {
+	if tildeExpanded[variable] {
 		if override == "~" {
 			return home, nil
 		}
@@ -111,8 +119,51 @@ type qwenSettings struct {
 			BaseURL      string `json:"baseUrl"`
 		} `json:"auth"`
 	} `json:"security"`
-	ModelProviders   map[string]json.RawMessage `json:"modelProviders"`
-	ProviderProtocol map[string]string          `json:"providerProtocol"`
+	ModelProviders   qwenProviders     `json:"modelProviders"`
+	ProviderProtocol map[string]string `json:"providerProtocol"`
+}
+
+// qwenProviders is modelProviders kept in the order the file lists it.
+// qwen-code walks Object.entries(modelProviders), so file order is what picks
+// the family a model id resolves to and what breaks a tie between families; a
+// Go map would answer alphabetically and report another family's endpoint and
+// key whenever two families name the same model.
+type qwenProviders struct {
+	families []string
+	raw      map[string]json.RawMessage
+}
+
+// UnmarshalJSON reads the object's keys in file order. A repeated family keeps
+// the place it first appeared in and the value written last, the object
+// JSON.parse builds for qwen-code to read.
+func (p *qwenProviders) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	// A family list is an object of arrays; anything else configures no entry,
+	// and the file is refused rather than read as an empty set.
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return fmt.Errorf("modelProviders is %v, not an object of family lists", token)
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		family := key.(string)
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return err
+		}
+		if p.raw == nil {
+			p.raw = make(map[string]json.RawMessage)
+		}
+		p.families = append(p.families, family)
+		p.raw[family] = raw
+	}
+	return nil
 }
 
 type qwenProvider struct {
@@ -181,11 +232,10 @@ type qwenCandidate struct {
 // qwenSelection is the entry qwen-code resolves the persisted selection to,
 // and the auth type it resolves that selection as; the index is -1 when no
 // entry speaks that type. Under an OpenAI-compatible selection every
-// OpenAI-compatible entry the model id names joins one pool, the persisted
-// endpoint narrows it, and inside it the selected type outranks the first
-// entry. The narrowed pool picks the entry itself: reporting only its auth
-// type would let the first entry of that type answer for a later one the
-// endpoint selected, with the wrong endpoint and key.
+// OpenAI-compatible entry the model id names joins one pool, and inside it the
+// selected type outranks the first entry. The pool picks the entry itself:
+// reporting only its auth type would let the first entry of that type answer
+// for a later one of the same type, with the wrong endpoint and key.
 func qwenSelection(settings qwenSettings, candidates []qwenCandidate) (int, string) {
 	selected := settings.Security.Auth.SelectedType
 	if !qwenOpenAIProtocol(selected) {
@@ -207,17 +257,6 @@ func qwenSelection(settings qwenSettings, candidates []qwenCandidate) (int, stri
 			(qwenOpenAIProtocol(c.protocol) &&
 				(c.entry.WireAPI != "" || qwenFamilyProtocol(c.family, settings.ProviderProtocol) == "openai-responses")) {
 			pool = append(pool, i)
-		}
-	}
-	if settings.Model.BaseURL != nil {
-		var exact []int
-		for _, i := range pool {
-			if candidates[i].entry.BaseURL == *settings.Model.BaseURL {
-				exact = append(exact, i)
-			}
-		}
-		if len(exact) > 0 {
-			pool = exact
 		}
 	}
 	for _, i := range pool {
@@ -255,26 +294,29 @@ func discoverQwen(dir string) ([]Target, error) {
 	if settings.Model.BaseURL != nil {
 		target.BaseURL = *settings.Model.BaseURL
 	}
-	// The entry is the one qwen-code picks: the selected auth type chooses the
-	// family, the model id names the entry, and the persisted endpoint breaks a
-	// tie between entries of the same id.
-	families := make([]string, 0, len(settings.ModelProviders))
-	for family := range settings.ModelProviders {
-		families = append(families, family)
-	}
-	sort.Strings(families)
+	// The entry is the one qwen-code picks: the model id and the persisted
+	// endpoint name it, and the selected auth type chooses between entries of
+	// the same id. Both walks are in file order, the order qwen-code's
+	// Object.entries answers in.
 	var candidates []qwenCandidate
-	for _, family := range families {
+	for _, family := range settings.ModelProviders.families {
 		protocol := qwenFamilyProtocol(family, settings.ProviderProtocol)
 		var entries []qwenProvider
 		// A family whose value is not an array configures nothing qwen-code can
 		// read, and skipping it keeps one unknown family from failing the file
 		// and hiding the families that are readable.
-		if err := json.Unmarshal(settings.ModelProviders[family], &entries); err != nil {
+		if err := json.Unmarshal(settings.ModelProviders.raw[family], &entries); err != nil {
 			continue
 		}
 		for _, entry := range entries {
 			if entry.ID != settings.Model.Name {
+				continue
+			}
+			// qwen-code reads the entry by model id plus endpoint — the
+			// endpoint is part of its registry key — so an entry naming
+			// another endpoint is not this model's entry, and a configured
+			// endpoint no entry names leaves none of them.
+			if settings.Model.BaseURL != nil && entry.BaseURL != *settings.Model.BaseURL {
 				continue
 			}
 			candidates = append(candidates, qwenCandidate{family: family, entry: entry, protocol: qwenModelProtocol(protocol, entry)})

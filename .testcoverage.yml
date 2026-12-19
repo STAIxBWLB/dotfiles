@@ -65,7 +65,7 @@ override:
   # Linux CI remains authoritative; existing floors are unchanged.
   - path: ^internal/aimemory$ # measured 92.5% on darwin at introduction (dotfiles#367)
     threshold: 91
-  - path: ^internal/aimodels$ # measured 100.0000% (498/498) on darwin; no build tags, so the Linux figure is the same
+  - path: ^internal/aimodels$ # measured 100.0000% (508/508) on darwin; no build tags, so the Linux figure is the same
     threshold: 99
   - path: ^internal/aipolicy$
     threshold: 77
