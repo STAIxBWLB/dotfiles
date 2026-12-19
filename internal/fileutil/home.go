@@ -165,11 +165,11 @@ var chownHomeFile = func(root *os.Root, name string, uid, gid int) error {
 
 // createHomeTemp reserves a temporary file in name's directory. os.Root has no
 // CreateTemp, so the name carries the process id and is reserved with O_EXCL.
-func createHomeTemp(root *os.Root, name string) (string, *os.File, error) {
+func createHomeTemp(root *os.Root, name string, mode os.FileMode) (string, *os.File, error) {
 	dir, base := filepath.Split(name)
 	for attempt := 0; attempt < 100; attempt++ {
 		candidate := filepath.Join(dir, fmt.Sprintf("%s%s.%d.%d", tempPrefix, base, os.Getpid(), attempt))
-		f, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -220,8 +220,14 @@ func carryHomeOwner(root *os.Root, name string, replaced os.FileInfo) error {
 // replaceHomeFile writes content beside name and renames it over name, so a
 // reader of the target sees either the old file or the new one and never a
 // partly written file.
-func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.FileMode, expected os.FileInfo) error {
-	tmpName, tmp, err := createHomeTemp(root, name)
+func replaceHomeFile(root *os.Root, name, path string, content []byte, perm os.FileMode, expected os.FileInfo) error {
+	// A new file keeps the mode the kernel gives it after applying umask.
+	// Stage replacements privately, then restore the existing permissions.
+	mode := perm
+	if expected != nil {
+		mode = 0o600
+	}
+	tmpName, tmp, err := createHomeTemp(root, name, mode)
 	if err != nil {
 		return fmt.Errorf("creating a temporary file beside %s: %w. Check write permission on its directory, then re-run the same dot apply command", path, err)
 	}
@@ -232,8 +238,8 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
-		err = root.Chmod(tmpName, mode)
+	if err == nil && expected != nil {
+		err = root.Chmod(tmpName, expected.Mode().Perm())
 	}
 	if err == nil {
 		if chownErr := carryHomeOwner(root, tmpName, expected); chownErr != nil {
@@ -318,7 +324,6 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return HomeWrite{}, err
 	}
-	mode := perm
 	var backupPath string
 	if old != nil {
 		source, err := openChecked(root, name, path, old, os.O_RDONLY)
@@ -349,13 +354,12 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		if err != nil {
 			return HomeWrite{}, &BackupError{Path: path, Dir: filepath.Join(root.Name(), backupDir), Err: err}
 		}
-		mode = old.Mode().Perm()
 	}
 	if runner.DryRun {
 		return HomeWrite{Changed: true}, nil
 	}
 	runner.Logger.Info("write file", "path", path, "size", len(content))
-	if err := replaceHomeFile(root, name, path, content, mode, old); err != nil {
+	if err := replaceHomeFile(root, name, path, content, perm, old); err != nil {
 		return HomeWrite{}, err
 	}
 	return HomeWrite{Changed: true, BackupPath: backupPath}, nil
