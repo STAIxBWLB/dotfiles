@@ -302,6 +302,56 @@ func TestInterleavedModelProbesAliasSwitch(t *testing.T) {
 	}
 }
 
+// A samples first but waits on another agent. It commits after B reads
+// the initial state, so the new selection must be ordered by probe time.
+func TestInterleavedModelProbesOlderAliasCommitsDuringSwitch(t *testing.T) {
+	opts := Options{Home: t.TempDir(), Probe: true, History: true, Timeout: 5 * time.Second}
+	sampled, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 2:
+			close(sampled)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		case 3:
+			close(release)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+		fmt.Fprint(w, `{"model":"shared-backend"}`)
+	}))
+	defer server.Close()
+	a := Target{Agent: "pi", BaseURL: server.URL, Model: "a", Key: KeySource{Literal: testKey}}
+	b, other := a, a
+	b.Model = "b"
+	other.Agent, other.Model = "qwen", "other"
+	go func() {
+		_, err := Inspect(t.Context(), []Target{a, other}, opts)
+		done <- err
+	}()
+	select {
+	case <-sampled:
+	case <-done:
+		t.Fatal("the first run ended before probing the other agent")
+	case <-time.After(opts.Timeout):
+		t.Fatal("the first run did not reach the other agent")
+	}
+	run := inspectFixture(t, opts, b)
+	opts.Probe = false
+	saved := inspectFixture(t, opts, b, other)
+	if len(run.Changes) != 1 || run.Changes[0].Field != "configured_model" ||
+		run.Changes[0].Was != "a" || run.Changes[0].Now != "b" || !slices.Equal(saved.History, run.Changes) ||
+		len(saved.Changes) != 0 || saved.Agents[1].ResolvedModel != "shared-backend" {
+		t.Fatal("the older sample's late commit suppressed the newer alias switch")
+	}
+}
+
 func TestModelStateLockContention(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ai", "models.json")
 	release, err := lockModelState(t.Context(), file)
