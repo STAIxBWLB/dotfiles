@@ -58,7 +58,14 @@ type qwenSettings struct {
 		Name    string `json:"name"`
 		BaseURL string `json:"baseUrl"`
 	} `json:"model"`
-	ModelProviders map[string][]qwenProvider `json:"modelProviders"`
+	Security struct {
+		Auth struct {
+			SelectedType string `json:"selectedType"`
+			BaseURL      string `json:"baseUrl"`
+		} `json:"auth"`
+	} `json:"security"`
+	ModelProviders   map[string][]qwenProvider `json:"modelProviders"`
+	ProviderProtocol map[string]string         `json:"providerProtocol"`
 }
 
 type qwenProvider struct {
@@ -67,6 +74,102 @@ type qwenProvider struct {
 	BaseURL string `json:"baseUrl"`
 	EnvKey  string `json:"envKey"`
 	APIKey  string `json:"apiKey"`
+	WireAPI string `json:"wireApi"`
+}
+
+// qwenAuthTypes are the provider family names qwen-code accepts; a family
+// outside them configures nothing qwen-code can reach.
+var qwenAuthTypes = map[string]bool{
+	"openai":            true,
+	"openai-responses":  true,
+	"qwen-oauth":        true,
+	"qwen-subscription": true,
+	"gemini":            true,
+	"vertex-ai":         true,
+	"anthropic":         true,
+}
+
+// qwenFamilyProtocol is the protocol a provider family resolves to: its
+// providerProtocol override, validated against the auth types qwen-code knows.
+func qwenFamilyProtocol(family string, protocols map[string]string) string {
+	protocol, ok := protocols[family]
+	if !ok {
+		protocol = family
+	}
+	if !qwenAuthTypes[protocol] {
+		return ""
+	}
+	return protocol
+}
+
+// qwenModelProtocol applies the entry's wireApi the way qwen-code applies it:
+// only an OpenAI-compatible family is reinterpreted, and a pairing qwen-code
+// rejects resolves to no protocol rather than a guess.
+func qwenModelProtocol(protocol string, entry qwenProvider) string {
+	if protocol == "" || entry.WireAPI == "" {
+		return protocol
+	}
+	if !qwenOpenAIProtocol(protocol) {
+		return ""
+	}
+	switch entry.WireAPI {
+	case "responses":
+		return "openai-responses"
+	case "chat-completions":
+		return "openai"
+	}
+	return ""
+}
+
+func qwenOpenAIProtocol(protocol string) bool {
+	return protocol == "openai" || protocol == "openai-responses"
+}
+
+type qwenCandidate struct {
+	family   string
+	entry    qwenProvider
+	protocol string
+}
+
+// qwenSelectedProtocol is the auth type qwen-code resolves the persisted
+// selection to. Under an OpenAI-compatible selection every OpenAI-compatible
+// entry the model id names joins one pool, the persisted endpoint narrows it,
+// and inside it the selected type outranks the first entry.
+func qwenSelectedProtocol(settings qwenSettings, candidates []qwenCandidate) string {
+	selected := settings.Security.Auth.SelectedType
+	if !qwenOpenAIProtocol(selected) {
+		return selected
+	}
+	var pool []int
+	for i, c := range candidates {
+		// An entry joins when it already speaks the selected protocol, or when
+		// it says so with its own wireApi or its family's responses protocol.
+		if c.protocol == selected ||
+			(qwenOpenAIProtocol(c.protocol) &&
+				(c.entry.WireAPI != "" || qwenFamilyProtocol(c.family, settings.ProviderProtocol) == "openai-responses")) {
+			pool = append(pool, i)
+		}
+	}
+	if settings.Model.BaseURL != "" {
+		var exact []int
+		for _, i := range pool {
+			if candidates[i].entry.BaseURL == settings.Model.BaseURL {
+				exact = append(exact, i)
+			}
+		}
+		if len(exact) > 0 {
+			pool = exact
+		}
+	}
+	for _, i := range pool {
+		if candidates[i].protocol == selected {
+			return selected
+		}
+	}
+	if len(pool) > 0 {
+		return candidates[pool[0]].protocol
+	}
+	return selected
 }
 
 func discoverQwen(home string) ([]Target, error) {
@@ -83,31 +186,50 @@ func discoverQwen(home string) ([]Target, error) {
 		return nil, nil
 	}
 	target := Target{Agent: "qwen", BaseURL: settings.Model.BaseURL, Model: settings.Model.Name, Source: path}
-	// The provider entry is keyed by the configured model id, and several
-	// provider families can each hold that id. The first family in sorted order
-	// answers, so the label and the key always come from the entry the endpoint
-	// is read with.
+	// The entry is the one qwen-code picks: the selected auth type chooses the
+	// family, the model id names the entry, and the persisted endpoint breaks a
+	// tie between entries of the same id.
 	families := make([]string, 0, len(settings.ModelProviders))
 	for family := range settings.ModelProviders {
 		families = append(families, family)
 	}
 	sort.Strings(families)
-found:
+	var candidates []qwenCandidate
 	for _, family := range families {
+		protocol := qwenFamilyProtocol(family, settings.ProviderProtocol)
 		for _, entry := range settings.ModelProviders[family] {
 			if entry.ID != settings.Model.Name {
 				continue
 			}
-			target.Label = entry.Name
-			target.Key = KeySource{Env: entry.EnvKey, Literal: entry.APIKey}
-			if target.BaseURL == "" {
-				target.BaseURL = entry.BaseURL
-			}
-			break found
+			candidates = append(candidates, qwenCandidate{family: family, entry: entry, protocol: qwenModelProtocol(protocol, entry)})
 		}
+	}
+	authType := qwenSelectedProtocol(settings, candidates)
+	if authType == "" && len(candidates) > 0 {
+		// Without a selected type qwen-code starts from the environment; one
+		// family leaves nothing to choose between, so it stands in for it.
+		authType = candidates[0].protocol
+		for _, c := range candidates[1:] {
+			if c.protocol != authType {
+				authType = ""
+				break
+			}
+		}
+	}
+	for _, c := range candidates {
+		if c.protocol == "" || c.protocol != authType {
+			continue
+		}
+		target.Label = c.entry.Name
+		target.Key = KeySource{Env: c.entry.EnvKey, Literal: c.entry.APIKey}
+		target.BaseURL = c.entry.BaseURL
+		break
 	}
 	if target.Key.Env != "" {
 		target.Key.DotEnv = filepath.Join(home, ".qwen", ".env")
+	}
+	if target.BaseURL == "" {
+		target.BaseURL = settings.Security.Auth.BaseURL
 	}
 	if target.BaseURL == "" {
 		return nil, nil
@@ -379,11 +501,13 @@ func opencodeTarget(path string, data []byte) ([]Target, error) {
 		}
 		target.Label = model.Name
 	}
-	// A `{file:...}` key names a file opencode reads itself; KeySource carries
-	// no file reference, so it stays empty and part B reports auth-missing.
+	// A `{file:...}` key names a file opencode reads itself, and an `{env:...}`
+	// inside a longer value is substituted before the request, so neither is a
+	// literal: KeySource carries no file reference, so it stays empty and part
+	// B reports auth-missing.
 	if name, ok := envReference(provider.Options.APIKey); ok {
 		target.Key.Env = name
-	} else if provider.Options.APIKey != "" && !strings.HasPrefix(provider.Options.APIKey, "{") {
+	} else if provider.Options.APIKey != "" && !strings.Contains(provider.Options.APIKey, "{") {
 		target.Key.Literal = provider.Options.APIKey
 	}
 	return []Target{target}, nil
@@ -493,9 +617,10 @@ type jcodeConfig struct {
 	models  map[string][]map[string]string
 }
 
-// jcodeTables scans config.toml line by line. jcode's file is plain tables,
-// scalar values and `[[providers.<name>.models]]` arrays; anything else is
-// refused rather than guessed at.
+// jcodeTables scans config.toml line by line. jcode's file holds plain tables,
+// scalar values and arrays of tables; discovery reads scalars and the
+// `[[providers.<name>.models]]` arrays, skips every other array of tables, and
+// refuses a value it cannot read rather than guessing at it.
 func jcodeTables(data []byte) (jcodeConfig, error) {
 	config := jcodeConfig{scalars: map[string]map[string]string{}, models: map[string][]map[string]string{}}
 	text := string(data)
@@ -503,6 +628,7 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 		return config, errors.New("multiline strings are not supported")
 	}
 	table := ""
+	skipped := false
 	depth := 0
 	for number, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
@@ -523,9 +649,10 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			}
 			segments := strings.Split(path, ".")
 			if len(segments) != 3 || segments[0] != "providers" || segments[1] == "" || segments[2] != "models" {
-				return config, fmt.Errorf("line %d: unsupported array table", number+1)
+				table, skipped = "", true
+				continue
 			}
-			table = "providers." + segments[1] + ".models"
+			table, skipped = "providers."+segments[1]+".models", false
 			config.models[table] = append(config.models[table], map[string]string{})
 			continue
 		}
@@ -533,7 +660,7 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			if !strings.HasSuffix(line, "]") {
 				return config, fmt.Errorf("line %d: unterminated table header", number+1)
 			}
-			table = strings.TrimSpace(line[1 : len(line)-1])
+			table, skipped = strings.TrimSpace(line[1:len(line)-1]), false
 			if table == "" {
 				return config, fmt.Errorf("line %d: empty table header", number+1)
 			}
@@ -545,6 +672,10 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
 			return config, fmt.Errorf("line %d: expected key = value", number+1)
+		}
+		if skipped {
+			depth = bracketDepth(value)
+			continue
 		}
 		key = strings.TrimSpace(key)
 		if key == "" {

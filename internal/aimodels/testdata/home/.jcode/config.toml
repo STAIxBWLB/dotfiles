@@ -30,3 +30,18 @@ type = "openai"
 base_url = "http://catalog.gateway.test:8443/v1"
 default_model = "whatever"
 api_key = "catalog-literal-key"
+
+# An array table outside providers.<name>.models holds nothing discovery
+# reads, so it is skipped rather than refused.
+[launch_hotkeys]
+enabled = true
+
+[[launch_hotkeys.entries]]
+chord = "ctrl+;"
+dir = "/srv/test-workspace"
+label = "test-workspace"
+
+[[launch_hotkeys.entries]]
+chord = "ctrl+'"
+dir = "$HOME"
+label = "home"

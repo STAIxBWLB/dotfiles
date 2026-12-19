@@ -3,8 +3,13 @@
     "baseUrl": "http://qwen.gateway.test:8443/v1",
     "name": "coding"
   },
+  "security": {
+    "auth": {
+      "selectedType": "openai"
+    }
+  },
   "modelProviders": {
-    "custom": [
+    "openai": [
       {
         "id": "fast",
         "name": "Fast Combo",

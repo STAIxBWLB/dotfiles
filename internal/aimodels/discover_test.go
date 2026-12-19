@@ -215,7 +215,7 @@ func TestDiscoverQwenProviderFallback(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
   "model": {"name": "coding"},
-  "modelProviders": {"custom": [
+  "modelProviders": {"openai": [
     {"id": "coding", "name": "Only Provider", "baseUrl": "http://qwen-fallback.gateway.test:8443/v1", "apiKey": "qwen-literal-key"}
   ]}
 }`)
@@ -229,6 +229,68 @@ func TestDiscoverQwenProviderFallback(t *testing.T) {
 		Model:   "coding",
 		Label:   "Only Provider",
 		Key:     KeySource{Literal: "qwen-literal-key"},
+		Source:  filepath.Join(home, ".qwen", "settings.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+func TestDiscoverQwenUnknownFamilyYieldsNoTarget(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding"},
+  "modelProviders": {"custom": [
+    {"id": "coding", "name": "Custom Combo", "baseUrl": "http://custom.gateway.test:8443/v1", "envKey": "CUSTOM_TEST_KEY"}
+  ]}
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(targets) != 0 || len(errs) != 0 {
+		t.Fatalf("family outside the auth types yielded targets %#v, errors %v", targets, errs)
+	}
+}
+
+func TestDiscoverQwenProtocolMappingNamesTheFamily(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding"},
+  "security": {"auth": {"selectedType": "openai"}},
+  "providerProtocol": {"lab": "openai"},
+  "modelProviders": {"lab": [
+    {"id": "coding", "name": "Lab Combo", "baseUrl": "http://lab.gateway.test:8443/v1", "envKey": "LAB_TEST_KEY"}
+  ]}
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "qwen",
+		BaseURL: "http://lab.gateway.test:8443/v1",
+		Model:   "coding",
+		Label:   "Lab Combo",
+		Key:     KeySource{Env: "LAB_TEST_KEY", DotEnv: filepath.Join(home, ".qwen", ".env")},
+		Source:  filepath.Join(home, ".qwen", "settings.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+func TestDiscoverQwenLegacyAuthBaseURL(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding"},
+  "security": {"auth": {"selectedType": "qwen-oauth", "baseUrl": "http://legacy.gateway.test:8443/v1"}}
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "qwen",
+		BaseURL: "http://legacy.gateway.test:8443/v1",
+		Model:   "coding",
 		Source:  filepath.Join(home, ".qwen", "settings.json"),
 	}}
 	if !reflect.DeepEqual(targets, want) {
@@ -254,32 +316,42 @@ func TestDiscoverQwenWithoutModelNameYieldsNoTarget(t *testing.T) {
 	}
 }
 
-// TestDiscoverQwenFirstFamilyWins pins that when two provider families hold the
-// configured model id, one entry answers for endpoint, label and key alike. A
-// pointer that stopped at the first family for the endpoint but kept scanning
-// for the rest reported one family's URL with another family's env var.
-func TestDiscoverQwenFirstFamilyWins(t *testing.T) {
+// TestDiscoverQwenSelection pins qwen-code's own resolution: the selected auth
+// type picks the family, the persisted endpoint narrows a tie between
+// OpenAI-compatible entries, and one entry answers for endpoint, label and key
+// alike. A pointer that stopped at the first family for the endpoint but kept
+// scanning for the rest reported one family's URL with another's key.
+func TestDiscoverQwenSelection(t *testing.T) {
 	cases := []struct {
-		name     string
-		modelURL string
-		want     Target
+		name        string
+		selected    string
+		modelURL    string
+		wantBaseURL string
+		wantLabel   string
+		wantEnv     string
 	}{
 		{
-			name:     "model-level endpoint",
-			modelURL: `, "baseUrl": "http://model-level.gateway.test:8443/v1"`,
-			want: Target{
-				BaseURL: "http://model-level.gateway.test:8443/v1",
-				Label:   "Alpha Combo",
-				Key:     KeySource{Env: "ALPHA_TEST_KEY"},
-			},
+			name:        "selected type picks the family",
+			selected:    "openai-responses",
+			wantBaseURL: "http://responses.gateway.test:8443/v1",
+			wantLabel:   "Responses Combo",
+			wantEnv:     "RESPONSES_TEST_KEY",
 		},
 		{
-			name: "endpoint from the winning provider entry",
-			want: Target{
-				BaseURL: "http://alpha.gateway.test:8443/v1",
-				Label:   "Alpha Combo",
-				Key:     KeySource{Env: "ALPHA_TEST_KEY"},
-			},
+			name:        "persisted endpoint outranks the selected type",
+			selected:    "openai",
+			modelURL:    `, "baseUrl": "http://responses.gateway.test:8443/v1"`,
+			wantBaseURL: "http://responses.gateway.test:8443/v1",
+			wantLabel:   "Responses Combo",
+			wantEnv:     "RESPONSES_TEST_KEY",
+		},
+		{
+			name:        "no tie leaves the selected type in charge",
+			selected:    "openai",
+			modelURL:    `, "baseUrl": "http://chat.gateway.test:8443/v1"`,
+			wantBaseURL: "http://chat.gateway.test:8443/v1",
+			wantLabel:   "Chat Combo",
+			wantEnv:     "CHAT_TEST_KEY",
 		},
 	}
 	for _, c := range cases {
@@ -287,24 +359,46 @@ func TestDiscoverQwenFirstFamilyWins(t *testing.T) {
 			home := t.TempDir()
 			writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
   "model": {"name": "coding"`+c.modelURL+`},
+  "security": {"auth": {"selectedType": "`+c.selected+`"}},
   "modelProviders": {
-    "alpha": [{"id": "coding", "name": "Alpha Combo", "baseUrl": "http://alpha.gateway.test:8443/v1", "envKey": "ALPHA_TEST_KEY"}],
-    "zeta": [{"id": "coding", "name": "Zeta Combo", "baseUrl": "http://zeta.gateway.test:8443/v1", "envKey": "ZETA_TEST_KEY"}]
+    "openai": [{"id": "coding", "name": "Chat Combo", "baseUrl": "http://chat.gateway.test:8443/v1", "envKey": "CHAT_TEST_KEY"}],
+    "openai-responses": [{"id": "coding", "name": "Responses Combo", "baseUrl": "http://responses.gateway.test:8443/v1", "envKey": "RESPONSES_TEST_KEY"}]
   }
 }`)
 			targets, errs := Discover(home, noEnv)
 			if len(errs) != 0 {
 				t.Fatalf("Discover returned errors: %v", errs)
 			}
-			want := c.want
-			want.Agent = "qwen"
-			want.Model = "coding"
-			want.Source = filepath.Join(home, ".qwen", "settings.json")
-			want.Key.DotEnv = filepath.Join(home, ".qwen", ".env")
+			want := Target{
+				Agent:   "qwen",
+				BaseURL: c.wantBaseURL,
+				Model:   "coding",
+				Label:   c.wantLabel,
+				Key:     KeySource{Env: c.wantEnv, DotEnv: filepath.Join(home, ".qwen", ".env")},
+				Source:  filepath.Join(home, ".qwen", "settings.json"),
+			}
 			if len(targets) != 1 || !reflect.DeepEqual(targets[0], want) {
 				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, []Target{want})
 			}
 		})
+	}
+}
+
+// TestDiscoverQwenAmbiguousFamiliesYieldNoTarget pins that without a selected
+// type, two families that disagree about the model's protocol leave discovery
+// no basis to pick one.
+func TestDiscoverQwenAmbiguousFamiliesYieldNoTarget(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding"},
+  "modelProviders": {
+    "openai": [{"id": "coding", "name": "Chat Combo", "baseUrl": "http://chat.gateway.test:8443/v1", "envKey": "CHAT_TEST_KEY"}],
+    "openai-responses": [{"id": "coding", "name": "Responses Combo", "baseUrl": "http://responses.gateway.test:8443/v1", "envKey": "RESPONSES_TEST_KEY"}]
+  }
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(targets) != 0 || len(errs) != 0 {
+		t.Fatalf("ambiguous families yielded targets %#v, errors %v", targets, errs)
 	}
 }
 
@@ -358,6 +452,34 @@ func TestDiscoverOpencodeEmptyEnvReferenceNamesNoKey(t *testing.T) {
 	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
   "model": "lab/coding",
   "provider": {"lab": {"options": {"baseURL": "http://opencode.gateway.test:8443/v1", "apiKey": "{env: }"}}}
+}`)
+	getenv := func(name string) string {
+		if name == "OPENCODE_CONFIG_DIR" {
+			return dir
+		}
+		return ""
+	}
+	targets, errs := Discover(t.TempDir(), getenv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "opencode",
+		BaseURL: "http://opencode.gateway.test:8443/v1",
+		Model:   "coding",
+		Key:     KeySource{},
+		Source:  filepath.Join(dir, "opencode.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+func TestDiscoverOpencodeEmbeddedEnvReferenceNamesNoKey(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
+  "model": "lab/coding",
+  "provider": {"lab": {"options": {"baseURL": "http://opencode.gateway.test:8443/v1", "apiKey": "Bearer {env:OPENCODE_TEST_KEY}"}}}
 }`)
 	getenv := func(name string) string {
 		if name == "OPENCODE_CONFIG_DIR" {
@@ -470,6 +592,76 @@ func TestPiKey(t *testing.T) {
 	}
 }
 
+func TestQwenFamilyProtocol(t *testing.T) {
+	cases := []struct {
+		name      string
+		family    string
+		protocols map[string]string
+		want      string
+	}{
+		{name: "family name is the protocol", family: "openai", want: "openai"},
+		{name: "mapping overrides the family", family: "lab", protocols: map[string]string{"lab": "anthropic"}, want: "anthropic"},
+		{name: "mapping qwen-code rejects resolves to nothing", family: "custom", protocols: map[string]string{"custom": "nonsense"}},
+		{name: "unknown family resolves to nothing", family: "custom"},
+	}
+	for _, c := range cases {
+		if got := qwenFamilyProtocol(c.family, c.protocols); got != c.want {
+			t.Errorf("%s: qwenFamilyProtocol(%q) = %q, want %q", c.name, c.family, got, c.want)
+		}
+	}
+}
+
+func TestQwenModelProtocol(t *testing.T) {
+	cases := []struct {
+		name     string
+		protocol string
+		wireAPI  string
+		want     string
+	}{
+		{name: "no family protocol stays empty", wireAPI: "responses"},
+		{name: "no wireApi keeps the family protocol", protocol: "openai", want: "openai"},
+		{name: "responses wireApi", protocol: "openai", wireAPI: "responses", want: "openai-responses"},
+		{name: "chat-completions wireApi", protocol: "openai-responses", wireAPI: "chat-completions", want: "openai"},
+		{name: "wireApi on a native family resolves to nothing", protocol: "gemini", wireAPI: "responses"},
+		{name: "unreadable wireApi resolves to nothing", protocol: "openai", wireAPI: "streaming"},
+	}
+	for _, c := range cases {
+		entry := qwenProvider{WireAPI: c.wireAPI}
+		if got := qwenModelProtocol(c.protocol, entry); got != c.want {
+			t.Errorf("%s: qwenModelProtocol(%q, %q) = %q, want %q", c.name, c.protocol, c.wireAPI, got, c.want)
+		}
+	}
+}
+
+func TestQwenSelectedProtocol(t *testing.T) {
+	chat := qwenCandidate{family: "openai", entry: qwenProvider{BaseURL: "http://chat.test/v1"}, protocol: "openai"}
+	responses := qwenCandidate{family: "openai-responses", entry: qwenProvider{BaseURL: "http://responses.test/v1"}, protocol: "openai-responses"}
+	wireAPI := qwenCandidate{family: "lab", entry: qwenProvider{WireAPI: "responses"}, protocol: "openai-responses"}
+	cases := []struct {
+		name       string
+		selected   string
+		baseURL    string
+		candidates []qwenCandidate
+		want       string
+	}{
+		{name: "selected type wins inside the pool", selected: "openai", candidates: []qwenCandidate{chat, responses}, want: "openai"},
+		{name: "pool follows the selection", selected: "openai-responses", candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
+		{name: "persisted endpoint narrows the pool", selected: "openai", baseURL: "http://responses.test/v1", candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
+		{name: "endpoint matching nothing leaves the pool whole", selected: "openai", baseURL: "http://elsewhere.test/v1", candidates: []qwenCandidate{chat}, want: "openai"},
+		{name: "no OpenAI-compatible entry keeps the selection", selected: "openai-responses", candidates: []qwenCandidate{chat}, want: "openai-responses"},
+		{name: "wireApi joins the pool under the selection", selected: "openai", candidates: []qwenCandidate{wireAPI}, want: "openai-responses"},
+		{name: "a native selection is used as it is", selected: "qwen-oauth", candidates: []qwenCandidate{chat}, want: "qwen-oauth"},
+	}
+	for _, c := range cases {
+		settings := qwenSettings{}
+		settings.Security.Auth.SelectedType = c.selected
+		settings.Model.BaseURL = c.baseURL
+		if got := qwenSelectedProtocol(settings, c.candidates); got != c.want {
+			t.Errorf("%s: qwenSelectedProtocol = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestJsoncDocument(t *testing.T) {
 	document, err := jsoncDocument([]byte(`{
   // line comment
@@ -518,7 +710,8 @@ func TestJcodeTables(t *testing.T) {
 		{name: "unterminated array table", text: "[[providers.lab.models]\n", wantErr: "unterminated array table"},
 		{name: "unterminated table header", text: "[providers.lab\n", wantErr: "unterminated table header"},
 		{name: "empty table header", text: "[]\n", wantErr: "empty table header"},
-		{name: "unsupported array table", text: "[[providers.lab.extra]]\n", wantErr: "unsupported array table"},
+		{name: "unsupported array table skipped", text: "[[launch_hotkeys.entries]]\nchord = \"ctrl+;\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "skipped array table still refuses a bare line", text: "[[launch_hotkeys.entries]]\nbare word\n", wantErr: "expected key = value"},
 		{name: "missing equals", text: "[providers.lab]\nbase_url\n", wantErr: "expected key = value"},
 		{name: "empty key", text: "[providers.lab]\n = \"x\"\n", wantErr: "empty key"},
 		{name: "empty value", text: "[providers.lab]\nbase_url = \n", wantErr: "empty value"},
@@ -541,6 +734,44 @@ func TestJcodeTables(t *testing.T) {
 				t.Fatalf("%s = %q, want %q", c.scalar, got, c.want)
 			}
 		})
+	}
+}
+
+// TestJcodeTablesSkipsOtherArrayTables pins that jcode's own launch hotkeys
+// table does not blind discovery: only providers.<name>.models is read, and the
+// keys of any other array table are dropped rather than stored under the table
+// header that preceded them.
+func TestJcodeTablesSkipsOtherArrayTables(t *testing.T) {
+	config, err := jcodeTables([]byte(`[launch_hotkeys]
+enabled = true
+
+[[launch_hotkeys.entries]]
+chord = "ctrl+;"
+dir = "/srv/test-workspace"
+tags = [
+  "alpha",
+  "beta",
+]
+
+[[providers.lab.models]]
+id = "coding"
+name = "Coding"
+
+[[launch_hotkeys.entries]]
+chord = "ctrl+'"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.scalars["launch_hotkeys"]["enabled"] != "true" {
+		t.Fatalf("launch_hotkeys.enabled = %q, want true", config.scalars["launch_hotkeys"]["enabled"])
+	}
+	if _, ok := config.scalars["launch_hotkeys"]["chord"]; ok {
+		t.Fatalf("skipped array table leaked chord into scalars: %#v", config.scalars["launch_hotkeys"])
+	}
+	models := config.models["providers.lab.models"]
+	if len(models) != 1 || models[0]["id"] != "coding" || models[0]["name"] != "Coding" {
+		t.Fatalf("models = %#v, want one coding entry", models)
 	}
 }
 
