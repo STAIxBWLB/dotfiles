@@ -187,6 +187,9 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 		err = renameHomeFile(root, tmpName, name)
 	}
 	if err != nil {
+		// Only the name this call reserved is removed; another process's
+		// file in the same directory is not dot's to delete.
+		_ = root.Remove(tmpName)
 		return fmt.Errorf("replacing %s: %w. Check free space and write permission on its directory, then re-run the same dot apply command", path, err)
 	}
 	return nil
