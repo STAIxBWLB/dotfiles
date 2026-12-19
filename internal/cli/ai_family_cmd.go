@@ -39,13 +39,15 @@ func retiredFamilyError(cmd *cobra.Command, args []string) error {
 
 	engine := familyEngine(cmd)
 	dry, _ := flags.GetBool("dry-run")
-	status := engine.SuiteCommandPrefix() + "asuite status"
+	prefix := engine.SuiteCommandPrefix()
+	status := prefix + "asuite status"
 	change := engine.SuiteMutationHint
 	if dry {
-		// Only asuite mutations have --dry-run. Status calls its preview --read-only.
-		status += " --read-only"
+		// Do not probe the version. Older status commands can recover pending
+		// secrets writes, so keep the original list query as the fallback.
+		status = prefix + "asuite list --json for tool versions. On asuite 0.1.26 or later, use " + status + " --read-only"
 		change = func(action string) string {
-			return engine.SuiteCommandPrefix() + "asuite " + action + " --dry-run"
+			return prefix + "asuite " + action + " --dry-run"
 		}
 	}
 	refuse := func(hint string) error {
