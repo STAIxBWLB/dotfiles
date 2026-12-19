@@ -81,6 +81,93 @@ func TestProbeRequest(t *testing.T) {
 	}
 }
 
+func TestProbeAgentKeyFile(t *testing.T) {
+	const name = "DOT_MODELS_KEY_633"
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		agent, scenario, file, want string
+	}{
+		{"qwen", "duplicate", name + "=old\n" + name + "=current", "current"},
+		{"qwen", "comment", name + "=current#comment", "current"},
+		{"qwen", "quoted", name + "=old\nexport " + name + " = \"current#inside\" #outside", "current#inside"},
+		{"qwen", "cleared", name + "=old\n" + name + "=#cleared", ""},
+		{"qwen", "unrelated multiline", "OTHER='long\n" + name + "=wrong\nvalue'", ""},
+		{"jcode", "duplicate", name + "=first\n" + name + "=second", "first"},
+		{"jcode", "literal hash", name + "=first #suffix", "first #suffix"},
+		{"jcode", "exact assignment", "export " + name + "=old\n " + name + "=other\n" + name + " =wrong\n" + name + "=current", "current"},
+		{"jcode", "first usable", name + "=''\n" + name + "=\" first \"\n" + name + "=second", "first"},
+	} {
+		t.Run(tc.agent+"/"+tc.scenario, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "agent.env")
+			modelFile(t, file, tc.file+"\n")
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Header.Get("Authorization") != "Bearer "+tc.want {
+					t.Error("request used the wrong assignment")
+				}
+				fmt.Fprint(w, `{"model":"observed"}`)
+			}))
+			defer srv.Close()
+			target := Target{Agent: tc.agent, BaseURL: srv.URL, Model: "coding", Key: KeySource{Env: name, DotEnv: file}}
+			got := (probeCache{}).run(t.Context(), target, time.Second)
+			if tc.want == "" {
+				if calls.Load() != 0 || got.failure == nil || got.failure.status != "auth-missing" {
+					t.Fatal("missing or cleared key must prevent a request")
+				}
+			} else if calls.Load() != 1 || got.failure != nil {
+				t.Fatal("expected one successful probe")
+			}
+		})
+	}
+}
+
+func TestProbeCacheQuery(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.RawQuery {
+		case "route=/":
+			fmt.Fprint(w, `{"model":"slash"}`)
+		case "route=":
+			fmt.Fprint(w, `{"model":"empty"}`)
+		default:
+			t.Error("probe changed the query")
+		}
+	}))
+	defer srv.Close()
+	opts := Options{Home: t.TempDir(), Probe: true, History: true}
+	target := Target{Agent: "qwen", BaseURL: srv.URL + "/private-route?route=/", Model: "coding", Key: KeySource{Literal: testKey}}
+	other, same := target, target
+	other.Agent, other.BaseURL = "pi", srv.URL+"/private-route?route="
+	same.Agent, same.BaseURL = "jcode", srv.URL+"/private-route/?route="
+	report := inspectFixture(t, opts, target, other, same)
+	if calls.Load() != 2 || report.Agents[0].ResolvedModel != "slash" || report.Agents[1].ResolvedModel != "empty" || report.Agents[2].ResolvedModel != "empty" {
+		t.Fatal("query slashes must distinguish routes and path slashes must not")
+	}
+	target.BaseURL = other.BaseURL
+	report = inspectFixture(t, opts, target)
+	if len(report.History) != 1 || report.History[0].Field != "resolved_model" {
+		t.Fatal("expected a recorded model change")
+	}
+	raw, err := os.ReadFile(filepath.Join(opts.Home, ".local", "share", "dotfiles", "ai", "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{testKey, "private-route", "route="} {
+		if strings.Contains(string(out)+string(raw), private) {
+			t.Fatal("request data escaped into the report or state")
+		}
+	}
+}
+
 func TestProbeFailures(t *testing.T) {
 	var escaped atomic.Bool
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { escaped.Store(true) }))
@@ -93,6 +180,10 @@ func TestProbeFailures(t *testing.T) {
 		{403, "forbidden", "auth-rejected"},
 		{404, `{"error":{"code":"model_not_found"}}`, "model-unknown"},
 		{400, `{"error":{"message":"The model 'coding' does not exist"}}`, "model-unknown"},
+		{400, `{"detail":"The model 'coding' does not exist"}`, "model-unknown"},
+		{404, `{"detail":"model not found"}`, "model-unknown"},
+		{404, `{"detail":{"example":"unknown model"}}`, "unreachable"},
+		{404, `{"detail":"route not found"}`, "unreachable"},
 		{404, "route not found", "unreachable"},
 		{404, `{"model":"coding","error":"route not found"}`, "unreachable"},
 		{404, "model coding not found", "model-unknown"},
