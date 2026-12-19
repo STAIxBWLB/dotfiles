@@ -178,14 +178,26 @@ type qwenCandidate struct {
 	protocol string
 }
 
-// qwenSelectedProtocol is the auth type qwen-code resolves the persisted
-// selection to. Under an OpenAI-compatible selection every OpenAI-compatible
-// entry the model id names joins one pool, the persisted endpoint narrows it,
-// and inside it the selected type outranks the first entry.
-func qwenSelectedProtocol(settings qwenSettings, candidates []qwenCandidate) string {
+// qwenSelection is the entry qwen-code resolves the persisted selection to,
+// and the auth type it resolves that selection as; the index is -1 when no
+// entry speaks that type. Under an OpenAI-compatible selection every
+// OpenAI-compatible entry the model id names joins one pool, the persisted
+// endpoint narrows it, and inside it the selected type outranks the first
+// entry. The narrowed pool picks the entry itself: reporting only its auth
+// type would let the first entry of that type answer for a later one the
+// endpoint selected, with the wrong endpoint and key.
+func qwenSelection(settings qwenSettings, candidates []qwenCandidate) (int, string) {
 	selected := settings.Security.Auth.SelectedType
 	if !qwenOpenAIProtocol(selected) {
-		return selected
+		if selected == "" {
+			return -1, ""
+		}
+		for i, c := range candidates {
+			if c.protocol == selected {
+				return i, selected
+			}
+		}
+		return -1, selected
 	}
 	var pool []int
 	for i, c := range candidates {
@@ -210,13 +222,13 @@ func qwenSelectedProtocol(settings qwenSettings, candidates []qwenCandidate) str
 	}
 	for _, i := range pool {
 		if candidates[i].protocol == selected {
-			return selected
+			return i, selected
 		}
 	}
 	if len(pool) > 0 {
-		return candidates[pool[0]].protocol
+		return pool[0], candidates[pool[0]].protocol
 	}
-	return selected
+	return -1, selected
 }
 
 func discoverQwen(dir string) ([]Target, error) {
@@ -268,10 +280,11 @@ func discoverQwen(dir string) ([]Target, error) {
 			candidates = append(candidates, qwenCandidate{family: family, entry: entry, protocol: qwenModelProtocol(protocol, entry)})
 		}
 	}
-	authType := qwenSelectedProtocol(settings, candidates)
-	if authType == "" && len(candidates) > 0 {
+	chosen, authType := qwenSelection(settings, candidates)
+	if chosen < 0 && authType == "" && len(candidates) > 0 {
 		// Without a selected type qwen-code starts from the environment; one
-		// family leaves nothing to choose between, so it stands in for it.
+		// family leaves nothing to choose between, so its entry stands in for
+		// it.
 		authType = candidates[0].protocol
 		for _, c := range candidates[1:] {
 			if c.protocol != authType {
@@ -279,11 +292,12 @@ func discoverQwen(dir string) ([]Target, error) {
 				break
 			}
 		}
-	}
-	for _, c := range candidates {
-		if c.protocol == "" || c.protocol != authType {
-			continue
+		if authType != "" {
+			chosen = 0
 		}
+	}
+	if chosen >= 0 {
+		c := candidates[chosen]
 		target.Label = c.entry.Name
 		target.Key = KeySource{Env: c.entry.EnvKey, Literal: c.entry.APIKey}
 		// An entry without an endpoint leaves the configured model.baseUrl in
@@ -292,7 +306,6 @@ func discoverQwen(dir string) ([]Target, error) {
 		if c.entry.BaseURL != "" {
 			target.BaseURL = c.entry.BaseURL
 		}
-		break
 	}
 	if target.Key.Env != "" {
 		target.Key.DotEnv = filepath.Join(dir, ".env")
@@ -779,7 +792,9 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 		// array element cannot hide a bracket or look like part of the header.
 		line := strings.TrimSpace(stripTomlComment(raw))
 		if terminator, multilineStart := jcodeMultiline(line); multilineStart {
-			if !skipped {
+			// The root is not a table discovery reads either, so a multiline
+			// string there is skipped like one in [launch_hotkeys].
+			if !skipped && table != "" {
 				return config, fmt.Errorf("line %d: multiline strings are not supported", number+1)
 			}
 			// A table discovery does not read keeps its value whole; only an odd
@@ -850,6 +865,27 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			depth = bracketDepth(value)
 			continue
 		}
+		if table == "" {
+			// Discovery reads no root key, so a root key is skipped the way a
+			// table it does not read is. The root-level provider tables are the
+			// exception: written inline or as a dotted key they populate
+			// nothing discovery reads, and dropping them would hide the
+			// provider default_provider names.
+			rootKey := strings.TrimSpace(key)
+			inline := strings.HasPrefix(stripTomlComment(value), "{")
+			switch {
+			case rootKey == "provider" && inline:
+				return config, fmt.Errorf("line %d: provider written as an inline table is not supported; spell it as a [provider] table", number+1)
+			case rootKey == "providers" && inline:
+				return config, fmt.Errorf("line %d: providers written as an inline table is not supported; spell each provider as a [providers.<name>] table", number+1)
+			case rootKey == "provider" || strings.HasPrefix(rootKey, "provider."):
+				return config, fmt.Errorf("line %d: root-level provider keys are not supported; spell the provider block as a [provider] table", number+1)
+			case rootKey == "providers" || strings.HasPrefix(rootKey, "providers."):
+				return config, fmt.Errorf("line %d: root-level provider keys are not supported; spell each provider as a [providers.<name>] table", number+1)
+			}
+			depth = bracketDepth(value)
+			continue
+		}
 		if table == "providers" {
 			// jcode reads [providers] as the map of its provider tables. An
 			// entry written inline or as a dotted key is a shape discovery
@@ -870,14 +906,6 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			return config, fmt.Errorf("line %d: dotted keys are not supported", number+1)
 		}
 		value = stripTomlComment(value)
-		if table == "" && (key == "provider" || key == "providers") && strings.HasPrefix(value, "{") {
-			// The root-level tables are what make the file a config
-			// discovery can read; written inline, nothing populates them.
-			if key == "provider" {
-				return config, fmt.Errorf("line %d: provider written as an inline table is not supported; spell it as a [provider] table", number+1)
-			}
-			return config, fmt.Errorf("line %d: providers written as an inline table is not supported; spell each provider as a [providers.<name>] table", number+1)
-		}
 		if jcodeScalarKey(key) && (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")) {
 			// Discovery reports this key as one string, so a table or an array
 			// in its place is refused rather than reported as the value.

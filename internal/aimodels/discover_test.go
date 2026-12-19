@@ -754,6 +754,16 @@ func TestDiscoverQwenSelection(t *testing.T) {
 			wantLabel:   "Chat Combo",
 			wantEnv:     "CHAT_TEST_KEY",
 		},
+		{
+			// The endpoint narrows between entries of one protocol, so the
+			// entry it names answers for the endpoint, label and key.
+			name:        "endpoint breaks a tie inside one protocol",
+			selected:    "openai",
+			modelURL:    `, "baseUrl": "http://second.gateway.test:8443/v1"`,
+			wantBaseURL: "http://second.gateway.test:8443/v1",
+			wantLabel:   "Second Combo",
+			wantEnv:     "SECOND_TEST_KEY",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -762,7 +772,8 @@ func TestDiscoverQwenSelection(t *testing.T) {
   "model": {"name": "coding"`+c.modelURL+`},
   "security": {"auth": {"selectedType": "`+c.selected+`"}},
   "modelProviders": {
-    "openai": [{"id": "coding", "name": "Chat Combo", "baseUrl": "http://chat.gateway.test:8443/v1", "envKey": "CHAT_TEST_KEY"}],
+    "openai": [{"id": "coding", "name": "Chat Combo", "baseUrl": "http://chat.gateway.test:8443/v1", "envKey": "CHAT_TEST_KEY"},
+               {"id": "coding", "name": "Second Combo", "baseUrl": "http://second.gateway.test:8443/v1", "envKey": "SECOND_TEST_KEY"}],
     "openai-responses": [{"id": "coding", "name": "Responses Combo", "baseUrl": "http://responses.gateway.test:8443/v1", "envKey": "RESPONSES_TEST_KEY"}]
   }
 }`)
@@ -1067,26 +1078,34 @@ func TestQwenModelProtocol(t *testing.T) {
 	}
 }
 
-func TestQwenSelectedProtocol(t *testing.T) {
+func TestQwenSelection(t *testing.T) {
 	chat := qwenCandidate{family: "openai", entry: qwenProvider{BaseURL: "http://chat.test/v1"}, protocol: "openai"}
+	second := qwenCandidate{family: "openai", entry: qwenProvider{BaseURL: "http://second.test/v1"}, protocol: "openai"}
 	responses := qwenCandidate{family: "openai-responses", entry: qwenProvider{BaseURL: "http://responses.test/v1"}, protocol: "openai-responses"}
 	wireAPI := qwenCandidate{family: "lab", entry: qwenProvider{WireAPI: "responses"}, protocol: "openai-responses"}
+	oauth := qwenCandidate{family: "qwen-oauth", protocol: "qwen-oauth"}
 	cases := []struct {
 		name       string
 		selected   string
 		baseURL    string
 		setBaseURL bool
 		candidates []qwenCandidate
-		want       string
+		want       int
+		wantProto  string
 	}{
-		{name: "selected type wins inside the pool", selected: "openai", candidates: []qwenCandidate{chat, responses}, want: "openai"},
-		{name: "pool follows the selection", selected: "openai-responses", candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
-		{name: "persisted endpoint narrows the pool", selected: "openai", baseURL: "http://responses.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
-		{name: "empty persisted endpoint narrows to the entry without one", selected: "openai", setBaseURL: true, candidates: []qwenCandidate{chat, wireAPI}, want: "openai-responses"},
-		{name: "endpoint matching nothing leaves the pool whole", selected: "openai", baseURL: "http://elsewhere.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat}, want: "openai"},
-		{name: "no OpenAI-compatible entry keeps the selection", selected: "openai-responses", candidates: []qwenCandidate{chat}, want: "openai-responses"},
-		{name: "wireApi joins the pool under the selection", selected: "openai", candidates: []qwenCandidate{wireAPI}, want: "openai-responses"},
-		{name: "a native selection is used as it is", selected: "qwen-oauth", candidates: []qwenCandidate{chat}, want: "qwen-oauth"},
+		{name: "selected type wins inside the pool", selected: "openai", candidates: []qwenCandidate{chat, responses}, want: 0, wantProto: "openai"},
+		{name: "pool follows the selection", selected: "openai-responses", candidates: []qwenCandidate{chat, responses}, want: 1, wantProto: "openai-responses"},
+		{name: "persisted endpoint narrows the pool", selected: "openai", baseURL: "http://responses.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat, responses}, want: 1, wantProto: "openai-responses"},
+		// Two entries of one protocol differ only in endpoint, so a selection
+		// that reported the protocol alone would pick the first of them.
+		{name: "narrowed pool picks the entry itself", selected: "openai", baseURL: "http://second.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat, second}, want: 1, wantProto: "openai"},
+		{name: "empty persisted endpoint narrows to the entry without one", selected: "openai", setBaseURL: true, candidates: []qwenCandidate{chat, wireAPI}, want: 1, wantProto: "openai-responses"},
+		{name: "endpoint matching nothing leaves the pool whole", selected: "openai", baseURL: "http://elsewhere.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat}, want: 0, wantProto: "openai"},
+		{name: "no OpenAI-compatible entry keeps the selection", selected: "openai-responses", candidates: []qwenCandidate{chat}, want: -1, wantProto: "openai-responses"},
+		{name: "wireApi joins the pool under the selection", selected: "openai", candidates: []qwenCandidate{wireAPI}, want: 0, wantProto: "openai-responses"},
+		{name: "a native selection is used as it is", selected: "qwen-oauth", candidates: []qwenCandidate{chat}, want: -1, wantProto: "qwen-oauth"},
+		{name: "a native selection picks the entry that speaks it", selected: "qwen-oauth", candidates: []qwenCandidate{chat, oauth}, want: 1, wantProto: "qwen-oauth"},
+		{name: "no selection leaves the entry open", candidates: []qwenCandidate{chat}, want: -1},
 	}
 	for _, c := range cases {
 		settings := qwenSettings{}
@@ -1094,8 +1113,9 @@ func TestQwenSelectedProtocol(t *testing.T) {
 		if c.setBaseURL {
 			settings.Model.BaseURL = &c.baseURL
 		}
-		if got := qwenSelectedProtocol(settings, c.candidates); got != c.want {
-			t.Errorf("%s: qwenSelectedProtocol = %q, want %q", c.name, got, c.want)
+		chosen, protocol := qwenSelection(settings, c.candidates)
+		if chosen != c.want || protocol != c.wantProto {
+			t.Errorf("%s: qwenSelection = (%d, %q), want (%d, %q)", c.name, chosen, protocol, c.want, c.wantProto)
 		}
 	}
 }
@@ -1171,6 +1191,11 @@ func TestJcodeTables(t *testing.T) {
 		{name: "inline table for a key discovery reads refused", text: "[providers.lab]\nbase_url = { x = 1 }\n", wantErr: "base_url holds an inline table or an array"},
 		{name: "array for a key discovery reads refused", text: "[providers.lab]\nbase_url = [\"http://host.test/v1\"]\n", wantErr: "base_url holds an inline table or an array"},
 		{name: "array under a key discovery does not read", text: "[provider]\nallowed_tools = [\n  \"shell\",\n]\ndefault_provider = \"lab\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "root dotted key skipped", text: "notes.title = \"made up\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "root quoted key skipped", text: "\"notes\" = \"made up\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "root multiline string skipped", text: "system_prompt = \"\"\"\nsee [here]\n\"\"\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "root provider dotted key refused", text: "provider.default_model = \"coding\"\n", wantErr: "root-level provider keys are not supported; spell the provider block as a [provider] table"},
+		{name: "root providers dotted key refused", text: "providers.lab.base_url = \"http://host.test/v1\"\n", wantErr: "root-level provider keys are not supported; spell each provider as a [providers.<name>] table"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
