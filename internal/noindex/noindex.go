@@ -21,6 +21,7 @@ package noindex
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -115,12 +116,51 @@ func hiddenName(name string) bool {
 // path that cannot be resolved is judged as given.
 func Protected(path string) bool {
 	path = realPath(path)
+	parent := string(filepath.Separator)
 	for _, c := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
-		if c != "" && c != "." && c != ".." && hiddenName(c) {
+		if c == "" || c == "." || c == ".." {
+			continue
+		}
+		c = onDiskName(parent, c)
+		if hiddenName(c) {
 			return true
 		}
+		parent = filepath.Join(parent, c)
 	}
 	return false
+}
+
+// onDiskName returns the name parent stores for name. EvalSymlinks keeps the
+// caller's spelling of an ordinary component, so on a case-insensitive volume
+// cache.NOINDEX may be the directory cache.noindex. Only the .noindex suffix
+// is case-sensitive (a dot has no case), so only such names are looked up.
+func onDiskName(parent, name string) string {
+	if !strings.HasSuffix(strings.ToLower(name), ".noindex") {
+		return name
+	}
+	want, err := os.Lstat(filepath.Join(parent, name))
+	if err != nil {
+		return name
+	}
+	f, err := os.Open(parent)
+	if err != nil {
+		return name
+	}
+	defer func() { _ = f.Close() }()
+	names, _ := f.Readdirnames(-1)
+	for _, n := range names {
+		if n == name {
+			return name
+		}
+	}
+	for _, n := range names {
+		if strings.EqualFold(n, name) {
+			if info, err := os.Lstat(filepath.Join(parent, n)); err == nil && os.SameFile(info, want) {
+				return n
+			}
+		}
+	}
+	return name
 }
 
 // Options configures a scan.
@@ -211,7 +251,13 @@ func Scan(opts Options) Result {
 			// target is a checkout, not build output. A linked worktree is a
 			// second copy and is reported; any other checkout is walked.
 			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-				if linkedWorktree(path) {
+				linked, err := linkedWorktree(path)
+				if err != nil {
+					// Unknown whether this is a second copy: say so rather
+					// than read as clean.
+					res.Unreadable = append(res.Unreadable, err)
+				}
+				if linked {
 					add(path, KindWorktree)
 					return fs.SkipDir
 				}
@@ -241,27 +287,60 @@ const maxGitPointer = 8192
 // internal/syncer applies. A submodule also has a .git file, but its gitdir
 // under modules/ has no commondir, and its checkout is the only copy, so it
 // should stay findable. A .git symlink, special file or oversized file is not
-// read.
-func linkedWorktree(dir string) bool {
+// read. err is set when the answer is unknown: the pointer or the gitdir it
+// names could not be read.
+func linkedWorktree(dir string) (bool, error) {
 	gitFile := filepath.Join(dir, ".git")
 	info, err := os.Lstat(gitFile)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxGitPointer {
-		return false
+		return false, nil
 	}
-	b, err := os.ReadFile(gitFile)
-	if err != nil {
-		return false
+	b, err := readGitPointer(gitFile)
+	if err != nil || b == nil {
+		return false, err
 	}
 	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
 	gitdir = strings.TrimSpace(gitdir)
 	if !ok || gitdir == "" {
-		return false
+		return false, nil
 	}
 	if !filepath.IsAbs(gitdir) {
 		gitdir = filepath.Join(dir, gitdir)
 	}
 	info, err = os.Stat(filepath.Join(gitdir, "commondir"))
-	return err == nil && info.Mode().IsRegular()
+	switch {
+	case err == nil:
+		return info.Mode().IsRegular(), nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// readGitPointer reads a .git file through one handle, so a file swapped for
+// a link, a FIFO or something larger after the Lstat is not followed, waited
+// on or read whole. It returns nil, nil for anything but a small regular file.
+func readGitPointer(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxGitPointer+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxGitPointer {
+		return nil, nil
+	}
+	return b, nil
 }
 
 // realPath returns path with its symlinks resolved and made absolute, or as
@@ -271,10 +350,17 @@ func realPath(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	if !filepath.IsAbs(path) {
+		// filepath.Abs would take the logical $PWD, which can name a
+		// visible link to a hidden directory; anchor on the physical one.
+		if wd, err := os.Getwd(); err == nil {
+			if physical, err := filepath.EvalSymlinks(wd); err == nil {
+				wd = physical
+			}
+			path = filepath.Join(wd, path)
+		}
 	}
-	return path
+	return filepath.Clean(path)
 }
 
 // identity keys a directory by device and inode where the platform has them,

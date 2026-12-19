@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -73,7 +74,9 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 			// absPath expands ~ against the invoking user; under --home the
 			// effective home is the one that matters.
 			if strings.HasPrefix(a, "~/") {
-				a = filepath.Join(home, a[2:])
+				// Concatenate: Join would clean ~/link/.. to ~ before the
+				// link is resolved below.
+				a = strings.TrimSuffix(home, "/") + "/" + a[2:]
 			}
 			// Resolve links before absPath cleans the path, so link/.. is
 			// the target's parent, not the directory holding the link.
@@ -82,7 +85,10 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 			}
 			path := absPath(a)
 			if _, err := os.Stat(path); err != nil {
-				return fmt.Errorf("path does not exist: %s", path)
+				if errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("path does not exist: %s", path)
+				}
+				return fmt.Errorf("cannot check %s: %w; check access with ls -ld on it and its parents, then re-run as a user who can read it", path, err)
 			}
 			opts.WalkRoots = append(opts.WalkRoots, path)
 		}
@@ -206,9 +212,14 @@ func newNoindexUninstallCmd() *cobra.Command {
 // release never installed the job.
 var noindexLaunchd = runtime.GOOS == "darwin"
 
-// launchctlNoSuchService is launchctl print's exit status for a service its
-// domain does not have.
-const launchctlNoSuchService = 113
+// launchctl print's exit statuses that mean the job is not loaded: the GUI
+// domain has no such service, or there is no GUI domain at all (the user is
+// not logged in to the desktop, for example over SSH), and a GUI-only job
+// cannot be running without one.
+const (
+	launchctlNoSuchDomain  = 112
+	launchctlNoSuchService = 113
+)
 
 // noindexLaunchctl runs launchctl and returns its exit status. err is set only
 // when there is no status: launchctl did not start, or ctx ended.
@@ -244,7 +255,7 @@ func bootoutNoindex(ctx context.Context) error {
 		switch {
 		case err != nil:
 			return fmt.Errorf("could not check whether %s is still loaded (launchctl print: %v); %s", noindexLabel, err, retry)
-		case code == launchctlNoSuchService:
+		case code == launchctlNoSuchService, code == launchctlNoSuchDomain:
 			return nil
 		case code != 0:
 			return fmt.Errorf("launchctl print %s exited %d, so whether the job is gone is unknown; %s", target, code, retry)

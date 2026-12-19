@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -360,5 +361,66 @@ func TestDefaultRootNamesAreVisible(t *testing.T) {
 				t.Errorf("default root %q is already skipped by Spotlight", n)
 			}
 		}
+	}
+}
+
+// A readable checkout whose gitdir cannot be checked might be a second copy:
+// the scan says it could not tell instead of reading as clean.
+func TestScanNamesWorktreeItCannotClassify(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can traverse any directory")
+	}
+	root := tree(t, "wt/src")
+	worktree(t, root, "wt", "wt")
+	locked := filepath.Join(root, "repo/.git/worktrees")
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	res := Scan(Options{WalkRoots: []string{filepath.Join(root, "wt")}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, unreadable(res), []string{filepath.Join(locked, "wt/commondir")})
+}
+
+// A .git that is not a small regular file is never read.
+func TestReadGitPointerRefusesSpecialFiles(t *testing.T) {
+	root := tree(t, "fifo", "big")
+	fifo := filepath.Join(root, "fifo/.git")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	write(t, filepath.Join(root, "big/.git"), "gitdir: "+strings.Repeat("x", maxGitPointer+1))
+	for _, p := range []string{fifo, filepath.Join(root, "big/.git")} {
+		if b, err := readGitPointer(p); b != nil || err != nil {
+			t.Errorf("readGitPointer(%s) = %d bytes, %v; want nothing", p, len(b), err)
+		}
+	}
+}
+
+// On a case-insensitive volume cache.NOINDEX names the directory
+// cache.noindex, which Spotlight skips.
+func TestProtectedUsesOnDiskSpelling(t *testing.T) {
+	root := tree(t, "cache.noindex/proj/node_modules")
+	alias := filepath.Join(root, "cache.NOINDEX")
+	if _, err := os.Stat(alias); err != nil {
+		t.Skip("volume is case-sensitive")
+	}
+	if !Protected(alias) {
+		t.Error("Protected(cache.NOINDEX) = false, want true")
+	}
+	equal(t, found(root, scan(Options{WalkRoots: []string{alias}})), nil)
+}
+
+// A relative path is anchored on the physical working directory, not a
+// visible $PWD that links to a hidden one.
+func TestProtectedAnchorsOnPhysicalWorkingDir(t *testing.T) {
+	root := tree(t, ".home/workspace")
+	link := filepath.Join(root, "home")
+	if err := os.Symlink(".home", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(link)
+	if !Protected("workspace") {
+		t.Error("Protected(workspace) under a visible link to a hidden cwd = false, want true")
 	}
 }

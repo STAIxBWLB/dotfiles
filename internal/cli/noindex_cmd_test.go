@@ -52,18 +52,23 @@ func leftoverPlist(t *testing.T) string {
 	return plist
 }
 
+// launchd answers "no such service" once the job is gone, and "no such
+// domain" when the user has no GUI session (over SSH), where a GUI-only job
+// cannot be loaded either.
 func TestNoindexUninstallRemovesPlistOnceLaunchdDropsTheJob(t *testing.T) {
-	plist := leftoverPlist(t)
-	calls := fakeLaunchctl(t, nil, 0, 0, launchctlNoSuchService)
-	out, _, err := runDotForTest("--color=never", "noindex", "uninstall")
-	if err != nil || !strings.Contains(out, "noindex LaunchAgent removed") {
-		t.Fatalf("uninstall: out=%q err=%v", out, err)
-	}
-	if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("plist still present: %v", err)
-	}
-	if got := strings.Join(*calls, " "); got != "bootout print print print" {
-		t.Fatalf("launchctl calls = %q, want bootout then print until the job is gone", got)
+	for _, gone := range []int{launchctlNoSuchService, launchctlNoSuchDomain} {
+		plist := leftoverPlist(t)
+		calls := fakeLaunchctl(t, nil, 0, 0, gone)
+		out, _, err := runDotForTest("--color=never", "noindex", "uninstall")
+		if err != nil || !strings.Contains(out, "noindex LaunchAgent removed") {
+			t.Fatalf("uninstall (print exits %d): out=%q err=%v", gone, out, err)
+		}
+		if _, err := os.Stat(plist); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("plist still present after print exited %d: %v", gone, err)
+		}
+		if got := strings.Join(*calls, " "); got != "bootout print print print" {
+			t.Fatalf("launchctl calls = %q, want bootout then print until the job is gone", got)
+		}
 	}
 }
 
@@ -110,5 +115,46 @@ func TestNoindexReportsIncompleteScan(t *testing.T) {
 	out, stderr, err := runDotForTest("--home", home, "--color=never", "noindex")
 	if err != nil || strings.Contains(out, "nothing found") || !strings.Contains(stderr, "could not be read") || !strings.Contains(out, "permission denied") {
 		t.Fatalf("noindex on an unreadable home: out=%q stderr=%q err=%v", out, stderr, err)
+	}
+}
+
+// ~/link/.. is the parent of the link's target, so a home whose workspace
+// links into a hidden tree does not turn into a scan of the whole home.
+func TestNoindexResolvesTildeLinkBeforeDotDot(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"proj/node_modules", ".projects/current"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(home, ".projects/current"), filepath.Join(home, "workspace")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	out, _, err := runDotForTest("--home", home, "--color=never", "noindex", "-v", "~/workspace/..")
+	if err != nil || strings.Contains(out, "node_modules") {
+		t.Fatalf("noindex ~/workspace/..: out=%q err=%v, want the hidden parent skipped", out, err)
+	}
+}
+
+// A path the caller cannot reach is not reported as missing.
+func TestNoindexNamesInaccessiblePath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can traverse any directory")
+	}
+	home := t.TempDir()
+	locked := filepath.Join(home, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	_, _, err := runDotForTest("--home", home, "--color=never", "noindex", filepath.Join(locked, "sub"))
+	if err == nil || !strings.Contains(err.Error(), "cannot check") || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("noindex on an unreachable path: err=%v, want a permission error with a next step", err)
 	}
 }
