@@ -115,48 +115,48 @@ func hiddenName(name string) bool {
 // component of its real, absolute path is dot-prefixed or ends in .noindex. A
 // path that cannot be resolved is judged as given.
 func Protected(path string) bool {
-	hidden, _ := protected(path)
+	_, hidden, _ := inspectRoot(realPath(path), nil)
 	return hidden
 }
 
-// protected is Protected with the error of a stored-name lookup that failed,
-// in which case the answer is the one for the name as given.
-func protected(path string) (bool, error) {
-	path = realPath(path)
+// inspectRoot checks each typed component of a resolved root and returns
+// its stored basename for the first WalkDir callback. Even an exact typed
+// match can spell a different name on a case-insensitive volume.
+func inspectRoot(path string, pats map[string]clean.Pattern) (string, bool, error) {
 	parent := string(filepath.Separator)
 	for _, c := range strings.Split(filepath.ToSlash(path), "/") {
 		if c == "" {
 			continue
 		}
-		// A dot has no case, but .noindex does: on a case-insensitive volume
-		// cache.NOINDEX may be the directory cache.noindex.
-		if !hiddenName(c) && strings.HasSuffix(strings.ToLower(c), ".noindex") {
+		if strings.HasPrefix(c, ".") {
+			return "", true, nil
+		}
+		if strings.HasSuffix(strings.ToLower(c), ".noindex") || foldsToPattern(pats, c) {
 			stored, err := storedName(parent, c)
 			if err != nil {
-				return false, err
+				return "", hiddenName(c), err
 			}
 			c = stored
 		}
 		if hiddenName(c) {
-			return true, nil
+			return "", true, nil
 		}
 		parent = filepath.Join(parent, c)
 	}
-	return false, nil
+	return filepath.Base(parent), false, nil
 }
 
-// ponytail: known ceiling. See docs/CEILINGS.md (case variants of a typed
-// noindex path): only a typed name that differs from its pattern by case is
-// looked up, so a typed spelling can still decide a candidate.
-//
 // storedName returns the name parent stores for its entry name. EvalSymlinks
 // and Lstat keep the caller's spelling, which on a case-insensitive volume may
 // differ from the stored one. A name that does not resolve is returned as
 // given; a parent that cannot be listed is an error.
 func storedName(parent, name string) (string, error) {
 	want, err := os.Lstat(filepath.Join(parent, name))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return name, nil
+	}
+	if err != nil {
+		return name, err
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -222,56 +222,45 @@ func Scan(opts Options) Result {
 			res.Findings = append(res.Findings, Finding{Path: path, Kind: kind})
 		}
 	}
+	pats := dirPatterns()
 	// usable stats a root: a missing root or one that is not a directory is
 	// skipped, any other failure is recorded, so the report is not read as
 	// clean.
-	usable := func(root string) bool {
+	usable := func(root string) (resolved, name string, ok bool) {
 		info, err := os.Stat(root)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				res.Unreadable = append(res.Unreadable, err)
 			}
-			return false
+			return "", "", false
 		}
 		if !info.IsDir() {
-			return false
+			return "", "", false
 		}
-		hidden, err := protected(root)
+		resolved = realPath(root)
+		name, hidden, err := inspectRoot(resolved, pats)
 		if err != nil {
 			res.Unreadable = append(res.Unreadable, err)
-			return false
+			return "", "", false
 		}
-		return !hidden
+		return resolved, name, !hidden
 	}
 
 	for _, root := range opts.CacheRoots {
-		if usable(root) {
-			add(realPath(root), KindCache)
+		if resolved, _, ok := usable(root); ok {
+			add(resolved, KindCache)
 		}
 	}
 
-	pats := dirPatterns()
-	for _, root := range opts.WalkRoots {
-		if !usable(root) {
+	for _, typed := range opts.WalkRoots {
+		root, rootName, ok := usable(typed)
+		if !ok {
 			continue
 		}
 		// WalkDir lstats the root, so a symlinked root (which `dot apply` will
 		// happily create for ~/workspace) would be reported as a non-dir and
 		// skip the whole tree. Resolve the root only; nested links still stop
 		// the walk, which is what keeps it inside the tree.
-		root = realPath(root)
-		// The root's own name comes from the caller, not the directory, so
-		// DIST on a case-insensitive volume may be dist: look up the stored
-		// name when only the case differs from a pattern.
-		rootName := filepath.Base(root)
-		if foldsToPattern(pats, rootName) {
-			stored, err := storedName(filepath.Dir(root), rootName)
-			if err != nil {
-				res.Unreadable = append(res.Unreadable, err)
-				continue
-			}
-			rootName = stored
-		}
 		// The callback never returns an error, so WalkDir only fails on a root
 		// we already know is a directory.
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -327,6 +316,9 @@ func Scan(opts Options) Result {
 				// env/ is too generic to trust on the name alone.
 				if p.NeedProbe {
 					if _, err := os.Stat(filepath.Join(path, "pyvenv.cfg")); err != nil {
+						if !errors.Is(err, fs.ErrNotExist) {
+							res.Unreadable = append(res.Unreadable, err)
+						}
 						return nil
 					}
 				}
@@ -339,12 +331,8 @@ func Scan(opts Options) Result {
 	return res
 }
 
-// foldsToPattern reports whether name matches a pattern only when letter case
-// is ignored.
+// foldsToPattern includes both exact matches and case variants.
 func foldsToPattern(pats map[string]clean.Pattern, name string) bool {
-	if _, ok := pats[name]; ok {
-		return false
-	}
 	for p := range pats {
 		if strings.EqualFold(p, name) {
 			return true
@@ -366,7 +354,10 @@ const maxGitPointer = 8192
 func linkedWorktree(dir string) (bool, error) {
 	gitFile := filepath.Join(dir, ".git")
 	info, err := os.Lstat(gitFile)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxGitPointer {
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxGitPointer {
 		return false, nil
 	}
 	b, err := readGitPointer(gitFile)
@@ -386,7 +377,10 @@ func linkedWorktree(dir string) (bool, error) {
 	case err == nil:
 		return info.Mode().IsRegular(), nil
 	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
+		// A submodule has a gitdir without commondir. An unavailable
+		// gitdir gives the same error but leaves the checkout unclassified.
+		_, err = os.Stat(gitdir)
+		return false, err
 	default:
 		return false, err
 	}
@@ -398,13 +392,18 @@ func linkedWorktree(dir string) (bool, error) {
 func readGitPointer(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		if errors.Is(err, fs.ErrPermission) {
-			return nil, err
+		// A swap to a symlink or special file can make open itself fail.
+		if info, statErr := os.Lstat(path); statErr == nil && !info.Mode().IsRegular() {
+			return nil, nil
 		}
-		return nil, nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
 		return nil, nil
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxGitPointer+1))

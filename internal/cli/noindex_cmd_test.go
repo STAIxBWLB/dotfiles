@@ -155,6 +155,20 @@ func TestNoindexWarnsOnPlistProbeFailure(t *testing.T) {
 	}
 }
 
+func TestNoindexControlInHomeDoesNotProduceUnsafeCommand(t *testing.T) {
+	t.Setenv("COLUMNS", "")
+	home := filepath.Join(t.TempDir(), "first\nsecond")
+	writeCLITestFile(t, noindexPlistPath(home), "keep")
+	_, stderr, err := runDotForTest("--home", home, "noindex")
+	if err != nil || strings.Contains(stderr, "first\nsecond") || strings.Contains(stderr, "dot --home") || !strings.Contains(stderr, "control characters") {
+		t.Fatalf("unsafe uninstall hint: stderr=%q err=%v", stderr, err)
+	}
+	out, _, err := runDotForTest("--home", home, "noindex", "uninstall", "--dry-run")
+	if err != nil || !strings.Contains(out, `first\nsecond`) || strings.Contains(out, "first\nsecond") {
+		t.Fatalf("unsafe preview: out=%q err=%v", out, err)
+	}
+}
+
 func TestNoindexVirtualenvAdvice(t *testing.T) {
 	t.Setenv("COLUMNS", "")
 	for _, name := range []string{"venv", "env"} {

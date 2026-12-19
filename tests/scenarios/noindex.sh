@@ -172,6 +172,20 @@ else
 fi
 assert_file_contains "$MISS_LOG" "$H/not-here" "the refusal names the path that does not exist"
 
+# A missing gitdir leaves the checkout unclassified. Its children still
+# appear in the redirected report and the diagnostic stays on stderr.
+mkdir -p "$H/partial/target"
+echo "gitdir: ../offline" > "$H/partial/.git"
+dot noindex --home "$H" -v "$H/partial" > "$WORK_DIR/findings" 2> "$WORK_DIR/warnings" || ABORT "partial scan failed"
+assert_file_contains "$WORK_DIR/findings" "$H/partial/target" "the scan continued below the unclassified checkout"
+assert_file_contains "$WORK_DIR/warnings" "$H/offline" "stderr names the missing gitdir"
+assert_file_contains "$WORK_DIR/warnings" "ls -ld" "stderr gives a next step"
+if grep -E 'incomplete|offline|ls -ld' "$WORK_DIR/findings" > /dev/null; then
+  fail "a scan diagnostic reached stdout"
+else
+  pass "redirected output contains no scan diagnostic"
+fi
+
 echo ""
 echo "--- group 4: the retired LaunchAgent ---"
 

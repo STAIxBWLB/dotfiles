@@ -87,7 +87,7 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("path does not exist: %q; check each component of it with ls -ld, then pass an existing directory, or omit the paths to scan the default roots", a)
 			}
 			if err != nil {
-				return fmt.Errorf("cannot check %s: %w; check access with ls -ld on it and its parents, then re-run as a user who can read it", a, err)
+				return fmt.Errorf("cannot check %s: %s. Check access with ls -ld on it and its parents, then re-run as a user who can read it", escapeTerminalControls(a), escapeTerminalControls(err.Error()))
 			}
 			opts.WalkRoots = append(opts.WalkRoots, path)
 		}
@@ -99,6 +99,8 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 	if _, err := os.Stat(noindexPlistPath(home)); err == nil {
 		p.Warn("the retired noindex LaunchAgent is still installed; remove it with:")
 		writeNoindexCommand(p.Err, noindexCommand(cmd, "uninstall"))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		p.Warn("cannot check the retired noindex LaunchAgent: %s. Check access to the plist and its parents with ls -ld", escapeTerminalControls(err.Error()))
 	}
 
 	res := noindex.Scan(opts)
@@ -106,9 +108,9 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 	if n := len(res.Unreadable); n > 0 {
 		p.Warn("%d directories could not be read, so the report is incomplete:", n)
 		for _, err := range res.Unreadable {
-			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), err.Error())
+			p.Warn("%s", escapeTerminalControls(err.Error()))
 		}
-		p.Next("check access with ls -ld on those paths, then re-run as the user who owns them")
+		ui.WriteNext(p.Err, "check access with ls -ld on those paths, then re-run as the user who owns them")
 	}
 	if len(found) == 0 {
 		if len(res.Unreadable) == 0 {
@@ -120,7 +122,7 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 	p.Line("%d directories sit where Spotlight can index them", len(found))
 	if verbose {
 		for _, f := range found {
-			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-12s %s", f.Kind, f.Path))
+			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-12s %s", f.Kind, escapeTerminalControls(f.Path)))
 		}
 	} else {
 		counts := map[string]int{}
@@ -135,7 +137,20 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-12s %d", k, counts[k]))
 		}
 	}
-	p.Next("move them under a dot-prefixed or *.noindex directory, or add them in System Settings > Spotlight > Search Privacy (dot noindex --help)")
+	var venv, other bool
+	for _, f := range found {
+		if f.Kind == "env" || f.Kind == "venv" {
+			venv = true
+		} else {
+			other = true
+		}
+	}
+	if venv {
+		p.Next("recreate Python virtualenvs as .venv, or add them to System Settings > Spotlight > Search Privacy")
+	}
+	if other {
+		p.Next("move build dirs, caches and worktrees under a dot-prefixed or *.noindex directory, or use System Settings > Spotlight > Search Privacy (dot noindex --help)")
+	}
 	if !verbose {
 		p.Next("re-run with -v to list every path")
 	}
@@ -158,6 +173,11 @@ func noindexCommand(cmd *cobra.Command, sub string) string {
 // of its own and never wraps it: a home path can make it wider than the
 // terminal, and a wrapped command pastes as two.
 func writeNoindexCommand(w io.Writer, command string) {
+	// An escaped control in a pasted --home would select a different home.
+	if escapeTerminalControls(command) != command {
+		ui.WriteWarning(w, "cannot print a safe command for this home. Pass --home with a path without control characters and retry")
+		return
+	}
 	_, _ = fmt.Fprintln(ui.Output(w), "  "+ui.StyleAccent.Render(ui.MarkNext+" "+command))
 }
 
@@ -172,6 +192,9 @@ func newNoindexSetupCmd() *cobra.Command {
 		Args:         cobra.ArbitraryArgs,
 		SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if err := checkNoindexHomeFlag(c); err != nil {
+				return err
+			}
 			p := printerFrom(c)
 			p.Warn("for a report, and to remove a job an older release installed, run:")
 			writeNoindexCommand(p.Err, noindexCommand(c, ""))
@@ -198,19 +221,34 @@ func newNoindexUninstallCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			plist := noindexPlistPath(home)
+			// Resolve every parent inside the same root, including at removal
+			// time. A preflight check alone would race a symlink replacement.
+			root, err := os.OpenRoot(home)
+			if err != nil {
+				return fmt.Errorf("cannot open the selected home: %s. Check --home and directory permissions", escapeTerminalControls(err.Error()))
+			}
+			defer root.Close()
+			rel := noindexPlistPath("")
+			plist := escapeTerminalControls(noindexPlistPath(home))
+			if _, err := root.Lstat(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("cannot check %s: %s. Verify that Library/LaunchAgents stays inside the selected home and is accessible", plist, escapeTerminalControls(err.Error()))
+			}
+			unload := sameUserHome(c) && noindexLaunchd
 			dryRun, _ := c.Flags().GetBool("dry-run")
 			if dryRun {
+				if unload {
+					p.DryRun("run launchctl bootout %s/%s", guiTarget(), noindexLabel)
+				}
 				p.DryRun("remove %s", plist)
 				return nil
 			}
-			if sameUserHome(c) && noindexLaunchd {
+			if unload {
 				if err := bootoutNoindex(c.Context()); err != nil {
 					return err
 				}
 			}
-			if err := os.Remove(plist); err != nil && !os.IsNotExist(err) {
-				return err
+			if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("cannot remove %s: %s. Check permissions and links under Library/LaunchAgents, then retry", plist, escapeTerminalControls(err.Error()))
 			}
 			if !sameUserHome(c) {
 				p.Success("removed %s", plist)
@@ -269,7 +307,7 @@ func bootoutNoindex(ctx context.Context) error {
 		code, err := noindexLaunchctl(ctx, "print", target)
 		switch {
 		case err != nil:
-			return fmt.Errorf("could not check whether %s is still loaded (launchctl print: %v); %s", noindexLabel, err, retry)
+			return fmt.Errorf("could not check whether %s is still loaded (launchctl print: %s); %s", noindexLabel, escapeTerminalControls(err.Error()), retry)
 		case code == launchctlNoSuchService, code == launchctlNoSuchDomain:
 			return nil
 		case code != 0:
@@ -292,21 +330,29 @@ func guiTarget() string {
 	return "gui/" + strconv.Itoa(os.Getuid())
 }
 
-// sameUserHome reports whether the effective home belongs to the invoking user.
-// launchctl can only address gui/<our uid>, so under --home every launchctl
-// call would hit the wrong domain with paths from another home.
-// noindexHome is the selected home as the kernel resolves it, so every path
-// built from it (default roots, the plist) is in that home: --home a/link/..
-// is the parent of the link's target, where Join would make it a.
+func checkNoindexHomeFlag(cmd *cobra.Command) error {
+	if cmd.Flags().Changed("home") && flagHomeOverride(cmd) == "" {
+		return errors.New("--home is empty. Pass an existing directory or omit --home to use your own home")
+	}
+	return nil
+}
+
+// Resolve --home before joining paths. For a/link/.. the kernel uses the
+// parent of the link's target, where Join alone would give a.
 func noindexHome(cmd *cobra.Command) (string, error) {
+	if err := checkNoindexHomeFlag(cmd); err != nil {
+		return "", err
+	}
 	home := homeFromCmd(cmd)
 	resolved, err := noindex.Resolve(home)
 	if err != nil {
-		return "", fmt.Errorf("cannot use home %s: %w; check it and its parents with ls -ld, then pass an existing home you can read with --home", home, err)
+		return "", fmt.Errorf("cannot use home %s: %s. Check it and its parents with ls -ld, then pass an existing home you can read with --home", escapeTerminalControls(home), escapeTerminalControls(err.Error()))
 	}
 	return resolved, nil
 }
 
+// launchctl can only address gui/<our uid>, so under --home every launchctl
+// call would hit the wrong domain with paths from another home.
 func sameUserHome(cmd *cobra.Command) bool {
 	over, _ := cmd.Flags().GetString("home")
 	return over == ""
