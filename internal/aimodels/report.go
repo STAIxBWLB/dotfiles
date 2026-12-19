@@ -131,6 +131,7 @@ func lockModelState(ctx context.Context, file string) (func(), error) {
 // Inspect compares each target with the last successful probe. Reading or
 // failing to probe must never advance that baseline.
 func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error) {
+	started := time.Now()
 	report := Report{Schema: "dot.ai.models/v1", Agents: []Agent{}, Changes: []Change{}}
 	if opts.Timeout == 0 {
 		opts.Timeout = DefaultTimeout
@@ -203,13 +204,20 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 		// to another one. In either case compare our sample against the
 		// original baseline so we don't report a switch back.
 		baseline := s
-		newer := func(model string) bool {
+		newer := func(model string, since time.Time) bool {
 			at := s.Records[t.Agent][model].ObservedAt
-			return at.After(row.ObservedAt) && at.After(initial.Records[t.Agent][model].ObservedAt)
+			return at.After(since) && at.After(initial.Records[t.Agent][model].ObservedAt)
 		}
 		selected := s.Last[t.Agent]
-		superseded := fresh && newer(t.Model)
-		keepSelection := fresh && selected != t.Model && (selected != initial.Last[t.Agent] || newer(selected))
+		superseded := fresh && newer(t.Model, row.ObservedAt)
+		// Our alias was chosen before requests started. A different alias
+		// observed since then can supersede it even during our request.
+		// An earlier observation that merely committed late cannot.
+		since := row.ObservedAt
+		if selected != initial.Last[t.Agent] {
+			since = started
+		}
+		keepSelection := fresh && selected != t.Model && newer(selected, since)
 		if superseded || keepSelection {
 			baseline = initial
 		}
