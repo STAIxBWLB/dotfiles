@@ -103,3 +103,37 @@ func TestModels645NonRegularKey(t *testing.T) {
 		t.Fatal("a FIFO cannot supply a key")
 	}
 }
+
+func TestModels645MissingKeySources(t *testing.T) {
+	home := t.TempDir()
+	const env = "MODELS_645_UNSET"
+	t.Setenv(env, "")
+	if err := os.Unsetenv(env); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, "absent")
+	for _, tc := range []struct {
+		name string
+		key  KeySource
+		want []string
+	}{
+		{"env", KeySource{Env: env}, []string{env}},
+		{"env file", KeySource{Env: env, DotEnv: file}, []string{env, file}},
+		{"file", KeySource{File: file}, []string{file}},
+		{"directory", KeySource{File: home}, []string{home}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := Target{Agent: "opencode", Model: "demo", Key: tc.key}
+			r := inspectFixture(t, Options{Home: home, Probe: true}, target)
+			raw, err := json.Marshal(r)
+			if err != nil || r.Agents[0].Status != "auth-missing" {
+				t.Fatal("expected missing key status")
+			}
+			for _, source := range tc.want {
+				if !strings.Contains(r.Agents[0].KeyHint, source) || strings.Contains(string(raw), source) {
+					t.Fatal("key source name should appear only in the text hint")
+				}
+			}
+		})
+	}
+}

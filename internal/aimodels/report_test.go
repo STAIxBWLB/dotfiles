@@ -67,7 +67,7 @@ func TestProbeSharedRoutes(t *testing.T) {
 	}
 	opts.Probe = true
 	for _, a := range inspectFixture(t, opts, targets...).Agents {
-		if a.Status != "label-mismatch" || a.ResolvedModel != "org/deepseek-v4.1-flash" || a.Location != "unmapped" || a.Provider != "provider-a" {
+		if a.Status != "label-mismatch" || a.ResolvedModel != "org/deepseek-v4.1-flash" || a.Location != "" || a.Provider != "provider-a" {
 			t.Errorf("wrong observation: %+v", a)
 		}
 	}

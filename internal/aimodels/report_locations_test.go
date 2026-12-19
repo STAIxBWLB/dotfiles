@@ -9,7 +9,7 @@ import (
 
 func TestModels645Locations(t *testing.T) {
 	home := t.TempDir()
-	opts := Options{Home: home, LocationFile: filepath.Join(home, "locations.yaml")}
+	opts := Options{Home: home}
 	target := Target{Agent: "qwen", BaseURL: "https://llm.example:8443/v1", Model: "coding"}
 	cached := record{
 		Observation: Observation{Provider: "route", ResolvedModel: "served", ObservedAt: time.Now()},
@@ -30,6 +30,8 @@ func TestModels645Locations(t *testing.T) {
 		{"provider", "locations:\n  https://llm.example:8443: Lab\n  served: Studio\n  route: Rack", "Rack", "Lab"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			opts := opts
+			opts.LocationFile = filepath.Join(t.TempDir(), "locations.yaml")
 			if tc.body != "" {
 				modelFile(t, opts.LocationFile, tc.body)
 			}

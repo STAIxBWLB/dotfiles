@@ -31,7 +31,8 @@ func TestModels645LocationHint(t *testing.T) {
 	writeCLITestFile(t, filepath.Join(xdg, "opencode/opencode.json"), `{"model":"lab/coding","provider":{"lab":{"options":{"baseURL":"https://llm.example/v1"}}}}`)
 	file := filepath.Join(xdg, "dotfiles/ai-locations.yaml")
 	out, diag, err := runDotForTest("ai", "models", "--color=never")
-	if err != nil || diag != "" || strings.Count(out, file) != 1 || !strings.Contains(strings.TrimSpace(out)[strings.LastIndex(strings.TrimSpace(out), "\n")+1:], file) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if err != nil || diag != "" || strings.Count(out, file) != 1 || !strings.Contains(lines[len(lines)-1], file) {
 		t.Error("missing or duplicated final location hint for the XDG path")
 	}
 	out, diag, err = runDotForTest("ai", "models", "--json")

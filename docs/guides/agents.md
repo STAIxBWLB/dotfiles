@@ -318,19 +318,28 @@ response body's model ID and any `x-omniroute-model` and
 `x-omniroute-provider` headers. An alias may select a different backend on
 the next request.
 
-To name backends, create `~/.config/dotfiles/ai-locations.yaml` with
-the provider IDs or resolved model IDs from the report. For example,
+The SERVER column shows the configured scheme, host and optional port.
+The detail lines show the last observation in local time and its age.
+They include the observed server or gateway model only when it differs
+from the table. Use `--json` to see provider IDs, including the previous
+and current IDs when the gateway provider changes.
+
+To name locations, create `~/.config/dotfiles/ai-locations.yaml`. For example,
 
 ```yaml
 locations:
   provider-a: Lab GPU
   vendor/model-b: Shared service
+  "https://llm.example": Research lab
 ```
 
-The provider ID wins over the model ID. An unknown location shows as
-`unmapped` alongside the provider ID. A malformed map produces one warning
-and leaves locations blank. The labels are yours to maintain. A provider
-ID alone does not identify a physical host.
+The report checks the provider ID first, then the resolved model ID,
+then the configured SERVER value (`scheme://host[:port]`). A server label
+works before the first probe. With no map, LOCATION shows `-` and the
+report ends with the path to create. With a map but no match, it shows
+`unmapped`. A malformed map produces one warning and leaves locations blank.
+The labels are yours to maintain. A provider ID alone does not identify a
+physical host.
 
 The report flags a `label-mismatch` when the final part of the resolved
 model ID is missing from a nonempty label, ignoring case. It reports
@@ -343,7 +352,8 @@ I/O failures return a nonzero exit status.
 | Status | What to check |
 | --- | --- |
 | `not-probed` | Run `dot ai models --probe` to make the first observation. |
-| `auth-missing` | Check the configured key, named environment variable or env file. No request was sent. |
+| `auth-missing` | Check the named environment variable or key file. No request was sent. |
+| `key-command` | pi runs a command to get its key. Use an environment variable such as `$NAME` in `models.json` and rerun with `--probe`. |
 | `auth-rejected` | Verify access to the endpoint with the configured key (HTTP 401 or 403). |
 | `model-unknown` | Check the model ID against the endpoint's catalog. |
 | `unreachable` | Check the HTTP status, endpoint and connection, or increase `--timeout`. |
@@ -355,8 +365,13 @@ directories. With neither set, Qwen, pi and jcode honor `QWEN_HOME`,
 `OPENCODE_CONFIG_DIR` or the `opencode` directory under `XDG_CONFIG_HOME`.
 The location map follows the same XDG configuration root as `dot`.
 
-Before probing, check the endpoint and key source in each config. If the
-named key is unset, `dot` looks for it in Qwen's `.env` or the jcode
+Before probing, check the endpoint and key source in each config. For an
+OpenCode `apiKey` consisting entirely of `{file:path}`, a probe reads a
+regular file up to 4 MiB and trims surrounding whitespace. A leading `~/`
+uses the selected home. Relative paths start at the config file's directory.
+`dot` never runs a pi key command beginning with `!`.
+
+If the named key is unset, `dot` looks for it in Qwen's `.env` or the jcode
 provider's `env_file`. For jcode, use a filename containing only ASCII
 letters, digits, underscores, dots and hyphens. A path with a directory
 component or a missing file leaves the probe without a key (`auth-missing`).

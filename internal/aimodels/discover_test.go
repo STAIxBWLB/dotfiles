@@ -116,12 +116,13 @@ func TestDiscoverMalformedConfigKeepsReading(t *testing.T) {
 	}
 	want := []Target{
 		{
-			Agent:   "pi",
-			BaseURL: "http://malformed.gateway.test:8443/v1",
-			Model:   "coding",
-			Label:   "Malformed Neighbor Combo",
-			Key:     KeySource{},
-			Source:  filepath.Join(home, ".pi", "agent", "models.json"),
+			Agent:      "pi",
+			BaseURL:    "http://malformed.gateway.test:8443/v1",
+			Model:      "coding",
+			Label:      "Malformed Neighbor Combo",
+			Key:        KeySource{},
+			Source:     filepath.Join(home, ".pi", "agent", "models.json"),
+			keyCommand: true,
 		},
 		{
 			Agent:   "opencode",

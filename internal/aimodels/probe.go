@@ -20,6 +20,13 @@ import (
 // Look up the configured name and, for jcode, its legacy alias. Never
 // source a shell file or add its assignments to the process environment.
 func resolveKey(agent string, source KeySource) string {
+	if source.File != "" {
+		data, present, err := readAgentFile(source.File)
+		if err != nil || !present {
+			return ""
+		}
+		return strings.TrimSpace(string(data))
+	}
 	if source.Env == "" {
 		return strings.TrimSpace(source.Literal)
 	}
@@ -248,6 +255,9 @@ func probeBase(base string) string {
 
 // Cache failures too. A shared alias may be billed even if the response is lost.
 func (probes probeCache) run(ctx context.Context, t Target, timeout time.Duration) probeResult {
+	if t.keyCommand {
+		return probeResult{failure: &probeError{status: "key-command"}}
+	}
 	key := resolveKey(t.Agent, t.Key)
 	if key == "" {
 		return probeResult{failure: &probeError{status: "auth-missing"}}
