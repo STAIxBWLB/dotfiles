@@ -137,6 +137,61 @@ type HomeWrite struct {
 	Left    bool // an existing file dot does not own was left alone
 }
 
+// tempPrefix names the temporary file dot writes before renaming it over the
+// target.
+const tempPrefix = ".dot-write-"
+
+// renameHomeFile renames within the home. It is a variable so tests can drive
+// the boundary where the temporary file becomes the target.
+var renameHomeFile = func(root *os.Root, oldName, newName string) error {
+	return root.Rename(oldName, newName)
+}
+
+// createHomeTemp reserves a temporary file in name's directory. os.Root has no
+// CreateTemp, so the name carries the process id and is reserved with O_EXCL.
+func createHomeTemp(root *os.Root, name string) (string, *os.File, error) {
+	dir, base := filepath.Split(name)
+	for attempt := 0; attempt < 100; attempt++ {
+		candidate := filepath.Join(dir, fmt.Sprintf("%s%s.%d.%d", tempPrefix, base, os.Getpid(), attempt))
+		f, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return candidate, f, nil
+	}
+	return "", nil, fmt.Errorf("no free temporary name beside %s", name)
+}
+
+// replaceHomeFile writes content beside name and renames it over name, so a
+// reader of the target sees either the old file or the new one and never a
+// partly written file.
+func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.FileMode) error {
+	tmpName, tmp, err := createHomeTemp(root, name)
+	if err != nil {
+		return fmt.Errorf("creating a temporary file beside %s: %w. Check write permission on its directory, then re-run the same dot apply command", path, err)
+	}
+	written, err := tmp.Write(content)
+	if err == nil && written != len(content) {
+		err = io.ErrShortWrite
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = root.Chmod(tmpName, mode)
+	}
+	if err == nil {
+		err = renameHomeFile(root, tmpName, name)
+	}
+	if err != nil {
+		return fmt.Errorf("replacing %s: %w. Check free space and write permission on its directory, then re-run the same dot apply command", path, err)
+	}
+	return nil
+}
+
 // EnsureHomeFile keeps the original descriptor live through backup and
 // replacement so a different file cannot reuse its identity during the check.
 // owns, when set, decides whether an existing file may be replaced at all; a
@@ -150,6 +205,7 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return HomeWrite{}, err
 	}
+	mode := perm
 	if old != nil {
 		source, err := openChecked(root, name, path, old, os.O_RDONLY)
 		if err != nil {
@@ -160,6 +216,7 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		if err != nil {
 			return HomeWrite{}, fmt.Errorf("reading %s: %w. Check file permissions and retry", path, err)
 		}
+		// An unchanged file is reported before any write access is needed.
 		if bytes.Equal(data, content) {
 			return HomeWrite{}, nil
 		}
@@ -169,33 +226,14 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		if err := backupFrom(runner, root.Name(), path, root, func(string) ([]byte, error) { return data, nil }); err != nil {
 			return HomeWrite{}, fmt.Errorf("backing up %s: %w. Check the backup directory and its permissions under %s", path, err, root.Name())
 		}
+		mode = old.Mode().Perm()
 	}
 	if runner.DryRun {
 		return HomeWrite{Changed: true}, nil
 	}
 	runner.Logger.Info("write file", "path", path, "size", len(content))
-	var f *os.File
-	if old == nil {
-		f, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-		if err != nil {
-			return HomeWrite{}, fmt.Errorf("creating %s: %w. Check write permissions and links inside the selected home", path, err)
-		}
-	} else {
-		f, err = openChecked(root, name, path, old, os.O_WRONLY)
-		if err != nil {
-			return HomeWrite{}, err
-		}
-		if err := f.Truncate(0); err != nil {
-			_ = f.Close()
-			return HomeWrite{}, fmt.Errorf("truncating %s: %w. Check write permissions and retry", path, err)
-		}
-	}
-	_, err = f.Write(content)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return HomeWrite{}, fmt.Errorf("writing %s: %w. Check free space and permissions, then retry", path, err)
+	if err := replaceHomeFile(root, name, path, content, mode); err != nil {
+		return HomeWrite{}, err
 	}
 	return HomeWrite{Changed: true}, nil
 }

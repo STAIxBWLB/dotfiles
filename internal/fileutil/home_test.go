@@ -34,9 +34,9 @@ func TestConfineBackupToOpenedHome(t *testing.T) {
 	}
 	create("other")
 	runner, _ := runnerWithLog()
-	written, err := EnsureHomeFile(runner, root, filepath.Join(home, "file"), []byte("updated"), 0644)
-	if err != nil || !written {
-		t.Fatalf("write to opened home = %t, %v", written, err)
+	written, err := EnsureHomeFile(runner, root, filepath.Join(home, "file"), []byte("updated"), 0644, nil)
+	if err != nil || !written.Changed {
+		t.Fatalf("write to opened home = %+v, %v", written, err)
 	}
 	assertNoBackupDir(t, "replacement", home)
 	for file, want := range map[string]string{
