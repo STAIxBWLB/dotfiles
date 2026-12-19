@@ -148,6 +148,14 @@ var renameHomeFile = func(root *os.Root, oldName, newName string) error {
 	return root.Rename(oldName, newName)
 }
 
+// linkHomeFile publishes a new file under a name that must still be free. A
+// hard link is the rename that keeps the base's O_CREATE|O_EXCL guarantee: it
+// fails when the name exists instead of replacing it. It is a variable so tests
+// can drive the same boundary.
+var linkHomeFile = func(root *os.Root, oldName, newName string) error {
+	return root.Link(oldName, newName)
+}
+
 // chownHomeFile sets the owner dot carries onto a replacement. Only a
 // privileged process can change a file's owner, so the unprivileged case is a
 // no-op; tests pin the uid and gid dot asks for instead.
@@ -232,7 +240,11 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 	if err == nil {
 		err = unchangedHomeFile(root, name, path, expected)
 	}
-	if err == nil {
+	if err == nil && expected == nil {
+		err = publishNewHomeFile(root, tmpName, name, path)
+	}
+	if err == nil && expected != nil {
+		// ponytail: known ceiling. See docs/CEILINGS.md (replacing a home file keeps a check-then-rename window).
 		err = renameHomeFile(root, tmpName, name)
 	}
 	if err != nil {
@@ -242,6 +254,21 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 		return fmt.Errorf("replacing %s: %w. Check free space and write permission on its directory, then re-run the same dot apply command", path, err)
 	}
 	return nil
+}
+
+// publishNewHomeFile gives a file dot is creating its final name. The name was
+// free when dot checked it, but another process may have taken it since, and a
+// link refuses that target where a rename would replace it, keeping the
+// O_CREATE|O_EXCL guarantee of the former direct creation. The link keeps the
+// written inode, so the temporary name is dropped to leave one link.
+func publishNewHomeFile(root *os.Root, tmpName, name, path string) error {
+	if err := linkHomeFile(root, tmpName, name); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s appeared during apply. Check the file and retry", path)
+		}
+		return err
+	}
+	return root.Remove(tmpName)
 }
 
 // EnsureHomeFile keeps the original descriptor live through backup and
