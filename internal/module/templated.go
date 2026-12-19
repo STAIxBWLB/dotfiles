@@ -24,22 +24,34 @@ type templatedFile struct {
 	owns func(old, content []byte) bool
 }
 
-func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, error) {
+// checkTemplatedFiles reports the files to write and, separately, the files dot
+// leaves alone: Apply reports the same list, and a satisfied check has to name
+// them too.
+func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, []string, error) {
 	var changes []Change
+	var notes []string
 	data := rc.Config.TemplateData(rc.HomeDir)
 
 	for _, f := range files {
 		content, err := renderTemplatedFile(rc, f, data)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var needed bool
 		if f.root != nil {
 			old, err := fileutil.ReadHomeFile(f.root, f.destPath)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
+				return nil, nil, err
 			}
-			needed = err != nil || (!bytes.Equal(old, content) && (f.owns == nil || f.owns(old, content)))
+			switch {
+			case err != nil:
+				needed = true
+			case bytes.Equal(old, content):
+			case f.owns == nil || f.owns(old, content):
+				needed = true
+			default:
+				notes = append(notes, f.leftAloneMessage())
+			}
 		} else {
 			needed = fileutil.NeedsUpdate(rc.Runner, f.destPath, content)
 		}
@@ -48,7 +60,7 @@ func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, error
 		}
 	}
 
-	return changes, nil
+	return changes, notes, nil
 }
 
 func applyTemplatedFiles(rc *RunContext, files []templatedFile) ([]string, error) {
@@ -71,7 +83,7 @@ func applyTemplatedFiles(rc *RunContext, files []templatedFile) ([]string, error
 		}
 		switch {
 		case write.Left:
-			messages = append(messages, fmt.Sprintf("%s was not written by dot; left it alone (move it aside to let dot manage it)", f.destPath))
+			messages = append(messages, f.leftAloneMessage())
 		case write.Changed:
 			// The copy is named only when one was really taken.
 			message := fmt.Sprintf("wrote %s", f.destPath)
@@ -106,6 +118,13 @@ func renderTemplatedFile(rc *RunContext, f templatedFile, data map[string]any) (
 		}
 	}
 	return content, nil
+}
+
+// leftAloneMessage says dot found a file it does not own. Check and Apply
+// share the wording, so the report a satisfied run carries is the one Apply
+// prints when it runs.
+func (f templatedFile) leftAloneMessage() string {
+	return fmt.Sprintf("%s was not written by dot; left it alone (move it aside to let dot manage it)", f.destPath)
 }
 
 func (f templatedFile) writeChange() Change {

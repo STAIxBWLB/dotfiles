@@ -25,7 +25,7 @@ func (m *GPGModule) files(rc *RunContext) []templatedFile {
 }
 
 func (m *GPGModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
-	changes, err := checkTemplatedFiles(rc, m.files(rc))
+	changes, _, err := checkTemplatedFiles(rc, m.files(rc))
 	if err != nil {
 		return nil, err
 	}

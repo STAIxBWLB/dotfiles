@@ -53,6 +53,11 @@ func (rc *RunContext) progressOut() io.Writer {
 type CheckResult struct {
 	Satisfied bool
 	Changes   []Change
+	// Notes are reports a satisfied module still owes the user: a file it
+	// leaves alone, a setting that keeps another program from reading what dot
+	// writes. Apply prints the same reports, and RunAll skips Apply here, so a
+	// check carries them to the run that has nothing left to change.
+	Notes []string
 }
 
 // Change describes a single pending change.
@@ -163,6 +168,9 @@ func RunAll(ctx context.Context, modules []Module, rc *RunContext) error {
 		}
 		if check.Satisfied {
 			fmt.Fprintf(rc.progressOut(), "  %s %s: already satisfied\n", ui.MarkerColumn(ui.RenderMarker(ui.MarkPresent)), m.Name())
+			for _, note := range check.Notes {
+				fmt.Fprintf(rc.progressOut(), "  %s %s: %s\n", ui.MarkerColumn(ui.RenderMarker(ui.MarkWarn)), m.Name(), note)
+			}
 			continue
 		}
 

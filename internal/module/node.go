@@ -61,7 +61,7 @@ func bunfigXDGPlacement(rc *RunContext) (dir string, outside bool) {
 	if xdg == "" || !filepath.IsAbs(xdg) || rc.HomeDir == "" {
 		return "", false
 	}
-	rel, err := filepath.Rel(rc.HomeDir, xdg)
+	rel, err := filepath.Rel(resolveExistingPath(rc.HomeDir), resolveExistingPath(xdg))
 	switch {
 	case err != nil:
 		return xdg, true
@@ -70,7 +70,32 @@ func bunfigXDGPlacement(rc *RunContext) (dir string, outside bool) {
 	case !filepath.IsLocal(rel):
 		return xdg, true
 	}
-	return xdg, false
+	// Bun reaches the same directory through the selected home's spelling, and
+	// keeping that spelling keeps the write inside the root dot opened on it.
+	return filepath.Join(rc.HomeDir, rel), false
+}
+
+// resolveExistingPath resolves the symlinks of the longest existing prefix of
+// path and keeps the rest as written, so a directory dot is about to create
+// compares by where it will really live. A home reached through a symlink and
+// the same home spelled through its target are one home.
+func resolveExistingPath(path string) string {
+	for prefix := path; ; prefix = filepath.Dir(prefix) {
+		real, err := filepath.EvalSymlinks(prefix)
+		if err == nil {
+			if prefix == path {
+				return real
+			}
+			tail, err := filepath.Rel(prefix, path)
+			if err != nil {
+				return path
+			}
+			return filepath.Join(real, tail)
+		}
+		if parent := filepath.Dir(prefix); parent == prefix {
+			return path
+		}
+	}
 }
 
 func bunfigPath(rc *RunContext) string {
@@ -178,7 +203,7 @@ func nodeTargets(rc *RunContext, root *os.Root) ([]templatedFile, []string, erro
 	return files, missing, nil
 }
 
-func checkNodeTargets(rc *RunContext) ([]Change, []string, error) {
+func checkNodeTargets(rc *RunContext) ([]Change, []string, []string, error) {
 	root, err := nodeHome(rc)
 	if err != nil {
 		// A real apply creates a fresh home when saving state. Preview all
@@ -189,22 +214,22 @@ func checkNodeTargets(rc *RunContext) ([]Change, []string, error) {
 				for _, f := range nodeTemplates(rc) {
 					changes = append(changes, f.writeChange())
 				}
-				return changes, nodeDirs(rc), nil
+				return changes, nil, nodeDirs(rc), nil
 			}
 		}
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer root.Close()
 	files, missing, err := nodeTargets(rc, root)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	changes, err := checkTemplatedFiles(rc, files)
-	return changes, missing, err
+	changes, notes, err := checkTemplatedFiles(rc, files)
+	return changes, notes, missing, err
 }
 
 func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
-	changes, missing, err := checkNodeTargets(rc)
+	changes, notes, missing, err := checkNodeTargets(rc)
 	if err != nil {
 		return nil, err
 	}
@@ -214,6 +239,9 @@ func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, e
 			Description: fmt.Sprintf("create directory %s", dir),
 			Command:     fmt.Sprintf("mkdir -p %s", dir),
 		})
+	}
+	if warning := bunfigOutsideHomeWarning(rc); warning != "" {
+		notes = append(notes, warning)
 	}
 
 	// Node.js install via fnm — required so `npm` is usable after apply.
@@ -257,7 +285,7 @@ func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, e
 		}
 	}
 
-	return &CheckResult{Satisfied: len(changes) == 0, Changes: changes}, nil
+	return &CheckResult{Satisfied: len(changes) == 0, Changes: changes, Notes: notes}, nil
 }
 
 // fnmHasInstalledVersion returns true when fnm reports at least one installed Node version.
