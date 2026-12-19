@@ -83,8 +83,8 @@ func newAIAgentsListCmd(verbose bool) *cobra.Command {
 					p.Line("      rendered:%s target:%s", shortHash(st.RenderedHash), shortHash(st.TargetHash))
 				}
 			}
-			// Grok has no target of its own: it reads Claude's file.
-			if _, err := exec.LookPath("grok"); err == nil {
+			// The native rules supplement Grok's Claude compatibility input.
+			if _, err := exec.LookPath("grok"); err == nil || slices.Contains(mgr.DefaultApplyTools(), "grok") {
 				if claude, err := mgr.TargetPath("claude"); err == nil {
 					p.Line("  grok reads %s through its Claude compat", claude)
 				}
@@ -379,8 +379,14 @@ func printAgentsApplyResult(p *Printer, result *aisettings.ApplyResult) {
 		if item.Changed {
 			changed++
 			marker = ui.StyleHint.Render(ui.MarkPending)
-			state = "would write"
-			if !result.DryRun {
+			switch {
+			case item.Remove && result.DryRun:
+				state = "would remove"
+			case item.Remove:
+				state = "removed"
+			case result.DryRun:
+				state = "would write"
+			default:
 				state = "wrote"
 			}
 		}
@@ -412,7 +418,7 @@ func agentDriftMarker(drift string) (string, interface{ Render(...string) string
 	switch drift {
 	case "in-sync":
 		return ui.MarkPresent, ui.StyleSuccess
-	case "out-of-sync", "source-invalid", "shared-file":
+	case "out-of-sync", "source-invalid", "shared-file", "removal-pending":
 		return ui.MarkWarn, ui.StyleWarning
 	case "target-missing", "ssot-missing":
 		return ui.MarkAbsent, ui.StyleHint

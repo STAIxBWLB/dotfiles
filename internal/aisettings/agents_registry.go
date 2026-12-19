@@ -15,8 +15,6 @@ type AgentTool struct {
 func RegisteredAgentTools() []AgentTool {
 	// Keep this registry to instruction/settings targets only. Skill target
 	// symlinks are handled by SkillsManager when modules.ai.skills is enabled.
-	// Grok has no entry: it reads ~/.claude/CLAUDE.md through its Claude
-	// compat, and never reads ~/.grok/AGENTS.md.
 	return []AgentTool{
 		{ID: "opencode", DisplayName: "OpenCode", TargetPath: "~/.config/opencode/AGENTS.md", OverlayFile: "opencode.md", Optional: true},
 		{
@@ -27,6 +25,9 @@ func RegisteredAgentTools() []AgentTool {
 			TargetPath:  "~/.claude/CLAUDE.md",
 			OverlayFile: "claude.md",
 		},
+		// Grok reads the common instructions through Claude compatibility.
+		// Its native rules file supplements that render and has no overlay.
+		{ID: "grok", DisplayName: "Grok", TargetPath: "~/.grok/rules/dotfiles.md", Optional: true},
 		{
 			ID:          "codex",
 			DisplayName: "Codex CLI",

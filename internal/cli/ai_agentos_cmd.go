@@ -483,6 +483,7 @@ func agentsApplyPayload(result *aisettings.ApplyResult) map[string]any {
 			"tool":          item.ToolID,
 			"path":          item.TargetPath,
 			"changed":       item.Changed,
+			"removed":       item.Remove,
 			"backed_up":     item.BackedUp,
 			"backup_path":   item.BackupPath,
 			"conflict":      item.Conflict,

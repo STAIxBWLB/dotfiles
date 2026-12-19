@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+
 	"github.com/STAIxBWLB/dotfiles/internal/aisettings"
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -108,7 +110,7 @@ func runToolingSelection(cmd *cobra.Command, selection config.AIToolingConfig, o
 			return err
 		}
 		selected := map[string]bool{}
-		for _, id := range selection.Agents {
+		for _, id := range registeredInstructionTools(mgr, selection.Agents) {
 			selected[id] = true
 		}
 		for _, st := range statuses {
@@ -149,15 +151,19 @@ func toolingAdmissionBlocked(report aitooling.Report) bool {
 	return false
 }
 
-// registeredInstructionTools intersects selected agents with the instruction
-// registry; the install catalog can lead the registry (e.g. gencode has no
-// verified instruction target yet).
+// Preserve the selected order and aliases for both writes and reports.
+// A tooling selection includes Grok's Claude input, unlike --tool grok.
 func registeredInstructionTools(mgr *aisettings.AgentsManager, agents []string) []string {
 	var out []string
 	for _, id := range agents {
-		if _, ok := mgr.Tool(id); ok {
-			out = append(out, id)
+		tool, ok := mgr.Tool(id)
+		if !ok {
+			continue
 		}
+		if tool.ID == "grok" && !slices.Contains(agents, "claude") {
+			out = append(out, "claude")
+		}
+		out = append(out, id)
 	}
 	return out
 }

@@ -53,6 +53,7 @@ var pathBoundaryTable = []pathBoundaryEntry{
 	{"AgentsManager.StatePath", classHomeWrite},
 	{"AgentsManager.TargetPath", classHomeWrite},
 	{"AgentsManager.backupTargetPath", classHomeWrite},
+	{"AgentsManager.grokRecoveryPath", classHomeWrite},
 	{"AmemManager.AntigravityMCPPath", classHomeWrite},
 	{"AmemManager.CopilotMCPPath", classHomeWrite},
 	{"AmemManager.KimiMCPPath", classHomeWrite},
@@ -113,6 +114,7 @@ var allowedBoundaryRoots = []string{
 	// one is what makes a newly registered tool a documented grant rather
 	// than a silent one (see TestAgentTargetsResolveUnderAllowedRoots).
 	"~/.codex/AGENTS.md",
+	"~/.grok/rules/dotfiles.md",
 	"~/.config/opencode/AGENTS.md",
 	"~/.kiro/steering/AGENTS.md",
 	"~/.kimi-code/AGENTS.md",
@@ -299,6 +301,8 @@ func resolveHomeWrite(t *testing.T, name, home string) string {
 		return got
 	case "AgentsManager.StatePath":
 		return (&AgentsManager{HomeDir: home}).StatePath()
+	case "AgentsManager.grokRecoveryPath":
+		return (&AgentsManager{HomeDir: home}).grokRecoveryPath()
 	case "AgentsManager.backupTargetPath":
 		return (&AgentsManager{HomeDir: home}).backupTargetPath("claude")
 	case "AmemManager.CopilotMCPPath":

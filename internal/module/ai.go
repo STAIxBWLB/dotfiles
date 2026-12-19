@@ -313,8 +313,12 @@ func (m *AIModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, err
 				})
 				continue
 			}
+			description := fmt.Sprintf("reapply agents SSOT to %s (%s)", st.Tool.ID, st.Drift)
+			if st.Drift == "removal-pending" {
+				description = "remove obsolete Grok rules " + st.TargetPath
+			}
 			changes = append(changes, Change{
-				Description: fmt.Sprintf("reapply agents SSOT to %s (%s)", st.Tool.ID, st.Drift),
+				Description: description,
 				Command:     fmt.Sprintf("dot ai agents apply --tool %s", st.Tool.ID),
 			})
 		}
@@ -492,7 +496,12 @@ func (m *AIModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, err
 				return nil, fmt.Errorf("applying agents SSOT: %w", err)
 			}
 			for _, item := range result.Items {
-				if item.Changed {
+				switch {
+				case item.Remove && result.DryRun:
+					messages = append(messages, "would remove obsolete Grok rules "+item.TargetPath)
+				case item.Remove:
+					messages = append(messages, "removed obsolete Grok rules "+item.TargetPath)
+				case item.Changed:
 					messages = append(messages, fmt.Sprintf("applied agents SSOT to %s", item.TargetPath))
 				}
 			}
