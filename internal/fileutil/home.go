@@ -133,8 +133,9 @@ func ReadHomeFile(root *os.Root, path string) ([]byte, error) {
 
 // HomeWrite reports what EnsureHomeFile did.
 type HomeWrite struct {
-	Changed bool // dot wrote the file
-	Left    bool // an existing file dot does not own was left alone
+	Changed    bool   // dot wrote the file
+	Left       bool   // an existing file dot does not own was left alone
+	BackupPath string // copy taken of the replaced file, empty when none was taken
 }
 
 // tempPrefix names the temporary file dot writes before renaming it over the
@@ -209,6 +210,7 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		return HomeWrite{}, err
 	}
 	mode := perm
+	var backupPath string
 	if old != nil {
 		source, err := openChecked(root, name, path, old, os.O_RDONLY)
 		if err != nil {
@@ -226,8 +228,17 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		if owns != nil && !owns(data, content) {
 			return HomeWrite{Left: true}, nil
 		}
-		if err := backupFrom(runner, root.Name(), path, root, func(string) ([]byte, error) { return data, nil }); err != nil {
-			return HomeWrite{}, fmt.Errorf("backing up %s: %w. Check the backup directory and its permissions under %s", path, err, root.Name())
+		// The rename itself needs only the directory, so the replacement also
+		// checks the target's write permission, and does it before taking a
+		// backup copy that would otherwise be discarded.
+		target, err := openChecked(root, name, path, old, os.O_WRONLY)
+		if err != nil {
+			return HomeWrite{}, fmt.Errorf("%s: dot cannot replace this file, so check its owner and write permission, then re-run the same dot apply command: %w", path, err)
+		}
+		_ = target.Close()
+		backupPath, err = backupFromCopy(runner, root.Name(), path, root, func(string) ([]byte, error) { return data, nil })
+		if err != nil {
+			return HomeWrite{}, &BackupError{Path: path, Dir: filepath.Join(root.Name(), backupDir), Err: err}
 		}
 		mode = old.Mode().Perm()
 	}
@@ -238,5 +249,5 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 	if err := replaceHomeFile(root, name, path, content, mode); err != nil {
 		return HomeWrite{}, err
 	}
-	return HomeWrite{Changed: true}, nil
+	return HomeWrite{Changed: true, BackupPath: backupPath}, nil
 }

@@ -73,7 +73,12 @@ func applyTemplatedFiles(rc *RunContext, files []templatedFile) ([]string, error
 		case write.Left:
 			messages = append(messages, fmt.Sprintf("%s was not written by dot; left it alone (move it aside to let dot manage it)", f.destPath))
 		case write.Changed:
-			messages = append(messages, fmt.Sprintf("wrote %s", f.destPath))
+			// The copy is named only when one was really taken.
+			message := fmt.Sprintf("wrote %s", f.destPath)
+			if write.BackupPath != "" {
+				message += fmt.Sprintf(" (backup: %s)", write.BackupPath)
+			}
+			messages = append(messages, message)
 		}
 	}
 

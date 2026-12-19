@@ -54,8 +54,15 @@ func backup(runner *exec.Runner, home, path string) error {
 }
 
 func backupFrom(runner *exec.Runner, home, path string, root *os.Root, read func(string) ([]byte, error)) error {
+	_, err := backupFromCopy(runner, home, path, root, read)
+	return err
+}
+
+// backupFromCopy is backupFrom, returning the copy it wrote so a caller can
+// name that copy in its own report.
+func backupFromCopy(runner *exec.Runner, home, path string, root *os.Root, read func(string) ([]byte, error)) (string, error) {
 	if home == "" {
-		return fmt.Errorf("backing up %q: no home directory given", path)
+		return "", fmt.Errorf("backing up %q: no home directory given", path)
 	}
 	bdir := filepath.Join(home, backupDir)
 	var dir *backupDirectory
@@ -69,28 +76,25 @@ func backupFrom(runner *exec.Runner, home, path string, root *os.Root, read func
 		if runner.DryRun && errors.Is(err, os.ErrNotExist) {
 			data, readErr := read(path)
 			if readErr != nil {
-				return readErr
+				return "", readErr
 			}
-			_, writeErr := writeBackupCopyDryRun(runner, bdir, filepath.Base(path), data)
-			return writeErr
+			return writeBackupCopyDryRun(runner, bdir, filepath.Base(path), data)
 		}
-		return err
+		return "", err
 	}
 	defer dir.Close()
 
 	if err := hardenBackupDirectory(dir, runner.DryRun); err != nil {
-		return err
+		return "", err
 	}
 	data, err := read(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if runner.DryRun {
-		_, err = writeBackupCopyDryRun(runner, bdir, filepath.Base(path), data)
-		return err
+		return writeBackupCopyDryRun(runner, bdir, filepath.Base(path), data)
 	}
-	_, err = writeBackupCopy(dir, filepath.Base(path), data)
-	return err
+	return writeBackupCopy(dir, filepath.Base(path), data)
 }
 
 func openBackupDirectory(home string, create bool) (*backupDirectory, error) {
