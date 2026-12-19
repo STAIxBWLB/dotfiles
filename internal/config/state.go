@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -725,8 +726,14 @@ func LoadState() (*UserState, error) {
 // the differential harness compares stderr byte for byte and the wordings are
 // pinned by tests, so a merge that rewords either path is the thing that is
 // wrong, not the wording.
-func readStateFile(path, noun string) (*UserState, int, error) {
-	data, err := os.ReadFile(path)
+func readStateFile(path, noun string, root *os.Root) (*UserState, int, error) {
+	var data []byte
+	var err error
+	if root == nil {
+		data, err = os.ReadFile(path)
+	} else {
+		data, err = fileutil.ReadHomeFile(root, path)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("reading %s: %w", noun, err)
 	}
@@ -754,7 +761,11 @@ func readStateFile(path, noun string) (*UserState, int, error) {
 }
 
 func loadStateAt(path string) (*UserState, error) {
-	state, version, err := readStateFile(path, "state")
+	return loadStateWithRoot(path, nil)
+}
+
+func loadStateWithRoot(path string, root *os.Root) (*UserState, error) {
+	state, version, err := readStateFile(path, "state", root)
 	if version > currentSchemaVersion {
 		warnForwardSchema(path, version)
 	}
@@ -818,21 +829,66 @@ func MarshalState(state *UserState) ([]byte, error) {
 // the existing config file.
 func saveStateAt(path string, state *UserState) error {
 	home, _ := os.UserHomeDir()
-	return saveStateAtForHome(path, state, home)
+	return saveStateAtForHome(path, state, home, false)
 }
 
-// saveStateAtForHome is saveStateAt for an explicit home: `dot ... --home`
-// writes another user's state, and the retired destination is judged against
-// that home's detected default, never the invoking user's.
-func saveStateAtForHome(path string, state *UserState, home string) error {
-	if err := CheckSave(path, state); err != nil {
-		return err
+// Explicit homes confine the schema read and publication to the same home.
+// Default state may instead live under an independent XDG_CONFIG_HOME.
+func openStateDir(path, home string, explicit bool) (*os.Root, error) {
+	dir := filepath.Dir(path)
+	if !explicit {
+		if err := checkSchemaDowngrade(path); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return nil, fmt.Errorf("creating state dir: %w", err)
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, fmt.Errorf("opening state directory for %s: %w. Check directory permissions and retry", path, err)
+		}
+		return root, nil
 	}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("creating state dir: %w", err)
+	if err := os.MkdirAll(home, 0755); err != nil {
+		return nil, fmt.Errorf("preparing home for %s: %w. Check the selected home and its permissions", path, err)
 	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, fmt.Errorf("opening home for %s: %w. Check the selected home and its permissions", path, err)
+	}
+	defer root.Close()
+	data, err := fileutil.ReadHomeFile(root, path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := checkSchemaVersion(path, data); err != nil {
+		return nil, err
+	}
+	name, err := fileutil.HomeDirName(root, dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := root.MkdirAll(name, 0755); err != nil {
+		return nil, fmt.Errorf("creating directory for %s: %w. Check write permissions and links inside the selected home", path, err)
+	}
+	held, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, fmt.Errorf("opening state directory for %s: %w. Check permissions and links inside the selected home", path, err)
+	}
+	return held, nil
+}
+
+// Judge retired destinations against the selected home's detected default.
+func saveStateAtForHome(path string, state *UserState, home string, explicit bool) error {
+	if err := validateStateForSave(state); err != nil {
+		return err
+	}
+	dir, err := openStateDir(path, home, explicit)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 
 	data, err := MarshalState(state)
 	if err != nil {
@@ -848,36 +904,36 @@ func saveStateAtForHome(path string, state *UserState, home string) error {
 		}
 	}
 
-	// Write to temp file in the same directory (same filesystem → rename is atomic)
-	tmpFile, err := os.CreateTemp(dir, ".config.yaml.*.tmp")
+	// Hold the directory through creation, cleanup and atomic publication.
+	tmp := ".config.yaml." + rand.Text() + ".tmp"
+	tmpFile, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("creating temp file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-
+	defer func() {
+		if tmp != "" {
+			_ = dir.Remove(tmp)
+		}
+	}()
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
-		cleanup()
 		return fmt.Errorf("writing temp file: %w", err)
+	}
+	if err := tmpFile.Chmod(0644); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("chmod temp file: %w", err)
 	}
 	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
-		cleanup()
 		return fmt.Errorf("syncing temp file: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		cleanup()
 		return fmt.Errorf("closing temp file: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0644); err != nil {
-		cleanup()
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
+	if err := dir.Rename(tmp, filepath.Base(path)); err != nil {
 		return fmt.Errorf("rename temp file: %w", err)
 	}
+	tmp = ""
 
 	// The write choke point is the smallest correct site for this notice: it
 	// fires once per write, from every write command, and no read path can
@@ -967,11 +1023,18 @@ func yamlMappingChild(mapping *yaml.Node, key string) *yaml.Node {
 // an error message is a worse outcome than the refusal it relieves (D-20).
 const schemaForceEnv = "DOT_SCHEMA_FORCE"
 
+func validateStateForSave(state *UserState) error {
+	if err := state.Validate(); err != nil {
+		return fmt.Errorf("refusing to save invalid state: %w", err)
+	}
+	return nil
+}
+
 // CheckSave runs the checks a save of state to path makes before it writes,
 // so a preview refuses what the save would refuse.
 func CheckSave(path string, state *UserState) error {
-	if err := state.Validate(); err != nil {
-		return fmt.Errorf("refusing to save invalid state: %w", err)
+	if err := validateStateForSave(state); err != nil {
+		return err
 	}
 	return checkSchemaDowngrade(path)
 }
@@ -995,6 +1058,10 @@ func checkSchemaDowngrade(path string) error {
 	if err != nil {
 		return nil
 	}
+	return checkSchemaVersion(path, data)
+}
+
+func checkSchemaVersion(path string, data []byte) error {
 	onDisk := peekSchemaVersion(data)
 	if onDisk <= currentSchemaVersion {
 		return nil
@@ -1023,7 +1090,7 @@ func StatePathForHome(homeDir string) string {
 // LoadStateFrom reads user state from an arbitrary file path.
 // Unlike LoadState, it returns an error if the file does not exist.
 func LoadStateFrom(path string) (*UserState, error) {
-	state, version, err := readStateFile(path, "config")
+	state, version, err := readStateFile(path, "config", nil)
 	if version > currentSchemaVersion {
 		warnForwardSchema(path, version)
 	}
@@ -1041,12 +1108,21 @@ func LoadStateFrom(path string) (*UserState, error) {
 
 // LoadStateForHome reads user state from a specific home directory.
 func LoadStateForHome(homeDir string) (*UserState, error) {
-	return loadStateAt(StatePathForHome(homeDir))
+	path := StatePathForHome(homeDir)
+	root, err := os.OpenRoot(homeDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return &UserState{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opening home for %s: %w. Check the selected home and its permissions", path, err)
+	}
+	defer root.Close()
+	return loadStateWithRoot(path, root)
 }
 
 // SaveStateForHome writes user state to a specific home directory atomically.
 func SaveStateForHome(homeDir string, state *UserState) error {
-	return saveStateAtForHome(StatePathForHome(homeDir), state, homeDir)
+	return saveStateAtForHome(StatePathForHome(homeDir), state, homeDir, true)
 }
 
 // ApplyStateToConfig merges user state into a Config loaded from a profile.

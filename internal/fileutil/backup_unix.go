@@ -50,14 +50,24 @@ func (d *backupDirectory) Close() error {
 // once the final directory is open, all hardening and reservation operations
 // remain anchored to that descriptor rather than to a replaceable pathname.
 func backup(runner *exec.Runner, home, path string) error {
+	return backupFrom(runner, home, path, nil, runner.ReadFile)
+}
+
+func backupFrom(runner *exec.Runner, home, path string, root *os.Root, read func(string) ([]byte, error)) error {
 	if home == "" {
 		return fmt.Errorf("backing up %q: no home directory given", path)
 	}
 	bdir := filepath.Join(home, backupDir)
-	dir, err := openBackupDirectory(home, !runner.DryRun)
+	var dir *backupDirectory
+	var err error
+	if root != nil {
+		dir, err = openHomeBackupDirectory(root, !runner.DryRun)
+	} else {
+		dir, err = openBackupDirectory(home, !runner.DryRun)
+	}
 	if err != nil {
 		if runner.DryRun && errors.Is(err, os.ErrNotExist) {
-			data, readErr := runner.ReadFile(path)
+			data, readErr := read(path)
 			if readErr != nil {
 				return readErr
 			}
@@ -71,7 +81,7 @@ func backup(runner *exec.Runner, home, path string) error {
 	if err := hardenBackupDirectory(dir, runner.DryRun); err != nil {
 		return err
 	}
-	data, err := runner.ReadFile(path)
+	data, err := read(path)
 	if err != nil {
 		return err
 	}
@@ -88,7 +98,24 @@ func openBackupDirectory(home string, create bool) (*backupDirectory, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening backup home %q without following links: %w", home, err)
 	}
-	currentFD := homeFD
+	return walkBackupDirectory(homeFD, home, create)
+}
+
+func openHomeBackupDirectory(root *os.Root, create bool) (*backupDirectory, error) {
+	home, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer home.Close()
+	fd, err := openDirectoryAt(int(home.Fd()), ".")
+	if err != nil {
+		return nil, err
+	}
+	return walkBackupDirectory(fd, root.Name(), create)
+}
+
+// walkBackupDirectory takes ownership of currentFD.
+func walkBackupDirectory(currentFD int, home string, create bool) (*backupDirectory, error) {
 	parts := strings.Split(backupDir, string(filepath.Separator))
 	for index, part := range parts {
 		childFD, openErr := openDirectoryAt(currentFD, part)

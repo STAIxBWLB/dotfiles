@@ -129,3 +129,49 @@ func TestNodeConfinesReplacementAfterCheck(t *testing.T) {
 		t.Fatalf("backed up unchecked bytes: %v", err)
 	}
 }
+
+func TestNodeConfinesSafeParents(t *testing.T) {
+	rc, bunfig := bunfigRunContext(t)
+	for _, dir := range []string{"config", "cache"} {
+		if err := os.Mkdir(filepath.Join(rc.HomeDir, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(rc.HomeDir, "config"), filepath.Join(rc.HomeDir, ".config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("cache", filepath.Join(rc.HomeDir, ".cache")); err != nil {
+		t.Fatal(err)
+	}
+	m := &NodeModule{}
+	rc.DryRun, rc.Runner.DryRun = true, true
+	if _, err := m.Check(t.Context(), rc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(t.Context(), rc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append(pnpmDirs(rc), bunfig) {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Fatalf("dry run touched %s: %v", name, err)
+		}
+	}
+	rc.DryRun, rc.Runner.DryRun = false, false
+	if _, err := m.Apply(t.Context(), rc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append(pnpmDirs(rc), pnpmNpmrcPath(rc), bunfig) {
+		if _, err := os.Stat(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(bunfig, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(t.Context(), rc); err != nil {
+		t.Fatalf("unchanged file required write access: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.HomeDir, ".local/share/dotfiles/backup")); !os.IsNotExist(err) {
+		t.Errorf("backed up unchanged files: %v", err)
+	}
+}

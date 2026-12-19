@@ -45,3 +45,39 @@ func TestConfineExplicitState(t *testing.T) {
 		})
 	}
 }
+
+func TestConfineStateRelativeHome(t *testing.T) {
+	t.Setenv(schemaForceEnv, "")
+	t.Chdir(t.TempDir())
+	const home = "target"
+	if _, err := LoadStateForHome(home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("read initialized a missing home: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "config"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("config", filepath.Join(home, ".config")); err != nil {
+		t.Fatal(err)
+	}
+	state := &UserState{Profile: "minimal"}
+	if err := SaveStateForHome(home, state); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadStateForHome(home); err != nil || got.Profile != state.Profile {
+		t.Fatalf("state round trip failed: %v", err)
+	}
+	file := StatePathForHome(home)
+	const future = "schema_version: 9999\n"
+	if err := os.WriteFile(file, []byte(future), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveStateForHome(home, state); err == nil || !strings.Contains(err.Error(), "newer dot") {
+		t.Fatalf("want schema downgrade refusal, got %v", err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != future {
+		t.Errorf("changed newer state: %v", err)
+	}
+}
