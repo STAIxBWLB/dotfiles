@@ -17,8 +17,8 @@ import (
 	"unicode/utf8"
 )
 
-// Look up only the configured name. Never source a shell file or add its
-// assignments to the process environment.
+// Look up the configured name and, for jcode, its legacy alias. Never
+// source a shell file or add its assignments to the process environment.
 func resolveKey(agent string, source KeySource) string {
 	if source.Env == "" {
 		return strings.TrimSpace(source.Literal)
@@ -37,8 +37,8 @@ func resolveKey(agent string, source KeySource) string {
 	}
 	// Use discovery's bounded read. A partial file could hide a later
 	// assignment that clears or replaces a key.
-	data, _, err := readAgentFile(source.DotEnv)
-	if err != nil {
+	data, present, err := readAgentFile(source.DotEnv)
+	if err != nil || !present {
 		return ""
 	}
 	if agent == "jcode" {
@@ -47,11 +47,13 @@ func resolveKey(agent string, source KeySource) string {
 	return qwenFileKey(string(bytes.TrimPrefix(data, utf8BOM)), source.Env)
 }
 
-// Match whole dotenv assignments, including quoted lines belonging to
-// other names. An apparent assignment inside such a value is just text.
-var dotenvAssignment = regexp.MustCompile(
-	`(?m)^[ \t]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=|:[ \t]+)[ \t]*` +
-		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|` + "`(?:\\\\`|[^`])*`" + `|[^#\n]*)[ \t]*(?:#[^\n]*)?$`)
+// Go's regexp \s is ASCII-only. Match dotenv's Unicode separators and
+// BOM without crossing lines or rewriting spaces inside quoted values.
+// Match whole assignments so a key inside another multiline value is text.
+var dotenvAssignment = regexp.MustCompile(strings.ReplaceAll(
+	`(?m)^\s*(?:export\s+)?([\w.-]+)(?:\s*=|:\s+)\s*`+
+		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`+"`(?:\\\\`|[^`])*`"+`|[^#\n]*)\s*(?:#[^\n]*)?$`,
+	`\s`, `[\t\v\f\p{Z}`+string(utf8BOM)+`]`))
 
 func qwenFileKey(data, name string) string {
 	data = strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n")
@@ -94,23 +96,37 @@ func jcodeKeyBoundary(r rune) bool {
 		r == zeroWidthNonJoiner || r == zeroWidthJoiner || r == wordJoiner
 }
 
-// jcode-provider-env accepts the first usable literal NAME= line. It
-// strips boundary whitespace and quotes, but treats # as part of the key.
+// jcode strips boundary whitespace and quotes but keeps literal hashes.
+func jcodeKeyValue(value string) string {
+	value = strings.Trim(strings.TrimFunc(value, jcodeKeyBoundary), `"`)
+	return strings.TrimFunc(strings.Trim(value, "'"), jcodeKeyBoundary)
+}
+
+// jcode-provider-env checks the configured name in the entire file before
+// consulting the legacy environment variable and then its file entry.
 func jcodeFileKey(data, name string) string {
 	if !jcodeKeyName.MatchString(name) || !utf8.ValidString(data) {
 		return ""
 	}
-	prefix := name + "="
-	for line := range strings.SplitSeq(data, "\n") {
-		if value, ok := strings.CutPrefix(line, prefix); ok {
-			value = strings.Trim(strings.TrimFunc(value, jcodeKeyBoundary), `"`)
-			value = strings.TrimFunc(strings.Trim(value, "'"), jcodeKeyBoundary)
-			if value != "" {
-				return value
+	lookup := func(key string) string {
+		prefix := key + "="
+		for line := range strings.SplitSeq(data, "\n") {
+			if raw, ok := strings.CutPrefix(line, prefix); ok {
+				if value := jcodeKeyValue(raw); value != "" {
+					return value
+				}
 			}
 		}
+		return ""
 	}
-	return ""
+	if value := lookup(name); value != "" || name != "ZHIPU_API_KEY" {
+		return value
+	}
+	const legacy = "ZAI_API_KEY"
+	if value := jcodeKeyValue(os.Getenv(legacy)); value != "" {
+		return value
+	}
+	return lookup(legacy)
 }
 
 // Preserve the full base path for requests but never expose URL credentials,
