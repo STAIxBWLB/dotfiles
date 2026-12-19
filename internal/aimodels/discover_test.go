@@ -1201,9 +1201,8 @@ func TestQwenSelection(t *testing.T) {
 	}
 }
 
-// TestQwenProvidersUnmarshalJSON pins the refusals of the ordered decode:
-// input that is not a JSON object, and an object whose family value does not
-// decode, are errors rather than a silently empty provider set.
+// TestQwenProvidersUnmarshalJSON checks that the ordered decoder rejects
+// malformed objects and values other than objects or null.
 func TestQwenProvidersUnmarshalJSON(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -1619,6 +1618,22 @@ func TestDiscoverJcodeIncompleteProviderYieldsNoTarget(t *testing.T) {
 				t.Fatalf("yielded targets %#v, errors %v", targets, errs)
 			}
 		})
+	}
+}
+
+func TestJcodeEnvDirPlatforms(t *testing.T) {
+	for _, tc := range []struct{ goos, override, xdg, want string }{
+		{"linux", "", "", "/home/demo/.config/jcode"},
+		{"linux", "", "relative", "/home/demo/.config/jcode"},
+		{"linux", "", "/xdg", "/xdg/jcode"},
+		{"darwin", "", "/xdg", "/home/demo/Library/Application Support/jcode"},
+		{"darwin", "", "", "/home/demo/Library/Application Support/jcode"},
+		{"linux", "/override", "/xdg", "/override/config/jcode"},
+		{"darwin", "/override", "/xdg", "/override/config/jcode"},
+	} {
+		if got := jcodeEnvDir("/home/demo", tc.override, tc.xdg, tc.goos); got != tc.want {
+			t.Errorf("%s config dir = %q, want %q", tc.goos, got, tc.want)
+		}
 	}
 }
 
