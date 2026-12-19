@@ -2,6 +2,25 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.97.0
+
+`dot ai models` shows which model and server each coding agent actually uses and tells you when either changes, and the `node` module now installs Bun dependencies with the isolated linker.
+
+### New
+
+- `dot ai models` lists the model IDs and endpoints configured for Qwen, pi, jcode and OpenCode next to the last backend each one was seen on. By default it reads local files only and sends nothing. `dot ai models --probe` sends one one-token request per distinct endpoint, model and key, which can incur charges, and reports a moved server or a swapped model as `was X, now Y`. It tells apart a missing key, a rejected key, an unknown model and an unreachable endpoint. `--history` shows the last 50 recorded changes, `--json` prints a machine-readable report, and `--dry-run` sends no requests and writes nothing. (#629)
+- `dot apply --module node` now writes `~/.bunfig.toml` with `linker = "isolated"`, so `bun install` keeps package files under `node_modules/.bun/`, which Spotlight does not index. An existing hand-written `~/.bunfig.toml` is backed up and replaced. Each project picks up the new layout on its next clean install. (#631)
+
+### Fixed
+
+- `dot ai models --probe` found no key, or the wrong one, for Qwen and jcode setups that the agents themselves read correctly: a key after a comment, a cleared key, a key surrounded by non-ASCII spaces or line separators, and jcode's older `ZAI_API_KEY` name for `ZHIPU_API_KEY`. It now reads key files the way each agent does. (#634, #637, #639)
+- `dot ai models --probe` reported an unknown model as an unreachable server for some gateways, and probed two routes that differ only in their query string as one. It now reports the unknown model, and probes each route on its own. (#634)
+- `dot ai models` missed jcode's provider file when it sits in the platform configuration directory, and failed on a Qwen config with `modelProviders` set to null. (#640)
+- Two `dot ai models --probe` runs at the same time could overwrite each other's results or record the active model switching back. Results are now merged under a lock, and the latest selection is kept. (#640)
+- `dot noindex` could miss a build directory whose name differs only in case, and mixed scan warnings into a redirected report. It now checks the name as stored on disk, and prints warnings, the paths it could not scan and how to recover on stderr. `dot noindex uninstall` only removes the LaunchAgent inside your home's `Library/LaunchAgents`. (#632)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.96.1...v2.97.0
+
 ## v2.96.1
 
 `dot noindex` now lists the build and cache directories that Spotlight can index on macOS 27, instead of writing `.metadata_never_index` markers that no longer keep Spotlight out.
