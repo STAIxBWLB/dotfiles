@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
@@ -82,25 +83,61 @@ func bunfigXDGPlacement(rc *RunContext) (dir string, outside bool) {
 	return filepath.Join(rc.HomeDir, rel), false
 }
 
-// relativeToDirectory reports path's place inside dir when dir and one of path's
-// ancestors are the same directory, however each is spelled. Paths are compared
-// as files, which is what a volume that ignores letter case makes of one
-// directory named two ways.
+// Match the existing part of the home by directory identity. A preview can
+// run before the home exists, so its remaining components need a name check.
 func relativeToDirectory(dir, path string) (string, bool) {
-	dirInfo, err := os.Stat(dir)
-	if err != nil {
+	home, ok := resolveExisting(dir)
+	if !ok || !home.info.IsDir() {
 		return "", false
 	}
 	for prefix := path; ; prefix = filepath.Dir(prefix) {
-		if info, err := os.Stat(prefix); err == nil && os.SameFile(dirInfo, info) {
+		if info, err := os.Stat(prefix); err == nil && os.SameFile(home.info, info) {
 			rel, err := filepath.Rel(prefix, path)
-			if err != nil {
-				return "", false
+			if err != nil || home.missing == "" {
+				return rel, err == nil
 			}
-			return rel, true
+			return relativeToMissingHome(home, rel)
 		}
 		if parent := filepath.Dir(prefix); parent == prefix {
 			return "", false
+		}
+	}
+}
+
+// Consume whole components so a sibling with the same prefix stays outside.
+// Only accept a case alias when the existing directory confirms it. Keep the
+// spelling of the XDG suffix for the preview under the selected home.
+func relativeToMissingHome(home profileLocation, rel string) (string, bool) {
+	caseAlias := false
+	for _, want := range strings.Split(home.missing, string(filepath.Separator)) {
+		name, rest, _ := strings.Cut(rel, string(filepath.Separator))
+		if !strings.EqualFold(name, want) {
+			return "", false
+		}
+		caseAlias = caseAlias || name != want
+		rel = rest
+	}
+	if caseAlias && !homeVolumeFoldsCase(home) {
+		return "", false
+	}
+	return filepath.Clean(rel), true
+}
+
+// An empty directory with a numeric name offers no case probe. Look for a
+// usable entry higher on the same volume without creating a preview file.
+func homeVolumeFoldsCase(home profileLocation) bool {
+	var comparison profilePathComparison
+	for dir := home.path; ; dir = filepath.Dir(dir) {
+		if folds, known := comparison.foldsCase(dir); known {
+			return folds
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		info, err := os.Stat(parent)
+		if err != nil || info.Sys().(*syscall.Stat_t).Dev != home.info.Sys().(*syscall.Stat_t).Dev {
+			return false
 		}
 	}
 }
