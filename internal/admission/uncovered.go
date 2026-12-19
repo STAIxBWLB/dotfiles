@@ -331,7 +331,7 @@ func resolveJobDirectories(ctx context.Context, jobs []HeavyJob) []HeavyJob {
 		// One bounded lsof invocation for at most 20 jobs. A permission
 		// failure for one PID leaves just that cwd unobserved.
 		out, err := boundedOutput(ctx, "/usr/sbin/lsof", "-a", "-p", strings.Join(ids, ","), "-d", "cwd", "-Fn")
-		applyLsofDirectories(jobs, out, err)
+		applyLsofDirectories(jobs, out, err, os.Geteuid())
 	}
 	type identity struct {
 		repo    string
@@ -360,8 +360,8 @@ func (j *HeavyJob) setProcCWD(dir string, err error) {
 	j.cwdProbeComplete = err == nil || errors.Is(err, os.ErrPermission)
 }
 
-func applyLsofDirectories(jobs []HeavyJob, out string, probeErr error) {
-	cwd := lsofDirectories(out, probeErr)
+func applyLsofDirectories(jobs []HeavyJob, out string, probeErr error, callerUID int) {
+	cwd := lsofDirectories(out, probeErr, callerUID)
 	for i := range jobs {
 		jobs[i].Directory = cwd[jobs[i].PID]
 		jobs[i].cwdProbeComplete = cwd != nil
@@ -370,8 +370,10 @@ func applyLsofDirectories(jobs []HeavyJob, out string, probeErr error) {
 
 // lsof exits 1 when some PIDs are unreadable, with no output if all are.
 // An empty map means the probe completed. A signal, failed probe or cut-off
-// record invalidates the batch and returns nil.
-func lsofDirectories(out string, probeErr error) map[int]string {
+// record invalidates the batch and returns nil. A root caller can read every
+// cwd, so for it exit 1 with no record at all means lsof itself did not
+// complete, and the batch is invalid too (#616).
+func lsofDirectories(out string, probeErr error, callerUID int) map[int]string {
 	var exitErr *osexec.ExitError
 	if probeErr != nil && (!errors.As(probeErr, &exitErr) || exitErr.ExitCode() != 1) {
 		return nil
@@ -388,6 +390,9 @@ func lsofDirectories(out string, probeErr error) map[int]string {
 		if strings.HasPrefix(line, "n") && pid > 0 && filepath.IsAbs(line[1:]) {
 			cwd[pid] = line[1:]
 		}
+	}
+	if probeErr != nil && callerUID == 0 && len(cwd) == 0 {
+		return nil
 	}
 	return cwd
 }
