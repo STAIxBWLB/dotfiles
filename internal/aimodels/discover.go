@@ -55,8 +55,11 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 
 type qwenSettings struct {
 	Model struct {
-		Name    string `json:"name"`
-		BaseURL string `json:"baseUrl"`
+		Name string `json:"name"`
+		// BaseURL is a pointer because qwen-code tells an absent key from an
+		// empty one: it narrows the candidate pool whenever the key is set,
+		// and persists an empty string rather than dropping the key.
+		BaseURL *string `json:"baseUrl"`
 	} `json:"model"`
 	Security struct {
 		Auth struct {
@@ -150,10 +153,10 @@ func qwenSelectedProtocol(settings qwenSettings, candidates []qwenCandidate) str
 			pool = append(pool, i)
 		}
 	}
-	if settings.Model.BaseURL != "" {
+	if settings.Model.BaseURL != nil {
 		var exact []int
 		for _, i := range pool {
-			if candidates[i].entry.BaseURL == settings.Model.BaseURL {
+			if candidates[i].entry.BaseURL == *settings.Model.BaseURL {
 				exact = append(exact, i)
 			}
 		}
@@ -185,7 +188,10 @@ func discoverQwen(home string) ([]Target, error) {
 	if settings.Model.Name == "" {
 		return nil, nil
 	}
-	target := Target{Agent: "qwen", BaseURL: settings.Model.BaseURL, Model: settings.Model.Name, Source: path}
+	target := Target{Agent: "qwen", Model: settings.Model.Name, Source: path}
+	if settings.Model.BaseURL != nil {
+		target.BaseURL = *settings.Model.BaseURL
+	}
 	// The entry is the one qwen-code picks: the selected auth type chooses the
 	// family, the model id names the entry, and the persisted endpoint breaks a
 	// tie between entries of the same id.
@@ -672,21 +678,38 @@ type jcodeConfig struct {
 
 // jcodeTables scans config.toml line by line. jcode's file holds plain tables,
 // scalar values and arrays of tables; discovery reads scalars and the
-// `[[providers.<name>.models]]` arrays, skips every other array of tables, and
-// refuses a value it cannot read rather than guessing at it.
+// `[[providers.<name>.models]]` arrays, skips every other table and array of
+// tables, and inside the tables it reads refuses a value it cannot read rather
+// than guessing at it.
 func jcodeTables(data []byte) (jcodeConfig, error) {
 	config := jcodeConfig{scalars: map[string]map[string]string{}, models: map[string][]map[string]string{}}
-	text := string(data)
-	if strings.Contains(text, `"""`) || strings.Contains(text, "'''") {
-		return config, errors.New("multiline strings are not supported")
-	}
 	table := ""
 	skipped := false
 	depth := 0
-	for number, raw := range strings.Split(text, "\n") {
+	multiline := ""
+	for number, raw := range strings.Split(string(data), "\n") {
+		if multiline != "" {
+			// Inside a multiline string of a table discovery skips: its body is
+			// not TOML the scanner reads, so only the terminator ends it.
+			if strings.Contains(raw, multiline) {
+				multiline = ""
+			}
+			continue
+		}
 		// The comment goes first, so a `#` after a table header, a key or an
 		// array element cannot hide a bracket or look like part of the header.
 		line := strings.TrimSpace(stripTomlComment(raw))
+		if terminator, multilineStart := jcodeMultiline(line); multilineStart {
+			if !skipped {
+				return config, fmt.Errorf("line %d: multiline strings are not supported", number+1)
+			}
+			// A table discovery does not read keeps its value whole; only an odd
+			// number of terminators means it runs onto the following lines.
+			if strings.Count(line, terminator)%2 == 1 {
+				multiline = terminator
+			}
+			continue
+		}
 		if depth > 0 {
 			depth += bracketDepth(line)
 			continue
@@ -699,13 +722,13 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 				return config, fmt.Errorf("line %d: unterminated array table", number+1)
 			}
 			path := strings.TrimSpace(line[2 : len(line)-2])
-			if strings.ContainsAny(path, `"'`) {
-				return config, fmt.Errorf("line %d: quoted array table names are not supported", number+1)
-			}
 			segments := strings.Split(path, ".")
 			if len(segments) != 3 || segments[0] != "providers" || segments[1] == "" || segments[2] != "models" {
 				table, skipped = "", true
 				continue
+			}
+			if strings.ContainsAny(path, `"'`) {
+				return config, fmt.Errorf("line %d: quoted array table names are not supported", number+1)
 			}
 			table, skipped = "providers."+segments[1]+".models", false
 			config.models[table] = append(config.models[table], map[string]string{})
@@ -715,13 +738,20 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			if !strings.HasSuffix(line, "]") {
 				return config, fmt.Errorf("line %d: unterminated table header", number+1)
 			}
-			table, skipped = strings.TrimSpace(line[1:len(line)-1]), false
+			table = strings.TrimSpace(line[1 : len(line)-1])
 			if table == "" {
 				return config, fmt.Errorf("line %d: empty table header", number+1)
 			}
 			if strings.ContainsAny(table, `"'`) {
+				// A quoted name that could be a table discovery reads is refused;
+				// one jcode keeps for something else is skipped like its keys.
+				if !jcodeTableRead(strings.NewReplacer(`"`, "", `'`, "").Replace(table)) {
+					table, skipped = "", true
+					continue
+				}
 				return config, fmt.Errorf("line %d: quoted table names are not supported", number+1)
 			}
+			skipped = !jcodeTableRead(table)
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
@@ -737,7 +767,7 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			return config, fmt.Errorf("line %d: empty key", number+1)
 		}
 		// A quoted or dotted key is stored under a path discovery never looks
-		// up, so it is refused instead of dropped.
+		// up, so in a table it reads it is refused instead of dropped.
 		if strings.ContainsAny(key, `"'`) {
 			return config, fmt.Errorf("line %d: quoted keys are not supported", number+1)
 		}
@@ -761,6 +791,28 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 		config.scalars[table][key] = parsed
 	}
 	return config, nil
+}
+
+// jcodeTableRead reports whether discovery looks keys up in table: the provider
+// block or one provider's own table. Every other table jcode keeps for its own
+// purposes is skipped whole, so a key shape or a value it allows there cannot
+// fail a file discovery could otherwise read.
+func jcodeTableRead(table string) bool {
+	if table == "provider" {
+		return true
+	}
+	segments := strings.Split(table, ".")
+	return len(segments) == 2 && segments[0] == "providers" && segments[1] != ""
+}
+
+// jcodeMultiline reports the terminator of a multiline string on line.
+func jcodeMultiline(line string) (terminator string, found bool) {
+	for _, candidate := range []string{`"""`, "'''"} {
+		if strings.Contains(line, candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 // jcodeValue unquotes one TOML scalar. A value the scanner cannot read is an

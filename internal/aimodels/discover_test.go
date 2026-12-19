@@ -401,6 +401,38 @@ func TestDiscoverQwenEntryWithoutEndpointKeepsModelBaseURL(t *testing.T) {
 	}
 }
 
+// TestDiscoverQwenEmptyModelBaseURLNarrows pins the other half of the narrowing
+// rule: qwen-code persists model.baseUrl as an empty string, and a key that is
+// set narrows the pool even when it is empty, so the entries with no endpoint
+// answer for the selection rather than the ones naming another endpoint.
+func TestDiscoverQwenEmptyModelBaseURLNarrows(t *testing.T) {
+	home := t.TempDir()
+	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{
+  "model": {"name": "coding", "baseUrl": ""},
+  "security": {"auth": {"selectedType": "openai", "baseUrl": "http://qwen-auth.gateway.test:8443/v1"}},
+  "modelProviders": {
+    "openai": [{"id": "coding", "name": "Chat Entry", "baseUrl": "http://qwen-chat.gateway.test:8443/v1", "envKey": "CHAT_KEY"}],
+    "lab": [{"id": "coding", "name": "Responses Entry", "envKey": "RESPONSES_KEY"}]
+  },
+  "providerProtocol": {"lab": "openai-responses"}
+}`)
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "qwen",
+		BaseURL: "http://qwen-auth.gateway.test:8443/v1",
+		Model:   "coding",
+		Label:   "Responses Entry",
+		Key:     KeySource{Env: "RESPONSES_KEY", DotEnv: filepath.Join(home, ".qwen", ".env")},
+		Source:  filepath.Join(home, ".qwen", "settings.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
 func TestDiscoverQwenWithoutModelNameYieldsNoTarget(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, ".qwen", "settings.json"), `{"model": {"baseUrl": "http://qwen.gateway.test:8443/v1"}}`)
@@ -735,13 +767,15 @@ func TestQwenSelectedProtocol(t *testing.T) {
 		name       string
 		selected   string
 		baseURL    string
+		setBaseURL bool
 		candidates []qwenCandidate
 		want       string
 	}{
 		{name: "selected type wins inside the pool", selected: "openai", candidates: []qwenCandidate{chat, responses}, want: "openai"},
 		{name: "pool follows the selection", selected: "openai-responses", candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
-		{name: "persisted endpoint narrows the pool", selected: "openai", baseURL: "http://responses.test/v1", candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
-		{name: "endpoint matching nothing leaves the pool whole", selected: "openai", baseURL: "http://elsewhere.test/v1", candidates: []qwenCandidate{chat}, want: "openai"},
+		{name: "persisted endpoint narrows the pool", selected: "openai", baseURL: "http://responses.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat, responses}, want: "openai-responses"},
+		{name: "empty persisted endpoint narrows to the entry without one", selected: "openai", setBaseURL: true, candidates: []qwenCandidate{chat, wireAPI}, want: "openai-responses"},
+		{name: "endpoint matching nothing leaves the pool whole", selected: "openai", baseURL: "http://elsewhere.test/v1", setBaseURL: true, candidates: []qwenCandidate{chat}, want: "openai"},
 		{name: "no OpenAI-compatible entry keeps the selection", selected: "openai-responses", candidates: []qwenCandidate{chat}, want: "openai-responses"},
 		{name: "wireApi joins the pool under the selection", selected: "openai", candidates: []qwenCandidate{wireAPI}, want: "openai-responses"},
 		{name: "a native selection is used as it is", selected: "qwen-oauth", candidates: []qwenCandidate{chat}, want: "qwen-oauth"},
@@ -749,7 +783,9 @@ func TestQwenSelectedProtocol(t *testing.T) {
 	for _, c := range cases {
 		settings := qwenSettings{}
 		settings.Security.Auth.SelectedType = c.selected
-		settings.Model.BaseURL = c.baseURL
+		if c.setBaseURL {
+			settings.Model.BaseURL = &c.baseURL
+		}
 		if got := qwenSelectedProtocol(settings, c.candidates); got != c.want {
 			t.Errorf("%s: qwenSelectedProtocol = %q, want %q", c.name, got, c.want)
 		}
@@ -804,6 +840,13 @@ func TestJcodeTables(t *testing.T) {
 		{name: "bracketed comment in skipped array table", text: "[[launch_hotkeys.entries]]\nchord = \"ctrl+;\" # see [notes\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "table header with trailing comment", text: "[providers.lab] # main\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "array table with trailing comment", text: "[[providers.lab.models]] # fast\nid = \"coding\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "dotted key in unread table skipped", text: "[display]\ncolors.bg = \"#101010\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "quoted key in unread table skipped", text: "[hooks]\n\"on-save\" = \"fmt\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "quoted name of an unread table skipped", text: "[display.\"colors\"]\nbg = \"#101010\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "quoted name of an unread array table skipped", text: "[[\"launch_hotkeys\".\"entries\"]]\nchord = \"ctrl+;\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "multiline string in a comment is legal", text: "[providers.lab]\nbase_url = \"http://host.test/v1\" # see \"\"\" above\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "multiline string in unread table skipped", text: "[display]\nnote = \"\"\"\nsee [here]\n\"\"\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "single-line multiline string in unread table skipped", text: "[display]\nnote = \"\"\"see [here]\"\"\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "multiline string refused", text: "[providers.lab]\nbase_url = \"\"\"x\"\"\"\n", wantErr: "multiline strings are not supported"},
 		{name: "unterminated array table", text: "[[providers.lab.models]\n", wantErr: "unterminated array table"},
 		{name: "unterminated table header", text: "[providers.lab\n", wantErr: "unterminated table header"},
@@ -835,13 +878,13 @@ func TestJcodeTables(t *testing.T) {
 	}
 }
 
-// TestJcodeTablesSkipsOtherArrayTables pins that jcode's own launch hotkeys
-// table does not blind discovery: only providers.<name>.models is read, and the
-// keys of any other array table are dropped rather than stored under the table
-// header that preceded them. The bracketed comments are there because an
-// unbalanced '[' inside a comment used to keep the array depth above zero and
-// swallow the rest of the file.
-func TestJcodeTablesSkipsOtherArrayTables(t *testing.T) {
+// TestJcodeTablesSkipsTablesItDoesNotRead pins that jcode's own launch hotkeys
+// tables do not blind discovery: only the provider block, provider tables and
+// providers.<name>.models are read, and the keys of every other table are
+// dropped rather than stored under the header that preceded them. The bracketed
+// comments are there because an unbalanced '[' inside a comment used to keep the
+// array depth above zero and swallow the rest of the file.
+func TestJcodeTablesSkipsTablesItDoesNotRead(t *testing.T) {
 	config, err := jcodeTables([]byte(`[launch_hotkeys]
 enabled = true
 
@@ -863,11 +906,8 @@ chord = "ctrl+'"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.scalars["launch_hotkeys"]["enabled"] != "true" {
-		t.Fatalf("launch_hotkeys.enabled = %q, want true", config.scalars["launch_hotkeys"]["enabled"])
-	}
-	if _, ok := config.scalars["launch_hotkeys"]["chord"]; ok {
-		t.Fatalf("skipped array table leaked chord into scalars: %#v", config.scalars["launch_hotkeys"])
+	if _, ok := config.scalars["launch_hotkeys"]; ok {
+		t.Fatalf("a table discovery does not read leaked into scalars: %#v", config.scalars["launch_hotkeys"])
 	}
 	models := config.models["providers.lab.models"]
 	if len(models) != 1 || models[0]["id"] != "coding" || models[0]["name"] != "Coding" {
