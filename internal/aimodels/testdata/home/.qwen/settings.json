@@ -1,0 +1,22 @@
+{
+  "model": {
+    "baseUrl": "http://qwen.gateway.test:8443/v1",
+    "name": "coding"
+  },
+  "modelProviders": {
+    "custom": [
+      {
+        "id": "fast",
+        "name": "Fast Combo",
+        "baseUrl": "http://qwen.gateway.test:8443/v1",
+        "envKey": "QWEN_FAST_KEY"
+      },
+      {
+        "id": "coding",
+        "name": "Test Coding Combo (Alpha > Beta)",
+        "baseUrl": "http://qwen.gateway.test:8443/v1",
+        "envKey": "QWEN_TEST_KEY"
+      }
+    ]
+  }
+}

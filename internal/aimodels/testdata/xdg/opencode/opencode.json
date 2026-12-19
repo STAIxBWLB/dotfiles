@@ -1,0 +1,17 @@
+{
+  "model": "lab/coding",
+  "provider": {
+    "lab": {
+      "options": {
+        "baseURL": "http://xdg.gateway.test:8443/v1",
+        "apiKey": "{env:XDG_TEST_KEY}"
+      },
+      "models": {
+        "coding": {
+          "id": "vendor/coding-xdg",
+          "name": "XDG Combo"
+        }
+      }
+    }
+  }
+}

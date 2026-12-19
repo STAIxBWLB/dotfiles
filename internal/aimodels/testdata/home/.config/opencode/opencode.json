@@ -1,0 +1,26 @@
+{
+  "model": "lab/coding",
+  "provider": {
+    "lab": {
+      "options": {
+        "baseURL": "http://opencode.gateway.test:8443/v1",
+        "apiKey": "{env:OPENCODE_TEST_KEY}"
+      },
+      "models": {
+        "fast": {
+          "id": "vendor/fast-x",
+          "name": "Fast Combo"
+        },
+        "coding": {
+          "id": "vendor/coding-x",
+          "name": "Test Coding Combo (Alpha > Beta)"
+        }
+      }
+    },
+    "catalog": {
+      "options": {
+        "apiKey": "{env:CATALOG_TEST_KEY}"
+      }
+    }
+  }
+}

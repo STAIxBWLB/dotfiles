@@ -1,0 +1,4 @@
+{
+  "model": {
+    "name": "coding",
+    "baseUrl": "http://malformed.gateway.test:8443/v1"

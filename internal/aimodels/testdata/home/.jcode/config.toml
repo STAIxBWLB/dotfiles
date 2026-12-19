@@ -1,0 +1,32 @@
+# Test fixture: made-up host, env-var key.
+[provider]
+default_provider = "lab"
+default_model = "coding"
+allowed_tools = [
+  "shell",
+  "read",
+]
+
+[providers.lab]
+type = "openai"
+base_url = "http://jcode.gateway.test:8443/v1"
+auth = "bearer"
+api_key_env = "JCODE_TEST_KEY"
+env_file = "lab.env"
+requires_api_key = true
+
+[[providers.lab.models]]
+id = "fast"
+name = "Fast Combo"  # trailing comment
+context_window = 32768
+
+[[providers.lab.models]]
+id = 'coding'
+name = "Test Coding Combo (Alpha > Beta)"
+context_window = 131072
+
+[providers.catalog]
+type = "openai"
+base_url = "http://catalog.gateway.test:8443/v1"
+default_model = "whatever"
+api_key = "catalog-literal-key"

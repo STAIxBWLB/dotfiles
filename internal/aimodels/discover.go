@@ -1,0 +1,660 @@
+package aimodels
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// KeySource is where an agent's config says its API key lives.
+type KeySource struct {
+	Env     string // env var the agent config names; empty if none
+	Literal string // key written in the config; never printed or stored
+	DotEnv  string // absolute path of the agent's env file to read Env from when it is not in the environment (qwen: ~/.qwen/.env; jcode: env_file under ~/.jcode/config/jcode/); empty if none
+}
+
+// Target is the endpoint and model one agent is configured to use.
+type Target struct {
+	Agent   string // "qwen", "pi", "jcode", "opencode"
+	BaseURL string // as configured, e.g. http://host:port/v1
+	Model   string // model id sent to the endpoint
+	Label   string // display name from the agent config, may be empty
+	Key     KeySource
+	Source  string // config file the target came from
+}
+
+// Discover reads each agent's config under home, honoring env overrides
+// (OPENCODE_CONFIG_DIR, XDG_CONFIG_HOME). A missing config yields no target;
+// an unreadable or malformed one yields an error naming the file, and the
+// other agents are still read.
+func Discover(home string, getenv func(string) string) ([]Target, []error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	var targets []Target
+	var errs []error
+	add := func(found []Target, err error) {
+		targets = append(targets, found...)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	add(discoverQwen(home))
+	add(discoverPi(home))
+	add(discoverJcode(home))
+	add(discoverOpencode(home, getenv))
+	return targets, errs
+}
+
+type qwenSettings struct {
+	Model struct {
+		Name    string `json:"name"`
+		BaseURL string `json:"baseUrl"`
+	} `json:"model"`
+	ModelProviders map[string][]qwenProvider `json:"modelProviders"`
+}
+
+type qwenProvider struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"baseUrl"`
+	EnvKey  string `json:"envKey"`
+	APIKey  string `json:"apiKey"`
+}
+
+func discoverQwen(home string) ([]Target, error) {
+	path := filepath.Join(home, ".qwen", "settings.json")
+	data, present, err := readAgentFile(path)
+	if err != nil || !present {
+		return nil, err
+	}
+	var settings qwenSettings
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if settings.Model.Name == "" {
+		return nil, nil
+	}
+	target := Target{Agent: "qwen", BaseURL: settings.Model.BaseURL, Model: settings.Model.Name, Source: path}
+	// The provider entry is keyed by the configured model id, and several
+	// provider families can each hold that id. The first family in sorted order
+	// answers, so the label and the key always come from the entry the endpoint
+	// is read with.
+	families := make([]string, 0, len(settings.ModelProviders))
+	for family := range settings.ModelProviders {
+		families = append(families, family)
+	}
+	sort.Strings(families)
+found:
+	for _, family := range families {
+		for _, entry := range settings.ModelProviders[family] {
+			if entry.ID != settings.Model.Name {
+				continue
+			}
+			target.Label = entry.Name
+			target.Key = KeySource{Env: entry.EnvKey, Literal: entry.APIKey}
+			if target.BaseURL == "" {
+				target.BaseURL = entry.BaseURL
+			}
+			break found
+		}
+	}
+	if target.Key.Env != "" {
+		target.Key.DotEnv = filepath.Join(home, ".qwen", ".env")
+	}
+	if target.BaseURL == "" {
+		return nil, nil
+	}
+	return []Target{target}, nil
+}
+
+type piSettings struct {
+	DefaultProvider string `json:"defaultProvider"`
+	DefaultModel    string `json:"defaultModel"`
+}
+
+type piModels struct {
+	Providers map[string]piProvider `json:"providers"`
+}
+
+type piProvider struct {
+	BaseURL string `json:"baseUrl"`
+	APIKey  string `json:"apiKey"`
+	Models  []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"models"`
+}
+
+func discoverPi(home string) ([]Target, error) {
+	settingsPath := filepath.Join(home, ".pi", "agent", "settings.json")
+	data, present, err := readAgentFile(settingsPath)
+	if err != nil || !present {
+		return nil, err
+	}
+	var settings piSettings
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("%s: %w", settingsPath, err)
+	}
+	if settings.DefaultProvider == "" || settings.DefaultModel == "" {
+		return nil, nil
+	}
+	modelsPath := filepath.Join(home, ".pi", "agent", "models.json")
+	data, present, err = readAgentFile(modelsPath)
+	if err != nil || !present {
+		return nil, err
+	}
+	var models piModels
+	if err := json.Unmarshal(data, &models); err != nil {
+		return nil, fmt.Errorf("%s: %w", modelsPath, err)
+	}
+	provider, ok := models.Providers[settings.DefaultProvider]
+	if !ok || provider.BaseURL == "" {
+		return nil, nil
+	}
+	target := Target{Agent: "pi", BaseURL: provider.BaseURL, Model: settings.DefaultModel, Source: modelsPath}
+	target.Key = piKey(provider.APIKey)
+	for _, model := range provider.Models {
+		if model.ID == settings.DefaultModel {
+			target.Label = model.Name
+			break
+		}
+	}
+	return []Target{target}, nil
+}
+
+// piKey recognizes the key forms pi's models.json holds that KeySource can
+// carry. pi expands `$NAME` and `${NAME}` from the environment and runs a value
+// with a leading `!` as a command; discovery runs nothing and KeySource carries
+// one env name, so those yield no key and part B reports auth-missing. Anything
+// else is a literal, with pi's `$$` and `$!` escapes undone.
+func piKey(value string) KeySource {
+	if value == "" || strings.HasPrefix(value, "!") {
+		return KeySource{}
+	}
+	if name, ok := piEnvReference(value); ok {
+		return KeySource{Env: name}
+	}
+	literal, expands := piLiteral(value)
+	if expands {
+		return KeySource{}
+	}
+	return KeySource{Literal: literal}
+}
+
+// piEnvReference reads a value that is exactly one reference, the only shape
+// KeySource can name: pi interpolates every other mixture into the key it sends.
+func piEnvReference(value string) (string, bool) {
+	name, width, ok := piReferencePrefix(value)
+	if !ok || width != len(value) {
+		return "", false
+	}
+	return name, true
+}
+
+// piReferencePrefix reads one `$NAME` or `${NAME}` reference at the start of s
+// and reports how many bytes it spans.
+func piReferencePrefix(s string) (name string, width int, ok bool) {
+	if !strings.HasPrefix(s, "$") {
+		return "", 0, false
+	}
+	if inner, wrapped := strings.CutPrefix(s[1:], "{"); wrapped {
+		closed := strings.IndexByte(inner, '}')
+		if closed < 0 || !piEnvName(inner[:closed]) {
+			return "", 0, false
+		}
+		return inner[:closed], closed + 3, true
+	}
+	end := 1
+	for end < len(s) && piEnvChar(s[end]) {
+		end++
+	}
+	if !piEnvName(s[1:end]) {
+		return "", 0, false
+	}
+	return s[1:end], end, true
+}
+
+// piLiteral undoes pi's `$$` and `$!` escapes. expands reports that the value
+// also holds a reference, so the key pi sends is not the text in the file.
+func piLiteral(value string) (literal string, expands bool) {
+	var out strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] != '$' {
+			out.WriteByte(value[i])
+			continue
+		}
+		if i+1 < len(value) && (value[i+1] == '$' || value[i+1] == '!') {
+			out.WriteByte(value[i+1])
+			i++
+			continue
+		}
+		if _, _, ok := piReferencePrefix(value[i:]); ok {
+			return "", true
+		}
+		out.WriteByte('$')
+	}
+	return out.String(), false
+}
+
+// piEnvName reports whether pi accepts name as an environment variable name.
+func piEnvName(name string) bool {
+	if name == "" || name[0] >= '0' && name[0] <= '9' {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if !piEnvChar(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func piEnvChar(char byte) bool {
+	return char == '_' || char >= '0' && char <= '9' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z'
+}
+
+// envReference reads the `{env:NAME}` form opencode accepts.
+func envReference(value string) (string, bool) {
+	const prefix = "{env:"
+	if !strings.HasPrefix(value, prefix) || !strings.HasSuffix(value, "}") {
+		return "", false
+	}
+	name := strings.TrimSpace(value[len(prefix) : len(value)-1])
+	if name == "" {
+		return "", false
+	}
+	return name, true
+}
+
+func discoverJcode(home string) ([]Target, error) {
+	path := filepath.Join(home, ".jcode", "config.toml")
+	data, present, err := readAgentFile(path)
+	if err != nil || !present {
+		return nil, err
+	}
+	config, err := jcodeTables(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	provider := config.scalars["provider"]["default_provider"]
+	if provider == "" {
+		return nil, nil
+	}
+	table := config.scalars["providers."+provider]
+	model := config.scalars["provider"]["default_model"]
+	if model == "" {
+		model = table["default_model"]
+	}
+	baseURL := table["base_url"]
+	if baseURL == "" || model == "" {
+		return nil, nil
+	}
+	target := Target{Agent: "jcode", BaseURL: baseURL, Model: model, Source: path}
+	for _, entry := range config.models["providers."+provider+".models"] {
+		if entry["id"] == model {
+			target.Label = entry["name"]
+			break
+		}
+	}
+	target.Key = KeySource{Env: table["api_key_env"], Literal: table["api_key"]}
+	// A relative env_file is resolved in jcode's config directory, next to the
+	// other provider env files, not beside config.toml.
+	if envFile := table["env_file"]; envFile != "" && !filepath.IsAbs(envFile) {
+		target.Key.DotEnv = filepath.Join(home, ".jcode", "config", "jcode", envFile)
+	} else if envFile != "" {
+		target.Key.DotEnv = envFile
+	}
+	return []Target{target}, nil
+}
+
+type opencodeSettings struct {
+	Model    string                      `json:"model"`
+	Provider map[string]opencodeProvider `json:"provider"`
+}
+
+type opencodeProvider struct {
+	Options struct {
+		BaseURL string `json:"baseURL"`
+		APIKey  string `json:"apiKey"`
+	} `json:"options"`
+	Models map[string]struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"models"`
+}
+
+func discoverOpencode(home string, getenv func(string) string) ([]Target, error) {
+	dir := getenv("OPENCODE_CONFIG_DIR")
+	if dir == "" {
+		configHome := getenv("XDG_CONFIG_HOME")
+		if configHome == "" {
+			configHome = filepath.Join(home, ".config")
+		}
+		dir = filepath.Join(configHome, "opencode")
+	}
+	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
+		path := filepath.Join(dir, name)
+		data, present, err := readAgentFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if !present {
+			continue
+		}
+		return opencodeTarget(path, data)
+	}
+	return nil, nil
+}
+
+func opencodeTarget(path string, data []byte) ([]Target, error) {
+	document, err := jsoncDocument(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var settings opencodeSettings
+	if err := json.Unmarshal(document, &settings); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	providerName, modelKey, ok := strings.Cut(settings.Model, "/")
+	if !ok || providerName == "" || modelKey == "" {
+		return nil, nil
+	}
+	provider, ok := settings.Provider[providerName]
+	// A catalog provider configures no endpoint, so there is nothing to report.
+	if !ok || provider.Options.BaseURL == "" {
+		return nil, nil
+	}
+	target := Target{Agent: "opencode", BaseURL: provider.Options.BaseURL, Model: modelKey, Source: path}
+	if model, ok := provider.Models[modelKey]; ok {
+		if model.ID != "" {
+			target.Model = model.ID
+		}
+		target.Label = model.Name
+	}
+	// A `{file:...}` key names a file opencode reads itself; KeySource carries
+	// no file reference, so it stays empty and part B reports auth-missing.
+	if name, ok := envReference(provider.Options.APIKey); ok {
+		target.Key.Env = name
+	} else if provider.Options.APIKey != "" && !strings.HasPrefix(provider.Options.APIKey, "{") {
+		target.Key.Literal = provider.Options.APIKey
+	}
+	return []Target{target}, nil
+}
+
+// readAgentFile reads one agent config file. A missing file is present=false
+// and no error: an agent that was never run has no config to report.
+func readAgentFile(path string) (data []byte, present bool, err error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: %w", path, err)
+	}
+	defer file.Close()
+	data, err = io.ReadAll(io.LimitReader(file, (4<<20)+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(data) > 4<<20 {
+		return nil, false, fmt.Errorf("%s: config larger than 4 MiB; trim the file or move it aside", path)
+	}
+	return data, true, nil
+}
+
+// jsoncDocument strips the comments and trailing commas opencode accepts
+// (JSONC), leaving everything else byte for byte so json errors still point at
+// the original text.
+func jsoncDocument(data []byte) ([]byte, error) {
+	stripped := make([]byte, 0, len(data))
+	inString, escaped := false, false
+	for i := 0; i < len(data); i++ {
+		char := data[i]
+		if inString {
+			stripped = append(stripped, char)
+			switch {
+			case escaped:
+				escaped = false
+			case char == '\\':
+				escaped = true
+			case char == '"':
+				inString = false
+			}
+			continue
+		}
+		switch {
+		case char == '"':
+			inString = true
+			stripped = append(stripped, char)
+		case char == '/' && i+1 < len(data) && data[i+1] == '/':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			if i < len(data) {
+				stripped = append(stripped, '\n')
+			}
+		case char == '/' && i+1 < len(data) && data[i+1] == '*':
+			end := bytes.Index(data[i+2:], []byte("*/"))
+			if end < 0 {
+				return nil, errors.New("unterminated block comment")
+			}
+			i += end + 3
+		default:
+			stripped = append(stripped, char)
+		}
+	}
+	out := make([]byte, 0, len(stripped))
+	inString, escaped = false, false
+	for i := 0; i < len(stripped); i++ {
+		char := stripped[i]
+		if inString {
+			out = append(out, char)
+			switch {
+			case escaped:
+				escaped = false
+			case char == '\\':
+				escaped = true
+			case char == '"':
+				inString = false
+			}
+			continue
+		}
+		if char == '"' {
+			inString = true
+			out = append(out, char)
+			continue
+		}
+		if char == ',' {
+			next := i + 1
+			for next < len(stripped) && strings.ContainsRune(" \t\r\n", rune(stripped[next])) {
+				next++
+			}
+			if next < len(stripped) && (stripped[next] == '}' || stripped[next] == ']') {
+				continue
+			}
+		}
+		out = append(out, char)
+	}
+	return out, nil
+}
+
+// jcodeConfig is the part of jcode's config.toml discovery reads: scalar keys
+// by table path, and the models array of each provider.
+type jcodeConfig struct {
+	scalars map[string]map[string]string
+	models  map[string][]map[string]string
+}
+
+// jcodeTables scans config.toml line by line. jcode's file is plain tables,
+// scalar values and `[[providers.<name>.models]]` arrays; anything else is
+// refused rather than guessed at.
+func jcodeTables(data []byte) (jcodeConfig, error) {
+	config := jcodeConfig{scalars: map[string]map[string]string{}, models: map[string][]map[string]string{}}
+	text := string(data)
+	if strings.Contains(text, `"""`) || strings.Contains(text, "'''") {
+		return config, errors.New("multiline strings are not supported")
+	}
+	table := ""
+	depth := 0
+	for number, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if depth > 0 {
+			depth += bracketDepth(line)
+			continue
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[[") {
+			if !strings.HasSuffix(line, "]]") {
+				return config, fmt.Errorf("line %d: unterminated array table", number+1)
+			}
+			path := strings.TrimSpace(line[2 : len(line)-2])
+			if strings.ContainsAny(path, `"'`) {
+				return config, fmt.Errorf("line %d: quoted array table names are not supported", number+1)
+			}
+			segments := strings.Split(path, ".")
+			if len(segments) != 3 || segments[0] != "providers" || segments[1] == "" || segments[2] != "models" {
+				return config, fmt.Errorf("line %d: unsupported array table", number+1)
+			}
+			table = "providers." + segments[1] + ".models"
+			config.models[table] = append(config.models[table], map[string]string{})
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			if !strings.HasSuffix(line, "]") {
+				return config, fmt.Errorf("line %d: unterminated table header", number+1)
+			}
+			table = strings.TrimSpace(line[1 : len(line)-1])
+			if table == "" {
+				return config, fmt.Errorf("line %d: empty table header", number+1)
+			}
+			if strings.ContainsAny(table, `"'`) {
+				return config, fmt.Errorf("line %d: quoted table names are not supported", number+1)
+			}
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return config, fmt.Errorf("line %d: expected key = value", number+1)
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return config, fmt.Errorf("line %d: empty key", number+1)
+		}
+		// A quoted or dotted key is stored under a path discovery never looks
+		// up, so it is refused instead of dropped.
+		if strings.ContainsAny(key, `"'`) {
+			return config, fmt.Errorf("line %d: quoted keys are not supported", number+1)
+		}
+		if strings.Contains(key, ".") {
+			return config, fmt.Errorf("line %d: dotted keys are not supported", number+1)
+		}
+		value = stripTomlComment(value)
+		parsed, err := jcodeValue(value)
+		if err != nil {
+			return config, fmt.Errorf("line %d: %w", number+1, err)
+		}
+		depth = bracketDepth(value)
+		if strings.HasSuffix(table, ".models") && len(config.models[table]) > 0 {
+			entries := config.models[table]
+			entries[len(entries)-1][key] = parsed
+			continue
+		}
+		if config.scalars[table] == nil {
+			config.scalars[table] = map[string]string{}
+		}
+		config.scalars[table][key] = parsed
+	}
+	return config, nil
+}
+
+// jcodeValue unquotes one TOML scalar. A value the scanner cannot read is an
+// error, never a guess.
+func jcodeValue(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", errors.New("empty value")
+	}
+	switch value[0] {
+	case '"':
+		unquoted, err := strconv.Unquote(value)
+		if err != nil {
+			return "", errors.New("invalid quoted string")
+		}
+		return unquoted, nil
+	case '\'':
+		if len(value) < 2 || value[len(value)-1] != '\'' {
+			return "", errors.New("invalid literal string")
+		}
+		return value[1 : len(value)-1], nil
+	}
+	return value, nil
+}
+
+// stripTomlComment cuts a trailing `#` comment that sits outside a string, so a
+// `#` inside a value, escaped or not, stays part of it.
+func stripTomlComment(value string) string {
+	quote := byte(0)
+	escaped := false
+	for i := 0; i < len(value); i++ {
+		char := value[i]
+		if quote != 0 {
+			switch {
+			case escaped:
+				escaped = false
+			case quote == '"' && char == '\\':
+				escaped = true
+			case char == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch char {
+		case '"', '\'':
+			quote = char
+		case '#':
+			return strings.TrimSpace(value[:i])
+		}
+	}
+	return strings.TrimSpace(value)
+}
+
+// bracketDepth counts the brackets a value leaves open, so a multi-line array
+// is skipped instead of read as unsupported lines.
+func bracketDepth(value string) int {
+	quote := byte(0)
+	escaped := false
+	depth := 0
+	for i := 0; i < len(value); i++ {
+		char := value[i]
+		if quote != 0 {
+			switch {
+			case escaped:
+				escaped = false
+			case quote == '"' && char == '\\':
+				escaped = true
+			case char == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch char {
+		case '"', '\'':
+			quote = char
+		case '[':
+			depth++
+		case ']':
+			depth--
+		}
+	}
+	return depth
+}
