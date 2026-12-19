@@ -1,0 +1,17 @@
+{
+  "model": "lab/coding",
+  "provider": {
+    "lab": {
+      "options": {
+        "baseURL": "http://malformed.gateway.test:8443/v1",
+        "apiKey": "{env:MALFORMED_NEIGHBOR_KEY}"
+      },
+      "models": {
+        "coding": {
+          "id": "vendor/coding-malformed",
+          "name": "Malformed Neighbor Combo"
+        }
+      }
+    }
+  }
+}

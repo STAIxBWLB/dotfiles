@@ -20,6 +20,7 @@ The files `dot` may write are listed in [BOUNDARIES.md](../BOUNDARIES.md), and a
 | `internal/admission` | Per-repository heavy-job slot and the host health gate behind `dot admit` |
 | `internal/aihandoff` | Small development notes shared between local agents |
 | `internal/aimemory` | Audit of the agents' native memory stores, and the reversible archive |
+| `internal/aimodels` | Reports the endpoint and model each agent is configured to use |
 | `internal/aipolicy` | Resolves portable work preferences against local capabilities |
 | `internal/aischedule` | The opt-in weekly AI maintenance LaunchAgent |
 | `internal/aisession` | Supervises native agent processes at turn boundaries |

@@ -1,0 +1,19 @@
+{
+  "providers": {
+    "lab": {
+      "baseUrl": "http://pi.gateway.test:8443/v1",
+      "api": "openai-completions",
+      "apiKey": "${PI_TEST_KEY}",
+      "models": [
+        {
+          "id": "fast",
+          "name": "Fast Combo"
+        },
+        {
+          "id": "coding",
+          "name": "Test Coding Combo (Alpha > Beta)"
+        }
+      ]
+    }
+  }
+}

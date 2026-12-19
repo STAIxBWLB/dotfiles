@@ -1,0 +1,8 @@
+# A key names its env var, then a line the scanner must refuse.
+[provider]
+default_provider = "lab"
+
+[providers.lab]
+base_url = "http://malformed.gateway.test:8443/v1"
+api_key_env = "MALFORMED_TEST_TOKEN"
+this line is not toml

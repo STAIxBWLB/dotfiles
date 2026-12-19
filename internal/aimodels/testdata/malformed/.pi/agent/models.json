@@ -1,0 +1,14 @@
+{
+  "providers": {
+    "lab": {
+      "baseUrl": "http://malformed.gateway.test:8443/v1",
+      "apiKey": "!security find-generic-password -s test-fixture -w",
+      "models": [
+        {
+          "id": "coding",
+          "name": "Malformed Neighbor Combo"
+        }
+      ]
+    }
+  }
+}

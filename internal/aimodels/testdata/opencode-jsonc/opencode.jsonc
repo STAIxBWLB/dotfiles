@@ -1,0 +1,20 @@
+{
+  // JSONC: line comment, block comment, trailing commas, and a URL the
+  // stripper must not treat as a comment.
+  "model": "lab/coding",
+  "provider": {
+    "lab": {
+      "options": {
+        /* literal key, so no env var is named */
+        "baseURL": "http://jsonc.gateway.test:8443/v1",
+        "apiKey": "jsonc-literal-key",
+      },
+      "models": {
+        "coding": {
+          "id": "vendor/coding-jsonc",
+          "name": "JSONC Combo",
+        },
+      },
+    },
+  },
+}
