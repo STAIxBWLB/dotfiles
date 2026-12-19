@@ -268,7 +268,11 @@ func publishNewHomeFile(root *os.Root, tmpName, name, path string) error {
 		}
 		return err
 	}
-	return root.Remove(tmpName)
+	// The link published the requested file, so a removal that fails leaves an
+	// extra name beside it, not an unwritten target: reporting "replacing …"
+	// here would tell the user the write did not happen when it did.
+	_ = root.Remove(tmpName)
+	return nil
 }
 
 // EnsureHomeFile keeps the original descriptor live through backup and
