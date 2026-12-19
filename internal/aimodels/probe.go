@@ -47,13 +47,14 @@ func resolveKey(agent string, source KeySource) string {
 	return qwenFileKey(string(bytes.TrimPrefix(data, utf8BOM)), source.Env)
 }
 
-// Go's regexp \s is ASCII-only. Match dotenv's Unicode separators and
-// BOM without crossing lines or rewriting spaces inside quoted values.
-// Match whole assignments so a key inside another multiline value is text.
+// Qwen's dotenv treats Unicode line and paragraph separators (Zl, Zp)
+// as boundaries after a closing quote or a comment. Both value patterns
+// consume them as data inside a value. Only Zs is inline Unicode spacing.
 var dotenvAssignment = regexp.MustCompile(strings.ReplaceAll(
-	`(?m)^\s*(?:export\s+)?([\w.-]+)(?:\s*=|:\s+)\s*`+
-		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`+"`(?:\\\\`|[^`])*`"+`|[^#\n]*)\s*(?:#[^\n]*)?$`,
-	`\s`, `[\t\v\f\p{Z}`+string(utf8BOM)+`]`))
+	`(?m)(?:^|[\p{Zl}\p{Zp}])\s*(?:export\s+)?([\w.-]+)(?:\s*=|:\s+)\s*`+
+		`('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|`+"`(?:\\\\`|[^`])*`"+`|[^#\n]*)`+
+		`\s*(?:#[^\n\p{Zl}\p{Zp}]*)?(?:$|[\p{Zl}\p{Zp}])`,
+	`\s`, `[\t\v\f\p{Zs}`+string(utf8BOM)+`]`))
 
 func qwenFileKey(data, name string) string {
 	data = strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n")
