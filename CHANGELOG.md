@@ -9,7 +9,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 ### New
 
 - `dot ai models` lists the model IDs and servers configured for Qwen, pi, jcode and OpenCode next to the last successful probe result for each agent and model. By default it reads local files only and sends nothing. `dot ai models --probe` sends one one-token request per distinct endpoint, model and key, which can incur charges, and shows a changed resolved model or provider, a changed server (scheme, host and port), or a changed label from your location map, as `was X, now Y`. A change to only the path or query of an endpoint URL is not reported as a change. A probe is a separate request, so a gateway that spreads traffic across hosts can still send an agent's next request elsewhere. It tells apart a missing key, a rejected key, an unknown model and an unreachable endpoint. `--history` shows the last 50 recorded changes, `--json` prints a machine-readable report, and `--dry-run` sends no requests and writes nothing. (#629)
-- `dot apply --module node` now writes `~/.bunfig.toml` with `linker = "isolated"`. A `bun install` that reads this file keeps package files under `node_modules/.bun/`, which Spotlight does not index. A project's own `bunfig.toml` overrides it, and Bun looks for its global settings under `XDG_CONFIG_HOME` instead when that variable is set. Each project picks up the new layout on its next clean install. (#631)
+- `dot apply --module node` now writes `~/.bunfig.toml` with `linker = "isolated"`. A `bun install` that reads this file keeps package files under `node_modules/.bun/`, which Spotlight does not index, unless you turn on Bun's global store, which links them to Bun's shared cache instead. A project's own `bunfig.toml` overrides it, and Bun looks for its global settings under `XDG_CONFIG_HOME` instead when that variable is set. Each project picks up the new layout on its next clean install. (#631)
 
 ### Fixed
 
@@ -17,7 +17,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 - `dot ai models --probe` reported an unknown model as an unreachable server for some gateways, and probed two routes that differ only in their query string as one. It now reports the unknown model, and probes each route on its own. (#634)
 - `dot ai models` missed jcode's provider file when it sits in the platform configuration directory, and failed on a Qwen config with `modelProviders` set to null. (#640)
 - Two `dot ai models --probe` runs at the same time could overwrite each other's results. Results are now merged under a lock. (#640)
-- `dot noindex` could miss a build directory whose name differs only in case, and mixed scan warnings into a redirected report. It now checks the name as stored on disk, and prints warnings, the paths it could not scan and how to recover on stderr. `dot noindex uninstall` only removes the LaunchAgent inside your home's `Library/LaunchAgents`. (#632)
+- On a case-insensitive volume, `dot noindex` could treat a path you typed as a build directory when only its letter case matched, such as `dist` for a folder stored as `DIST`, and then skip the build directories inside it. It also mixed scan warnings into a redirected report. It now compares the name as stored on disk, and prints warnings, the paths it could not scan and how to recover on stderr. `dot noindex uninstall` only removes the LaunchAgent inside your home's `Library/LaunchAgents`. (#632)
 
 ### Action needed
 
