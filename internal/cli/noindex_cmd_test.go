@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,8 +181,34 @@ func TestNoindexResolvesRelativeArgsPhysically(t *testing.T) {
 	if err != nil || strings.Contains(out, "node_modules") {
 		t.Fatalf("noindex .. from a linked cwd: out=%q err=%v, want the hidden parent skipped", out, err)
 	}
-	if _, _, err := runDotForTest("--home", home, "--color=never", "noindex", "missing/.."); err == nil || !strings.Contains(err.Error(), "does not exist") {
-		t.Fatalf("noindex missing/..: err=%v, want does not exist", err)
+	for _, arg := range []string{"missing/..", ""} {
+		_, _, err := runDotForTest("--home", home, "--color=never", "noindex", arg)
+		if err == nil || !strings.Contains(err.Error(), "does not exist: "+strconv.Quote(arg)) || !strings.Contains(err.Error(), "default roots") {
+			t.Fatalf("noindex %q: err=%v, want the quoted path and a next step", arg, err)
+		}
+	}
+}
+
+// --dry-run previews the removal and leaves both the loaded job and its plist
+// alone, for the invoking user and under --home.
+func TestNoindexUninstallDryRunChangesNothing(t *testing.T) {
+	plist := leftoverPlist(t)
+	calls := fakeLaunchctl(t, nil, 0)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(plist)))
+	for _, args := range [][]string{
+		{"--color=never", "noindex", "uninstall", "--dry-run"},
+		{"--home", home, "--color=never", "noindex", "uninstall", "--dry-run"},
+	} {
+		out, _, err := runDotForTest(args...)
+		if err != nil || !strings.Contains(out, "would remove ") || !strings.Contains(out, filepath.Join("LaunchAgents", noindexLabel+".plist")) {
+			t.Fatalf("%v: out=%q err=%v, want a preview naming the plist", args, out, err)
+		}
+		if _, err := os.Stat(plist); err != nil {
+			t.Fatalf("%v removed the plist: %v", args, err)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("dry run called launchctl: %v", *calls)
 	}
 }
 

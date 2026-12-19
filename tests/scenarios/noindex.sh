@@ -202,8 +202,8 @@ mkdir -p "$(dirname "$PLIST")"
 : > "$PLIST"
 LEFT_LOG="$WORK_DIR/leftover.log"
 dot noindex --home "$H" > "$LEFT_LOG" 2>&1 || ABORT "dot noindex with a leftover job failed"
-assert_file_contains "$LEFT_LOG" "dot noindex uninstall --home" \
-  "the report names the uninstall command for a leftover job, keeping --home"
+assert_file_contains "$LEFT_LOG" "dot --home '$H' noindex uninstall" \
+  "the report names the uninstall command for a leftover job, --home first"
 
 dot noindex uninstall --home "$H" > "$WORK_DIR/uninstall.log" 2>&1 || ABORT "dot noindex uninstall failed"
 cat "$WORK_DIR/uninstall.log"

@@ -126,15 +126,24 @@ func TestNoindexReportsWithoutWriting(t *testing.T) {
 	}
 	_, stderr, err = runDotForTest("--home", home, "--color=never", "noindex", root)
 	// The hint keeps --home, or following it would act on the invoking
-	// user's own home.
-	if err != nil || !strings.Contains(stderr, "dot noindex uninstall --home "+shellQuote(home)) {
+	// user's own home, and puts it before the subcommand on its own line.
+	scoped := "dot --home " + shellQuote(home) + " noindex uninstall"
+	if err != nil || !strings.Contains(stderr, "\n  "+ui.MarkNext+" "+scoped+"\n") {
 		t.Fatalf("noindex with a leftover job: stderr=%q err=%v", stderr, err)
 	}
+	// Wrapped to a narrow pipe, no line may start an unscoped uninstall.
+	t.Setenv("COLUMNS", "30")
+	_, stderr, err = runDotForTest("--home", home, "--color=never", "noindex", root)
+	if err != nil || strings.Contains(stderr, "noindex uninstall") && !strings.Contains(stderr, "--home") ||
+		strings.Index(stderr, "--home") > strings.Index(stderr, "uninstall") {
+		t.Fatalf("wrapped leftover hint: stderr=%q err=%v, want --home before uninstall", stderr, err)
+	}
+	t.Setenv("COLUMNS", "")
 
 	// The flag older docs gave setup still reaches the retirement reason.
 	for _, args := range [][]string{{"noindex", "setup"}, {"noindex", "setup", "--interval", "6h"}} {
 		_, _, err = runDotForTest(append([]string{"--home", home, "--color=never"}, args...)...)
-		if err == nil || !strings.Contains(err.Error(), "retired") || !strings.Contains(err.Error(), "dot noindex uninstall --home") {
+		if err == nil || !strings.Contains(err.Error(), "retired") || !strings.Contains(err.Error(), "\n  "+scoped) {
 			t.Fatalf("%v: err=%v, want the retirement reason with --home kept", args, err)
 		}
 	}

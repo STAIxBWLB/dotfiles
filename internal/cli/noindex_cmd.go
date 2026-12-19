@@ -38,10 +38,12 @@ longer keep it out (macOS 27), so the fix is where the directory lives:
 
   - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache);
     move a linked worktree with git worktree move so Git keeps track of
-    it (after a plain mv: git -C REPO worktree repair NEW_PATH), or
+    it (after a plain mv: git -C REPO worktree repair NEW_PATH); recreate
+    a Python virtualenv as .venv instead of moving it, since its scripts
+    keep the old path, or
   - keep the real directory dot-prefixed or *.noindex and leave a visible
     symlink where an app expects a fixed path, for example:
-    mv ~/orca/workspaces ~/orca/.workspaces && ln -s .workspaces ~/orca/workspaces
+    (cd ~/orca && mv workspaces .workspaces && ln -s .workspaces workspaces)
 
 System Settings > Spotlight > Search Privacy also excludes a path in place.
 It has to be added by hand there; sudo mdutil -P /System/Volumes/Data
@@ -49,7 +51,7 @@ shows the list.
 
 With no arguments this scans the default roots: project trees
 (~/workspace, ~/Sites, ~/orca, ...) are walked for node_modules, target,
-dist, venv, __pycache__ and linked worktrees, and cache trees
+dist, venv, ` + "`__pycache__`" + ` and linked worktrees, and cache trees
 (~/node_modules_store, ~/Library/Caches) are judged at the top. Pass
 paths to walk those instead. build/ and out/ are not reported: that is
 where finished deliverables land, and they should stay findable.`,
@@ -82,7 +84,7 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 			}
 			path, err := noindex.Resolve(a)
 			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("path does not exist: %s", a)
+				return fmt.Errorf("path does not exist: %q; check each component of it with ls -ld, then pass an existing directory, or omit the paths to scan the default roots", a)
 			}
 			if err != nil {
 				return fmt.Errorf("cannot check %s: %w; check access with ls -ld on it and its parents, then re-run as a user who can read it", a, err)
@@ -95,7 +97,7 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 	}
 
 	if _, err := os.Stat(noindexPlistPath(home)); err == nil {
-		p.Warn("the retired noindex LaunchAgent is still installed; remove it with `%s`", noindexCommand(cmd, "uninstall"))
+		ui.WriteWarning(p.Err, "the retired noindex LaunchAgent is still installed; remove it with:", noindexCommand(cmd, "uninstall"))
 	}
 
 	res := noindex.Scan(opts)
@@ -140,13 +142,15 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 }
 
 // noindexCommand spells a noindex subcommand for the home this run used, so
-// a hint printed under --home does not send the user to their own home.
+// a hint printed under --home does not send the user to their own home. The
+// home comes first: if a pasted line is ever cut, what runs on its own is
+// the read-only report, never an unscoped uninstall.
 func noindexCommand(cmd *cobra.Command, sub string) string {
-	line := strings.TrimSpace("dot noindex " + sub)
+	line := "dot"
 	if over, _ := cmd.Flags().GetString("home"); over != "" {
 		line += " --home " + shellQuote(over)
 	}
-	return line
+	return strings.TrimSpace(line + " noindex " + sub)
 }
 
 // newNoindexSetupCmd keeps the old subcommand name answering with the reason
@@ -160,7 +164,7 @@ func newNoindexSetupCmd() *cobra.Command {
 		Args:         cobra.ArbitraryArgs,
 		SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return fmt.Errorf("noindex setup is retired: .metadata_never_index no longer keeps Spotlight out on macOS 27, so there is nothing to schedule; run `%s` for a report and `%s` to remove an installed job",
+			return fmt.Errorf("noindex setup is retired: .metadata_never_index no longer keeps Spotlight out on macOS 27, so there is nothing to schedule. For a report run:\n  %s\nTo remove an installed job run:\n  %s",
 				noindexCommand(c, ""), noindexCommand(c, "uninstall"))
 		},
 	}
