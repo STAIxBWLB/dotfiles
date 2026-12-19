@@ -10,6 +10,12 @@ func TestQwenFileKeyLineBreaks(t *testing.T) {
 	} {
 		s := sep.text
 		for _, tc := range []struct{ name, input, want string }{
+			{"after export", "export" + s + "TARGET=two", "two"},
+			{"before equals", "TARGET" + s + "=two", "two"},
+			{"after equals", "TARGET=" + s + "'two#inside'", "two#inside"},
+			{"after colon", "TARGET:" + s + "two", "two"},
+			{"before colon", "TARGET" + s + ": two", ""},
+			{"mixed spacing", "export \t" + s + " TARGET " + s + "=" + s + "\"two#inside\"" + s + "OTHER=three", "two#inside"},
 			{"after single quotes", "OTHER='one'" + s + "TARGET=two", "two"},
 			{"after double quotes", "OTHER=\"one\" " + s + " TARGET=two", "two"},
 			{"after backticks", "OTHER=`one`" + s + "TARGET=two", "two"},
