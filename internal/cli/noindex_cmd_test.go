@@ -40,6 +40,7 @@ func fakeLaunchctl(t *testing.T, printErr error, printCodes ...int) *[]string {
 // takes the launchctl path.
 func leftoverPlist(t *testing.T) string {
 	t.Helper()
+	t.Setenv("COLUMNS", "") // assertions below expect unwrapped report lines
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -105,6 +106,7 @@ func TestNoindexReportsIncompleteScan(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can traverse any directory")
 	}
+	t.Setenv("COLUMNS", "")
 	home := t.TempDir()
 	if err := os.Mkdir(filepath.Join(home, "workspace"), 0o755); err != nil {
 		t.Fatal(err)
@@ -253,6 +255,23 @@ func TestNoindexNamesUnusableHome(t *testing.T) {
 		_, _, err := runDotForTest(append([]string{"--home", missing, "--color=never"}, args...)...)
 		if err == nil || !strings.Contains(err.Error(), "ls -ld") || !strings.Contains(err.Error(), "--home") {
 			t.Fatalf("%v with a missing home: err=%v, want a recovery step", args, err)
+		}
+	}
+}
+
+// The help names no shell command a narrow terminal could split; the
+// commands live in the maintenance guide, where nothing wraps them.
+func TestNoindexHelpHasNoSplittableCommands(t *testing.T) {
+	for _, cols := range []string{"72", "80"} {
+		t.Setenv("COLUMNS", cols)
+		out, _, err := runDotForTest("noindex", "--help")
+		if err != nil || !strings.Contains(strings.Join(strings.Fields(out), " "), "maintenance guide") {
+			t.Fatalf("help at COLUMNS=%s: out=%q err=%v, want the guide named", cols, out, err)
+		}
+		for _, cmd := range []string{"ln -s", "mv ", "worktree repair", "mdutil"} {
+			if strings.Contains(out, cmd) {
+				t.Fatalf("help at COLUMNS=%s spells out %q, which a narrow terminal can split", cols, cmd)
+			}
 		}
 	}
 }

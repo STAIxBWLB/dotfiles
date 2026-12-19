@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	osexec "os/exec"
@@ -36,18 +37,17 @@ whose name ends in .noindex, judged on the real path. The
 .metadata_never_index marker, chflags hidden and tmutil addexclusion no
 longer keep it out (macOS 27), so the fix is where the directory lives:
 
-  - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache);
-    move a linked worktree with git worktree move so Git keeps track of
-    it (after a plain mv: git -C REPO worktree repair NEW_PATH); recreate
-    a Python virtualenv as .venv instead of moving it, since its scripts
-    keep the old path, or
+  - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache),
+    using git worktree move for a linked worktree so Git keeps track of it;
+    recreate a Python virtualenv as .venv instead, since its scripts keep
+    the old path, or
   - keep the real directory dot-prefixed or *.noindex and leave a visible
-    symlink where an app expects a fixed path, for example:
-    (cd ~/orca && mv workspaces .workspaces && ln -s .workspaces workspaces)
+    symlink at the old path where an app expects a fixed one.
 
-System Settings > Spotlight > Search Privacy also excludes a path in place.
-It has to be added by hand there; sudo mdutil -P /System/Volumes/Data
-shows the list.
+System Settings > Spotlight > Search Privacy also excludes a path in
+place, added by hand. The Cleanup and indexing section of the dotfiles
+maintenance guide gives the commands for each way, including the repair
+step after a plain mv.
 
 With no arguments this scans the default roots: project trees
 (~/workspace, ~/Sites, ~/orca, ...) are walked for node_modules, target,
@@ -97,7 +97,8 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 	}
 
 	if _, err := os.Stat(noindexPlistPath(home)); err == nil {
-		ui.WriteWarning(p.Err, "the retired noindex LaunchAgent is still installed; remove it with:", noindexCommand(cmd, "uninstall"))
+		p.Warn("the retired noindex LaunchAgent is still installed; remove it with:")
+		writeNoindexCommand(p.Err, noindexCommand(cmd, "uninstall"))
 	}
 
 	res := noindex.Scan(opts)
@@ -153,6 +154,13 @@ func noindexCommand(cmd *cobra.Command, sub string) string {
 	return strings.TrimSpace(line + " noindex " + sub)
 }
 
+// writeNoindexCommand prints a command the user is meant to paste on a line
+// of its own and never wraps it: a home path can make it wider than the
+// terminal, and a wrapped command pastes as two.
+func writeNoindexCommand(w io.Writer, command string) {
+	_, _ = fmt.Fprintln(ui.Output(w), "  "+ui.StyleAccent.Render(ui.MarkNext+" "+command))
+}
+
 // newNoindexSetupCmd keeps the old subcommand name answering with the reason
 // instead of falling through to the parent, which would read "setup" as a
 // path that does not exist.
@@ -164,8 +172,11 @@ func newNoindexSetupCmd() *cobra.Command {
 		Args:         cobra.ArbitraryArgs,
 		SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
-			return fmt.Errorf("noindex setup is retired: .metadata_never_index no longer keeps Spotlight out on macOS 27, so there is nothing to schedule. For a report run:\n  %s\nTo remove an installed job run:\n  %s",
-				noindexCommand(c, ""), noindexCommand(c, "uninstall"))
+			p := printerFrom(c)
+			p.Warn("for a report, and to remove a job an older release installed, run:")
+			writeNoindexCommand(p.Err, noindexCommand(c, ""))
+			writeNoindexCommand(p.Err, noindexCommand(c, "uninstall"))
+			return errors.New("noindex setup is retired: .metadata_never_index no longer keeps Spotlight out on macOS 27, so there is nothing to schedule; the commands above report and clean up")
 		},
 	}
 	// Accepted and ignored, so `setup --interval 6h` from older docs reaches

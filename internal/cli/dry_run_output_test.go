@@ -131,21 +131,25 @@ func TestNoindexReportsWithoutWriting(t *testing.T) {
 	if err != nil || !strings.Contains(stderr, "\n  "+ui.MarkNext+" "+scoped+"\n") {
 		t.Fatalf("noindex with a leftover job: stderr=%q err=%v", stderr, err)
 	}
-	// Wrapped to a narrow pipe, no line may start an unscoped uninstall.
+	// A pipe narrower than the command still gets it whole on one line, so
+	// it pastes as one command.
 	t.Setenv("COLUMNS", "30")
 	_, stderr, err = runDotForTest("--home", home, "--color=never", "noindex", root)
-	if err != nil || strings.Contains(stderr, "noindex uninstall") && !strings.Contains(stderr, "--home") ||
-		strings.Index(stderr, "--home") > strings.Index(stderr, "uninstall") {
-		t.Fatalf("wrapped leftover hint: stderr=%q err=%v, want --home before uninstall", stderr, err)
+	if err != nil || !strings.Contains(stderr, "\n  "+ui.MarkNext+" "+scoped+"\n") {
+		t.Fatalf("leftover hint at COLUMNS=30: stderr=%q err=%v, want the command unbroken", stderr, err)
 	}
 	t.Setenv("COLUMNS", "")
 
 	// The flag older docs gave setup still reaches the retirement reason.
 	for _, args := range [][]string{{"noindex", "setup"}, {"noindex", "setup", "--interval", "6h"}} {
-		_, _, err = runDotForTest(append([]string{"--home", home, "--color=never"}, args...)...)
-		if err == nil || !strings.Contains(err.Error(), "retired") || !strings.Contains(err.Error(), "\n  "+scoped) {
-			t.Fatalf("%v: err=%v, want the retirement reason with --home kept", args, err)
+		t.Setenv("COLUMNS", "30")
+		_, stderr, err = runDotForTest(append([]string{"--home", home, "--color=never"}, args...)...)
+		report := "dot --home " + shellQuote(home) + " noindex"
+		if err == nil || !strings.Contains(err.Error(), "retired") ||
+			!strings.Contains(stderr, "  "+ui.MarkNext+" "+report+"\n") || !strings.Contains(stderr, "  "+ui.MarkNext+" "+scoped+"\n") {
+			t.Fatalf("%v: stderr=%q err=%v, want the retirement reason and both commands unbroken with --home kept", args, stderr, err)
 		}
+		t.Setenv("COLUMNS", "")
 	}
 	if _, err := os.Stat(plist); err != nil {
 		t.Fatalf("setup touched the leftover plist: %v", err)
