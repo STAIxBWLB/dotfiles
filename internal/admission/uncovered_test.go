@@ -115,7 +115,7 @@ func TestUncoveredProcessOwners(t *testing.T) {
 		t.Fatalf("before cwd lookup got %+v, err=%v, want all four jobs", jobs, err)
 	}
 	// The probe completed without any readable directories.
-	applyLsofDirectories(jobs, "", nil)
+	applyLsofDirectories(jobs, "", nil, os.Geteuid())
 	unknown := []string{"node(pid=102,parent=1,repo=)", "make(pid=103,parent=1,repo=)", "worker(pid=104,parent=1,repo=)"}
 	for _, maintenance := range []bool{false, true} {
 		want := unknown
@@ -138,7 +138,7 @@ func TestUncoveredProcessOwners(t *testing.T) {
 
 func TestUncoveredMaintenance(t *testing.T) {
 	jobs := []HeavyJob{{PID: 101, Name: "apt", CPUOnly: true, otherUser: true, Maintenance: true}}
-	applyLsofDirectories(jobs, "", nil)
+	applyLsofDirectories(jobs, "", nil, os.Geteuid())
 	if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 0 {
 		t.Errorf("unreadable foreign cwd blocked a project slot: %v", got)
 	}
@@ -170,7 +170,7 @@ func TestProcessTableNegativeUID(t *testing.T) {
 
 func TestUncoveredCWDProbe(t *testing.T) {
 	jobs := []HeavyJob{{PID: 123, CPUOnly: true, otherUser: true}}
-	applyLsofDirectories(jobs, "p123\nn/other/repository\n", context.DeadlineExceeded)
+	applyLsofDirectories(jobs, "p123\nn/other/repository\n", context.DeadlineExceeded, os.Geteuid())
 	if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 1 {
 		t.Errorf("failed probe exempted another user's job: %v", got)
 	}
@@ -191,16 +191,19 @@ func TestUncoveredCWDProbe(t *testing.T) {
 func TestLsofDirectoriesExitStatus(t *testing.T) {
 	mixed, exitOne := boundedOutput(t.Context(), "/bin/sh", "-c",
 		"printf 'p123\\nfcwd\\nn/other/repository\\np456\\n'; printf 'n/diagnostic\\n' >&2; exit 1")
+	// A non-root caller is named explicitly: the exit-1 rows below are the
+	// #608 reading, not a root caller's incomplete probe (#616).
+	const nonRoot = 501
 	var exitErr *exec.ExitError
 	if !errors.As(exitOne, &exitErr) || exitErr.ExitCode() != 1 {
 		t.Fatalf("expected lsof exit 1, got %v", exitOne)
 	}
-	if dirs := lsofDirectories(mixed, exitOne); len(dirs) != 1 || dirs[123] != "/other/repository" {
+	if dirs := lsofDirectories(mixed, exitOne, nonRoot); len(dirs) != 1 || dirs[123] != "/other/repository" {
 		t.Errorf("mixed batch returned %v, want only the cwd of PID 123", dirs)
 	}
 	jobs := []HeavyJob{{PID: 456, CPUOnly: true, otherUser: true}}
 	for _, out := range []string{mixed, ""} {
-		applyLsofDirectories(jobs, out, exitOne)
+		applyLsofDirectories(jobs, out, exitOne, nonRoot)
 		if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 0 {
 			t.Errorf("unreadable PID in completed probe blocked admission: %v", got)
 		}
@@ -214,12 +217,47 @@ func TestLsofDirectoriesExitStatus(t *testing.T) {
 		{"other exit", mixed, exec.Command("/bin/sh", "-c", "exit 2").Run()},
 		{"failed start", mixed, exec.ErrNotFound},
 	} {
-		if dirs := lsofDirectories(tc.out, tc.err); dirs != nil {
+		if dirs := lsofDirectories(tc.out, tc.err, nonRoot); dirs != nil {
 			t.Errorf("%s: trusted incomplete batch %v", tc.name, dirs)
 		}
-		applyLsofDirectories(jobs, tc.out, tc.err)
+		applyLsofDirectories(jobs, tc.out, tc.err, nonRoot)
 		if got := filterUncovered(jobs, "/repo/.git", false); len(got) != 1 {
 			t.Errorf("%s: trusted incomplete batch, blockers=%v", tc.name, got)
+		}
+	}
+}
+
+// TestLsofProbeRootWithoutRecordsIsIncomplete: a root caller can read every
+// cwd, so exit 1 with no record at all means the probe did not complete and
+// every job in the batch keeps an unknown cwd (#616). A non-root caller keeps
+// the #608 reading, where an unreadable cwd of another user's busy process is
+// host load, and exit 1 with at least one record completes for either caller.
+func TestLsofProbeRootWithoutRecordsIsIncomplete(t *testing.T) {
+	_, exitOne := boundedOutput(t.Context(), "/bin/sh", "-c", "exit 1")
+	var exitErr *exec.ExitError
+	if !errors.As(exitOne, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("expected exit 1, got %v", exitOne)
+	}
+	const record = "p123\nn/other/repository\n"
+	for _, tc := range []struct {
+		name      string
+		out       string
+		callerUID int
+		complete  bool
+		blockers  int
+	}{
+		{"non-root, no record", "", 501, true, 0},
+		{"non-root, one record", record, 501, true, 0},
+		{"root, one record", record, 0, true, 0},
+		{"root, no record", "", 0, false, 1},
+	} {
+		if dirs := lsofDirectories(tc.out, exitOne, tc.callerUID); (dirs != nil) != tc.complete {
+			t.Errorf("%s: lsofDirectories returned %v, want completion=%t", tc.name, dirs, tc.complete)
+		}
+		jobs := []HeavyJob{{PID: 456, CPUOnly: true, otherUser: true}}
+		applyLsofDirectories(jobs, tc.out, exitOne, tc.callerUID)
+		if got := filterUncovered(jobs, "/repo/.git", false); len(got) != tc.blockers {
+			t.Errorf("%s: blockers=%v, want %d", tc.name, got, tc.blockers)
 		}
 	}
 }
@@ -233,7 +271,7 @@ func TestBoundedOutputRejectsTruncatedProbe(t *testing.T) {
 }
 
 func TestFailedLsofBatchDiscardsPartialOwnership(t *testing.T) {
-	dirs := lsofDirectories("p123\nn/other/repository\np456\n", context.DeadlineExceeded)
+	dirs := lsofDirectories("p123\nn/other/repository\np456\n", context.DeadlineExceeded, os.Geteuid())
 	if len(dirs) != 0 {
 		t.Fatalf("trusted partial failed telemetry: %v", dirs)
 	}
@@ -241,7 +279,7 @@ func TestFailedLsofBatchDiscardsPartialOwnership(t *testing.T) {
 	if got := filterUncovered([]HeavyJob{job}, "/current/.git", false); len(got) != 1 {
 		t.Fatal("uncertain ownership failed open")
 	}
-	if complete := lsofDirectories("p123\nn/other/repository\n", nil); complete[123] != "/other/repository" {
+	if complete := lsofDirectories("p123\nn/other/repository\n", nil, os.Geteuid()); complete[123] != "/other/repository" {
 		t.Fatal("complete telemetry rejected")
 	}
 }

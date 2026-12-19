@@ -308,7 +308,13 @@ owner. CPU-only work also blocks if the caller owns it or the UID is unknown.
 If the cwd is readable but Git identity lookup fails, ownership remains
 unknown and the job blocks. On macOS, one unreadable PID leaves other
 readable cwds intact. If the probe times out, is killed or returns truncated
-output, every job in the batch blocks admission, regardless of its owner.
+output, every job in the batch blocks admission, regardless of its owner. A
+root caller can read every cwd, so `lsof` exiting 1 with no record at all is
+not a completed probe there either: every job in the batch blocks once
+(#616). The same exit and silence also appear when every probed process has
+already exited, and telling those apart would mean reading `lsof`'s stderr;
+the next attempt no longer sees those processes, so that single refused
+attempt is the accepted cost.
 
 So unshaped work that builds or tests a repository from a directory outside it,
 such as a Gradle daemon under `~/.gradle`, a VM process running a container
