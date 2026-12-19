@@ -19,8 +19,15 @@ func writeFixture(t *testing.T, path, content string) {
 	}
 }
 
+// fixturePath names a fixture by an absolute path: an override that points at
+// a fixture directory has to be absolute, because a relative one is reported
+// rather than followed, the way an agent's own relative override is.
 func fixturePath(parts ...string) string {
-	return filepath.Join(append([]string{"testdata"}, parts...)...)
+	root, err := filepath.Abs("testdata")
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Join(append([]string{root}, parts...)...)
 }
 
 func noEnv(string) string { return "" }
@@ -184,7 +191,8 @@ func TestDiscoverOpencodeOverrides(t *testing.T) {
 
 // TestDiscoverAgentHomeOverrides pins the three agent-home overrides discovery
 // resolves the way `dot ai suite doctor` does: the variable moves where the
-// agent keeps its config, `~` means home, and a relative value is ignored.
+// agent keeps its config, and `~` means home for QWEN_HOME, which is the one
+// override that command expands.
 func TestDiscoverAgentHomeOverrides(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -222,17 +230,6 @@ func TestDiscoverAgentHomeOverrides(t *testing.T) {
 				return map[string]string{"QWEN_HOME": "~/qwen-tilde"}, Target{
 					Agent: "qwen", BaseURL: "http://qwen-slash.gateway.test:8443/v1", Model: "coding",
 					Source: filepath.Join(dir, "settings.json"),
-				}
-			},
-		},
-		{
-			name: "a relative QWEN_HOME is ignored",
-			setup: func(t *testing.T, home string) (map[string]string, Target) {
-				writeFixture(t, filepath.Join(home, ".qwen", "settings.json"),
-					`{"model": {"name": "coding", "baseUrl": "http://qwen-default.gateway.test:8443/v1"}}`)
-				return map[string]string{"QWEN_HOME": "qwen-relative"}, Target{
-					Agent: "qwen", BaseURL: "http://qwen-default.gateway.test:8443/v1", Model: "coding",
-					Source: filepath.Join(home, ".qwen", "settings.json"),
 				}
 			},
 		},
@@ -275,6 +272,110 @@ func TestDiscoverAgentHomeOverrides(t *testing.T) {
 				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, []Target{want})
 			}
 		})
+	}
+}
+
+// TestDiscoverRelativeOverrideNamesTheVariable pins that an override naming no
+// directory is reported instead of answered with the default one: the agent
+// reads neither, so discovery leaves it out and the error names the variable,
+// the value and the directory it would have read.
+func TestDiscoverRelativeOverrideNamesTheVariable(t *testing.T) {
+	cases := []struct {
+		name     string
+		variable string
+		value    string
+		fallback string
+		write    func(t *testing.T, home string)
+	}{
+		{
+			name:     "QWEN_HOME",
+			variable: "QWEN_HOME",
+			value:    "qwen-relative",
+			fallback: filepath.Join(".qwen"),
+			write: func(t *testing.T, home string) {
+				writeFixture(t, filepath.Join(home, ".qwen", "settings.json"),
+					`{"model": {"name": "coding", "baseUrl": "http://qwen-default.gateway.test:8443/v1"}}`)
+			},
+		},
+		{
+			name:     "PI_CODING_AGENT_DIR",
+			variable: "PI_CODING_AGENT_DIR",
+			value:    "pi-relative",
+			fallback: filepath.Join(".pi", "agent"),
+			write: func(t *testing.T, home string) {
+				writeFixture(t, filepath.Join(home, ".pi", "agent", "settings.json"), `{"defaultProvider": "lab", "defaultModel": "coding"}`)
+				writeFixture(t, filepath.Join(home, ".pi", "agent", "models.json"),
+					`{"providers": {"lab": {"baseUrl": "http://pi-default.gateway.test:8443/v1"}}}`)
+			},
+		},
+		{
+			name:     "JCODE_HOME",
+			variable: "JCODE_HOME",
+			value:    "jcode-relative",
+			fallback: filepath.Join(".jcode"),
+			write: func(t *testing.T, home string) {
+				writeFixture(t, filepath.Join(home, ".jcode", "config.toml"),
+					"[provider]\ndefault_provider = \"lab\"\n\n[providers.lab]\nbase_url = \"http://jcode-default.gateway.test:8443/v1\"\ndefault_model = \"coding\"\n")
+			},
+		},
+		{
+			name:     "OPENCODE_CONFIG_DIR",
+			variable: "OPENCODE_CONFIG_DIR",
+			value:    "opencode-relative",
+			fallback: filepath.Join(".config", "opencode"),
+			write: func(t *testing.T, home string) {
+				writeFixture(t, filepath.Join(home, ".config", "opencode", "opencode.json"),
+					`{"model": "lab/coding", "provider": {"lab": {"options": {"baseURL": "http://opencode-default.gateway.test:8443/v1"}}}}`)
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			c.write(t, home)
+			getenv := func(name string) string {
+				if name == c.variable {
+					return c.value
+				}
+				return ""
+			}
+			targets, errs := Discover(home, getenv)
+			if len(targets) != 0 {
+				t.Fatalf("a relative override still reported targets: %#v", targets)
+			}
+			if len(errs) != 1 {
+				t.Fatalf("want one error naming %s, got %v", c.variable, errs)
+			}
+			message := errs[0].Error()
+			for _, want := range []string{c.variable, c.value, "is relative", filepath.Join(home, c.fallback)} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("error %q does not name %q", message, want)
+				}
+			}
+		})
+	}
+}
+
+// TestDiscoverOpencodeRelativeXDGIgnored pins the rule discovery follows for
+// XDG_CONFIG_HOME: the base directory specification treats a relative value as
+// invalid, so home's .config answers in its place rather than the working
+// directory the file would be found in.
+func TestDiscoverOpencodeRelativeXDGIgnored(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	writeFixture(t, path, `{"model": "lab/coding", "provider": {"lab": {"options": {"baseURL": "http://relative-xdg.gateway.test:8443/v1"}}}}`)
+	getenv := func(name string) string {
+		if name == "XDG_CONFIG_HOME" {
+			return "relative-config-home"
+		}
+		return ""
+	}
+	targets, errs := Discover(home, getenv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	if len(targets) != 1 || targets[0].BaseURL != "http://relative-xdg.gateway.test:8443/v1" || targets[0].Source != path {
+		t.Fatalf("targets = %#v, want the config under home", targets)
 	}
 }
 
@@ -1065,6 +1166,11 @@ func TestJcodeTables(t *testing.T) {
 		{name: "empty value", text: "[providers.lab]\nbase_url = \n", wantErr: "empty value"},
 		{name: "invalid quoted string", text: "[providers.lab]\nbase_url = \"x\n", wantErr: "invalid quoted string"},
 		{name: "invalid literal string", text: "[providers.lab]\nbase_url = 'x\n", wantErr: "invalid literal string"},
+		{name: "inline provider table at the root refused", text: "provider = { default_provider = \"lab\" }\n", wantErr: "provider written as an inline table is not supported"},
+		{name: "inline providers table at the root refused", text: "providers = { lab = {} }\n", wantErr: "providers written as an inline table is not supported"},
+		{name: "inline table for a key discovery reads refused", text: "[providers.lab]\nbase_url = { x = 1 }\n", wantErr: "base_url holds an inline table or an array"},
+		{name: "array for a key discovery reads refused", text: "[providers.lab]\nbase_url = [\"http://host.test/v1\"]\n", wantErr: "base_url holds an inline table or an array"},
+		{name: "array under a key discovery does not read", text: "[provider]\nallowed_tools = [\n  \"shell\",\n]\ndefault_provider = \"lab\"\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

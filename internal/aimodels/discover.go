@@ -47,29 +47,54 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 			errs = append(errs, err)
 		}
 	}
-	add(discoverQwen(agentDir(home, getenv("QWEN_HOME"), filepath.Join(home, ".qwen"))))
-	add(discoverPi(agentDir(home, getenv("PI_CODING_AGENT_DIR"), filepath.Join(home, ".pi", "agent"))))
-	add(discoverJcode(agentDir(home, getenv("JCODE_HOME"), filepath.Join(home, ".jcode"))))
+	agents := []struct {
+		variable string
+		fallback string
+		read     func(string) ([]Target, error)
+	}{
+		{"QWEN_HOME", filepath.Join(home, ".qwen"), discoverQwen},
+		{"PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"), discoverPi},
+		{"JCODE_HOME", filepath.Join(home, ".jcode"), discoverJcode},
+	}
+	for _, agent := range agents {
+		dir, err := agentHome(getenv, agent.variable, home, agent.fallback)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		add(agent.read(dir))
+	}
 	add(discoverOpencode(home, getenv))
 	return targets, errs
 }
 
-// agentDir is the directory an agent keeps its config in: its home override
-// when that is set to an absolute path, the home-relative default otherwise.
-// `dot ai suite doctor` resolves the same three overrides, so discovery reports
-// the file the agent reads rather than a stale default one. A relative override
-// is ignored, because the agent resolves none from it.
-func agentDir(home, override, fallback string) string {
-	if override == "~" {
-		return home
+// agentHome is the directory an agent keeps its config in. An unset override
+// leaves the home-relative default; QWEN_HOME is expanded the way
+// `dot ai suite doctor` expands it, with `~` and `~/x` under home, while
+// PI_CODING_AGENT_DIR and JCODE_HOME are taken as written, as that command
+// takes them. An override that is set but not absolute names no directory
+// discovery can read, so it is reported rather than answered with the default
+// one, which is not the directory the agent reads.
+//
+// getenv answers the empty string for an unset variable and for one set to the
+// empty string alike, so an empty override is resolved as unset.
+func agentHome(getenv func(string) string, variable, home, fallback string) (string, error) {
+	override := getenv(variable)
+	if override == "" {
+		return fallback, nil
 	}
-	if rel, ok := strings.CutPrefix(override, "~/"); ok {
-		return filepath.Join(home, rel)
+	if variable == "QWEN_HOME" {
+		if override == "~" {
+			return home, nil
+		}
+		if rel, ok := strings.CutPrefix(override, "~/"); ok {
+			return filepath.Join(home, rel), nil
+		}
 	}
 	if !filepath.IsAbs(override) {
-		return fallback
+		return "", fmt.Errorf("%s is relative (%q); set it to an absolute directory or unset it so discovery reads %s", variable, override, fallback)
 	}
-	return filepath.Clean(override)
+	return filepath.Clean(override), nil
 }
 
 type qwenSettings struct {
@@ -502,13 +527,20 @@ type opencodeModel struct {
 }
 
 func discoverOpencode(home string, getenv func(string) string) ([]Target, error) {
-	dir := getenv("OPENCODE_CONFIG_DIR")
-	if dir == "" {
-		configHome := getenv("XDG_CONFIG_HOME")
-		if configHome == "" {
-			configHome = filepath.Join(home, ".config")
+	// The XDG base directory specification treats a relative value as invalid,
+	// so home's .config answers in its place. OPENCODE_CONFIG_DIR replaces that
+	// global directory outright rather than layering over it (#626), and a
+	// relative one names nothing opencode reads.
+	configHome := getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(configHome) {
+		configHome = filepath.Join(home, ".config")
+	}
+	dir := filepath.Join(configHome, "opencode")
+	if override := getenv("OPENCODE_CONFIG_DIR"); override != "" {
+		if !filepath.IsAbs(override) {
+			return nil, fmt.Errorf("OPENCODE_CONFIG_DIR is relative (%q); set it to an absolute directory or unset it so discovery reads %s", override, dir)
 		}
-		dir = filepath.Join(configHome, "opencode")
+		dir = filepath.Clean(override)
 	}
 	// opencode merges config.json, then opencode.json, then opencode.jsonc, so a
 	// key set in a later file wins. Discovery reads them in that order and keeps
@@ -838,6 +870,19 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			return config, fmt.Errorf("line %d: dotted keys are not supported", number+1)
 		}
 		value = stripTomlComment(value)
+		if table == "" && (key == "provider" || key == "providers") && strings.HasPrefix(value, "{") {
+			// The root-level tables are what make the file a config
+			// discovery can read; written inline, nothing populates them.
+			if key == "provider" {
+				return config, fmt.Errorf("line %d: provider written as an inline table is not supported; spell it as a [provider] table", number+1)
+			}
+			return config, fmt.Errorf("line %d: providers written as an inline table is not supported; spell each provider as a [providers.<name>] table", number+1)
+		}
+		if jcodeScalarKey(key) && (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")) {
+			// Discovery reports this key as one string, so a table or an array
+			// in its place is refused rather than reported as the value.
+			return config, fmt.Errorf("line %d: %s holds an inline table or an array; discovery reads this key as one string", number+1, key)
+		}
 		parsed, err := jcodeValue(value)
 		if err != nil {
 			return config, fmt.Errorf("line %d: %w", number+1, err)
@@ -876,6 +921,17 @@ func jcodeTableRead(table string) bool {
 	}
 	segments := strings.Split(table, ".")
 	return len(segments) == 2 && segments[0] == "providers" && segments[1] != ""
+}
+
+// jcodeScalarKey reports whether discovery reads this key as one string: the
+// provider selection, a provider's own keys, and the id and name of one model.
+// An array under any other key is jcode's own business and stays readable.
+func jcodeScalarKey(key string) bool {
+	switch key {
+	case "default_provider", "default_model", "base_url", "api_key", "api_key_env", "env_file", "id", "name":
+		return true
+	}
+	return false
 }
 
 // jcodeMultiline reports the terminator of a multiline string on line.
