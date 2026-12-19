@@ -44,15 +44,33 @@ func pnpmNpmrcFile(rc *RunContext) templatedFile {
 // variable is set, and never falls back to ~/.bunfig.toml then, so a bunfig
 // outside the home would be a file dot cannot write and Bun would not read.
 func bunfigXDGDir(rc *RunContext) string {
-	dir := config.XDGConfigHome()
-	if dir == "" || !filepath.IsAbs(dir) || rc.HomeDir == "" {
-		return ""
-	}
-	rel, err := filepath.Rel(rc.HomeDir, dir)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+	dir, outside := bunfigXDGPlacement(rc)
+	if outside {
 		return ""
 	}
 	return dir
+}
+
+// bunfigXDGPlacement reads XDG_CONFIG_HOME once and reports what it means for
+// dot's bunfig: dir is the config directory named, and outside says Bun reads a
+// bunfig dot cannot manage. An unset, relative, or home-naming value returns
+// "" with outside false, because in the last of those Bun reads exactly the
+// file dot writes.
+func bunfigXDGPlacement(rc *RunContext) (dir string, outside bool) {
+	xdg := config.XDGConfigHome()
+	if xdg == "" || !filepath.IsAbs(xdg) || rc.HomeDir == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(rc.HomeDir, xdg)
+	switch {
+	case err != nil:
+		return xdg, true
+	case rel == ".":
+		return "", false
+	case !filepath.IsLocal(rel):
+		return xdg, true
+	}
+	return xdg, false
 }
 
 func bunfigPath(rc *RunContext) string {
@@ -65,8 +83,8 @@ func bunfigPath(rc *RunContext) string {
 // bunfigOutsideHomeWarning reports an XDG_CONFIG_HOME outside the selected
 // home, where Bun reads a bunfig dot cannot manage.
 func bunfigOutsideHomeWarning(rc *RunContext) string {
-	dir := config.XDGConfigHome()
-	if rc.HomeDir == "" || dir == "" || !filepath.IsAbs(dir) || bunfigXDGDir(rc) != "" {
+	dir, outside := bunfigXDGPlacement(rc)
+	if !outside {
 		return ""
 	}
 	return fmt.Sprintf("%s is outside the selected home, so Bun reads %s there instead of %s; set XDG_CONFIG_HOME inside %s to let dot manage the file Bun reads", dir, filepath.Join(dir, ".bunfig.toml"), bunfigPath(rc), rc.HomeDir)

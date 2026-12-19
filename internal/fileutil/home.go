@@ -148,6 +148,13 @@ var renameHomeFile = func(root *os.Root, oldName, newName string) error {
 	return root.Rename(oldName, newName)
 }
 
+// chownHomeFile sets the owner dot carries onto a replacement. Only a
+// privileged process can change a file's owner, so the unprivileged case is a
+// no-op; tests pin the uid and gid dot asks for instead.
+var chownHomeFile = func(root *os.Root, name string, uid, gid int) error {
+	return root.Chown(name, uid, gid)
+}
+
 // createHomeTemp reserves a temporary file in name's directory. os.Root has no
 // CreateTemp, so the name carries the process id and is reserved with O_EXCL.
 func createHomeTemp(root *os.Root, name string) (string, *os.File, error) {
@@ -184,6 +191,23 @@ func unchangedHomeFile(root *os.Root, name, path string, expected os.FileInfo) e
 	return nil
 }
 
+// carryHomeOwner copies the replaced file's owner onto its replacement. A
+// rename replaces the inode, so an apply run as an administrator over another
+// user's home would otherwise leave the file owned by whoever ran dot, and a
+// restrictive mode would lock the target user out of it. Best effort, as in
+// exec.Runner.WriteFileAtomic: an unprivileged caller owns the file it writes,
+// so a refused chown is the expected single-user case rather than an error.
+func carryHomeOwner(root *os.Root, name string, replaced os.FileInfo) {
+	if replaced == nil {
+		return
+	}
+	st, ok := replaced.Sys().(*syscall.Stat_t)
+	if !ok {
+		return
+	}
+	_ = chownHomeFile(root, name, int(st.Uid), int(st.Gid))
+}
+
 // replaceHomeFile writes content beside name and renames it over name, so a
 // reader of the target sees either the old file or the new one and never a
 // partly written file.
@@ -201,6 +225,9 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 	}
 	if err == nil {
 		err = root.Chmod(tmpName, mode)
+	}
+	if err == nil {
+		carryHomeOwner(root, tmpName, expected)
 	}
 	if err == nil {
 		err = unchangedHomeFile(root, name, path, expected)

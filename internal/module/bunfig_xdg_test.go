@@ -62,6 +62,31 @@ func TestBunfigXDGOutsideTheHomeKeepsTheHomeFile(t *testing.T) {
 	}
 }
 
+// XDG_CONFIG_HOME naming the selected home itself makes Bun read exactly the
+// ~/.bunfig.toml dot writes there, so the outside-the-home warning and its
+// advice to move XDG_CONFIG_HOME would both be wrong.
+func TestBunfigXDGSameAsTheHomeIsNotOutside(t *testing.T) {
+	rc, dest := bunfigRunContext(t)
+	t.Setenv("XDG_CONFIG_HOME", rc.HomeDir)
+
+	res, err := (&NodeModule{}).Apply(t.Context(), rc)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if slices.ContainsFunc(res.Messages, func(m string) bool {
+		return strings.Contains(m, "outside the selected home")
+	}) {
+		t.Errorf("Apply reports XDG_CONFIG_HOME=%s outside the selected home it names: %q", rc.HomeDir, res.Messages)
+	}
+	body, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("reading the written bunfig: %v", err)
+	}
+	if string(body) != bunfigBody {
+		t.Errorf("bunfig content = %q, want %q", string(body), bunfigBody)
+	}
+}
+
 func hasChange(changes []Change, description string) bool {
 	return slices.ContainsFunc(changes, func(c Change) bool { return c.Description == description })
 }
