@@ -3,17 +3,21 @@ package noindex
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 )
 
 // tree builds a directory layout under a temp root. The root is resolved
-// because Sweep resolves its walk roots, and on macOS t.TempDir() hands back a
+// because Scan resolves its walk roots, and on macOS t.TempDir() hands back a
 // /var path that is really /private/var.
 func tree(t *testing.T, dirs ...string) string {
 	t.Helper()
 	root := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
+	}
+	if Protected(root) {
+		t.Skipf("temp dir %s is itself under a dot-prefixed path", root)
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
@@ -23,192 +27,174 @@ func tree(t *testing.T, dirs ...string) string {
 	return root
 }
 
-func marked(t *testing.T, dir string) bool {
+func write(t *testing.T, path, body string) {
 	t.Helper()
-	_, err := os.Lstat(filepath.Join(dir, Marker))
-	return err == nil
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func TestSweepMarksAndPrunes(t *testing.T) {
+// found returns the findings as "kind rel/path" strings, sorted.
+func found(root string, fs []Finding) []string {
+	out := make([]string, 0, len(fs))
+	for _, f := range fs {
+		rel, err := filepath.Rel(root, f.Path)
+		if err != nil {
+			rel = f.Path
+		}
+		out = append(out, f.Kind+" "+filepath.ToSlash(rel))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func equal(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestScanReportsAndPrunes(t *testing.T) {
 	root := tree(t,
 		"proj/node_modules/left-pad/node_modules",
-		"proj/.venv/lib",
+		"proj/target",
 		"proj/src",
-		"proj/.git/objects",
 	)
-
-	res := Sweep(Options{WalkRoots: []string{root}})
-
-	if !marked(t, filepath.Join(root, "proj/node_modules")) {
-		t.Error("node_modules not marked")
-	}
-	if !marked(t, filepath.Join(root, "proj/.venv")) {
-		t.Error(".venv not marked")
-	}
-	if marked(t, filepath.Join(root, "proj/src")) {
-		t.Error("plain source dir should not be marked")
-	}
-	// A matched directory is pruned, so nested copies never get their own
-	// marker. The parent's marker already covers the whole subtree.
-	if marked(t, filepath.Join(root, "proj/node_modules/left-pad/node_modules")) {
-		t.Error("walk descended into a matched directory")
-	}
-	if len(res.Marked) != 2 {
-		t.Errorf("Marked = %v, want 2 entries", res.Marked)
-	}
+	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{
+		"node_modules proj/node_modules",
+		"target proj/target",
+	})
 }
 
-func TestSweepIsIdempotent(t *testing.T) {
-	root := tree(t, "proj/node_modules")
-
-	Sweep(Options{WalkRoots: []string{root}})
-	res := Sweep(Options{WalkRoots: []string{root}})
-
-	if len(res.Marked) != 0 {
-		t.Errorf("second sweep marked %v, want nothing", res.Marked)
-	}
-	if res.Present != 1 {
-		t.Errorf("Present = %d, want 1", res.Present)
-	}
+// A dot-prefixed or *.noindex component keeps Spotlight out of the whole
+// subtree, so nothing under one is worth reporting: .venv and .next match a
+// clean pattern but are already skipped, and so is a node_modules under .git
+// or a repo's .worktrees/.
+func TestScanSkipsPathsSpotlightSkips(t *testing.T) {
+	root := tree(t,
+		"proj/.venv/lib",
+		"proj/.next",
+		"proj/.git/node_modules",
+		"proj/.worktrees/feat/node_modules",
+		"proj/cache.noindex/node_modules",
+	)
+	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), nil)
 }
 
-func TestSweepDryRunWritesNothing(t *testing.T) {
-	root := tree(t, "proj/node_modules")
-
-	res := Sweep(Options{WalkRoots: []string{root}, DryRun: true})
-
-	if len(res.Marked) != 1 {
-		t.Fatalf("Marked = %v, want 1 entry", res.Marked)
-	}
-	if marked(t, filepath.Join(root, "proj/node_modules")) {
-		t.Error("dry run created a marker")
-	}
-}
-
-func TestSweepSkipsGitAndSymlinks(t *testing.T) {
-	root := tree(t, "proj/.git/node_modules", "elsewhere/node_modules", "proj/src")
+func TestScanDoesNotFollowSymlinks(t *testing.T) {
+	root := tree(t, "elsewhere/node_modules", "proj/src")
 	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "proj/link")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-
-	Sweep(Options{WalkRoots: []string{filepath.Join(root, "proj")}})
-
-	if marked(t, filepath.Join(root, "proj/.git/node_modules")) {
-		t.Error("walked into .git")
-	}
-	if marked(t, filepath.Join(root, "elsewhere/node_modules")) {
-		t.Error("followed a symlink out of the root")
-	}
+	equal(t, found(root, Scan(Options{WalkRoots: []string{filepath.Join(root, "proj")}})), nil)
 }
 
-// env/ is too common a directory name to mark on sight; clean.Pattern's
+// env/ is too common a directory name to report on sight; clean.Pattern's
 // NeedProbe makes it conditional on pyvenv.cfg, and that carries over here.
-func TestSweepProbesEnvDir(t *testing.T) {
+func TestScanProbesEnvDir(t *testing.T) {
 	root := tree(t, "plain/env/data", "python/env")
-	if err := os.WriteFile(filepath.Join(root, "python/env/pyvenv.cfg"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	Sweep(Options{WalkRoots: []string{root}})
-
-	if marked(t, filepath.Join(root, "plain/env")) {
-		t.Error("plain env/ marked without pyvenv.cfg")
-	}
-	if !marked(t, filepath.Join(root, "python/env")) {
-		t.Error("real virtualenv not marked")
-	}
+	write(t, filepath.Join(root, "python/env/pyvenv.cfg"), "")
+	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{"env python/env"})
 }
 
-// Deliverables land in build/ and out/ (rendered decks, exports), so those stay
-// searchable even though `dot clean` treats them as junk.
-func TestSweepLeavesDeliverableDirsIndexed(t *testing.T) {
+// Deliverables land in build/ and out/ (rendered decks, exports), so those are
+// not reported even though `dot clean` treats them as junk.
+func TestScanLeavesDeliverableDirsAlone(t *testing.T) {
 	root := tree(t, "deck/build", "deck/out", "deck/dist", "deck/target")
-
-	Sweep(Options{WalkRoots: []string{root}})
-
-	for _, name := range []string{"build", "out"} {
-		if marked(t, filepath.Join(root, "deck", name)) {
-			t.Errorf("%s/ marked; deliverables must stay searchable", name)
-		}
-	}
-	for _, name := range []string{"dist", "target"} {
-		if !marked(t, filepath.Join(root, "deck", name)) {
-			t.Errorf("%s/ not marked", name)
-		}
-	}
+	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{
+		"dist deck/dist",
+		"target deck/target",
+	})
 }
 
-func TestCacheRootsAreStampedNotWalked(t *testing.T) {
-	root := tree(t, "cache/deep/node_modules")
+// A linked worktree under a visible path is a second full copy of a repo that
+// Spotlight indexes; a submodule's .git file points into modules/ and its
+// checkout is the only copy, so it is left alone.
+func TestScanReportsLinkedWorktreesNotSubmodules(t *testing.T) {
+	root := tree(t, "wt/feat/node_modules", "repo/sub", "repo/.git")
+	write(t, filepath.Join(root, "wt/feat/.git"), "gitdir: "+filepath.Join(root, "repo/.git/worktrees/feat")+"\n")
+	write(t, filepath.Join(root, "repo/sub/.git"), "gitdir: ../.git/modules/sub\n")
+	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{"worktree wt/feat"})
+}
 
-	res := Sweep(Options{CacheRoots: []string{filepath.Join(root, "cache")}})
-
-	if !marked(t, filepath.Join(root, "cache")) {
-		t.Error("cache root not marked")
+func TestCacheRootsAreJudgedNotWalked(t *testing.T) {
+	root := tree(t, "cache/deep/node_modules", ".npm/deep/node_modules", "real.noindex", "visible")
+	link := filepath.Join(root, "visible/store")
+	if err := os.Symlink(filepath.Join(root, "real.noindex"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if marked(t, filepath.Join(root, "cache/deep/node_modules")) {
-		t.Error("cache root was walked; one marker at the top is the point")
-	}
-	if len(res.Marked) != 1 {
-		t.Errorf("Marked = %v, want 1 entry", res.Marked)
-	}
+	got := Scan(Options{CacheRoots: []string{
+		filepath.Join(root, "cache"),
+		filepath.Join(root, ".npm"),
+		link, // a visible symlink to a *.noindex directory is skipped by Spotlight
+		filepath.Join(root, "missing"),
+	}})
+	equal(t, found(root, got), []string{"cache cache"})
 }
 
 // `dot apply` can create ~/workspace as a symlink, and WalkDir lstats its root:
-// without resolving it first the entire default sweep silently does nothing.
-func TestSweepFollowsSymlinkedRoot(t *testing.T) {
+// without resolving it first the entire default scan silently finds nothing.
+func TestScanFollowsSymlinkedRoot(t *testing.T) {
 	root := tree(t, "real/proj/node_modules", "link-parent")
 	link := filepath.Join(root, "link-parent/workspace")
 	if err := os.Symlink(filepath.Join(root, "real"), link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-
-	res := Sweep(Options{WalkRoots: []string{link}})
-
-	if !marked(t, filepath.Join(root, "real/proj/node_modules")) {
-		t.Error("symlinked root was not walked")
-	}
-	if len(res.Marked) != 1 {
-		t.Errorf("Marked = %v, want 1 entry", res.Marked)
-	}
+	equal(t, found(root, Scan(Options{WalkRoots: []string{link}})), []string{"node_modules real/proj/node_modules"})
 }
 
-func TestSweepReportsUnwritableDirs(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
+// A visible root that links to a dot-prefixed real directory is the layout the
+// report recommends (~/orca/workspaces -> .workspaces), so it must come back
+// clean.
+func TestScanSkipsRootLinkedToHiddenDir(t *testing.T) {
+	root := tree(t, ".workspaces/feat/node_modules")
+	link := filepath.Join(root, "workspaces")
+	if err := os.Symlink(".workspaces", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
 	}
-	root := tree(t, "proj/node_modules")
-	locked := filepath.Join(root, "proj/node_modules")
-	if err := os.Chmod(locked, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	equal(t, found(root, Scan(Options{WalkRoots: []string{link, filepath.Join(root, "missing")}})), nil)
+}
 
-	res := Sweep(Options{WalkRoots: []string{root}})
-
-	if len(res.Marked) != 0 {
-		t.Errorf("Marked = %v, want nothing", res.Marked)
-	}
-	if len(res.Failed) != 1 || res.Failed[0] != locked {
-		t.Errorf("Failed = %v, want [%s]", res.Failed, locked)
+func TestProtected(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/home/u/workspace/proj/node_modules": false,
+		"/home/u/.cache/x":                    true,
+		"/home/u/workspace/x.noindex/y":       true,
+		"/home/u/workspace/noindex/y":         false,
+		"relative/../path":                    false,
+	} {
+		if got := Protected(path); got != want {
+			t.Errorf("Protected(%q) = %v, want %v", path, got, want)
+		}
 	}
 }
 
 func TestDefaultRootsDropMissingPaths(t *testing.T) {
-	home := tree(t, "workspace", ".local")
+	home := tree(t, "workspace", "node_modules_store")
 
 	walk := DefaultWalkRoots(home)
 	if len(walk) != 1 || walk[0] != filepath.Join(home, "workspace") {
 		t.Errorf("DefaultWalkRoots = %v, want just workspace", walk)
 	}
-
 	cache := DefaultCacheRoots(home)
-	if len(cache) != 1 || cache[0] != filepath.Join(home, ".local") {
-		t.Errorf("DefaultCacheRoots = %v, want just .local", cache)
+	if len(cache) != 1 || cache[0] != filepath.Join(home, "node_modules_store") {
+		t.Errorf("DefaultCacheRoots = %v, want just node_modules_store", cache)
 	}
-	for _, c := range cache {
-		if filepath.Base(c) == ".claude" {
-			t.Error(".claude must stay searchable")
+}
+
+// Every default root a user can rename is judged on its name, so a root that
+// is already dot-prefixed would only ever be skipped: keep the lists free of
+// them.
+func TestDefaultRootNamesAreVisible(t *testing.T) {
+	for _, n := range append(append([]string{}, walkRootNames...), cacheRootNames...) {
+		if Protected(n) {
+			t.Errorf("default root %q is already skipped by Spotlight", n)
 		}
 	}
 }

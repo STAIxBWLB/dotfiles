@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/appsettings"
-	"github.com/STAIxBWLB/dotfiles/internal/noindex"
 	"github.com/STAIxBWLB/dotfiles/internal/secrets"
 	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 	"github.com/STAIxBWLB/dotfiles/internal/tunnel"
@@ -90,7 +89,7 @@ func TestTask3PreviewGoldens(t *testing.T) {
 	}
 }
 
-func TestNoindexDryRunReportsActionWithoutWritingMarker(t *testing.T) {
+func TestNoindexReportsWithoutWriting(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -99,11 +98,31 @@ func TestNoindexDryRunReportsActionWithoutWritingMarker(t *testing.T) {
 	if err := os.Mkdir(cache, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out, stderr, err := runDotForTest("--home", home, "--color=never", "--dry-run", "noindex", root)
-	if err != nil || stderr != "" || !strings.Contains(out, "would mark 1 directories") {
-		t.Fatalf("noindex preview: out=%q stderr=%q err=%v", out, stderr, err)
+	out, stderr, err := runDotForTest("--home", home, "--color=never", "noindex", "-v", root)
+	if err != nil || stderr != "" || !strings.Contains(out, "1 directories sit where Spotlight can index them") || !strings.Contains(out, cache) {
+		t.Fatalf("noindex report: out=%q stderr=%q err=%v", out, stderr, err)
 	}
-	if _, err := os.Stat(filepath.Join(cache, noindex.Marker)); !os.IsNotExist(err) {
-		t.Fatalf("preview wrote a marker: %v", err)
+	entries, err := os.ReadDir(cache)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("report wrote into %s: %v %v", cache, entries, err)
+	}
+
+	// An installed job from an older release is named, so it is not left
+	// running a report every six hours.
+	plist := noindexPlistPath(home)
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plist, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err = runDotForTest("--home", home, "--color=never", "noindex", root)
+	if err != nil || !strings.Contains(stderr, "dot noindex uninstall") {
+		t.Fatalf("noindex with a leftover job: stderr=%q err=%v", stderr, err)
+	}
+
+	_, _, err = runDotForTest("--home", home, "--color=never", "noindex", "setup")
+	if err == nil || !strings.Contains(err.Error(), "retired") {
+		t.Fatalf("noindex setup: err=%v, want the retirement reason", err)
 	}
 }

@@ -1,26 +1,33 @@
 ## dot noindex
 
-Keep Spotlight out of build and cache directories
+Report build dirs and worktrees Spotlight can index
 
 ### Synopsis
 
-Drop a .metadata_never_index marker into regenerable directories so
-macOS Spotlight skips them and everything under them.
+Report regenerable directories and linked git worktrees that sit where
+macOS Spotlight indexes them. Nothing is written.
 
-With no arguments this sweeps the default roots: project trees
-(~/workspace, ~/Sites, ...) are walked and every node_modules, .venv,
-.next, target, ... inside them gets its own marker, while tool and cache
-trees (~/.local, ~/.npm, ~/.cursor, ...) get a single marker at the top.
-Pass paths to walk those instead.
+Spotlight skips any path with a dot-prefixed component and any directory
+whose name ends in .noindex, judged on the real path. The
+.metadata_never_index marker, chflags hidden and tmutil addexclusion no
+longer keep it out (macOS 27), so the fix is where the directory lives:
 
-build/ and out/ are left alone even though dot clean calls them junk:
-that is where finished deliverables land, and they should stay findable.
+  - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache), or
+  - keep the real directory dot-prefixed or *.noindex and leave a visible
+    symlink where an app expects a fixed path:
+      mv ~/orca/workspaces ~/orca/.workspaces
+      ln -s .workspaces ~/orca/workspaces
 
-The marker only stops future indexing. Anything already in the Spotlight
-store stays there until a full reindex (sudo mdutil -E /).
+System Settings > Spotlight > Search Privacy also excludes a path in place.
+It has to be added by hand there; sudo mdutil -P /System/Volumes/Data
+shows the list.
 
-Interactive shells stamp ./node_modules right after npm/pnpm/yarn/bun
-finish, so this command is the backstop for everything else.
+With no arguments this scans the default roots: project trees
+(~/workspace, ~/Sites, ~/orca, ...) are walked for node_modules, target,
+dist, venv, __pycache__ and linked worktrees, and cache trees
+(~/node_modules_store, ~/Library/Caches) are judged at the top. Pass
+paths to walk those instead. build/ and out/ are not reported: that is
+where finished deliverables land, and they should stay findable.
 
 ```
 dot noindex [path...] [flags]
@@ -37,7 +44,7 @@ dot noindex [path...] [flags]
 
 ```
   -h, --help[=true|false]      help for noindex
-  -v, --verbose[=true|false]   list every directory marked
+  -v, --verbose[=true|false]   list every directory found
 ```
 
 ### Options inherited from parent commands
@@ -54,6 +61,5 @@ dot noindex [path...] [flags]
 ### SEE ALSO
 
 * [dot](dot.md)	 - User environment & workspace management tool
-* [dot noindex setup](dot_noindex_setup.md)	 - Install the periodic noindex sweep as a LaunchAgent
-* [dot noindex uninstall](dot_noindex_uninstall.md)	 - Remove the periodic noindex sweep
+* [dot noindex uninstall](dot_noindex_uninstall.md)	 - Remove the LaunchAgent older releases installed
 

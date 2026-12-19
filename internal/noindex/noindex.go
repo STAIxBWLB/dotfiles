@@ -1,34 +1,41 @@
-// Package noindex keeps macOS Spotlight out of regenerable build and cache
-// directories.
+// Package noindex finds regenerable build and cache directories, and linked
+// git worktrees, that macOS Spotlight is free to index.
 //
-// An empty .metadata_never_index file makes mds skip the directory and
-// everything under it. Without it a machine with a few hundred node_modules
-// trees spends real CPU and disk indexing files nobody will ever search for.
+// It writes nothing. An empty .metadata_never_index file used to keep mds out
+// of a directory, but on macOS 27 it no longer does (#622), and neither do
+// `chflags hidden` or `tmutil addexclusion`. What still works, with no UI and
+// no extra permission, is the path itself: Spotlight skips every path with a
+// dot-prefixed component and every directory whose name ends in .noindex,
+// judged on the real path, so a visible symlink to such a directory is skipped
+// too. The privacy list in System Settings works as well, but writing it needs
+// Full Disk Access, so it stays a manual step.
 //
-// Two shapes of target:
+// So this package reports what sits outside those paths and leaves the move to
+// the user. Two shapes of target:
 //
-//   - project roots are walked, and every matching directory inside them gets
-//     its own marker, because they come and go with every install;
-//   - cache roots get a single marker at the top, because the whole tree is
-//     uninteresting and walking it every few hours to reach the same
-//     conclusion would be wasteful.
+//   - project roots are walked, and every matching directory or worktree
+//     inside them is reported, because they come and go with every install;
+//   - cache roots are judged at the top and not walked, because the whole tree
+//     is uninteresting.
 package noindex
 
 import (
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/STAIxBWLB/dotfiles/internal/clean"
 )
 
-// Marker is the filename macOS looks for. The sibling token
-// .metadata_never_index_unless_rootfs is a boot-volume escape hatch, not this.
-const Marker = ".metadata_never_index"
+// Kinds that are not a clean pattern name.
+const (
+	KindWorktree = "worktree"
+	KindCache    = "cache"
+)
 
 // walkRootNames are home-relative trees where projects (and therefore
-// short-lived build dirs) live.
+// short-lived build dirs and worktrees) live.
 var walkRootNames = []string{
 	"workspace",
 	"conductor",
@@ -37,33 +44,22 @@ var walkRootNames = []string{
 	"Sites",
 	"orca",
 	"Fabric",
-	".claude-worktrees",
 }
 
-// cacheRootNames are home-relative tool and cache trees that get one marker at
-// the root instead of a walk. ~/.claude is deliberately absent: plans, skills
-// and notes there are worth finding in Spotlight.
+// cacheRootNames are home-relative cache trees whose name does not already
+// keep Spotlight out.
 var cacheRootNames = []string{
-	".local",
-	".npm",
-	".cache",
-	".cursor",
-	".vscode",
-	".hermes",
-	".antigravity",
-	".nvm",
-	".maru",
 	"node_modules_store",
 	filepath.Join("Library", "Caches"),
 }
 
-// DefaultWalkRoots returns the project trees to sweep, dropping any that do
+// DefaultWalkRoots returns the project trees to scan, dropping any that do
 // not exist on this machine.
 func DefaultWalkRoots(home string) []string {
 	return existingDirs(home, walkRootNames)
 }
 
-// DefaultCacheRoots returns the tool/cache trees to stamp at the top.
+// DefaultCacheRoots returns the cache trees to judge at the top.
 func DefaultCacheRoots(home string) []string {
 	return existingDirs(home, cacheRootNames)
 }
@@ -85,7 +81,7 @@ func existingDirs(home string, names []string) []string {
 // "Regenerable" and "not worth searching" are not the same property. build/ and
 // out/ are where finished deliverables land (rendered decks: PDF, PPTX, HTML;
 // exported JSON), and a deck you cannot find by name costs more than the
-// indexing it saves. dist/ and target/ stay excluded: their contents are
+// indexing it saves. dist/ and target/ are reported: their contents are
 // compiled or bundled from sources that are indexed anyway.
 var keepIndexed = map[string]bool{
 	"build": true,
@@ -93,14 +89,8 @@ var keepIndexed = map[string]bool{
 }
 
 // dirPatterns is clean.DefaultPatterns filtered to directories, minus
-// keepIndexed.
-//
-// Both commands ask a version of the same question, so they share one list
-// rather than drifting apart. Note the coupling: adding a name to
-// clean.DefaultPatterns also makes it deletable by `dot clean`.
-//
-// clean gates dist/target behind --all because deleting them can cost a
-// rebuild. Marking them is free, so risk is ignored here.
+// keepIndexed. Both commands ask a version of the same question, so they
+// share one list rather than drifting apart.
 func dirPatterns() map[string]clean.Pattern {
 	m := make(map[string]clean.Pattern, len(clean.DefaultPatterns))
 	for _, p := range clean.DefaultPatterns {
@@ -111,33 +101,52 @@ func dirPatterns() map[string]clean.Pattern {
 	return m
 }
 
-// Options configures a sweep.
+// hiddenName reports whether a single path component keeps Spotlight out of
+// everything under it.
+func hiddenName(name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".noindex")
+}
+
+// Protected reports whether Spotlight skips path because of its name: some
+// component of its real path is dot-prefixed or ends in .noindex. A path
+// that cannot be resolved is judged as given.
+func Protected(path string) bool {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	for _, c := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
+		if c != "" && c != "." && c != ".." && hiddenName(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// Options configures a scan.
 type Options struct {
 	WalkRoots  []string
 	CacheRoots []string
-	DryRun     bool
 }
 
-// Result reports what a sweep did.
-type Result struct {
-	Marked  []string // directories that got (or with DryRun, would get) a marker
-	Present int      // directories that already had one
-	Failed  []string // directories whose marker could not be written
+// Finding is one directory Spotlight may index.
+type Finding struct {
+	Path string
+	Kind string // KindWorktree, KindCache or the matched clean pattern name
 }
 
-// Sweep stamps the cache roots and walks the project roots.
-func Sweep(opts Options) *Result {
-	res := &Result{}
+// Scan judges the cache roots and walks the project roots. It reads only.
+func Scan(opts Options) []Finding {
+	var out []Finding
 
 	for _, root := range opts.CacheRoots {
-		if isDir(root) {
-			res.mark(root, opts.DryRun)
+		if isDir(root) && !Protected(root) {
+			out = append(out, Finding{Path: root, Kind: KindCache})
 		}
 	}
 
 	pats := dirPatterns()
 	for _, root := range opts.WalkRoots {
-		if !isDir(root) {
+		if !isDir(root) || Protected(root) {
 			continue
 		}
 		// WalkDir lstats the root, so a symlinked root (which `dot apply` will
@@ -162,52 +171,42 @@ func Sweep(opts Options) *Result {
 				return nil
 			}
 			name := d.Name()
-			if name == ".git" {
+			// .git, .venv, .next, .worktrees and the like are already skipped
+			// by Spotlight, and so is everything under them.
+			if path != root && hiddenName(name) {
 				return fs.SkipDir
 			}
-			p, ok := pats[name]
-			if !ok {
-				return nil
-			}
-			// env/ is too generic to trust on the name alone.
-			if p.NeedProbe {
-				if _, err := os.Stat(filepath.Join(path, "pyvenv.cfg")); err != nil {
-					return nil
+			if p, ok := pats[name]; ok {
+				// env/ is too generic to trust on the name alone.
+				if p.NeedProbe {
+					if _, err := os.Stat(filepath.Join(path, "pyvenv.cfg")); err != nil {
+						return nil
+					}
 				}
+				out = append(out, Finding{Path: path, Kind: name})
+				return fs.SkipDir
 			}
-			res.mark(path, opts.DryRun)
-			return fs.SkipDir
+			if linkedWorktree(path) {
+				out = append(out, Finding{Path: path, Kind: KindWorktree})
+				return fs.SkipDir
+			}
+			return nil
 		})
 	}
-	return res
+	return out
 }
 
-// mark creates the marker unless it is already there. A directory we cannot
-// write to is recorded in Failed rather than failing the sweep: one read-only
-// tree should not stop the other few hundred, but a silent skip is
-// indistinguishable from success.
-func (r *Result) mark(dir string, dryRun bool) {
-	marker := filepath.Join(dir, Marker)
-	if _, err := os.Lstat(marker); err == nil {
-		r.Present++
-		return
+// linkedWorktree reports whether dir is a linked git worktree: its .git is a
+// file pointing into another repository's worktrees/ directory. Submodules
+// also carry a .git file, but it points into modules/, and their checkout is
+// the only copy, so it should stay findable.
+func linkedWorktree(dir string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, ".git"))
+	if err != nil {
+		return false
 	}
-	if dryRun {
-		r.Marked = append(r.Marked, dir)
-		return
-	}
-	f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	switch {
-	// A concurrent sweep (scheduled run overlapping a manual one) got there
-	// between the Lstat and here. Already marked, not a failure.
-	case errors.Is(err, fs.ErrExist):
-		r.Present++
-	case err != nil:
-		r.Failed = append(r.Failed, dir)
-	default:
-		_ = f.Close()
-		r.Marked = append(r.Marked, dir)
-	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+	return ok && strings.Contains(filepath.ToSlash(strings.TrimSpace(gitdir)), "/worktrees/")
 }
 
 func isDir(path string) bool {

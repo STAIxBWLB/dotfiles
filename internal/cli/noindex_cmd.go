@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,74 +14,54 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
 
+// noindexLabel names the LaunchAgent that older releases installed to re-run the
+// marker sweep. The sweep is gone (#622); the label stays so uninstall and the
+// report can still find a job left behind.
 const noindexLabel = "com.dotfiles.noindex"
-
-// noindexPlistTmpl mirrors the inline template used by `dot peer setup`. The
-// job only touches the local filesystem, so unlike the sync agent it needs no
-// PATH gymnastics.
-const noindexPlistTmpl = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>` + noindexLabel + `</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>%s</string>
-    <string>noindex</string>
-  </array>
-  <key>Nice</key>
-  <integer>10</integer>
-  <key>StartInterval</key>
-  <integer>%d</integer>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>%s</string>
-  <key>StandardErrorPath</key>
-  <string>%s</string>
-</dict>
-</plist>
-`
 
 func newNoindexCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "noindex [path...]",
-		Short: "Keep Spotlight out of build and cache directories",
-		Long: `Drop a .metadata_never_index marker into regenerable directories so
-macOS Spotlight skips them and everything under them.
+		Short: "Report build dirs and worktrees Spotlight can index",
+		Long: `Report regenerable directories and linked git worktrees that sit where
+macOS Spotlight indexes them. Nothing is written.
 
-With no arguments this sweeps the default roots: project trees
-(~/workspace, ~/Sites, ...) are walked and every node_modules, .venv,
-.next, target, ... inside them gets its own marker, while tool and cache
-trees (~/.local, ~/.npm, ~/.cursor, ...) get a single marker at the top.
-Pass paths to walk those instead.
+Spotlight skips any path with a dot-prefixed component and any directory
+whose name ends in .noindex, judged on the real path. The
+.metadata_never_index marker, chflags hidden and tmutil addexclusion no
+longer keep it out (macOS 27), so the fix is where the directory lives:
 
-build/ and out/ are left alone even though dot clean calls them junk:
-that is where finished deliverables land, and they should stay findable.
+  - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache), or
+  - keep the real directory dot-prefixed or *.noindex and leave a visible
+    symlink where an app expects a fixed path:
+      mv ~/orca/workspaces ~/orca/.workspaces
+      ln -s .workspaces ~/orca/workspaces
 
-The marker only stops future indexing. Anything already in the Spotlight
-store stays there until a full reindex (sudo mdutil -E /).
+System Settings > Spotlight > Search Privacy also excludes a path in place.
+It has to be added by hand there; sudo mdutil -P /System/Volumes/Data
+shows the list.
 
-Interactive shells stamp ./node_modules right after npm/pnpm/yarn/bun
-finish, so this command is the backstop for everything else.`,
+With no arguments this scans the default roots: project trees
+(~/workspace, ~/Sites, ~/orca, ...) are walked for node_modules, target,
+dist, venv, __pycache__ and linked worktrees, and cache trees
+(~/node_modules_store, ~/Library/Caches) are judged at the top. Pass
+paths to walk those instead. build/ and out/ are not reported: that is
+where finished deliverables land, and they should stay findable.`,
 		Args:         cobra.ArbitraryArgs,
 		SilenceUsage: true,
 		RunE:         runNoindex,
 	}
-	cmd.Flags().BoolP("verbose", "v", false, "list every directory marked")
+	cmd.Flags().BoolP("verbose", "v", false, "list every directory found")
 	cmd.AddCommand(newNoindexSetupCmd(), newNoindexUninstallCmd())
 	return cmd
 }
 
 func runNoindex(cmd *cobra.Command, args []string) error {
 	home := homeFromCmd(cmd)
-	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	p := printerFrom(cmd)
 
-	opts := noindex.Options{DryRun: dryRun}
+	var opts noindex.Options
 	if len(args) > 0 {
 		for _, a := range args {
 			// absPath expands ~ against the invoking user; under --home the
@@ -102,109 +80,61 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 		opts.CacheRoots = noindex.DefaultCacheRoots(home)
 	}
 
-	res := noindex.Sweep(opts)
-
-	if verbose {
-		for _, d := range res.Marked {
-			p.Bullet(ui.StyleHint.Render(ui.MarkPending), d)
-		}
-		for _, d := range res.Failed {
-			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), d)
-		}
+	if _, err := os.Stat(noindexPlistPath(home)); err == nil {
+		p.Warn("the retired noindex LaunchAgent is still installed; remove it with `dot noindex uninstall`")
 	}
 
-	// A read-only tree does not fail the sweep, but it must not read as
-	// success either: "nothing to do" and "could not write" look identical
-	// from the outside otherwise.
-	if len(res.Failed) > 0 {
-		p.Warn("could not mark %d directories (permissions?); re-run with -v to list them", len(res.Failed))
-	}
-
-	if len(res.Marked) == 0 && len(res.Failed) == 0 {
-		p.Success("nothing to do (%d already marked)", res.Present)
+	found := noindex.Scan(opts)
+	if len(found) == 0 {
+		p.Success("nothing found outside a path Spotlight skips")
 		return nil
 	}
-	if dryRun {
-		p.DryRun("mark %d directories (%d already marked)", len(res.Marked), res.Present)
+
+	p.Line("%d directories sit where Spotlight can index them", len(found))
+	if verbose {
+		for _, f := range found {
+			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-12s %s", f.Kind, f.Path))
+		}
 	} else {
-		p.Success("marked %d directories (%d already marked)", len(res.Marked), res.Present)
+		counts := map[string]int{}
+		var kinds []string
+		for _, f := range found {
+			if counts[f.Kind] == 0 {
+				kinds = append(kinds, f.Kind)
+			}
+			counts[f.Kind]++
+		}
+		for _, k := range kinds {
+			p.Bullet(ui.StyleWarning.Render(ui.MarkWarn), fmt.Sprintf("%-12s %d", k, counts[k]))
+		}
+	}
+	p.Next("move them under a dot-prefixed or *.noindex directory, or add them in System Settings > Spotlight > Search Privacy (dot noindex --help)")
+	if !verbose {
+		p.Next("list every path with dot noindex -v")
 	}
 	return nil
 }
 
+// newNoindexSetupCmd keeps the old subcommand name answering with the reason
+// instead of falling through to the parent, which would read "setup" as a
+// path that does not exist.
 func newNoindexSetupCmd() *cobra.Command {
-	var interval time.Duration
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:          "setup",
-		Short:        "Install the periodic noindex sweep as a LaunchAgent",
-		Args:         cobra.NoArgs,
+		Short:        "Retired: the periodic marker sweep",
+		Hidden:       true,
+		Args:         cobra.ArbitraryArgs,
 		SilenceUsage: true,
-		RunE: func(c *cobra.Command, _ []string) error {
-			p := printerFrom(c)
-			home := homeFromCmd(c)
-			dryRun, _ := c.Flags().GetBool("dry-run")
-			if runtime.GOOS != "darwin" {
-				return fmt.Errorf("noindex setup needs launchd; Spotlight markers only mean something on macOS")
-			}
-			if interval < time.Minute {
-				return fmt.Errorf("--interval must be at least 1m (got %s)", interval)
-			}
-			// Same reasoning as guard: point launchd at ~/.local/bin/dot so the
-			// job survives a rebuild or a moved source tree, and only fall back
-			// to this binary's own path when that is not installed.
-			exe := resolveGuardDotPath(home)
-			plist := noindexPlistPath(home)
-			logFile := filepath.Join(home, ".local", "log", "dotfiles-noindex.log")
-
-			if dryRun {
-				p.DryRun("write %s", plist)
-				p.DryRun("load %s every %s", noindexLabel, interval)
-				return nil
-			}
-
-			if err := os.MkdirAll(filepath.Dir(logFile), 0o755); err != nil {
-				return err
-			}
-			if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
-				return err
-			}
-			body := fmt.Sprintf(noindexPlistTmpl, exe, int(interval.Seconds()), logFile, logFile)
-			if err := os.WriteFile(plist, []byte(body), 0o644); err != nil {
-				return err
-			}
-
-			ctx := context.Background()
-			// launchctl can only address the *invoking* user's domain, so under
-			// --home the plist belongs to someone else: write it and let
-			// them load it.
-			sameUser := sameUserHome(c)
-			if sameUser {
-				runner := guardRunner(false)
-				_, _ = runner.Run(ctx, "launchctl", "bootout", guiTarget()+"/"+noindexLabel)
-				if _, err := runner.Run(ctx, "launchctl", "bootstrap", guiTarget(), plist); err != nil {
-					return fmt.Errorf("loading %s: %w", plist, err)
-				}
-			}
-
-			if !sameUser {
-				p.Success("wrote %s", plist)
-				p.Line("  --home set: log in as that user (or use sudo -u) to load it")
-				return nil
-			}
-			p.Success("noindex sweep scheduled every %s", interval)
-			p.KV("plist", plist)
-			p.KV("log", logFile)
-			return nil
+		RunE: func(*cobra.Command, []string) error {
+			return fmt.Errorf("noindex setup is retired: .metadata_never_index no longer keeps Spotlight out on macOS 27, so there is nothing to schedule; run `dot noindex` for a report and `dot noindex uninstall` to remove an installed job")
 		},
 	}
-	cmd.Flags().DurationVar(&interval, "interval", 6*time.Hour, "how often to sweep")
-	return cmd
 }
 
 func newNoindexUninstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:          "uninstall",
-		Short:        "Remove the periodic noindex sweep",
+		Short:        "Remove the LaunchAgent older releases installed",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -222,7 +152,7 @@ func newNoindexUninstallCmd() *cobra.Command {
 			if err := os.Remove(plist); err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			p.Success("noindex sweep removed (existing markers are left in place)")
+			p.Success("noindex LaunchAgent removed (existing .metadata_never_index files are inert and left in place)")
 			return nil
 		},
 	}

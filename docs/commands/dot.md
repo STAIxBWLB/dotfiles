@@ -52,7 +52,7 @@ dot [flags]
 * [dot init](dot_init.md)	 - Interactive setup for dot
 * [dot layouts](dot_layouts.md)	 - List available workspace layouts
 * [dot list](dot_list.md)	 - List registered projects and active tmux sessions
-* [dot noindex](dot_noindex.md)	 - Keep Spotlight out of build and cache directories
+* [dot noindex](dot_noindex.md)	 - Report build dirs and worktrees Spotlight can index
 * [dot open](dot_open.md)	 - Launch or resume a tmux workspace
 * [dot peer](dot_peer.md)	 - Sync the workspace directly to another machine over SSH
 * [dot profile](dot_profile.md)	 - Snapshot and restore dot profile state

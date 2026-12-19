@@ -27,7 +27,7 @@
   "  \u001b[34mhub\u001b[m         Open a project's agent-hub console or window\n",
   "  \u001b[34mlayouts\u001b[m     List available workspace layouts\n",
   "  \u001b[34mlist\u001b[m        List registered projects and active tmux sessions\n",
-  "  \u001b[34mnoindex\u001b[m     Keep Spotlight out of build and cache directories\n",
+  "  \u001b[34mnoindex\u001b[m     Report build dirs and worktrees Spotlight can index\n",
   "  \u001b[34mopen\u001b[m        Launch or resume a tmux workspace\n",
   "  \u001b[34mregister\u001b[m    Register a project for workspace management\n",
   "  \u001b[34mstop\u001b[m        Stop a tmux workspace session\n",

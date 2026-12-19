@@ -38,7 +38,7 @@ The files `dot` may write are listed in [BOUNDARIES.md](../BOUNDARIES.md), and a
 | `internal/gittransport` | Probes SSH and HTTPS to GitHub and writes the git transport mode (`dot git transport`) |
 | `internal/guard` | Claude Code safety hooks: careful warnings and the edit freeze |
 | `internal/module` | The apply modules: shell, git, packages, terminal, fonts, AI and the rest |
-| `internal/noindex` | Keeps Spotlight out of regenerable build and cache directories |
+| `internal/noindex` | Finds build and cache directories and worktrees that Spotlight can index |
 | `internal/profilesnap` | Versioned snapshots of the dotfiles profile (`dot profile`) |
 | `internal/remote` | Mirrors a checkout to an ssh host and runs a command there (`dot remote`) |
 | `internal/resourceguard` | Worker limits and supervised child processes for admitted jobs |

@@ -49,7 +49,6 @@ var helpExamples = map[string][]string{
 	"git transport setup":     {"dot git transport setup", "dot git transport setup --interval 5m"},
 	"git transport uninstall": {"dot git transport uninstall"},
 	"noindex":                 {"dot noindex", "dot noindex ~/workspace --verbose"},
-	"noindex setup":           {"dot noindex setup"},
 	"noindex uninstall":       {"dot noindex uninstall"},
 	"open":                    {"dot open myproject", "dot open myproject --layout claude"},
 	"profile backup":          {"dot profile backup", "dot profile backup --tag before-upgrade"},
