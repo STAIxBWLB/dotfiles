@@ -160,6 +160,59 @@ func TestModelChangesAndHistory(t *testing.T) {
 	}
 }
 
+// Hold one probe inside its request while a second run commits. Both start
+// with the same baseline, and each has one model change to preserve.
+func TestInterleavedModelProbes(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 2 {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		fmt.Fprintf(w, `{"model":"model-%d"}`, n)
+	}))
+	defer server.Close()
+	opts := Options{Home: t.TempDir(), Probe: true, History: true, Timeout: 5 * time.Second}
+	a := Target{Agent: "pi", BaseURL: server.URL, Model: "shared", Key: KeySource{Literal: testKey}}
+	b := a
+	b.Agent = "qwen"
+	inspectFixture(t, opts, a, b)
+	type result struct {
+		report Report
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		report, err := Inspect(t.Context(), []Target{a}, opts)
+		done <- result{report, err}
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("first run returned before sending the probe")
+	case <-time.After(opts.Timeout):
+		t.Fatal("first probe did not start")
+	}
+	second, err := Inspect(t.Context(), []Target{b}, opts)
+	close(release)
+	first := <-done
+	if err != nil || first.err != nil || len(second.Changes) != 1 || len(first.report.Changes) != 1 {
+		t.Fatal("both overlapping probes must complete and record a change")
+	}
+	saved := inspectFixture(t, Options{Home: opts.Home, History: true}, a, b)
+	if saved.Agents[0].ResolvedModel != "model-2" || saved.Agents[1].ResolvedModel != "model-3" ||
+		len(saved.History) != 2 || saved.History[0] != second.Changes[0] || saved.History[1] != first.report.Changes[0] ||
+		!slices.Equal(saved.History, first.report.History) || calls.Load() != 3 {
+		t.Fatal("overlapping writes lost an observation or its history")
+	}
+}
+
 func TestModelStateErrors(t *testing.T) {
 	opts := Options{Home: t.TempDir()}
 	file := filepath.Join(opts.Home, ".local", "share", "dotfiles", "ai", "models.json")

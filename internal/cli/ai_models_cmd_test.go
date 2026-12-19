@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -159,7 +160,7 @@ env_file = "lab.env"
 `, srv.URL, name))
 	// The path supplied by Discover is missing. Never search a different
 	// config directory for a file of the same name.
-	writeCLITestFile(t, filepath.Join(home, ".config", "jcode", "lab.env"), name+"=unrelated-key\n")
+	writeCLITestFile(t, filepath.Join(home, ".jcode", "config", "jcode", "lab.env"), name+"=unrelated-key\n")
 	out, diag, err := runDotForTest("ai", "models", "--probe", "--json")
 	if err != nil || calls.Load() != 0 || !strings.Contains(out, `"status":"auth-missing"`) || strings.Contains(out+diag, "unrelated-key") {
 		t.Fatalf("missing jcode env_file must report auth-missing without a request (calls %d)", calls.Load())
@@ -208,7 +209,11 @@ func TestAIModelsDiscoveryToProbe(t *testing.T) {
 		writeCLITestFile(t, filepath.Join(home, rel), body)
 	}
 	writeCLITestFile(t, filepath.Join(home, ".qwen", ".env"), "QWEN_TEST_KEY="+key+"\n")
-	writeCLITestFile(t, filepath.Join(home, ".jcode", "config", "jcode", "lab.env"), "JCODE_TEST_KEY="+key+"\n")
+	jcodeEnv := filepath.Join(home, ".config", "jcode", "lab.env")
+	if runtime.GOOS == "darwin" {
+		jcodeEnv = filepath.Join(home, "Library", "Application Support", "jcode", "lab.env")
+	}
+	writeCLITestFile(t, jcodeEnv, "JCODE_TEST_KEY="+key+"\n")
 	before := treeOf(t, home)
 	out, diag, err := runDotForTest("--home", home, "ai", "models", "--probe")
 	if strings.Contains(out+diag+fmt.Sprint(err), key) {
