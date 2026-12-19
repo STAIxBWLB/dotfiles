@@ -37,8 +37,38 @@ func pnpmNpmrcFile(rc *RunContext) templatedFile {
 	}
 }
 
+// bunfigXDGDir returns the XDG config directory dot manages the bunfig in, or
+// "" when XDG_CONFIG_HOME is unset, relative, or not strictly inside the
+// selected home. Bun reads only $XDG_CONFIG_HOME/.bunfig.toml once that
+// variable is set, and never falls back to ~/.bunfig.toml then, so a bunfig
+// outside the home would be a file dot cannot write and Bun would not read.
+func bunfigXDGDir(rc *RunContext) string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" || !filepath.IsAbs(dir) || rc.HomeDir == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(rc.HomeDir, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return dir
+}
+
 func bunfigPath(rc *RunContext) string {
+	if dir := bunfigXDGDir(rc); dir != "" {
+		return filepath.Join(dir, ".bunfig.toml")
+	}
 	return filepath.Join(rc.HomeDir, ".bunfig.toml")
+}
+
+// bunfigOutsideHomeWarning reports an XDG_CONFIG_HOME outside the selected
+// home, where Bun reads a bunfig dot cannot manage.
+func bunfigOutsideHomeWarning(rc *RunContext) string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if rc.HomeDir == "" || dir == "" || !filepath.IsAbs(dir) || bunfigXDGDir(rc) != "" {
+		return ""
+	}
+	return fmt.Sprintf("%s is outside the selected home, so Bun reads %s there instead of %s; set XDG_CONFIG_HOME inside %s to let dot manage the file Bun reads", dir, filepath.Join(dir, ".bunfig.toml"), bunfigPath(rc), rc.HomeDir)
 }
 
 func bunfigFile(rc *RunContext) templatedFile {
@@ -71,6 +101,17 @@ func pnpmDirs(rc *RunContext) []string {
 	}
 }
 
+// nodeDirs returns every directory dot has to create before writing node's
+// files: pnpm's directories and, when Bun reads the bunfig under
+// XDG_CONFIG_HOME, that directory.
+func nodeDirs(rc *RunContext) []string {
+	dirs := pnpmDirs(rc)
+	if dir := bunfigXDGDir(rc); dir != "" {
+		dirs = append(dirs, dir)
+	}
+	return dirs
+}
+
 func nodeHome(rc *RunContext) (*os.Root, error) {
 	root, err := os.OpenRoot(rc.HomeDir)
 	if err != nil {
@@ -95,7 +136,7 @@ func nodeTargets(rc *RunContext, root *os.Root) ([]templatedFile, []string, erro
 	}
 
 	var missing []string
-	for _, dir := range pnpmDirs(rc) {
+	for _, dir := range nodeDirs(rc) {
 		name, err := fileutil.HomeDirName(root, dir)
 		if err != nil {
 			return nil, nil, err
@@ -124,7 +165,7 @@ func checkNodeTargets(rc *RunContext) ([]Change, []string, error) {
 				for _, f := range nodeTemplates(rc) {
 					changes = append(changes, f.writeChange())
 				}
-				return changes, pnpmDirs(rc), nil
+				return changes, nodeDirs(rc), nil
 			}
 		}
 		return nil, nil, err
@@ -272,6 +313,9 @@ func (m *NodeModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, e
 		return nil, err
 	}
 	messages = append(messages, fileMessages...)
+	if warning := bunfigOutsideHomeWarning(rc); warning != "" {
+		messages = append(messages, ui.MarkWarn+" "+warning)
+	}
 
 	// Ensure a Node.js version is installed via fnm so npm is usable after apply.
 	fnmAvailable := rc.Runner.CommandExists("fnm")
