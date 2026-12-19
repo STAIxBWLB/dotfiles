@@ -199,13 +199,18 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 			}
 			row.LabelMismatch = row.Label != "" && !strings.Contains(strings.ToLower(row.Label), strings.ToLower(path.Base(row.ResolvedModel)))
 		}
-		// A newer observation of this route can land while we wait for
-		// another agent. Report our sample against the original baseline,
-		// but never write a backwards change over the concurrent refresh.
+		// A concurrent probe can refresh this alias or switch the agent
+		// to another one. In either case compare our sample against the
+		// original baseline so we don't report a switch back.
 		baseline := s
-		superseded := fresh && cached.ObservedAt.After(row.ObservedAt) &&
-			cached.ObservedAt.After(initial.Records[t.Agent][t.Model].ObservedAt)
-		if superseded {
+		newer := func(model string) bool {
+			at := s.Records[t.Agent][model].ObservedAt
+			return at.After(row.ObservedAt) && at.After(initial.Records[t.Agent][model].ObservedAt)
+		}
+		selected := s.Last[t.Agent]
+		superseded := fresh && newer(t.Model)
+		keepSelection := fresh && selected != t.Model && (selected != initial.Last[t.Agent] || newer(selected))
+		if superseded || keepSelection {
 			baseline = initial
 		}
 		changes := baseline.compare(row, fresh)
@@ -224,7 +229,14 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 		report.Agents = append(report.Agents, row)
 		report.Changes = append(report.Changes, changes...)
 		if fresh && !superseded {
-			s.remember(row, changes)
+			if keepSelection {
+				// Refresh just the old alias's cache. The other run owns
+				// the selection and already recorded its history.
+				s.remember(row, nil)
+				s.Last[t.Agent] = selected
+			} else {
+				s.remember(row, changes)
+			}
 		}
 	}
 	if opts.History {

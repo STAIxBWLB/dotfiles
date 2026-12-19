@@ -292,6 +292,12 @@ func TestInterleavedModelProbesAliasSwitch(t *testing.T) {
 				!current.Agents[1].ObservedAt.Equal(late.Agents[1].ObservedAt) || calls.Load() != 4 {
 				t.Error("the old run lost an observation")
 			}
+			opts.Probe = true
+			back := inspectFixture(t, opts, a)
+			if len(back.History) != 4 || back.History[2].Field != "configured_model" ||
+				back.History[2].Was != "b" || back.History[2].Now != "a" {
+				t.Error("a subsequent intentional switch back must still be recorded")
+			}
 		})
 	}
 }
