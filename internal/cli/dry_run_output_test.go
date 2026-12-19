@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/appsettings"
+	"github.com/STAIxBWLB/dotfiles/internal/noindex"
 	"github.com/STAIxBWLB/dotfiles/internal/secrets"
 	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 	"github.com/STAIxBWLB/dotfiles/internal/tunnel"
@@ -91,12 +92,19 @@ func TestTask3PreviewGoldens(t *testing.T) {
 
 func TestNoindexReportsWithoutWriting(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
+	if noindex.Protected(root) {
+		t.Skipf("temp dir %s is itself under a path Spotlight skips", root)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("COLUMNS", "")
 	cache := filepath.Join(root, "node_modules")
 	if err := os.Mkdir(cache, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	// The report prints real paths, and a temp dir can sit behind a symlink.
+	if resolved, err := filepath.EvalSymlinks(cache); err == nil {
+		cache = resolved
 	}
 	out, stderr, err := runDotForTest("--home", home, "--color=never", "noindex", "-v", root)
 	if err != nil || stderr != "" || !strings.Contains(out, "1 directories sit where Spotlight can index them") || !strings.Contains(out, cache) {
@@ -117,12 +125,20 @@ func TestNoindexReportsWithoutWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, err = runDotForTest("--home", home, "--color=never", "noindex", root)
-	if err != nil || !strings.Contains(stderr, "dot noindex uninstall") {
+	// The hint keeps --home, or following it would act on the invoking
+	// user's own home.
+	if err != nil || !strings.Contains(stderr, "dot noindex uninstall --home "+shellQuote(home)) {
 		t.Fatalf("noindex with a leftover job: stderr=%q err=%v", stderr, err)
 	}
 
-	_, _, err = runDotForTest("--home", home, "--color=never", "noindex", "setup")
-	if err == nil || !strings.Contains(err.Error(), "retired") {
-		t.Fatalf("noindex setup: err=%v, want the retirement reason", err)
+	// The flag older docs gave setup still reaches the retirement reason.
+	for _, args := range [][]string{{"noindex", "setup"}, {"noindex", "setup", "--interval", "6h"}} {
+		_, _, err = runDotForTest(append([]string{"--home", home, "--color=never"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "retired") || !strings.Contains(err.Error(), "dot noindex uninstall --home") {
+			t.Fatalf("%v: err=%v, want the retirement reason with --home kept", args, err)
+		}
+	}
+	if _, err := os.Stat(plist); err != nil {
+		t.Fatalf("setup touched the leftover plist: %v", err)
 	}
 }

@@ -108,12 +108,10 @@ func hiddenName(name string) bool {
 }
 
 // Protected reports whether Spotlight skips path because of its name: some
-// component of its real path is dot-prefixed or ends in .noindex. A path
-// that cannot be resolved is judged as given.
+// component of its real, absolute path is dot-prefixed or ends in .noindex. A
+// path that cannot be resolved is judged as given.
 func Protected(path string) bool {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
+	path = realPath(path)
 	for _, c := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
 		if c != "" && c != "." && c != ".." && hiddenName(c) {
 			return true
@@ -134,13 +132,28 @@ type Finding struct {
 	Kind string // KindWorktree, KindCache or the matched clean pattern name
 }
 
+// Result is what a scan found, plus the directories it could not list: with
+// any of those, an empty Findings does not mean the tree is clean.
+type Result struct {
+	Findings   []Finding
+	Unreadable []string
+}
+
 // Scan judges the cache roots and walks the project roots. It reads only.
-func Scan(opts Options) []Finding {
-	var out []Finding
+// Overlapping roots, or two names for one root, report each directory once.
+func Scan(opts Options) Result {
+	var res Result
+	seen := map[string]bool{}
+	add := func(path, kind string) {
+		if !seen[path] {
+			seen[path] = true
+			res.Findings = append(res.Findings, Finding{Path: path, Kind: kind})
+		}
+	}
 
 	for _, root := range opts.CacheRoots {
 		if isDir(root) && !Protected(root) {
-			out = append(out, Finding{Path: root, Kind: KindCache})
+			add(realPath(root), KindCache)
 		}
 	}
 
@@ -153,14 +166,13 @@ func Scan(opts Options) []Finding {
 		// happily create for ~/workspace) would be reported as a non-dir and
 		// skip the whole tree. Resolve the root only; nested links still stop
 		// the walk, which is what keeps it inside the tree.
-		if resolved, err := filepath.EvalSymlinks(root); err == nil {
-			root = resolved
-		}
-		// Callback errors are swallowed below, so WalkDir only fails on a root
-		// we already know is readable.
+		root = realPath(root)
+		// The callback never returns an error, so WalkDir only fails on a root
+		// we already know is a directory.
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if d != nil && d.IsDir() {
+					res.Unreadable = append(res.Unreadable, path)
 					return fs.SkipDir
 				}
 				return nil
@@ -176,6 +188,12 @@ func Scan(opts Options) []Finding {
 			if path != root && hiddenName(name) {
 				return fs.SkipDir
 			}
+			// A checkout first: a worktree named env, dist or target is a
+			// worktree, not build output.
+			if linkedWorktree(path) {
+				add(path, KindWorktree)
+				return fs.SkipDir
+			}
 			if p, ok := pats[name]; ok {
 				// env/ is too generic to trust on the name alone.
 				if p.NeedProbe {
@@ -183,30 +201,56 @@ func Scan(opts Options) []Finding {
 						return nil
 					}
 				}
-				out = append(out, Finding{Path: path, Kind: name})
-				return fs.SkipDir
-			}
-			if linkedWorktree(path) {
-				out = append(out, Finding{Path: path, Kind: KindWorktree})
+				add(path, name)
 				return fs.SkipDir
 			}
 			return nil
 		})
 	}
-	return out
+	return res
 }
 
+// maxGitPointer bounds the read of a .git file: a real one is one short line.
+const maxGitPointer = 8192
+
 // linkedWorktree reports whether dir is a linked git worktree: its .git is a
-// file pointing into another repository's worktrees/ directory. Submodules
-// also carry a .git file, but it points into modules/, and their checkout is
-// the only copy, so it should stay findable.
+// regular file whose gitdir carries a commondir file, the same test
+// internal/syncer applies. A submodule also has a .git file, but its gitdir
+// under modules/ has no commondir, and its checkout is the only copy, so it
+// should stay findable. A .git symlink, special file or oversized file is not
+// read.
 func linkedWorktree(dir string) bool {
-	b, err := os.ReadFile(filepath.Join(dir, ".git"))
+	gitFile := filepath.Join(dir, ".git")
+	info, err := os.Lstat(gitFile)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxGitPointer {
+		return false
+	}
+	b, err := os.ReadFile(gitFile)
 	if err != nil {
 		return false
 	}
 	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
-	return ok && strings.Contains(filepath.ToSlash(strings.TrimSpace(gitdir)), "/worktrees/")
+	gitdir = strings.TrimSpace(gitdir)
+	if !ok || gitdir == "" {
+		return false
+	}
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(dir, gitdir)
+	}
+	info, err = os.Stat(filepath.Join(gitdir, "commondir"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// realPath returns path made absolute with its symlinks resolved, or as far
+// as that succeeds.
+func realPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return path
 }
 
 func isDir(path string) bool {

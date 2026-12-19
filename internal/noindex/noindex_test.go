@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -48,6 +49,20 @@ func found(root string, fs []Finding) []string {
 	return out
 }
 
+func scan(o Options) []Finding { return Scan(o).Findings }
+
+// worktree makes dir a linked worktree of a repository whose gitdir is under
+// root/repo/.git, the way git worktree add lays it out.
+func worktree(t *testing.T, root, dir, name string) {
+	t.Helper()
+	gitdir := filepath.Join(root, "repo/.git/worktrees", name)
+	if err := os.MkdirAll(gitdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(gitdir, "commondir"), "../..\n")
+	write(t, filepath.Join(root, dir, ".git"), "gitdir: "+gitdir+"\n")
+}
+
 func equal(t *testing.T, got, want []string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -66,7 +81,7 @@ func TestScanReportsAndPrunes(t *testing.T) {
 		"proj/target",
 		"proj/src",
 	)
-	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), []string{
 		"node_modules proj/node_modules",
 		"target proj/target",
 	})
@@ -84,7 +99,7 @@ func TestScanSkipsPathsSpotlightSkips(t *testing.T) {
 		"proj/.worktrees/feat/node_modules",
 		"proj/cache.noindex/node_modules",
 	)
-	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), nil)
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), nil)
 }
 
 func TestScanDoesNotFollowSymlinks(t *testing.T) {
@@ -92,7 +107,7 @@ func TestScanDoesNotFollowSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "proj/link")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	equal(t, found(root, Scan(Options{WalkRoots: []string{filepath.Join(root, "proj")}})), nil)
+	equal(t, found(root, scan(Options{WalkRoots: []string{filepath.Join(root, "proj")}})), nil)
 }
 
 // env/ is too common a directory name to report on sight; clean.Pattern's
@@ -100,27 +115,89 @@ func TestScanDoesNotFollowSymlinks(t *testing.T) {
 func TestScanProbesEnvDir(t *testing.T) {
 	root := tree(t, "plain/env/data", "python/env")
 	write(t, filepath.Join(root, "python/env/pyvenv.cfg"), "")
-	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{"env python/env"})
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), []string{"env python/env"})
 }
 
 // Deliverables land in build/ and out/ (rendered decks, exports), so those are
 // not reported even though `dot clean` treats them as junk.
 func TestScanLeavesDeliverableDirsAlone(t *testing.T) {
 	root := tree(t, "deck/build", "deck/out", "deck/dist", "deck/target")
-	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), []string{
 		"dist deck/dist",
 		"target deck/target",
 	})
 }
 
 // A linked worktree under a visible path is a second full copy of a repo that
-// Spotlight indexes; a submodule's .git file points into modules/ and its
-// checkout is the only copy, so it is left alone.
+// Spotlight indexes; a submodule's checkout is the only copy, so it is left
+// alone and walked. A submodule whose path contains a worktrees component
+// still points at a gitdir with no commondir.
 func TestScanReportsLinkedWorktreesNotSubmodules(t *testing.T) {
-	root := tree(t, "wt/feat/node_modules", "repo/sub", "repo/.git")
-	write(t, filepath.Join(root, "wt/feat/.git"), "gitdir: "+filepath.Join(root, "repo/.git/worktrees/feat")+"\n")
+	root := tree(t, "wt/feat/node_modules", "repo/sub", "repo/worktrees/lib/target",
+		"repo/.git/modules/sub", "repo/.git/modules/worktrees/lib")
+	worktree(t, root, "wt/feat", "feat")
 	write(t, filepath.Join(root, "repo/sub/.git"), "gitdir: ../.git/modules/sub\n")
-	equal(t, found(root, Scan(Options{WalkRoots: []string{root}})), []string{"worktree wt/feat"})
+	write(t, filepath.Join(root, "repo/worktrees/lib/.git"), "gitdir: ../../.git/modules/worktrees/lib\n")
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), []string{
+		"target repo/worktrees/lib/target",
+		"worktree wt/feat",
+	})
+}
+
+// A worktree is a checkout whatever it is called: one named env needs no
+// pyvenv.cfg to be reported, and one named dist is not build output.
+func TestScanClassifiesWorktreesBeforeBuildNames(t *testing.T) {
+	root := tree(t, "wt/env", "wt/dist")
+	worktree(t, root, "wt/env", "env")
+	worktree(t, root, "wt/dist", "dist")
+	equal(t, found(root, scan(Options{WalkRoots: []string{filepath.Join(root, "wt")}})), []string{
+		"worktree wt/dist",
+		"worktree wt/env",
+	})
+}
+
+// A .git that is a symlink or a special file is not followed or read.
+func TestScanIgnoresGitSymlink(t *testing.T) {
+	root := tree(t, "wt/feat", "repo/.git/worktrees/feat")
+	write(t, filepath.Join(root, "repo/.git/worktrees/feat/commondir"), "../..\n")
+	pointer := filepath.Join(root, "pointer")
+	write(t, pointer, "gitdir: "+filepath.Join(root, "repo/.git/worktrees/feat")+"\n")
+	if err := os.Symlink(pointer, filepath.Join(root, "wt/feat/.git")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	equal(t, found(root, scan(Options{WalkRoots: []string{filepath.Join(root, "wt")}})), nil)
+}
+
+// Overlapping roots, or two names for one root, report each directory once.
+func TestScanDeduplicatesOverlappingRoots(t *testing.T) {
+	root := tree(t, "proj/node_modules")
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink("proj", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	got := scan(Options{WalkRoots: []string{
+		filepath.Join(root, "proj"),
+		filepath.Join(root, "proj/node_modules"),
+		link,
+	}})
+	equal(t, found(root, got), []string{"node_modules proj/node_modules"})
+}
+
+// A directory the scan cannot list is named, so an empty result is not read
+// as a clean tree.
+func TestScanNamesUnreadableDirs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	root := tree(t, "proj/locked/node_modules")
+	locked := filepath.Join(root, "proj/locked")
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	res := Scan(Options{WalkRoots: []string{root}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, res.Unreadable, []string{locked})
 }
 
 func TestCacheRootsAreJudgedNotWalked(t *testing.T) {
@@ -129,7 +206,7 @@ func TestCacheRootsAreJudgedNotWalked(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "real.noindex"), link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	got := Scan(Options{CacheRoots: []string{
+	got := scan(Options{CacheRoots: []string{
 		filepath.Join(root, "cache"),
 		filepath.Join(root, ".npm"),
 		link, // a visible symlink to a *.noindex directory is skipped by Spotlight
@@ -146,7 +223,7 @@ func TestScanFollowsSymlinkedRoot(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "real"), link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	equal(t, found(root, Scan(Options{WalkRoots: []string{link}})), []string{"node_modules real/proj/node_modules"})
+	equal(t, found(root, scan(Options{WalkRoots: []string{link}})), []string{"node_modules real/proj/node_modules"})
 }
 
 // A visible root that links to a dot-prefixed real directory is the layout the
@@ -158,7 +235,7 @@ func TestScanSkipsRootLinkedToHiddenDir(t *testing.T) {
 	if err := os.Symlink(".workspaces", link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	equal(t, found(root, Scan(Options{WalkRoots: []string{link, filepath.Join(root, "missing")}})), nil)
+	equal(t, found(root, scan(Options{WalkRoots: []string{link, filepath.Join(root, "missing")}})), nil)
 }
 
 func TestProtected(t *testing.T) {
@@ -167,11 +244,25 @@ func TestProtected(t *testing.T) {
 		"/home/u/.cache/x":                    true,
 		"/home/u/workspace/x.noindex/y":       true,
 		"/home/u/workspace/noindex/y":         false,
-		"relative/../path":                    false,
 	} {
 		if got := Protected(path); got != want {
 			t.Errorf("Protected(%q) = %v, want %v", path, got, want)
 		}
+	}
+}
+
+// A relative path is judged on its absolute form: `--home .` from a hidden
+// directory must not report what the absolute home would skip.
+func TestProtectedJudgesRelativePathsAbsolutely(t *testing.T) {
+	root := tree(t, ".home/workspace/proj/node_modules", "visible/workspace")
+	t.Chdir(filepath.Join(root, ".home"))
+	if !Protected("workspace") {
+		t.Error("Protected(workspace) under a dot-prefixed cwd = false, want true")
+	}
+	equal(t, found(root, scan(Options{WalkRoots: DefaultWalkRoots(".")})), nil)
+	t.Chdir(filepath.Join(root, "visible"))
+	if Protected("workspace") {
+		t.Error("Protected(workspace) under a visible cwd = true, want false")
 	}
 }
 
@@ -193,8 +284,10 @@ func TestDefaultRootsDropMissingPaths(t *testing.T) {
 // them.
 func TestDefaultRootNamesAreVisible(t *testing.T) {
 	for _, n := range append(append([]string{}, walkRootNames...), cacheRootNames...) {
-		if Protected(n) {
-			t.Errorf("default root %q is already skipped by Spotlight", n)
+		for _, c := range strings.Split(filepath.ToSlash(n), "/") {
+			if hiddenName(c) {
+				t.Errorf("default root %q is already skipped by Spotlight", n)
+			}
 		}
 	}
 }

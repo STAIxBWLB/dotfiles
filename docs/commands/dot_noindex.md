@@ -12,7 +12,9 @@ whose name ends in .noindex, judged on the real path. The
 .metadata_never_index marker, chflags hidden and tmutil addexclusion no
 longer keep it out (macOS 27), so the fix is where the directory lives:
 
-  - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache), or
+  - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache);
+    move a linked worktree with git worktree move, or run git worktree
+    repair after a plain mv, so Git keeps track of it, or
   - keep the real directory dot-prefixed or *.noindex and leave a visible
     symlink where an app expects a fixed path:
       mv ~/orca/workspaces ~/orca/.workspaces

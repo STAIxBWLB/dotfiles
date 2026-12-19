@@ -63,6 +63,9 @@ FIXTURE() {
     "$H/orca/wt/feat/node_modules" \
     "$H/node_modules_store/v3" \
     "$H/.npm/inner/node_modules"
+  # git worktree add writes commondir into the worktree's gitdir; that file is
+  # what tells a linked worktree from a submodule.
+  echo "../.." > "$H/workspace/proj/.git/worktrees/feat/commondir"
   echo "gitdir: $H/workspace/proj/.git/worktrees/feat" > "$H/orca/wt/feat/.git"
 }
 
@@ -72,8 +75,13 @@ echo "=== Scenario: noindex ==="
 
 # Resolved, because the report prints the real path of a walked root and /tmp
 # is a symlink on macOS.
-WORK_DIR=$(cd "$(mktemp -d /tmp/dotfiles-noindex-XXXX)" && pwd -P)
-trap 'rm -rf "$WORK_DIR"' EXIT
+# Two checked steps: a failed mktemp nested inside $(cd ...) would leave an
+# empty cd argument, resolve to the caller's directory, and the trap would
+# then delete it.
+TMP_DIR=$(mktemp -d /tmp/dotfiles-noindex-XXXX)
+[ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ] || { echo "mktemp failed" >&2; exit 1; }
+trap 'rm -rf "$TMP_DIR"' EXIT
+WORK_DIR=$(cd "$TMP_DIR" && pwd -P)
 
 echo ""
 echo "--- group 1: a full scan reports what Spotlight can index and writes nothing ---"
@@ -131,8 +139,10 @@ echo ""
 echo "--- group 2: the recommended layouts come back clean ---"
 
 CLEAN="$WORK_DIR/home-clean"
-mkdir -p "$CLEAN/orca/.workspaces/feat/node_modules" "$CLEAN/workspace/proj/cache.noindex/node_modules"
-echo "gitdir: /elsewhere/.git/worktrees/feat" > "$CLEAN/orca/.workspaces/feat/.git"
+mkdir -p "$CLEAN/orca/.workspaces/feat/node_modules" "$CLEAN/workspace/proj/cache.noindex/node_modules" \
+  "$CLEAN/repo/.git/worktrees/feat"
+echo "../.." > "$CLEAN/repo/.git/worktrees/feat/commondir"
+echo "gitdir: $CLEAN/repo/.git/worktrees/feat" > "$CLEAN/orca/.workspaces/feat/.git"
 ln -s .workspaces "$CLEAN/orca/workspaces"
 CLEAN_LOG="$WORK_DIR/clean.log"
 dot noindex --home "$CLEAN" > "$CLEAN_LOG" 2>&1 || ABORT "dot noindex over the clean layout failed"
@@ -176,6 +186,13 @@ else
   fail "dot noindex setup exited 0 for a sweep that no longer exists"
 fi
 assert_file_contains "$SETUP_LOG" "retired" "the refusal says the sweep is retired"
+
+# Older docs gave setup an --interval flag; repeating that must still reach
+# the retirement reason, not an unknown-flag usage error.
+INTERVAL_LOG="$WORK_DIR/setup-interval.log"
+dot noindex setup --interval 6h --home "$H" > "$INTERVAL_LOG" 2>&1 || true
+cat "$INTERVAL_LOG"
+assert_file_contains "$INTERVAL_LOG" "retired" "setup --interval 6h gets the retirement reason too"
 assert_file_not_exists "$PLIST" "the refused setup wrote no plist"
 
 # A job an older release installed: the report names it, uninstall removes it.
@@ -183,7 +200,8 @@ mkdir -p "$(dirname "$PLIST")"
 : > "$PLIST"
 LEFT_LOG="$WORK_DIR/leftover.log"
 dot noindex --home "$H" > "$LEFT_LOG" 2>&1 || ABORT "dot noindex with a leftover job failed"
-assert_file_contains "$LEFT_LOG" "dot noindex uninstall" "the report names the uninstall command for a leftover job"
+assert_file_contains "$LEFT_LOG" "dot noindex uninstall --home" \
+  "the report names the uninstall command for a leftover job, keeping --home"
 
 dot noindex uninstall --home "$H" > "$WORK_DIR/uninstall.log" 2>&1 || ABORT "dot noindex uninstall failed"
 cat "$WORK_DIR/uninstall.log"
