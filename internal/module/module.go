@@ -53,10 +53,11 @@ func (rc *RunContext) progressOut() io.Writer {
 type CheckResult struct {
 	Satisfied bool
 	Changes   []Change
-	// Notes are reports a satisfied module still owes the user: a file it
-	// leaves alone, a setting that keeps another program from reading what dot
-	// writes. Apply prints the same reports, and RunAll skips Apply here, so a
-	// check carries them to the run that has nothing left to change.
+	// Notes are reports a module's Check owes the user beside what it changes: a
+	// file it leaves alone, a setting that keeps another program from reading
+	// what dot writes. Apply prints the same reports, and a run prints them where
+	// Apply is skipped or never reached, so a satisfied check and a preview both
+	// say what the next apply would.
 	Notes []string
 }
 

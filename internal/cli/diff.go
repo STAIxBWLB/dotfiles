@@ -158,6 +158,7 @@ func printPlanSummary(p *Printer, plan *modulePlan) {
 		for _, c := range r.Changes {
 			p.Line("      "+ui.MarkNext+" %s", c.Description)
 		}
+		printPlanNotes(p, r.Notes)
 	}
 
 	if pendingCount > 0 {
@@ -177,6 +178,7 @@ func printPlanDiff(p *Printer, plan *modulePlan) {
 		if r.Satisfied {
 			marker := ui.StyleSuccess.Render(ui.MarkPresent)
 			p.Bullet(marker, fmt.Sprintf("%-15s %s", ui.StyleValue.Render(m.Name()), ui.StyleHint.Render("already satisfied")))
+			printPlanNotes(p, r.Notes)
 			continue
 		}
 		pendingCount++
@@ -189,10 +191,21 @@ func printPlanDiff(p *Printer, plan *modulePlan) {
 				p.Line("        $ %s", c.Command)
 			}
 		}
+		printPlanNotes(p, r.Notes)
 	}
 
 	if pendingCount > 0 {
 		p.Line("%s dot apply", ui.RenderMarker(ui.MarkNext))
 	}
 	p.Summary(ui.CheckSummary{OK: len(plan.modules) - pendingCount, Warnings: pendingCount})
+}
+
+// printPlanNotes prints the reports a module's Check owes the user beside its
+// previewed changes, in the form apply prints them. CheckAll fills Notes the
+// same way a run does, so a preview that drops them hides a warning the user
+// would only meet by applying.
+func printPlanNotes(p *Printer, notes []string) {
+	for _, note := range notes {
+		p.Line("      %s %s", ui.RenderMarker(ui.MarkWarn), note)
+	}
 }
