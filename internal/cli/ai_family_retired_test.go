@@ -25,7 +25,8 @@ func TestAIFamilyRetired(t *testing.T) {
 		{"preview", []string{"--dry-run", "install", "amem", "--version", "v1.2.3"}, []string{"asuite install amem --version 1.2.3 --dry-run"}},
 		{"preview update", []string{"update", "amem", "--dry-run"}, []string{"asuite update amem --dry-run"}},
 		{"preview rollback", []string{"rollback", "amem", "--dry-run"}, []string{"asuite rollback amem --dry-run"}},
-		{"preview status", []string{"status", "--dry-run"}, []string{"asuite status --read-only"}},
+		{"preview status", []string{"status", "--dry-run"}, []string{"asuite list --json", "asuite status --read-only", "0.1.26 or later"}},
+		{"preview bare", []string{"--dry-run"}, []string{"asuite list --json", "asuite status --read-only", "0.1.26 or later", "asuite update --dry-run"}},
 		{"help", []string{"--help"}, []string{"asuite status"}},
 		{"unknown", []string{"unknown"}, []string{"asuite status"}},
 		{"incompatible", []string{"install", "--adopt", "--all"}, []string{"asuite status"}},
@@ -83,7 +84,13 @@ func TestAIFamilyRetiredHome(t *testing.T) {
 			t.Errorf("%v: %v", tc.args, err)
 		}
 	}
-	_, _, err := runDotForTest("--home", home, "ai", "family", "install", "amem")
+	_, _, err := runDotForTest("--home", home, "ai", "family", "status", "--dry-run")
+	if err == nil || strings.Count(err.Error(), "/usr/bin/env -i HOME="+shellQuote(home)+" PATH=") != 2 ||
+		!strings.Contains(err.Error(), "asuite list --json") || !strings.Contains(err.Error(), "asuite status --read-only") ||
+		strings.Contains(err.Error(), "dot admit") {
+		t.Errorf("expected both status previews scoped to the selected home: %v", err)
+	}
+	_, _, err = runDotForTest("--home", home, "ai", "family", "install", "amem")
 	if err == nil || !hasScopedSuiteInstall(err.Error(), home, "amem") {
 		t.Errorf("unscoped install: %v", err)
 	}
