@@ -131,52 +131,63 @@ func ReadHomeFile(root *os.Root, path string) ([]byte, error) {
 	return data, nil
 }
 
+// HomeWrite reports what EnsureHomeFile did.
+type HomeWrite struct {
+	Changed bool // dot wrote the file
+	Left    bool // an existing file dot does not own was left alone
+}
+
 // EnsureHomeFile keeps the original descriptor live through backup and
 // replacement so a different file cannot reuse its identity during the check.
-func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []byte, perm os.FileMode) (bool, error) {
+// owns, when set, decides whether an existing file may be replaced at all; a
+// file it rejects is reported as left alone instead.
+func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []byte, perm os.FileMode, owns func(old, content []byte) bool) (HomeWrite, error) {
 	name, err := homeFileName(root, path)
 	if err != nil {
-		return false, err
+		return HomeWrite{}, err
 	}
 	old, err := homeFileInfo(root, name, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
+		return HomeWrite{}, err
 	}
 	if old != nil {
 		source, err := openChecked(root, name, path, old, os.O_RDONLY)
 		if err != nil {
-			return false, err
+			return HomeWrite{}, err
 		}
 		defer source.Close()
 		data, err := io.ReadAll(source)
 		if err != nil {
-			return false, fmt.Errorf("reading %s: %w. Check file permissions and retry", path, err)
+			return HomeWrite{}, fmt.Errorf("reading %s: %w. Check file permissions and retry", path, err)
 		}
 		if bytes.Equal(data, content) {
-			return false, nil
+			return HomeWrite{}, nil
+		}
+		if owns != nil && !owns(data, content) {
+			return HomeWrite{Left: true}, nil
 		}
 		if err := backupFrom(runner, root.Name(), path, root, func(string) ([]byte, error) { return data, nil }); err != nil {
-			return false, fmt.Errorf("backing up %s: %w. Check the backup directory and its permissions under %s", path, err, root.Name())
+			return HomeWrite{}, fmt.Errorf("backing up %s: %w. Check the backup directory and its permissions under %s", path, err, root.Name())
 		}
 	}
 	if runner.DryRun {
-		return true, nil
+		return HomeWrite{Changed: true}, nil
 	}
 	runner.Logger.Info("write file", "path", path, "size", len(content))
 	var f *os.File
 	if old == nil {
 		f, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 		if err != nil {
-			return false, fmt.Errorf("creating %s: %w. Check write permissions and links inside the selected home", path, err)
+			return HomeWrite{}, fmt.Errorf("creating %s: %w. Check write permissions and links inside the selected home", path, err)
 		}
 	} else {
 		f, err = openChecked(root, name, path, old, os.O_WRONLY)
 		if err != nil {
-			return false, err
+			return HomeWrite{}, err
 		}
 		if err := f.Truncate(0); err != nil {
 			_ = f.Close()
-			return false, fmt.Errorf("truncating %s: %w. Check write permissions and retry", path, err)
+			return HomeWrite{}, fmt.Errorf("truncating %s: %w. Check write permissions and retry", path, err)
 		}
 	}
 	_, err = f.Write(content)
@@ -184,7 +195,7 @@ func EnsureHomeFile(runner *exec.Runner, root *os.Root, path string, content []b
 		err = closeErr
 	}
 	if err != nil {
-		return false, fmt.Errorf("writing %s: %w. Check free space and permissions, then retry", path, err)
+		return HomeWrite{}, fmt.Errorf("writing %s: %w. Check free space and permissions, then retry", path, err)
 	}
-	return true, nil
+	return HomeWrite{Changed: true}, nil
 }

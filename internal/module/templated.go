@@ -19,6 +19,9 @@ type templatedFile struct {
 	// check/apply comparison — e.g. to preserve foreign keys in a file the
 	// template otherwise owns wholesale.
 	postRender func(rc *RunContext, rendered []byte) ([]byte, error)
+	// owns, when set, decides whether an existing file may be replaced. A file
+	// it rejects belongs to the user and is only reported.
+	owns func(old, content []byte) bool
 }
 
 func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, error) {
@@ -36,7 +39,7 @@ func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, error
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
-			needed = err != nil || !bytes.Equal(old, content)
+			needed = err != nil || (!bytes.Equal(old, content) && (f.owns == nil || f.owns(old, content)))
 		} else {
 			needed = fileutil.NeedsUpdate(rc.Runner, f.destPath, content)
 		}
@@ -57,16 +60,19 @@ func applyTemplatedFiles(rc *RunContext, files []templatedFile) ([]string, error
 		if err != nil {
 			return nil, err
 		}
-		var written bool
+		var write fileutil.HomeWrite
 		if f.root != nil {
-			written, err = fileutil.EnsureHomeFile(rc.Runner, f.root, f.destPath, content, f.mode())
+			write, err = fileutil.EnsureHomeFile(rc.Runner, f.root, f.destPath, content, f.mode(), f.owns)
 		} else {
-			written, err = fileutil.EnsureFile(rc.Runner, rc.HomeDir, f.destPath, content, f.mode())
+			write.Changed, err = fileutil.EnsureFile(rc.Runner, rc.HomeDir, f.destPath, content, f.mode())
 		}
 		if err != nil {
 			return nil, fmt.Errorf("writing %s: %w", f.destPath, err)
 		}
-		if written {
+		switch {
+		case write.Left:
+			messages = append(messages, fmt.Sprintf("%s was not written by dot; left it alone (move it aside to let dot manage it)", f.destPath))
+		case write.Changed:
 			messages = append(messages, fmt.Sprintf("wrote %s", f.destPath))
 		}
 	}

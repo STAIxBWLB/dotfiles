@@ -1,6 +1,7 @@
 package module
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -46,7 +47,18 @@ func bunfigFile(rc *RunContext) templatedFile {
 		destPath:     bunfigPath(rc),
 		isTemplate:   true,
 		perm:         0644,
+		owns:         bunfigOwns,
 	}
+}
+
+// bunfigOwns reports whether an existing bunfig carries dot's header, the
+// first line of the file dot would write. Bun reads this file for the user, so
+// a bunfig without the header is the user's own config: dot reports it and
+// leaves it alone instead of replacing it and backing it up on every run.
+func bunfigOwns(old, content []byte) bool {
+	header, _, _ := bytes.Cut(content, []byte("\n"))
+	first, _, _ := bytes.Cut(old, []byte("\n"))
+	return bytes.Equal(first, header)
 }
 
 // pnpmDirs returns the directories pnpm expects for its virtual-store/store/cache.
