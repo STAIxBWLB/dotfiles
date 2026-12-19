@@ -1,6 +1,8 @@
 package module
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 
@@ -12,6 +14,7 @@ type templatedFile struct {
 	destPath     string
 	isTemplate   bool
 	perm         os.FileMode
+	root         *os.Root // optional confinement shared by the module's check and write paths
 	// postRender, when set, rewrites the rendered content before the
 	// check/apply comparison — e.g. to preserve foreign keys in a file the
 	// template otherwise owns wholesale.
@@ -27,11 +30,18 @@ func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, error
 		if err != nil {
 			return nil, err
 		}
-		if fileutil.NeedsUpdate(rc.Runner, f.destPath, content) {
-			changes = append(changes, Change{
-				Description: fmt.Sprintf("write %s", f.destPath),
-				Command:     fmt.Sprintf("%s %s -> %s", f.action(), f.templatePath, f.destPath),
-			})
+		var needed bool
+		if f.root != nil {
+			old, err := fileutil.ReadHomeFile(f.root, f.destPath)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			needed = err != nil || !bytes.Equal(old, content)
+		} else {
+			needed = fileutil.NeedsUpdate(rc.Runner, f.destPath, content)
+		}
+		if needed {
+			changes = append(changes, f.writeChange())
 		}
 	}
 
@@ -47,7 +57,12 @@ func applyTemplatedFiles(rc *RunContext, files []templatedFile) ([]string, error
 		if err != nil {
 			return nil, err
 		}
-		written, err := fileutil.EnsureFile(rc.Runner, rc.HomeDir, f.destPath, content, f.mode())
+		var written bool
+		if f.root != nil {
+			written, err = fileutil.EnsureHomeFile(rc.Runner, f.root, f.destPath, content, f.mode())
+		} else {
+			written, err = fileutil.EnsureFile(rc.Runner, rc.HomeDir, f.destPath, content, f.mode())
+		}
 		if err != nil {
 			return nil, fmt.Errorf("writing %s: %w", f.destPath, err)
 		}
@@ -80,6 +95,13 @@ func renderTemplatedFile(rc *RunContext, f templatedFile, data map[string]any) (
 		}
 	}
 	return content, nil
+}
+
+func (f templatedFile) writeChange() Change {
+	return Change{
+		Description: fmt.Sprintf("write %s", f.destPath),
+		Command:     fmt.Sprintf("%s %s -> %s", f.action(), f.templatePath, f.destPath),
+	}
 }
 
 func (f templatedFile) action() string {

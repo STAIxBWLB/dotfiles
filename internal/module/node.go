@@ -2,10 +2,13 @@ package module
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
 
@@ -56,19 +59,84 @@ func pnpmDirs(rc *RunContext) []string {
 	}
 }
 
+func nodeHome(rc *RunContext) (*os.Root, error) {
+	root, err := os.OpenRoot(rc.HomeDir)
+	if err != nil {
+		return nil, fmt.Errorf("opening node home %q: %w. Check the selected home and its permissions", rc.HomeDir, err)
+	}
+	return root, nil
+}
+
+func nodeTemplates(rc *RunContext) []templatedFile {
+	return []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)}
+}
+
+// Preflight the entire set before creating even the first pnpm directory.
+// Keep the root open for all subsequent comparisons and writes.
+func nodeTargets(rc *RunContext, root *os.Root) ([]templatedFile, []string, error) {
+	files := nodeTemplates(rc)
+	for i := range files {
+		files[i].root = root
+		if err := fileutil.ValidateHomeFile(root, files[i].destPath); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var missing []string
+	for _, dir := range pnpmDirs(rc) {
+		name, err := fileutil.HomeDirName(root, dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		info, err := root.Stat(name)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			missing = append(missing, dir)
+		case err != nil:
+			return nil, nil, fmt.Errorf("checking %s: %w. Check permissions and links inside the selected home", dir, err)
+		case !info.IsDir():
+			return nil, nil, fmt.Errorf("%s is not a directory. Move it aside and retry", dir)
+		}
+	}
+	return files, missing, nil
+}
+
+func checkNodeTargets(rc *RunContext) ([]Change, []string, error) {
+	root, err := nodeHome(rc)
+	if err != nil {
+		// A real apply creates a fresh home when saving state. Preview all
+		// targets as missing without creating it or reading unrooted paths.
+		if rc.HomeDir != "" && errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Lstat(rc.HomeDir); errors.Is(statErr, os.ErrNotExist) {
+				var changes []Change
+				for _, f := range nodeTemplates(rc) {
+					changes = append(changes, f.writeChange())
+				}
+				return changes, pnpmDirs(rc), nil
+			}
+		}
+		return nil, nil, err
+	}
+	defer root.Close()
+	files, missing, err := nodeTargets(rc, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	changes, err := checkTemplatedFiles(rc, files)
+	return changes, missing, err
+}
+
 func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
-	changes, err := checkTemplatedFiles(rc, []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)})
+	changes, missing, err := checkNodeTargets(rc)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, dir := range pnpmDirs(rc) {
-		if !rc.Runner.IsDir(dir) {
-			changes = append(changes, Change{
-				Description: fmt.Sprintf("create directory %s", dir),
-				Command:     fmt.Sprintf("mkdir -p %s", dir),
-			})
-		}
+	for _, dir := range missing {
+		changes = append(changes, Change{
+			Description: fmt.Sprintf("create directory %s", dir),
+			Command:     fmt.Sprintf("mkdir -p %s", dir),
+		})
 	}
 
 	// Node.js install via fnm — required so `npm` is usable after apply.
@@ -164,18 +232,30 @@ func isNpmPackageInstalledViaNpm(ctx context.Context, rc *RunContext, pkg string
 func (m *NodeModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResult, error) {
 	var messages []string
 
-	// Ensure target directories exist
-	for _, dir := range pnpmDirs(rc) {
-		if !rc.Runner.IsDir(dir) {
-			if err := rc.Runner.MkdirAll(dir, 0755); err != nil {
-				return nil, fmt.Errorf("creating directory %s: %w", dir, err)
-			}
-			messages = append(messages, fmt.Sprintf("created %s", dir))
+	root, err := nodeHome(rc)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	files, missing, err := nodeTargets(rc, root)
+	if err != nil {
+		return nil, err
+	}
+	for _, dir := range missing {
+		name, err := fileutil.HomeDirName(root, dir)
+		if err != nil {
+			return nil, err
 		}
+		if !rc.Runner.DryRun {
+			if err := root.MkdirAll(name, 0755); err != nil {
+				return nil, fmt.Errorf("creating directory %s: %w. Check write permissions and links inside the selected home", dir, err)
+			}
+		}
+		messages = append(messages, fmt.Sprintf("created %s", dir))
 	}
 
 	// Render and write the pnpm npmrc and the global bunfig
-	fileMessages, err := applyTemplatedFiles(rc, []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)})
+	fileMessages, err := applyTemplatedFiles(rc, files)
 	if err != nil {
 		return nil, err
 	}

@@ -69,7 +69,12 @@ self-updates, so update operations defer rather than reinstall.
   only when the file is missing and never replaces an existing mode
 - `~/.bunfig.toml` and `~/.config/pnpm/npmrc` are managed by the `node` module.
   It creates missing files. If a file differs from its template, the module
-  backs up the existing file before replacing it in full.
+  backs up the existing file before replacing it in full. Both files and
+  the pnpm directories must stay inside the selected home. The module
+  refuses symbolic links and hard links at either file.
+- With an explicit home, state reads and writes to
+  `~/.config/dotfiles/config.yaml` stay inside that home. The state file
+  must be a regular file with a single link if it exists.
 - `~/.config/shell/30-ai.sh`
 - `~/.maru/settings.json` and `~/.maru/sites.json` only during explicit AI
   backup/restore operations

@@ -261,7 +261,7 @@ func persistUserState(cmd *cobra.Command, state *config.UserState) error {
 // while the apps commands load from --home or the process home.
 func persistUserStateForHome(cmd *cobra.Command, homeOverride string, state *config.UserState) error {
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
-		if err := config.CheckSave(statePathFor(homeOverride), state); err != nil {
+		if err := config.CheckSaveForHome(homeOverride, state); err != nil {
 			return err
 		}
 		// The destination can be empty even when the imported source is newer.
