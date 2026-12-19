@@ -50,3 +50,57 @@ func TestBunfigXDGThroughADifferentlyCasedHome(t *testing.T) {
 		t.Errorf("bunfig content = %q, want %q", string(body), bunfigBody)
 	}
 }
+
+func TestBunfigXDGMissingHomePreview(t *testing.T) {
+	rc, _ := bunfigRunContext(t)
+	rc.DryRun, rc.Runner.DryRun = true, true
+	parent := t.TempDir()
+	// Establish how this volume treats case without creating the future home.
+	if err := os.Mkdir(filepath.Join(parent, "Witness"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(parent, "witness"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	folds := err == nil
+	// An empty numbered directory has no name to probe for case aliases.
+	if err := os.Mkdir(filepath.Join(parent, "001"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, home, xdg, suffix string
+		outside                 bool
+	}{
+		{"alias", "Future", "future/.Config", ".Config", !folds},
+		{"nested alias", "New/Future", "new/future/a/b", "a/b", !folds},
+		{"empty parent", "001/Future", "001/future/.config", ".config", !folds},
+		{"home itself", "Future", "future", "", !folds},
+		{"sibling", "Future", "future-other/.config", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc.HomeDir = filepath.Join(parent, tc.home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(parent, tc.xdg))
+			res, err := (&NodeModule{}).Check(t.Context(), rc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(rc.HomeDir, ".bunfig.toml")
+			if !tc.outside {
+				want = filepath.Join(rc.HomeDir, tc.suffix, ".bunfig.toml")
+			}
+			if !hasChange(res.Changes, "write "+want) {
+				t.Errorf("preview missing write to %s", want)
+			}
+			warned := slices.ContainsFunc(res.Notes, func(note string) bool {
+				return strings.Contains(note, "outside the selected home")
+			})
+			if warned != tc.outside {
+				t.Errorf("outside warning = %t, want %t", warned, tc.outside)
+			}
+			if _, err := os.Lstat(rc.HomeDir); !os.IsNotExist(err) {
+				t.Errorf("preview must leave the home absent, got %v", err)
+			}
+		})
+	}
+}
