@@ -202,18 +202,19 @@ func unchangedHomeFile(root *os.Root, name, path string, expected os.FileInfo) e
 // carryHomeOwner copies the replaced file's owner onto its replacement. A
 // rename replaces the inode, so an apply run as an administrator over another
 // user's home would otherwise leave the file owned by whoever ran dot, and a
-// restrictive mode would lock the target user out of it. Best effort, as in
-// exec.Runner.WriteFileAtomic: an unprivileged caller owns the file it writes,
-// so a refused chown is the expected single-user case rather than an error.
-func carryHomeOwner(root *os.Root, name string, replaced os.FileInfo) {
+// restrictive mode would lock the target user out of it. An owner dot cannot
+// carry stops the replacement before it lands: a file that changed hands
+// silently is worse than one left as its owner wrote it. An unprivileged caller
+// owns the file it writes, so the chown it makes changes nothing and succeeds.
+func carryHomeOwner(root *os.Root, name string, replaced os.FileInfo) error {
 	if replaced == nil {
-		return
+		return nil
 	}
 	st, ok := replaced.Sys().(*syscall.Stat_t)
 	if !ok {
-		return
+		return nil
 	}
-	_ = chownHomeFile(root, name, int(st.Uid), int(st.Gid))
+	return chownHomeFile(root, name, int(st.Uid), int(st.Gid))
 }
 
 // replaceHomeFile writes content beside name and renames it over name, so a
@@ -235,7 +236,10 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 		err = root.Chmod(tmpName, mode)
 	}
 	if err == nil {
-		carryHomeOwner(root, tmpName, expected)
+		if chownErr := carryHomeOwner(root, tmpName, expected); chownErr != nil {
+			_ = root.Remove(tmpName)
+			return fmt.Errorf("carrying the owner of %s onto its replacement: %w. Run the same dot apply command as the file's owner, then retry", path, chownErr)
+		}
 	}
 	if err == nil {
 		err = unchangedHomeFile(root, name, path, expected)
