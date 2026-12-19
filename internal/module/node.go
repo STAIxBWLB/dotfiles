@@ -67,10 +67,14 @@ func nodeHome(rc *RunContext) (*os.Root, error) {
 	return root, nil
 }
 
+func nodeTemplates(rc *RunContext) []templatedFile {
+	return []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)}
+}
+
 // Preflight the entire set before creating even the first pnpm directory.
 // Keep the root open for all subsequent comparisons and writes.
 func nodeTargets(rc *RunContext, root *os.Root) ([]templatedFile, []string, error) {
-	files := []templatedFile{pnpmNpmrcFile(rc), bunfigFile(rc)}
+	files := nodeTemplates(rc)
 	for i := range files {
 		files[i].root = root
 		if err := fileutil.ValidateHomeFile(root, files[i].destPath); err != nil {
@@ -97,17 +101,33 @@ func nodeTargets(rc *RunContext, root *os.Root) ([]templatedFile, []string, erro
 	return files, missing, nil
 }
 
-func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
+func checkNodeTargets(rc *RunContext) ([]Change, []string, error) {
 	root, err := nodeHome(rc)
 	if err != nil {
-		return nil, err
+		// A real apply creates a fresh home when saving state. Preview all
+		// targets as missing without creating it or reading unrooted paths.
+		if rc.HomeDir != "" && errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Lstat(rc.HomeDir); errors.Is(statErr, os.ErrNotExist) {
+				var changes []Change
+				for _, f := range nodeTemplates(rc) {
+					changes = append(changes, f.writeChange())
+				}
+				return changes, pnpmDirs(rc), nil
+			}
+		}
+		return nil, nil, err
 	}
 	defer root.Close()
 	files, missing, err := nodeTargets(rc, root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	changes, err := checkTemplatedFiles(rc, files)
+	return changes, missing, err
+}
+
+func (m *NodeModule) Check(ctx context.Context, rc *RunContext) (*CheckResult, error) {
+	changes, missing, err := checkNodeTargets(rc)
 	if err != nil {
 		return nil, err
 	}

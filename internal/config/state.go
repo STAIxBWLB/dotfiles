@@ -853,16 +853,12 @@ func openStateDir(path, home string, explicit bool) (*os.Root, error) {
 	if err := os.MkdirAll(home, 0755); err != nil {
 		return nil, fmt.Errorf("preparing home for %s: %w. Check the selected home and its permissions", path, err)
 	}
-	root, err := os.OpenRoot(home)
+	root, err := openStateHome(home)
 	if err != nil {
-		return nil, fmt.Errorf("opening home for %s: %w. Check the selected home and its permissions", path, err)
-	}
-	defer root.Close()
-	data, err := fileutil.ReadHomeFile(root, path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if err := checkSchemaVersion(path, data); err != nil {
+	defer root.Close()
+	if err := checkHomeSchema(root, path); err != nil {
 		return nil, err
 	}
 	name, err := fileutil.HomeDirName(root, dir)
@@ -1039,6 +1035,34 @@ func CheckSave(path string, state *UserState) error {
 	return checkSchemaDowngrade(path)
 }
 
+// CheckSaveForHome previews a save with the same home override used for the
+// real write. An empty override keeps the default XDG state path.
+func CheckSaveForHome(homeOverride string, state *UserState) error {
+	if homeOverride == "" {
+		return CheckSave(StatePath(), state)
+	}
+	if err := validateStateForSave(state); err != nil {
+		return err
+	}
+	root, err := openStateHome(homeOverride)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return checkHomeSchema(root, StatePathForHome(homeOverride))
+}
+
+func checkHomeSchema(root *os.Root, path string) error {
+	data, err := fileutil.ReadHomeFile(root, path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return checkSchemaVersion(path, data)
+}
+
 // checkSchemaDowngrade refuses to overwrite a state file written by a newer
 // dot. yaml.v3 drops keys it does not know with a nil error, so the loss would
 // otherwise be silent, and the state file physically arrives from other
@@ -1106,18 +1130,25 @@ func LoadStateFrom(path string) (*UserState, error) {
 	return state, nil
 }
 
+func openStateHome(home string) (*os.Root, error) {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, fmt.Errorf("opening home for %s: %w. Check the selected home and its permissions", StatePathForHome(home), err)
+	}
+	return root, nil
+}
+
 // LoadStateForHome reads user state from a specific home directory.
 func LoadStateForHome(homeDir string) (*UserState, error) {
-	path := StatePathForHome(homeDir)
-	root, err := os.OpenRoot(homeDir)
+	root, err := openStateHome(homeDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return &UserState{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("opening home for %s: %w. Check the selected home and its permissions", path, err)
+		return nil, err
 	}
 	defer root.Close()
-	return loadStateWithRoot(path, root)
+	return loadStateWithRoot(StatePathForHome(homeDir), root)
 }
 
 // SaveStateForHome writes user state to a specific home directory atomically.

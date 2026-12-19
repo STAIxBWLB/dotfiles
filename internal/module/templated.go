@@ -41,10 +41,7 @@ func checkTemplatedFiles(rc *RunContext, files []templatedFile) ([]Change, error
 			needed = fileutil.NeedsUpdate(rc.Runner, f.destPath, content)
 		}
 		if needed {
-			changes = append(changes, Change{
-				Description: fmt.Sprintf("write %s", f.destPath),
-				Command:     fmt.Sprintf("%s %s -> %s", f.action(), f.templatePath, f.destPath),
-			})
+			changes = append(changes, f.writeChange())
 		}
 	}
 
@@ -98,6 +95,13 @@ func renderTemplatedFile(rc *RunContext, f templatedFile, data map[string]any) (
 		}
 	}
 	return content, nil
+}
+
+func (f templatedFile) writeChange() Change {
+	return Change{
+		Description: fmt.Sprintf("write %s", f.destPath),
+		Command:     fmt.Sprintf("%s %s -> %s", f.action(), f.templatePath, f.destPath),
+	}
 }
 
 func (f templatedFile) action() string {
