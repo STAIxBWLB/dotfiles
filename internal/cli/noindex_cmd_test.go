@@ -116,8 +116,57 @@ func TestNoindexReportsIncompleteScan(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(home, 0o755) })
 	out, stderr, err := runDotForTest("--home", home, "--color=never", "noindex")
-	if err != nil || strings.Contains(out, "nothing found") || !strings.Contains(stderr, "could not be read") || !strings.Contains(out, "permission denied") {
+	if err != nil || out != "" || !strings.Contains(stderr, "could not be read") || !strings.Contains(stderr, "permission denied") || !strings.Contains(stderr, "ls -ld") {
 		t.Fatalf("noindex on an unreadable home: out=%q stderr=%q err=%v", out, stderr, err)
+	}
+}
+
+func TestNoindexEscapesPathsAndSeparatesWarnings(t *testing.T) {
+	t.Setenv("COLUMNS", "")
+	home := t.TempDir()
+	dir := filepath.Join(home, "workspace", "one\ntwo")
+	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git", filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	// A loop in a typed path also exercises the error returned by Resolve.
+	loop := filepath.Join(dir, ".git")
+	_, _, err := runDotForTest("--home", home, "noindex", loop)
+	if err == nil || strings.Contains(err.Error(), "one\ntwo") || !strings.Contains(err.Error(), `one\ntwo`) {
+		t.Errorf("unescaped argument error: %v", err)
+	}
+	writeCLITestFile(t, filepath.Join(dir, "other", ".git"), "gitdir: ../.git\n")
+	out, stderr, err := runDotForTest("--home", home, "--color=never", "noindex", "-v")
+	if err != nil || strings.Contains(out+stderr, "one\ntwo") || !strings.Contains(out, `one\ntwo/dist`) ||
+		!strings.Contains(stderr, `one\ntwo/.git`) || !strings.Contains(stderr, "ls -ld") || strings.Contains(out, "ls -ld") {
+		t.Fatalf("out=%q stderr=%q err=%v", out, stderr, err)
+	}
+}
+
+func TestNoindexWarnsOnPlistProbeFailure(t *testing.T) {
+	t.Setenv("COLUMNS", "")
+	home := t.TempDir()
+	writeCLITestFile(t, filepath.Join(home, "Library"), "not a directory")
+	_, stderr, err := runDotForTest("--home", home, "noindex", t.TempDir())
+	if err != nil || !strings.Contains(stderr, noindexLabel+".plist") || !strings.Contains(stderr, "ls -ld") {
+		t.Fatalf("plist probe failure: stderr=%q err=%v", stderr, err)
+	}
+}
+
+func TestNoindexVirtualenvAdvice(t *testing.T) {
+	t.Setenv("COLUMNS", "")
+	for _, name := range []string{"venv", "env"} {
+		home := t.TempDir()
+		writeCLITestFile(t, filepath.Join(home, "workspace", name, "pyvenv.cfg"), "")
+		for _, mode := range []string{"--verbose=true", "--verbose=false"} {
+			out, _, err := runDotForTest("--home", home, "noindex", mode)
+			if err != nil || !strings.Contains(out, "recreate") || !strings.Contains(out, ".venv") ||
+				!strings.Contains(out, "Search Privacy") || strings.Contains(out, "move them") {
+				t.Fatalf("%s %s: out=%q err=%v", name, mode, out, err)
+			}
+		}
 	}
 }
 
@@ -205,12 +254,55 @@ func TestNoindexUninstallDryRunChangesNothing(t *testing.T) {
 		if err != nil || !strings.Contains(out, "would remove ") || !strings.Contains(out, filepath.Join("LaunchAgents", noindexLabel+".plist")) {
 			t.Fatalf("%v: out=%q err=%v, want a preview naming the plist", args, out, err)
 		}
+		if strings.Contains(out, "launchctl bootout "+guiTarget()+"/"+noindexLabel) != (args[0] != "--home") {
+			t.Errorf("%v: bootout preview for wrong domain: %q", args, out)
+		}
 		if _, err := os.Stat(plist); err != nil {
 			t.Fatalf("%v removed the plist: %v", args, err)
 		}
 	}
 	if len(*calls) != 0 {
 		t.Fatalf("dry run called launchctl: %v", *calls)
+	}
+}
+
+func TestNoindexRejectsEmptyHome(t *testing.T) {
+	plist := leftoverPlist(t)
+	calls := fakeLaunchctl(t, nil, launchctlNoSuchService)
+	for _, args := range [][]string{{"noindex"}, {"noindex", "setup"}, {"noindex", "uninstall"}} {
+		_, _, err := runDotForTest(append([]string{"--home="}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "--home") || !strings.Contains(err.Error(), "empty") {
+			t.Errorf("%v accepted empty --home or gave no repair step: %v", args, err)
+		}
+	}
+	if _, err := os.Stat(plist); err != nil || len(*calls) > 0 {
+		t.Fatalf("empty home touched caller's job: calls=%v stat=%v", *calls, err)
+	}
+}
+
+func TestNoindexUninstallConfinesPlist(t *testing.T) {
+	for _, parent := range []string{"Library", "Library/LaunchAgents"} {
+		t.Run(parent, func(t *testing.T) {
+			other := t.TempDir()
+			plist := noindexPlistPath(other)
+			writeCLITestFile(t, plist, "keep")
+			home := t.TempDir()
+			link := filepath.Join(home, parent)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(other, parent), link); err != nil {
+				t.Fatal(err)
+			}
+			calls := fakeLaunchctl(t, nil, launchctlNoSuchService)
+			_, _, err := runDotForTest("--home", home, "noindex", "uninstall")
+			if err == nil || !strings.Contains(err.Error(), "LaunchAgents") || !strings.Contains(err.Error(), "check") {
+				t.Errorf("expected scoped error with repair step: %v", err)
+			}
+			if b, err := os.ReadFile(plist); err != nil || string(b) != "keep" || len(*calls) != 0 {
+				t.Fatalf("foreign job changed: calls=%v plist=%q err=%v", *calls, b, err)
+			}
+		})
 	}
 }
 
