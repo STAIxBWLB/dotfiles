@@ -242,6 +242,15 @@ func replaceHomeFile(root *os.Root, name, path string, content []byte, mode os.F
 	}
 	if err == nil && expected == nil {
 		err = publishNewHomeFile(root, tmpName, name, path)
+		if err != nil {
+			var leftover *leftoverTempNameError
+			if errors.As(err, &leftover) {
+				// The publish reported on itself: the target holds the content and
+				// only its temporary name is left, which the "replacing …" wrap
+				// below would deny.
+				return err
+			}
+		}
 	}
 	if err == nil && expected != nil {
 		// ponytail: known ceiling. See docs/CEILINGS.md (replacing a home file keeps a check-then-rename window).
@@ -269,11 +278,28 @@ func publishNewHomeFile(root *os.Root, tmpName, name, path string) error {
 		return err
 	}
 	// The link published the requested file, so a removal that fails leaves an
-	// extra name beside it, not an unwritten target: reporting "replacing …"
-	// here would tell the user the write did not happen when it did.
-	_ = root.Remove(tmpName)
+	// extra name beside it, not an unwritten target. checkHomeFile accepts only
+	// a file with one link, so that leftover is what later runs refuse until it
+	// is deleted, and the failure names it.
+	if err := root.Remove(tmpName); err != nil {
+		return &leftoverTempNameError{target: path, temp: filepath.Join(root.Name(), tmpName), err: err}
+	}
 	return nil
 }
+
+// leftoverTempNameError reports a home file that reached its final name while
+// the temporary name dot wrote it under stayed behind.
+type leftoverTempNameError struct {
+	target string
+	temp   string
+	err    error
+}
+
+func (e *leftoverTempNameError) Error() string {
+	return fmt.Sprintf("%s holds the requested content, but its temporary name %s was left behind: %v. Delete that temporary file so later runs accept %s again", e.target, e.temp, e.err, e.target)
+}
+
+func (e *leftoverTempNameError) Unwrap() error { return e.err }
 
 // EnsureHomeFile keeps the original descriptor live through backup and
 // replacement so a different file cannot reuse its identity during the check.
