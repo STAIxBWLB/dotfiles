@@ -244,6 +244,58 @@ func TestInterleavedModelProbesSameRoute(t *testing.T) {
 	}
 }
 
+// The user switches aliases while the old run is still probing. A late
+// result belongs in its own cache entry, without selecting that alias again.
+func TestInterleavedModelProbesAliasSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   int32
+	}{
+		{"during original request", 2},
+		{"while waiting for another agent", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := Options{Home: t.TempDir(), Probe: true, History: true}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if n == tc.at {
+					next := Target{Agent: "pi", BaseURL: "http://" + r.Host, Model: "b", Key: KeySource{Literal: testKey}}
+					run, err := Inspect(r.Context(), []Target{next}, opts)
+					if err != nil || len(run.Changes) != 2 {
+						t.Error("the concurrent probe must record the alias and backend change")
+					}
+				}
+				if n == tc.at+1 {
+					fmt.Fprint(w, `{"model":"backend-b"}`)
+					return
+				}
+				fmt.Fprint(w, `{"model":"backend-a"}`)
+			}))
+			defer server.Close()
+			a := Target{Agent: "pi", BaseURL: server.URL, Model: "a", Key: KeySource{Literal: testKey}}
+			b := a
+			b.Model = "b"
+			other := a
+			other.Agent, other.Model = "qwen", "other"
+			inspectFixture(t, opts, a)
+			late := inspectFixture(t, opts, a, other)
+			opts.Probe = false
+			current := inspectFixture(t, opts, b, other)
+			previous := inspectFixture(t, opts, a)
+			if len(late.Changes) != 0 || len(current.Changes) != 0 || current.Agents[0].ResolvedModel != "backend-b" ||
+				len(current.History) != 2 || current.History[0].Field != "configured_model" ||
+				current.History[0].Was != "a" || current.History[0].Now != "b" || !slices.Equal(late.History, current.History) {
+				t.Error("the old run reversed the selected alias or its history")
+			}
+			if !previous.Agents[0].ObservedAt.Equal(late.Agents[0].ObservedAt) || previous.Agents[0].ResolvedModel != "backend-a" ||
+				!current.Agents[1].ObservedAt.Equal(late.Agents[1].ObservedAt) || calls.Load() != 4 {
+				t.Error("the old run lost an observation")
+			}
+		})
+	}
+}
+
 func TestModelStateLockContention(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ai", "models.json")
 	release, err := lockModelState(t.Context(), file)
