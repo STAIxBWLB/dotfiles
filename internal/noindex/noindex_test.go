@@ -135,6 +135,17 @@ func TestScanProbesEnvDir(t *testing.T) {
 	equal(t, found(root, scan(Options{WalkRoots: []string{root}})), []string{"env python/env"})
 }
 
+func TestScanNamesFailedEnvProbeAndKeepsWalking(t *testing.T) {
+	root := tree(t, "env/target")
+	probe := filepath.Join(root, "env/pyvenv.cfg")
+	if err := os.Symlink("pyvenv.cfg", probe); err != nil {
+		t.Fatal(err)
+	}
+	res := Scan(Options{WalkRoots: []string{root}})
+	equal(t, unreadable(res), []string{probe})
+	equal(t, found(root, res.Findings), []string{"target env/target"})
+}
+
 // Deliverables land in build/ and out/ (rendered decks, exports), so those are
 // not reported even though `dot clean` treats them as junk.
 func TestScanLeavesDeliverableDirsAlone(t *testing.T) {
@@ -385,6 +396,23 @@ func TestScanNamesWorktreeItCannotClassify(t *testing.T) {
 	equal(t, unreadable(res), []string{filepath.Join(locked, "wt/commondir")})
 }
 
+func TestScanNamesMissingGitdir(t *testing.T) {
+	root := tree(t, "checkout/target")
+	write(t, filepath.Join(root, "checkout/.git"), "gitdir: ../offline\n")
+	res := Scan(Options{WalkRoots: []string{root}})
+	equal(t, unreadable(res), []string{filepath.Join(root, "offline")})
+	equal(t, found(root, res.Findings), []string{"target checkout/target"})
+}
+
+// Opening through a non-directory fails even as root, independent of mode bits.
+func TestReadGitPointerOpenError(t *testing.T) {
+	root := tree(t)
+	write(t, filepath.Join(root, "file"), "")
+	if _, err := readGitPointer(filepath.Join(root, "file/.git")); !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("open failure was lost: %v", err)
+	}
+}
+
 // A .git that is not a small regular file is never read.
 func TestReadGitPointerRefusesSpecialFiles(t *testing.T) {
 	root := tree(t, "fifo", "big")
@@ -475,6 +503,43 @@ func TestScanJudgesRootAliasByStoredName(t *testing.T) {
 		t.Skip("volume is case-sensitive")
 	}
 	equal(t, found(root, scan(Options{WalkRoots: []string{alias}})), []string{"dist b/DIST"})
+}
+
+// The typed name matches a pattern exactly but the on-disk name does not.
+func TestScanExactTypedPatternUsesStoredName(t *testing.T) {
+	root := tree(t, "DIST/target", "cache.NOINDEX/project/dist")
+	if _, err := os.Stat(filepath.Join(root, "dist")); err != nil {
+		t.Skip("volume is case-sensitive")
+	}
+	for _, tc := range []struct{ typed, want string }{
+		{"dist", "target dist/target"},
+		{"cache.noindex/project", "dist cache.noindex/project/dist"},
+	} {
+		t.Run(tc.typed, func(t *testing.T) {
+			res := Scan(Options{WalkRoots: []string{filepath.Join(root, tc.typed)}})
+			equal(t, unreadable(res), nil)
+			equal(t, found(root, res.Findings), []string{tc.want})
+		})
+	}
+}
+
+func TestScanLooksUpExactTypedComponents(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	root := tree(t, "parent/dist/sub/target", "parent/cache.noindex/sub", "parent/target")
+	parent := filepath.Join(root, "parent")
+	if err := os.Chmod(parent, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	for _, name := range []string{"dist/sub", "cache.noindex/sub", "target"} {
+		t.Run(name, func(t *testing.T) {
+			res := Scan(Options{WalkRoots: []string{filepath.Join(parent, name)}})
+			equal(t, unreadable(res), []string{parent})
+			equal(t, found(root, res.Findings), nil)
+		})
+	}
 }
 
 // When the stored spelling of a .noindex name cannot be read, the root is
