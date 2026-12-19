@@ -28,6 +28,9 @@ func TestAIFamilyRetired(t *testing.T) {
 		{"preview status", []string{"status", "--dry-run"}, []string{"asuite status --read-only"}},
 		{"help", []string{"--help"}, []string{"asuite status"}},
 		{"unknown", []string{"unknown"}, []string{"asuite status"}},
+		{"incompatible", []string{"install", "--adopt", "--all"}, []string{"asuite status"}},
+		{"invalid version", []string{"install", "amem", "--version", "latest"}, []string{maintenance + "install <id> --version X.Y.Z"}},
+		{"invalid flag", []string{"update", "--unknown"}, []string{"asuite status"}},
 		{"invalid id", []string{"install", "--", "--adopt"}, []string{"asuite status"}},
 		{"unsafe", []string{"update", "$(unsafe)"}, []string{"asuite status"}},
 	} {
@@ -62,20 +65,27 @@ func TestAIFamilyRetired(t *testing.T) {
 func TestAIFamilyRetiredHome(t *testing.T) {
 	_, log := suiteCLIFixture(t)
 	home := filepath.Join(t.TempDir(), "selected home")
-	t.Setenv("DOTFILES_HOME", home)
-	for _, args := range [][]string{
-		{"--dry-run", "ai", "family", "update"},
-		{"ai", "family", "update", "--home", home, "--dry-run"},
-		{"--home", home, "ai", "family", "update", "--dry-run"},
+	other := t.TempDir()
+	for _, tc := range []struct {
+		env  string
+		args []string
+		want string
+	}{
+		{home, []string{"--dry-run", "ai", "family", "update"}, "asuite update --dry-run"},
+		{other, []string{"ai", "family", "update", "--home", home, "--dry-run"}, "asuite update --dry-run"},
+		{other, []string{"--home", home, "ai", "family", "update", "--dry-run"}, "asuite update --dry-run"},
+		{other, []string{"ai", "family", "status", "--home", home}, "asuite status"},
 	} {
-		if len(args) > 4 {
-			t.Setenv("DOTFILES_HOME", t.TempDir())
-		}
-		_, _, err := runDotForTest(args...)
+		t.Setenv("DOTFILES_HOME", tc.env)
+		_, _, err := runDotForTest(tc.args...)
 		if err == nil || !strings.Contains(err.Error(), "/usr/bin/env -i HOME="+shellQuote(home)) ||
-			!strings.Contains(err.Error(), "asuite update --dry-run") || strings.Contains(err.Error(), "dot admit") {
-			t.Errorf("%v: %v", args, err)
+			!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "dot admit") {
+			t.Errorf("%v: %v", tc.args, err)
 		}
+	}
+	_, _, err := runDotForTest("--home", home, "ai", "family", "install", "amem")
+	if err == nil || !hasScopedSuiteInstall(err.Error(), home, "amem") {
+		t.Errorf("unscoped install: %v", err)
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Errorf("asuite ran: %v", err)

@@ -10,8 +10,8 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/toolversion"
 )
 
-// AresPinnedVersion is the oldest @staix/agent-research release dot supports. dot never installs it
-// outside `dot ai family install ares`. The `ares mcp` and `ares setup <host>` forms printed here match
+// AresPinnedVersion is the oldest @staix/agent-research release dot supports.
+// asuite installs ares. The `ares mcp` and `ares setup <host>` forms printed here match
 // the 0.1.0 release (tag v0.1.0). It is only the fallback floor: the version and the tool list come
 // from the installed release's manifest (`ares manifest --json`), so a new ares release needs no dot
 // release.

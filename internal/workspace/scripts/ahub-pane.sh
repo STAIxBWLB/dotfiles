@@ -11,7 +11,7 @@ root="${2:?missing project root}"
 shift 2
 
 if ! command -v ahub >/dev/null 2>&1; then
-  echo "ahub is not installed. Install it with: dot ai family install ahub"
+  echo "ahub is not installed. Run dot admit --class maintenance -- asuite install ahub"
   exit 0
 fi
 

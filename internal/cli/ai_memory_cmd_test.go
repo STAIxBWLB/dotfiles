@@ -104,6 +104,10 @@ func TestAgentsApplyLeavesSuiteBlocksUnchangedWithoutValidInput(t *testing.T) {
 			if err != nil || !strings.Contains(out+stderr, "family instruction blocks left unchanged") {
 				t.Fatalf("apply = %q %q, %v", out, stderr, err)
 			}
+			if tc.name == "foreign marker" && (!strings.Contains(out+stderr, "dot admit --class maintenance -- /usr/bin/env -i HOME="+shellQuote(home)) ||
+				!strings.Contains(out+stderr, "asuite update amem")) {
+				t.Fatalf("missing scoped asuite update hint: %s", out+stderr)
+			}
 			if got := readFile(t, ssot); got != body {
 				t.Fatalf("apply changed the SSOT: %q", got)
 			}
@@ -439,7 +443,7 @@ func TestMemoryInstallWithoutAmemOnPathExplainsTheExactInstall(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := writeAgentsConfig(t, home, "kiro")
 	_, errOut, err := runDotForTest("--home", home, "--config", cfg, "ai", "mcp", "install", "amem")
-	if err == nil || !strings.Contains(err.Error()+errOut, "dot ai family install amem --home "+shellQuote(home)) {
+	if err == nil || !hasScopedSuiteInstall(err.Error()+errOut, home, "amem") {
 		t.Fatalf("no actionable message: %v\n%s", err, errOut)
 	}
 	if _, statErr := os.Stat(filepath.Join(home, ".kiro")); statErr == nil {
@@ -761,7 +765,7 @@ func TestRetiredAddonIsRefusedWithTheReason(t *testing.T) {
 		{"update, saved selection", []string{"--config", configured, "ai", "update", "--dry-run", "--tool", "ponytail"}, "dot no longer manages it"},
 		{"setup, fresh home, no --agents", []string{"ai", "setup", "--non-interactive", "--tools", "ponytail", "--dry-run"}, "dot no longer manages it"},
 		{"update, fresh home", []string{"ai", "update", "--dry-run", "--tool", "ponytail"}, "dot no longer manages it"},
-		{"update, claude-mem", []string{"ai", "update", "--dry-run", "--tool", "claude-mem"}, "dot ai family install amem"},
+		{"update, claude-mem", []string{"ai", "update", "--dry-run", "--tool", "claude-mem"}, "dot admit --class maintenance -- asuite install amem"},
 		{"setup, ripwire", []string{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ripwire", "--dry-run"}, "alean engine install"},
 		{"setup, ocr", []string{"ai", "setup", "--non-interactive", "--agents=", "--tools", "ocr", "--dry-run"}, "dot no longer manages Open Code Review"},
 		{"update, gsd", []string{"ai", "update", "--dry-run", "--tool", "gsd"}, "dot no longer manages GSD"},

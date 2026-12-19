@@ -285,9 +285,9 @@ func TestAskillCapabilitiesFailClosed(t *testing.T) {
 		name, output, status, detail string
 		installed                    bool
 	}{
-		{"missing", "", "deferred-prerequisite", "dot ai family install askill", false},
-		{"old schema", `{"schemaVersion":1,"targets":["claude"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "dot ai family update askill", true},
-		{"missing list", `{"schemaVersion":2,"targets":["claude"],"selectedSync":true}`, "deferred-askill-capability", "dot ai family update askill", true},
+		{"missing", "", "deferred-prerequisite", "asuite install askill", false},
+		{"old schema", `{"schemaVersion":1,"targets":["claude"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "asuite update askill", true},
+		{"missing list", `{"schemaVersion":2,"targets":["claude"],"selectedSync":true}`, "deferred-askill-capability", "asuite update askill", true},
 		{"unsupported target", `{"schemaVersion":2,"targets":["codex"],"selectedSync":true,"list":true}`, "deferred-askill-capability", "advertised targets: codex", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,6 +305,9 @@ func TestAskillCapabilitiesFailClosed(t *testing.T) {
 			r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
 			if r.Status != tc.status || !strings.Contains(r.Detail, tc.detail) {
 				t.Fatal(r)
+			}
+			if strings.HasPrefix(tc.detail, "asuite ") && !strings.Contains(r.Detail, "dot admit --class maintenance -- "+e.SuiteCommandPrefix()+tc.detail) {
+				t.Fatalf("unscoped askill hint = %q", r.Detail)
 			}
 		})
 	}
@@ -448,7 +451,7 @@ func TestAskillSetupRejectsIncompleteReports(t *testing.T) {
 			return body, nil
 		}
 		r := e.skills(context.Background(), config.AIToolingConfig{Agents: []string{"claude"}, Skills: []string{"x"}}, Ensure)
-		if r.Status != "unknown" || !strings.Contains(r.Detail, "dot ai family update askill") {
+		if r.Status != "unknown" || !strings.Contains(r.Detail, "dot admit --class maintenance -- "+e.SuiteCommandPrefix()+"asuite update askill") {
 			t.Fatalf("%s: %+v", body, r)
 		}
 	}
@@ -761,7 +764,7 @@ printf '%%s\n' '{"schemaVersion":2,"targets":["claude"],"selectedSync":true,"lis
 					t.Errorf("diagnostic %q missing %q", detail, want)
 				}
 			}
-			for _, unwanted := range []string{"private preamble", "discard me", "dot ai family update askill"} {
+			for _, unwanted := range []string{"private preamble", "discard me", "asuite update askill"} {
 				if strings.Contains(detail, unwanted) {
 					t.Errorf("diagnostic %q contains %q", detail, unwanted)
 				}

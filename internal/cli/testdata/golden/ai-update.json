@@ -4,7 +4,7 @@
       "id": "shared-skills",
       "kind": "skills",
       "status": "deferred-prerequisite",
-      "detail": "askill is required; run dot ai family install askill"
+      "detail": "askill is required. Run dot admit --class maintenance -- asuite install askill"
     }
   ],
   "failed": 0,

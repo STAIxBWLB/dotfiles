@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 
@@ -464,7 +465,7 @@ type SuiteBlockResult struct {
 	PreviewSSOT []byte // proposed source when a dry run would change it
 }
 
-var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var errUnexpectedSuiteMarker = errors.New("unexpected managed marker in asuite block")
 var dotBlockMarker = regexp.MustCompile(`<!-- dotfiles:[^\r\n]*?:(?:start|end) -->`)
 
 // Match each end to its own start. An unrelated end cannot close an
@@ -510,11 +511,16 @@ func (m *AgentsManager) ApplySuiteBlocks(blocks []SuiteInstructionBlock, dryRun 
 	seen := make(map[string]bool, len(blocks))
 	next := string(raw)
 	for _, block := range blocks {
-		if !suiteToolID.MatchString(block.Tool) || seen[block.Tool] || strings.TrimSpace(block.Text) == "" {
+		if !aitooling.ValidSuiteToolID(block.Tool) || seen[block.Tool] || strings.TrimSpace(block.Text) == "" {
 			return SuiteBlockResult{Warning: "family instruction blocks left unchanged: invalid or duplicate asuite block; check asuite blocks --json"}, nil
 		}
 		seen[block.Tool] = true
 		next, err = patchSuiteInstructionBlock(next, block)
+		if errors.Is(err, errUnexpectedSuiteMarker) {
+			suite := aitooling.New(aitooling.Options{HomeDir: m.homeDir(), ExplicitHome: m.ExplicitHome})
+			err = fmt.Errorf("%w for %s. Inspect %sasuite blocks --json and run %s",
+				err, block.Tool, suite.SuiteCommandPrefix(), suite.SuiteMutationHint("update "+block.Tool))
+		}
 		if err != nil {
 			return SuiteBlockResult{Warning: fmt.Sprintf("family instruction blocks left unchanged in %s: %v", path, err)}, nil
 		}
@@ -597,7 +603,7 @@ func patchSuiteInstructionBlock(content string, block SuiteInstructionBlock) (st
 		return "", fmt.Errorf("empty asuite block for %s; check asuite blocks --json", block.Tool)
 	}
 	if dotBlockMarker.MatchString(text) {
-		return "", fmt.Errorf("unexpected managed marker in asuite block for %s; inspect asuite blocks --json and update the affected package with dot ai family update %s", block.Tool, block.Tool)
+		return "", errUnexpectedSuiteMarker
 	}
 	newline := "\n"
 	if strings.Contains(content, "\r\n") {
