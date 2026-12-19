@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -238,9 +239,12 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 		report.Changes = append(report.Changes, changes...)
 		if fresh && !superseded {
 			if keepSelection {
-				// Refresh just the old alias's cache. The other run owns
-				// the selection and already recorded its history.
-				s.remember(row, nil)
+				// The concurrent run recorded the switch. Keep this
+				// alias's observation and its backend changes in history.
+				changes = slices.DeleteFunc(changes, func(c Change) bool {
+					return c.Field == "configured_model"
+				})
+				s.remember(row, changes)
 				s.Last[t.Agent] = selected
 			} else {
 				s.remember(row, changes)
