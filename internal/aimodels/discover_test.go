@@ -126,8 +126,9 @@ func TestDiscoverMalformedConfigKeepsReading(t *testing.T) {
 }
 
 func TestDiscoverNilGetenvReadsProcessEnv(t *testing.T) {
-	t.Setenv("OPENCODE_CONFIG_DIR", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
+	for _, name := range []string{"QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
 	targets, errs := Discover(fixturePath("home"), nil)
 	if len(errs) != 0 || len(targets) != 4 {
 		t.Fatalf("nil getenv yielded %d targets, errors %v", len(targets), errs)
@@ -178,6 +179,135 @@ func TestDiscoverOpencodeOverrides(t *testing.T) {
 				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
 			}
 		})
+	}
+}
+
+// TestDiscoverAgentHomeOverrides pins the three agent-home overrides discovery
+// resolves the way `dot ai suite doctor` does: the variable moves where the
+// agent keeps its config, `~` means home, and a relative value is ignored.
+func TestDiscoverAgentHomeOverrides(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, home string) (env map[string]string, want Target)
+	}{
+		{
+			name: "QWEN_HOME relocates qwen settings",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				dir := filepath.Join(home, "qwen-alt")
+				writeFixture(t, filepath.Join(dir, "settings.json"),
+					`{"model": {"name": "coding", "baseUrl": "http://qwen-home.gateway.test:8443/v1"}}`)
+				return map[string]string{"QWEN_HOME": dir}, Target{
+					Agent: "qwen", BaseURL: "http://qwen-home.gateway.test:8443/v1", Model: "coding",
+					Source: filepath.Join(dir, "settings.json"),
+				}
+			},
+		},
+		{
+			name: "QWEN_HOME of ~ is home itself",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				writeFixture(t, filepath.Join(home, "settings.json"),
+					`{"model": {"name": "coding", "baseUrl": "http://qwen-tilde.gateway.test:8443/v1"}}`)
+				return map[string]string{"QWEN_HOME": "~"}, Target{
+					Agent: "qwen", BaseURL: "http://qwen-tilde.gateway.test:8443/v1", Model: "coding",
+					Source: filepath.Join(home, "settings.json"),
+				}
+			},
+		},
+		{
+			name: "QWEN_HOME under ~ resolves below home",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				dir := filepath.Join(home, "qwen-tilde")
+				writeFixture(t, filepath.Join(dir, "settings.json"),
+					`{"model": {"name": "coding", "baseUrl": "http://qwen-slash.gateway.test:8443/v1"}}`)
+				return map[string]string{"QWEN_HOME": "~/qwen-tilde"}, Target{
+					Agent: "qwen", BaseURL: "http://qwen-slash.gateway.test:8443/v1", Model: "coding",
+					Source: filepath.Join(dir, "settings.json"),
+				}
+			},
+		},
+		{
+			name: "a relative QWEN_HOME is ignored",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				writeFixture(t, filepath.Join(home, ".qwen", "settings.json"),
+					`{"model": {"name": "coding", "baseUrl": "http://qwen-default.gateway.test:8443/v1"}}`)
+				return map[string]string{"QWEN_HOME": "qwen-relative"}, Target{
+					Agent: "qwen", BaseURL: "http://qwen-default.gateway.test:8443/v1", Model: "coding",
+					Source: filepath.Join(home, ".qwen", "settings.json"),
+				}
+			},
+		},
+		{
+			name: "PI_CODING_AGENT_DIR relocates pi's settings",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				dir := filepath.Join(home, "pi-alt")
+				writeFixture(t, filepath.Join(dir, "settings.json"), `{"defaultProvider": "lab", "defaultModel": "coding"}`)
+				writeFixture(t, filepath.Join(dir, "models.json"),
+					`{"providers": {"lab": {"baseUrl": "http://pi-home.gateway.test:8443/v1"}}}`)
+				return map[string]string{"PI_CODING_AGENT_DIR": dir}, Target{
+					Agent: "pi", BaseURL: "http://pi-home.gateway.test:8443/v1", Model: "coding",
+					Source: filepath.Join(dir, "models.json"),
+				}
+			},
+		},
+		{
+			name: "JCODE_HOME relocates jcode's config",
+			setup: func(t *testing.T, home string) (map[string]string, Target) {
+				dir := filepath.Join(home, "jcode-alt")
+				writeFixture(t, filepath.Join(dir, "config.toml"),
+					"[provider]\ndefault_provider = \"lab\"\n\n[providers.lab]\nbase_url = \"http://jcode-home.gateway.test:8443/v1\"\ndefault_model = \"lab/coding\"\n")
+				return map[string]string{"JCODE_HOME": dir}, Target{
+					Agent: "jcode", BaseURL: "http://jcode-home.gateway.test:8443/v1", Model: "lab/coding",
+					Source: filepath.Join(dir, "config.toml"),
+				}
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			env, want := c.setup(t, home)
+			getenv := func(name string) string { return env[name] }
+			targets, errs := Discover(home, getenv)
+			if len(errs) != 0 {
+				t.Fatalf("Discover returned errors: %v", errs)
+			}
+			if !reflect.DeepEqual(targets, []Target{want}) {
+				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, []Target{want})
+			}
+		})
+	}
+}
+
+// TestDiscoverOpencodeReadsConfigJSON pins the first file opencode's global
+// loader merges: a provider endpoint or model selection kept in config.json is
+// read, and the later opencode.json still wins for the key it sets.
+func TestDiscoverOpencodeReadsConfigJSON(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, filepath.Join(dir, "config.json"), `{
+  "model": "lab/legacy",
+  "provider": {"lab": {"options": {"baseURL": "http://legacy.gateway.test:8443/v1"}}}
+}`)
+	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
+  "provider": {"lab": {"options": {"baseURL": "http://current.gateway.test:8443/v1"}}}
+}`)
+	getenv := func(name string) string {
+		if name == "OPENCODE_CONFIG_DIR" {
+			return dir
+		}
+		return ""
+	}
+	targets, errs := Discover(t.TempDir(), getenv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "opencode",
+		BaseURL: "http://current.gateway.test:8443/v1",
+		Model:   "legacy",
+		Source:  filepath.Join(dir, "opencode.json"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
 	}
 }
 
@@ -716,8 +846,9 @@ func TestDiscoverPermissionDeniedNamesFile(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
 	targets, errs := Discover(home, noEnv)
-	if len(targets) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
-		t.Fatalf("want one error naming %s, got targets %#v, errors %v", path, targets, errs)
+	if len(targets) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), path) ||
+		!strings.Contains(errs[0].Error(), "check that the file is readable") {
+		t.Fatalf("want one error naming %s and the next step, got targets %#v, errors %v", path, targets, errs)
 	}
 }
 
@@ -737,8 +868,9 @@ func TestDiscoverUnreadableConfigNamesFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, errs := Discover(home, noEnv)
-			if len(errs) != 1 || !strings.Contains(errs[0].Error(), path) {
-				t.Fatalf("want one error naming %s, got %v", path, errs)
+			if len(errs) != 1 || !strings.Contains(errs[0].Error(), path) ||
+				!strings.Contains(errs[0].Error(), "check that the file is readable") {
+				t.Fatalf("want one error naming %s and the next step, got %v", path, errs)
 			}
 		})
 	}
@@ -1037,6 +1169,90 @@ func TestDiscoverPiUnknownProviderYieldsNoTarget(t *testing.T) {
 			targets, errs := Discover(home, noEnv)
 			if len(targets) != 0 || len(errs) != 0 {
 				t.Fatalf("yielded targets %#v, errors %v", targets, errs)
+			}
+		})
+	}
+}
+
+// TestDiscoverJcodeSpacedTableHeader pins the TOML spelling `[providers . lab]`
+// and `[[providers . lab . models]]`: only the spacing around the dots differs
+// from the tables discovery reads.
+func TestDiscoverJcodeSpacedTableHeader(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".jcode", "config.toml")
+	writeFixture(t, path, "[provider]\ndefault_provider = \"lab\"\n\n[[providers . lab . models]]\nid = \"coding\"\nname = \"Spaced Combo\"\n\n[providers . lab]\nbase_url = \"http://spaced.gateway.test:8443/v1\"\ndefault_model = \"coding\"\n")
+	targets, errs := Discover(home, noEnv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "jcode",
+		BaseURL: "http://spaced.gateway.test:8443/v1",
+		Model:   "coding",
+		Label:   "Spaced Combo",
+		Source:  path,
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+// TestDiscoverJcodeProvidersTable pins what a [providers] table may hold: an
+// empty section beside the per-provider tables is read, while an entry written
+// inside it is refused by file instead of dropped, because dropping it would
+// hide the provider default_provider names.
+func TestDiscoverJcodeProvidersTable(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		want    Target
+		wantErr string
+	}{
+		{
+			name: "empty section beside provider tables",
+			text: "[providers]\n\n[provider]\ndefault_provider = \"lab\"\n\n[providers.lab]\nbase_url = \"http://inline.gateway.test:8443/v1\"\ndefault_model = \"coding\"\n",
+			want: Target{Agent: "jcode", BaseURL: "http://inline.gateway.test:8443/v1", Model: "coding"},
+		},
+		{
+			name:    "inline table entry",
+			text:    "[provider]\ndefault_provider = \"lab\"\n\n[providers]\nlab = { base_url = \"http://inline.gateway.test:8443/v1\", default_model = \"coding\" }\n",
+			wantErr: "provider entries under [providers] are not supported",
+		},
+		{
+			name:    "dotted key entry",
+			text:    "[provider]\ndefault_provider = \"lab\"\n\n[providers]\nlab.base_url = \"http://inline.gateway.test:8443/v1\"\n",
+			wantErr: "provider entries under [providers] are not supported",
+		},
+		{
+			name:    "array of tables",
+			text:    "[provider]\ndefault_provider = \"lab\"\n\n[[providers]]\nbase_url = \"http://inline.gateway.test:8443/v1\"\n",
+			wantErr: "providers written as an array of tables is not supported",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, ".jcode", "config.toml")
+			writeFixture(t, path, c.text)
+			targets, errs := Discover(home, noEnv)
+			if c.wantErr != "" {
+				if len(targets) != 0 || len(errs) != 1 {
+					t.Fatalf("yielded targets %#v, errors %v", targets, errs)
+				}
+				for _, fragment := range []string{path, c.wantErr, "fix the file so discovery reads this agent again"} {
+					if !strings.Contains(errs[0].Error(), fragment) {
+						t.Fatalf("error %q does not name %q", errs[0], fragment)
+					}
+				}
+				return
+			}
+			if len(errs) != 0 {
+				t.Fatalf("Discover returned errors: %v", errs)
+			}
+			want := c.want
+			want.Source = path
+			if !reflect.DeepEqual(targets, []Target{want}) {
+				t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, []Target{want})
 			}
 		})
 	}

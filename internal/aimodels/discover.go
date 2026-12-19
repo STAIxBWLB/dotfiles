@@ -30,8 +30,9 @@ type Target struct {
 	Source  string // config file the target came from
 }
 
-// Discover reads each agent's config under home, honoring env overrides
-// (OPENCODE_CONFIG_DIR, XDG_CONFIG_HOME). A missing config yields no target;
+// Discover reads each agent's config under home, honoring the home override
+// each agent itself honors (QWEN_HOME, PI_CODING_AGENT_DIR, JCODE_HOME,
+// OPENCODE_CONFIG_DIR) and XDG_CONFIG_HOME. A missing config yields no target;
 // an unreadable or malformed one yields an error naming the file, and the
 // other agents are still read.
 func Discover(home string, getenv func(string) string) ([]Target, []error) {
@@ -46,11 +47,29 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 			errs = append(errs, err)
 		}
 	}
-	add(discoverQwen(home))
-	add(discoverPi(home))
-	add(discoverJcode(home))
+	add(discoverQwen(agentDir(home, getenv("QWEN_HOME"), filepath.Join(home, ".qwen"))))
+	add(discoverPi(agentDir(home, getenv("PI_CODING_AGENT_DIR"), filepath.Join(home, ".pi", "agent"))))
+	add(discoverJcode(agentDir(home, getenv("JCODE_HOME"), filepath.Join(home, ".jcode"))))
 	add(discoverOpencode(home, getenv))
 	return targets, errs
+}
+
+// agentDir is the directory an agent keeps its config in: its home override
+// when that is set to an absolute path, the home-relative default otherwise.
+// `dot ai suite doctor` resolves the same three overrides, so discovery reports
+// the file the agent reads rather than a stale default one. A relative override
+// is ignored, because the agent resolves none from it.
+func agentDir(home, override, fallback string) string {
+	if override == "~" {
+		return home
+	}
+	if rel, ok := strings.CutPrefix(override, "~/"); ok {
+		return filepath.Join(home, rel)
+	}
+	if !filepath.IsAbs(override) {
+		return fallback
+	}
+	return filepath.Clean(override)
 }
 
 type qwenSettings struct {
@@ -175,8 +194,8 @@ func qwenSelectedProtocol(settings qwenSettings, candidates []qwenCandidate) str
 	return selected
 }
 
-func discoverQwen(home string) ([]Target, error) {
-	path := filepath.Join(home, ".qwen", "settings.json")
+func discoverQwen(dir string) ([]Target, error) {
+	path := filepath.Join(dir, "settings.json")
 	data, present, err := readAgentFile(path)
 	if err != nil || !present {
 		return nil, err
@@ -251,7 +270,7 @@ func discoverQwen(home string) ([]Target, error) {
 		break
 	}
 	if target.Key.Env != "" {
-		target.Key.DotEnv = filepath.Join(home, ".qwen", ".env")
+		target.Key.DotEnv = filepath.Join(dir, ".env")
 	}
 	if target.BaseURL == "" {
 		target.BaseURL = settings.Security.Auth.BaseURL
@@ -280,8 +299,8 @@ type piProvider struct {
 	} `json:"models"`
 }
 
-func discoverPi(home string) ([]Target, error) {
-	settingsPath := filepath.Join(home, ".pi", "agent", "settings.json")
+func discoverPi(dir string) ([]Target, error) {
+	settingsPath := filepath.Join(dir, "settings.json")
 	data, present, err := readAgentFile(settingsPath)
 	if err != nil || !present {
 		return nil, err
@@ -293,7 +312,7 @@ func discoverPi(home string) ([]Target, error) {
 	if settings.DefaultProvider == "" || settings.DefaultModel == "" {
 		return nil, nil
 	}
-	modelsPath := filepath.Join(home, ".pi", "agent", "models.json")
+	modelsPath := filepath.Join(dir, "models.json")
 	data, present, err = readAgentFile(modelsPath)
 	if err != nil || !present {
 		return nil, err
@@ -423,8 +442,8 @@ func envReference(value string) (string, bool) {
 	return name, true
 }
 
-func discoverJcode(home string) ([]Target, error) {
-	path := filepath.Join(home, ".jcode", "config.toml")
+func discoverJcode(dir string) ([]Target, error) {
+	path := filepath.Join(dir, "config.toml")
 	data, present, err := readAgentFile(path)
 	if err != nil || !present {
 		return nil, err
@@ -457,7 +476,7 @@ func discoverJcode(home string) ([]Target, error) {
 	// A relative env_file is resolved in jcode's config directory, next to the
 	// other provider env files, not beside config.toml.
 	if envFile := table["env_file"]; envFile != "" && !filepath.IsAbs(envFile) {
-		target.Key.DotEnv = filepath.Join(home, ".jcode", "config", "jcode", envFile)
+		target.Key.DotEnv = filepath.Join(dir, "config", "jcode", envFile)
 	} else if envFile != "" {
 		target.Key.DotEnv = envFile
 	}
@@ -491,13 +510,13 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 		}
 		dir = filepath.Join(configHome, "opencode")
 	}
-	// opencode merges opencode.json and then opencode.jsonc, so a key set in the
-	// jsonc file wins. Discovery reads them in that order and keeps the file each
-	// provider's endpoint came from, which is the file a person edits when the
-	// reported endpoint is wrong.
+	// opencode merges config.json, then opencode.json, then opencode.jsonc, so a
+	// key set in a later file wins. Discovery reads them in that order and keeps
+	// the file each provider's endpoint came from, which is the file a person
+	// edits when the reported endpoint is wrong.
 	settings := opencodeSettings{Provider: map[string]opencodeProvider{}}
 	endpointSource := map[string]string{}
-	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
+	for _, name := range []string{"config.json", "opencode.json", "opencode.jsonc"} {
 		path := filepath.Join(dir, name)
 		data, present, err := readAgentFile(path)
 		if err != nil {
@@ -589,12 +608,14 @@ func readAgentFile(path string) (data []byte, present bool, err error) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, err)
+		// The os error starts with the path, so only the next step is added
+		// here; repeating the path would print it twice.
+		return nil, false, fmt.Errorf("%w; check that the file is readable so discovery includes this agent", err)
 	}
 	defer file.Close()
 	data, err = io.ReadAll(io.LimitReader(file, (4<<20)+1))
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", path, err)
+		return nil, false, fmt.Errorf("%w; check that the file is readable so discovery includes this agent", err)
 	}
 	if len(data) > 4<<20 {
 		return nil, false, fmt.Errorf("%s: config larger than 4 MiB; trim the file or move it aside", path)
@@ -747,8 +768,11 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			if !strings.HasSuffix(line, "]]") {
 				return config, fmt.Errorf("line %d: unterminated array table", number+1)
 			}
-			path := strings.TrimSpace(line[2 : len(line)-2])
+			path := jcodeTablePath(line[2 : len(line)-2])
 			segments := strings.Split(path, ".")
+			if path == "providers" {
+				return config, fmt.Errorf("line %d: providers written as an array of tables is not supported; spell each provider as a [providers.<name>] table", number+1)
+			}
 			if len(segments) != 3 || segments[0] != "providers" || segments[1] == "" || segments[2] != "models" {
 				table, skipped = "", true
 				continue
@@ -764,9 +788,15 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			if !strings.HasSuffix(line, "]") {
 				return config, fmt.Errorf("line %d: unterminated table header", number+1)
 			}
-			table = strings.TrimSpace(line[1 : len(line)-1])
+			table = jcodeTablePath(line[1 : len(line)-1])
 			if table == "" {
 				return config, fmt.Errorf("line %d: empty table header", number+1)
+			}
+			if table == "providers" {
+				// An empty [providers] section is legal beside the
+				// [providers.<name>] tables; a key inside it is refused below.
+				skipped = false
+				continue
 			}
 			if strings.ContainsAny(table, `"'`) {
 				// A quoted name that could be a table discovery reads is refused;
@@ -787,6 +817,13 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 		if skipped {
 			depth = bracketDepth(value)
 			continue
+		}
+		if table == "providers" {
+			// jcode reads [providers] as the map of its provider tables. An
+			// entry written inline or as a dotted key is a shape discovery
+			// cannot read, and dropping it would hide the provider that
+			// default_provider names.
+			return config, fmt.Errorf("line %d: provider entries under [providers] are not supported; spell each provider as a [providers.<name>] table", number+1)
 		}
 		key = strings.TrimSpace(key)
 		if key == "" {
@@ -817,6 +854,16 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 		config.scalars[table][key] = parsed
 	}
 	return config, nil
+}
+
+// jcodeTablePath normalizes a table path: TOML allows spaces around the dots
+// of a header, and discovery matches the segments rather than the spacing.
+func jcodeTablePath(path string) string {
+	segments := strings.Split(path, ".")
+	for index, segment := range segments {
+		segments[index] = strings.TrimSpace(segment)
+	}
+	return strings.Join(segments, ".")
 }
 
 // jcodeTableRead reports whether discovery looks keys up in table: the provider
