@@ -5,14 +5,17 @@ package aimodels
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -93,9 +96,43 @@ func (o Observation) location(locations map[string]string) string {
 	return "unmapped"
 }
 
+// Lock the directory containing models.json. Atomic replacement changes the
+// file's inode, while the directory is stable across all writers. Closing
+// this descriptor releases the lock, including on process exit.
+func lockModelState(ctx context.Context, file string) (func(), error) {
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("create model state directory %s: %w. Check parent directory permissions", dir, err)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open model state directory %s: %w. Check directory read permissions", dir, err)
+	}
+	closeDir := func() { _ = f.Close() }
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return closeDir, nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			closeDir()
+			return nil, fmt.Errorf("lock model state in %s: %w. Check filesystem lock support and permissions", dir, err)
+		}
+		select {
+		case <-ctx.Done():
+			closeDir()
+			return nil, fmt.Errorf("waiting for the model state lock in %s: %w. Let the other probe finish and retry", dir, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // Inspect compares each target with the last successful probe. Reading or
 // failing to probe must never advance that baseline.
 func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error) {
+	started := time.Now()
 	report := Report{Schema: "dot.ai.models/v1", Agents: []Agent{}, Changes: []Change{}}
 	if opts.Timeout == 0 {
 		opts.Timeout = DefaultTimeout
@@ -110,9 +147,33 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 	}
 	locations, warning := readLocations(opts.LocationFile)
 	report.Warning = warning
-	probes := probeCache{}
+	initial := s
+	// Check the original state before sending a billable request, but never
+	// keep a writer lock across the network or commit that initial snapshot.
+	var results []probeResult
 	save := false
-	for _, t := range targets {
+	if opts.Probe {
+		probes := probeCache{}
+		results = make([]probeResult, len(targets))
+		for i, t := range targets {
+			results[i] = probes.run(ctx, t, opts.Timeout)
+			save = save || results[i].failure == nil
+		}
+	}
+	if save {
+		release, err := lockModelState(ctx, stateFile)
+		if err != nil {
+			return report, err
+		}
+		defer release()
+		// Compare and append only after reloading, so changes another run
+		// committed during our requests appear in both the report and history.
+		s, err = loadState(stateFile)
+		if err != nil {
+			return report, err
+		}
+	}
+	for i, t := range targets {
 		cached := s.Records[t.Agent][t.Model]
 		row := Agent{
 			Agent: t.Agent, ConfiguredModel: t.Model, Label: t.Label,
@@ -123,7 +184,7 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 		}
 		fresh := false
 		if opts.Probe {
-			res := probes.run(ctx, t, opts.Timeout)
+			res := results[i]
 			if res.failure != nil {
 				row.Status = res.failure.status
 				row.HTTPStatus = res.failure.code
@@ -140,7 +201,28 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 			}
 			row.LabelMismatch = row.Label != "" && !strings.Contains(strings.ToLower(row.Label), strings.ToLower(path.Base(row.ResolvedModel)))
 		}
-		changes := s.compare(row, fresh)
+		// A concurrent probe can refresh this alias or switch the agent
+		// to another one. In either case compare our sample against the
+		// original baseline so we don't report a switch back.
+		baseline := s
+		newer := func(model string, since time.Time) bool {
+			at := s.Records[t.Agent][model].ObservedAt
+			return at.After(since) && at.After(initial.Records[t.Agent][model].ObservedAt)
+		}
+		selected := s.Last[t.Agent]
+		superseded := fresh && newer(t.Model, row.ObservedAt)
+		// Our alias was chosen before requests started. A different alias
+		// observed since then can supersede it even during our request.
+		// An earlier observation that merely committed late cannot.
+		since := row.ObservedAt
+		if selected != initial.Last[t.Agent] {
+			since = started
+		}
+		keepSelection := fresh && selected != t.Model && newer(selected, since)
+		if superseded || keepSelection {
+			baseline = initial
+		}
+		changes := baseline.compare(row, fresh)
 		if row.Status == "" {
 			switch {
 			case len(changes) > 0:
@@ -155,9 +237,18 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 		}
 		report.Agents = append(report.Agents, row)
 		report.Changes = append(report.Changes, changes...)
-		if fresh {
-			s.remember(row, changes)
-			save = true
+		if fresh && !superseded {
+			if keepSelection {
+				// The concurrent run recorded the switch. Keep this
+				// alias's observation and its backend changes in history.
+				changes = slices.DeleteFunc(changes, func(c Change) bool {
+					return c.Field == "configured_model"
+				})
+				s.remember(row, changes)
+				s.Last[t.Agent] = selected
+			} else {
+				s.remember(row, changes)
+			}
 		}
 	}
 	if opts.History {

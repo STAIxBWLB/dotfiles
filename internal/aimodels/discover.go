@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -16,7 +18,7 @@ import (
 type KeySource struct {
 	Env     string // env var the agent config names; empty if none
 	Literal string // key written in the config; never printed or stored
-	DotEnv  string // absolute path of the agent's env file to read Env from when it is not in the environment (qwen: ~/.qwen/.env; jcode: env_file under ~/.jcode/config/jcode/); empty if none
+	DotEnv  string // absolute fallback file for Env: Qwen's .env or a valid jcode filename under JCODE_HOME/config/jcode or the platform config directory
 }
 
 // Target is the endpoint and model one agent is configured to use.
@@ -53,15 +55,22 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 	}{
 		{"QWEN_HOME", filepath.Join(home, ".qwen"), discoverQwen},
 		{"PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"), discoverPi},
-		{"JCODE_HOME", filepath.Join(home, ".jcode"), discoverJcode},
 	}
 	for _, agent := range agents {
-		dir, err := agentHome(getenv, agent.variable, home, agent.fallback)
+		dir, err := agentHome(getenv(agent.variable), agent.variable, home, agent.fallback)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		add(agent.read(dir))
+	}
+	// Even an explicit JCODE_HOME of ~/.jcode changes the env file root.
+	override := getenv("JCODE_HOME")
+	dir, err := agentHome(override, "JCODE_HOME", home, filepath.Join(home, ".jcode"))
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		add(discoverJcode(dir, jcodeEnvDir(home, override, getenv("XDG_CONFIG_HOME"), runtime.GOOS)))
 	}
 	add(discoverOpencode(home, getenv))
 	return targets, errs
@@ -89,8 +98,7 @@ var tildeExpanded = map[string]bool{
 //
 // getenv answers the empty string for an unset variable and for one set to the
 // empty string alike, so an empty override is resolved as unset.
-func agentHome(getenv func(string) string, variable, home, fallback string) (string, error) {
-	override := getenv(variable)
+func agentHome(override, variable, home, fallback string) (string, error) {
 	if override == "" {
 		return fallback, nil
 	}
@@ -141,14 +149,27 @@ type qwenProviders struct {
 // JSON.parse builds for qwen-code to read.
 func (p *qwenProviders) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
 	token, err := dec.Token()
 	if err != nil {
 		return err
 	}
-	// A family list is an object of arrays; anything else configures no entry,
-	// and the file is refused rather than read as an empty set.
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
-		return fmt.Errorf("modelProviders is %v, not an object of family lists", token)
+	if token == nil {
+		*p = qwenProviders{}
+		return nil
+	}
+	if token != json.Delim('{') {
+		// Report the JSON type without echoing a potentially sensitive value.
+		kind := "array"
+		switch token.(type) {
+		case string:
+			kind = "string"
+		case json.Number:
+			kind = "number"
+		case bool:
+			kind = "boolean"
+		}
+		return fmt.Errorf("modelProviders has JSON type %s. Use an object of family lists or null", kind)
 	}
 	for dec.More() {
 		key, err := dec.Token()
@@ -537,7 +558,22 @@ func envReference(value string) (string, bool) {
 	return name, true
 }
 
-func discoverJcode(dir string) ([]Target, error) {
+func jcodeEnvDir(home, override, xdg, goos string) string {
+	if override != "" {
+		return filepath.Join(override, "config", "jcode")
+	}
+	if goos == "darwin" {
+		return filepath.Join(home, "Library", "Application Support", "jcode")
+	}
+	if !filepath.IsAbs(xdg) {
+		xdg = filepath.Join(home, ".config")
+	}
+	return filepath.Join(xdg, "jcode")
+}
+
+var jcodeEnvFilename = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+func discoverJcode(dir, envDir string) ([]Target, error) {
 	path := filepath.Join(dir, "config.toml")
 	data, present, err := readAgentFile(path)
 	if err != nil || !present {
@@ -568,12 +604,9 @@ func discoverJcode(dir string) ([]Target, error) {
 		}
 	}
 	target.Key = KeySource{Env: table["api_key_env"], Literal: table["api_key"]}
-	// A relative env_file is resolved in jcode's config directory, next to the
-	// other provider env files, not beside config.toml.
-	if envFile := table["env_file"]; envFile != "" && !filepath.IsAbs(envFile) {
-		target.Key.DotEnv = filepath.Join(dir, "config", "jcode", envFile)
-	} else if envFile != "" {
-		target.Key.DotEnv = envFile
+	// Validate before joining: cleaning a path could hide a rejected slash.
+	if name := table["env_file"]; jcodeEnvFilename.MatchString(name) {
+		target.Key.DotEnv = filepath.Join(envDir, name)
 	}
 	return []Target{target}, nil
 }
@@ -898,6 +931,9 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 				return config, fmt.Errorf("line %d: unterminated array table", number+1)
 			}
 			path := jcodeTablePath(line[2 : len(line)-2])
+			if quotedProviderTable(path) {
+				return config, fmt.Errorf("line %d: quoted array table names are not supported. Use bare provider and model table names", number+1)
+			}
 			segments := strings.Split(path, ".")
 			if path == "providers" {
 				return config, fmt.Errorf("line %d: providers written as an array of tables is not supported; spell each provider as a [providers.<name>] table", number+1)
@@ -905,9 +941,6 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			if len(segments) != 3 || segments[0] != "providers" || segments[1] == "" || segments[2] != "models" {
 				table, skipped = "", true
 				continue
-			}
-			if strings.ContainsAny(path, `"'`) {
-				return config, fmt.Errorf("line %d: quoted array table names are not supported", number+1)
 			}
 			table, skipped = "providers."+segments[1]+".models", false
 			config.models[table] = append(config.models[table], map[string]string{})
@@ -927,14 +960,8 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 				skipped = false
 				continue
 			}
-			if strings.ContainsAny(table, `"'`) {
-				// A quoted name that could be a table discovery reads is refused;
-				// one jcode keeps for something else is skipped like its keys.
-				if !jcodeTableRead(strings.NewReplacer(`"`, "", `'`, "").Replace(table)) {
-					table, skipped = "", true
-					continue
-				}
-				return config, fmt.Errorf("line %d: quoted table names are not supported", number+1)
+			if quotedProviderTable(table) {
+				return config, fmt.Errorf("line %d: quoted table names are not supported. Use bare provider table names", number+1)
 			}
 			skipped = !jcodeTableRead(table)
 			continue
@@ -1019,6 +1046,13 @@ func jcodeTablePath(path string) string {
 		segments[index] = strings.TrimSpace(segment)
 	}
 	return strings.Join(segments, ".")
+}
+
+// Decide from the first segment before counting dots inside quoted names.
+func quotedProviderTable(table string) bool {
+	root, _, _ := strings.Cut(table, ".")
+	root = strings.Trim(root, `"'`)
+	return (root == "provider" || root == "providers") && strings.ContainsAny(table, `"'`)
 }
 
 // jcodeTableRead reports whether discovery looks keys up in table: the provider

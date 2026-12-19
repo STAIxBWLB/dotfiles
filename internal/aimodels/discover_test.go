@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,10 @@ func noEnv(string) string { return "" }
 
 func TestDiscoverReadsEveryAgent(t *testing.T) {
 	home := fixturePath("home")
+	jcodeEnv := filepath.Join(home, ".config", "jcode", "lab.env")
+	if runtime.GOOS == "darwin" {
+		jcodeEnv = filepath.Join(home, "Library", "Application Support", "jcode", "lab.env")
+	}
 	targets, errs := Discover(home, noEnv)
 	if len(errs) != 0 {
 		t.Fatalf("Discover returned errors: %v", errs)
@@ -60,7 +65,7 @@ func TestDiscoverReadsEveryAgent(t *testing.T) {
 			BaseURL: "http://jcode.gateway.test:8443/v1",
 			Model:   "coding",
 			Label:   "Test Coding Combo (Alpha > Beta)",
-			Key:     KeySource{Env: "JCODE_TEST_KEY", DotEnv: filepath.Join(home, ".jcode", "config", "jcode", "lab.env")},
+			Key:     KeySource{Env: "JCODE_TEST_KEY", DotEnv: jcodeEnv},
 			Source:  filepath.Join(home, ".jcode", "config.toml"),
 		},
 		{
@@ -1196,9 +1201,8 @@ func TestQwenSelection(t *testing.T) {
 	}
 }
 
-// TestQwenProvidersUnmarshalJSON pins the refusals of the ordered decode:
-// input that is not a JSON object, and an object whose family value does not
-// decode, are errors rather than a silently empty provider set.
+// TestQwenProvidersUnmarshalJSON checks that the ordered decoder rejects
+// malformed objects and values other than objects or null.
 func TestQwenProvidersUnmarshalJSON(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -1617,6 +1621,101 @@ func TestDiscoverJcodeIncompleteProviderYieldsNoTarget(t *testing.T) {
 	}
 }
 
+func TestJcodeEnvDirPlatforms(t *testing.T) {
+	for _, tc := range []struct{ goos, override, xdg, want string }{
+		{"linux", "", "", "/home/demo/.config/jcode"},
+		{"linux", "", "relative", "/home/demo/.config/jcode"},
+		{"linux", "", "/xdg", "/xdg/jcode"},
+		{"darwin", "", "/xdg", "/home/demo/Library/Application Support/jcode"},
+		{"darwin", "", "", "/home/demo/Library/Application Support/jcode"},
+		{"linux", "/override", "/xdg", "/override/config/jcode"},
+		{"darwin", "/override", "/xdg", "/override/config/jcode"},
+	} {
+		if got := jcodeEnvDir("/home/demo", tc.override, tc.xdg, tc.goos); got != tc.want {
+			t.Errorf("%s config dir = %q, want %q", tc.goos, got, tc.want)
+		}
+	}
+}
+
+func TestDiscoverJcodeEnvDirectory(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(home, "xdg")
+	override := filepath.Join(home, "other")
+	dir := filepath.Join(home, ".jcode")
+	config := "[provider]\ndefault_provider = 'lab'\n[providers.lab]\nbase_url = 'https://example.test'\ndefault_model = 'demo'\nenv_file = 'Lab_2-key.env'\n"
+	for _, root := range []string{dir, override} {
+		writeFixture(t, filepath.Join(root, "config.toml"), config)
+	}
+	platform := filepath.Join(home, ".config", "jcode")
+	withXDG := filepath.Join(xdg, "jcode")
+	if runtime.GOOS == "darwin" {
+		platform = filepath.Join(home, "Library", "Application Support", "jcode")
+		withXDG = platform
+	}
+	for _, tc := range []struct{ name, jcode, xdg, config, keys string }{
+		{"default", "", "", dir, platform},
+		{"absolute XDG", "", xdg, dir, withXDG},
+		{"relative XDG", "", "relative", dir, platform},
+		{"override", override, xdg, override, filepath.Join(override, "config", "jcode")},
+		{"explicit default", dir, xdg, dir, filepath.Join(dir, "config", "jcode")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"JCODE_HOME": tc.jcode, "XDG_CONFIG_HOME": tc.xdg}
+			found, errs := Discover(home, func(key string) string { return env[key] })
+			if len(errs) != 0 || len(found) != 1 || found[0].Source != filepath.Join(tc.config, "config.toml") ||
+				found[0].Key.DotEnv != filepath.Join(tc.keys, "Lab_2-key.env") {
+				t.Fatalf("unexpected jcode config or key directory for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestDiscoverJcodeInvalidEnvFile(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"sub/key.env", "../other.env", "sub\\key.env", "lab key.env", "lab~.env", "café.env"} {
+		writeFixture(t, filepath.Join(home, ".jcode", "config.toml"),
+			"[provider]\ndefault_provider='lab'\n[providers.lab]\nbase_url='https://example.test'\ndefault_model='demo'\napi_key_env='DEMO'\nenv_file='"+name+"'\n")
+		found, errs := Discover(home, noEnv)
+		if len(errs) != 0 || len(found) != 1 || found[0].Key != (KeySource{Env: "DEMO"}) {
+			t.Errorf("expected only the configured environment name for invalid filename %q", name)
+		}
+	}
+}
+
+func TestDiscoverQwenProviderTypes(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, ".qwen", "settings.json")
+	for _, tc := range []struct{ value, kind string }{
+		{"null", ""}, {"[]", "array"}, {"false", "boolean"}, {"123", "number"}, {`"private-marker"`, "string"},
+	} {
+		writeFixture(t, file, `{"model":{"name":"demo","baseUrl":"https://example.test"},"modelProviders":`+tc.value+"}")
+		got, errs := Discover(home, noEnv)
+		if tc.kind == "" {
+			if len(errs) != 0 || len(got) != 1 || got[0].Agent != "qwen" || got[0].Model != "demo" || got[0].BaseURL != "https://example.test" {
+				t.Error("null modelProviders must leave the model-level route intact")
+			}
+			continue
+		}
+		if len(got) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), file) ||
+			!strings.Contains(errs[0].Error(), tc.kind) || strings.Contains(errs[0].Error(), "private-marker") {
+			t.Errorf("expected a file error naming only the JSON type %s", tc.kind)
+		}
+	}
+}
+
+func TestDiscoverJcodeQuotedProviderHeaders(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, ".jcode", "config.toml")
+	for _, header := range []string{`[providers."lab.v2"]`, `[[providers."lab.v2".models]]`, `["provider"]`, `[[ "providers" . lab . models ]]`, `[provider.'lab.v2']`} {
+		writeFixture(t, file, "[provider]\ndefault_provider='lab.v2'\n"+header+"\n")
+		got, errs := Discover(home, noEnv)
+		if len(got) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), file) ||
+			!strings.Contains(errs[0].Error(), "quoted") || !strings.Contains(errs[0].Error(), "line 3") {
+			t.Errorf("expected a quoted provider error for %s", header)
+		}
+	}
+}
+
 func TestDiscoverJcodeAbsoluteEnvFile(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, ".jcode", "config.toml"), `[provider]
@@ -1636,7 +1735,7 @@ env_file = "/srv/lab/keys.env"
 		Agent:   "jcode",
 		BaseURL: "http://jcode.gateway.test:8443/v1",
 		Model:   "coding",
-		Key:     KeySource{Env: "JCODE_TEST_KEY", DotEnv: "/srv/lab/keys.env"},
+		Key:     KeySource{Env: "JCODE_TEST_KEY", DotEnv: ""},
 		Source:  filepath.Join(home, ".jcode", "config.toml"),
 	}}
 	if !reflect.DeepEqual(targets, want) {

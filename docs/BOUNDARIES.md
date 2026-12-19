@@ -184,15 +184,19 @@ Dot-owned state trees:
 - `~/.local/share/dotfiles/ai/models.json` is the only state file written
   by `dot ai models --probe`. It stores machine-local observations and
   the last 50 changes, outside the AI backup and sync sets. It contains
-  no keys. The command reads the Qwen, pi, jcode and OpenCode model
+  no keys. After the requests finish, a successful run locks the directory
+  containing `models.json` while it reloads, merges and saves the state.
+  The command reads the Qwen, pi, jcode and OpenCode model
   configs and the optional `~/.config/dotfiles/ai-locations.yaml` map.
   For a probe, it looks up the configured environment variable. If unset,
   it reads that name from the Qwen home's `.env` (normally
   `~/.qwen/.env`) or the jcode provider's `env_file`. Only jcode has a
   fallback. If the configured name is `ZHIPU_API_KEY` and the readable
   file has no usable value for it, `dot` checks `ZAI_API_KEY` in the
-  environment and then in the same file. Relative paths
-  start in the jcode home's `config/jcode/` (normally `~/.jcode/config/jcode/`).
+  environment and then in the same file. The jcode filename must match
+  `[A-Za-z0-9_.-]+`. Its directory is `$JCODE_HOME/config/jcode/` when
+  overridden. Otherwise it is `~/Library/Application Support/jcode/` on
+  macOS or `$XDG_CONFIG_HOME/jcode/` (default `~/.config/jcode/`) on Linux.
   It never writes or backs up the map or either env file, and never
   edits agent configs.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local

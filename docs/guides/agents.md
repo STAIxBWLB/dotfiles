@@ -357,11 +357,14 @@ The location map follows the same XDG configuration root as `dot`.
 
 Before probing, check the endpoint and key source in each config. If the
 named key is unset, `dot` looks for it in Qwen's `.env` or the jcode
-provider's `env_file`. For jcode, `dot` uses absolute paths as given and
-resolves relative names under the jcode home's `config/jcode/`. A missing
-file gives `auth-missing`. The native client may use a different directory
-when `JCODE_HOME` is unset or skip an absolute or nonstandard filename.
-Set the named environment variable to use the same key in both.
+provider's `env_file`. For jcode, use a filename containing only ASCII
+letters, digits, underscores, dots and hyphens. A path with a directory
+component or a missing file leaves the probe without a key (`auth-missing`).
+
+With `JCODE_HOME` set, jcode reads `config.toml` there and provider files
+in `$JCODE_HOME/config/jcode/`. Otherwise `config.toml` stays in `~/.jcode/`
+and provider files go in `~/Library/Application Support/jcode/` on macOS
+or `$XDG_CONFIG_HOME/jcode/` on Linux (default `~/.config/jcode/`).
 
 ## Adaptive Work Policies
 
