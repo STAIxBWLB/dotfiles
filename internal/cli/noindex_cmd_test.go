@@ -158,3 +158,63 @@ func TestNoindexNamesInaccessiblePath(t *testing.T) {
 		t.Fatalf("noindex on an unreachable path: err=%v, want a permission error with a next step", err)
 	}
 }
+
+// `dot noindex ..` from a directory entered through a link is the parent of
+// the link's target, as cd -P sees it, not the directory holding the link.
+func TestNoindexResolvesRelativeArgsPhysically(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"proj/node_modules", ".projects/current"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(home, "workspace")
+	if err := os.Symlink(filepath.Join(home, ".projects/current"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(link)
+	out, _, err := runDotForTest("--home", home, "--color=never", "noindex", "-v", "..")
+	if err != nil || strings.Contains(out, "node_modules") {
+		t.Fatalf("noindex .. from a linked cwd: out=%q err=%v, want the hidden parent skipped", out, err)
+	}
+	if _, _, err := runDotForTest("--home", home, "--color=never", "noindex", "missing/.."); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("noindex missing/..: err=%v, want does not exist", err)
+	}
+}
+
+// --home a/link/.. is the parent of the link's target: uninstall removes that
+// home's plist and leaves a's alone.
+func TestNoindexUninstallResolvesHome(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	for _, h := range []string{a, b} {
+		plist := noindexPlistPath(h)
+		if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(plist, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(b, "project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(b, "project"), filepath.Join(a, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, _, err := runDotForTest("--home", a+"/link/..", "--color=never", "noindex", "uninstall"); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if _, err := os.Stat(noindexPlistPath(b)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("plist of the resolved home still present: %v", err)
+	}
+	if _, err := os.Stat(noindexPlistPath(a)); err != nil {
+		t.Fatalf("plist of the home holding the link was removed: %v", err)
+	}
+}

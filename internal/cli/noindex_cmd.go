@@ -64,7 +64,10 @@ where finished deliverables land, and they should stay findable.`,
 }
 
 func runNoindex(cmd *cobra.Command, args []string) error {
-	home := homeFromCmd(cmd)
+	home, err := noindexHome(cmd)
+	if err != nil {
+		return err
+	}
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	p := printerFrom(cmd)
 
@@ -75,20 +78,15 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 			// effective home is the one that matters.
 			if strings.HasPrefix(a, "~/") {
 				// Concatenate: Join would clean ~/link/.. to ~ before the
-				// link is resolved below.
+				// link is resolved.
 				a = strings.TrimSuffix(home, "/") + "/" + a[2:]
 			}
-			// Resolve links before absPath cleans the path, so link/.. is
-			// the target's parent, not the directory holding the link.
-			if resolved, err := filepath.EvalSymlinks(a); err == nil {
-				a = resolved
+			path, err := noindex.Resolve(a)
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("path does not exist: %s", a)
 			}
-			path := absPath(a)
-			if _, err := os.Stat(path); err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
-					return fmt.Errorf("path does not exist: %s", path)
-				}
-				return fmt.Errorf("cannot check %s: %w; check access with ls -ld on it and its parents, then re-run as a user who can read it", path, err)
+			if err != nil {
+				return fmt.Errorf("cannot check %s: %w; check access with ls -ld on it and its parents, then re-run as a user who can read it", a, err)
 			}
 			opts.WalkRoots = append(opts.WalkRoots, path)
 		}
@@ -182,7 +180,10 @@ func newNoindexUninstallCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(c *cobra.Command, _ []string) error {
 			p := printerFrom(c)
-			home := homeFromCmd(c)
+			home, err := noindexHome(c)
+			if err != nil {
+				return err
+			}
 			plist := noindexPlistPath(home)
 			dryRun, _ := c.Flags().GetBool("dry-run")
 			if dryRun {
@@ -280,6 +281,18 @@ func guiTarget() string {
 // sameUserHome reports whether the effective home belongs to the invoking user.
 // launchctl can only address gui/<our uid>, so under --home every launchctl
 // call would hit the wrong domain with paths from another home.
+// noindexHome is the selected home as the kernel resolves it, so every path
+// built from it (default roots, the plist) is in that home: --home a/link/..
+// is the parent of the link's target, where Join would make it a.
+func noindexHome(cmd *cobra.Command) (string, error) {
+	home := homeFromCmd(cmd)
+	resolved, err := noindex.Resolve(home)
+	if err != nil {
+		return "", fmt.Errorf("cannot use home %s: %w", home, err)
+	}
+	return resolved, nil
+}
+
 func sameUserHome(cmd *cobra.Command) bool {
 	over, _ := cmd.Flags().GetString("home")
 	return over == ""

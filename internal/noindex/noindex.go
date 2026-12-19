@@ -115,52 +115,74 @@ func hiddenName(name string) bool {
 // component of its real, absolute path is dot-prefixed or ends in .noindex. A
 // path that cannot be resolved is judged as given.
 func Protected(path string) bool {
+	hidden, _ := protected(path)
+	return hidden
+}
+
+// protected is Protected with the error of a stored-name lookup that failed,
+// in which case the answer is the one for the name as given.
+func protected(path string) (bool, error) {
 	path = realPath(path)
 	parent := string(filepath.Separator)
-	for _, c := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
-		if c == "" || c == "." || c == ".." {
+	for _, c := range strings.Split(filepath.ToSlash(path), "/") {
+		if c == "" {
 			continue
 		}
-		c = onDiskName(parent, c)
+		// A dot has no case, but .noindex does: on a case-insensitive volume
+		// cache.NOINDEX may be the directory cache.noindex.
+		if !hiddenName(c) && strings.HasSuffix(strings.ToLower(c), ".noindex") {
+			stored, err := storedName(parent, c)
+			if err != nil {
+				return false, err
+			}
+			c = stored
+		}
 		if hiddenName(c) {
-			return true
+			return true, nil
 		}
 		parent = filepath.Join(parent, c)
 	}
-	return false
+	return false, nil
 }
 
-// onDiskName returns the name parent stores for name. EvalSymlinks keeps the
-// caller's spelling of an ordinary component, so on a case-insensitive volume
-// cache.NOINDEX may be the directory cache.noindex. Only the .noindex suffix
-// is case-sensitive (a dot has no case), so only such names are looked up.
-func onDiskName(parent, name string) string {
-	if !strings.HasSuffix(strings.ToLower(name), ".noindex") {
-		return name
-	}
+// storedName returns the name parent stores for its entry name. EvalSymlinks
+// and Lstat keep the caller's spelling, which on a case-insensitive volume may
+// differ from the stored one. A name that does not resolve is returned as
+// given; a parent that cannot be listed is an error.
+func storedName(parent, name string) (string, error) {
 	want, err := os.Lstat(filepath.Join(parent, name))
 	if err != nil {
-		return name
+		return name, nil
 	}
-	f, err := os.Open(parent)
+	entries, err := os.ReadDir(parent)
 	if err != nil {
-		return name
+		return name, err
 	}
-	defer func() { _ = f.Close() }()
-	names, _ := f.Readdirnames(-1)
-	for _, n := range names {
-		if n == name {
-			return name
+	for _, e := range entries {
+		if e.Name() == name {
+			return name, nil
 		}
 	}
-	for _, n := range names {
-		if strings.EqualFold(n, name) {
-			if info, err := os.Lstat(filepath.Join(parent, n)); err == nil && os.SameFile(info, want) {
-				return n
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), name) {
+			if info, err := os.Lstat(filepath.Join(parent, e.Name())); err == nil && os.SameFile(info, want) {
+				return e.Name(), nil
 			}
 		}
 	}
-	return name
+	return name, nil
+}
+
+// Resolve returns the real, absolute path the kernel reaches for path: a
+// relative path starts at the physical working directory, and link/.. is the
+// parent of the link's target, not the directory holding the link. A path that
+// cannot be reached returns the kernel's error, so missing/.. is not read as
+// the working directory.
+func Resolve(path string) (string, error) {
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
+	return realPath(path), nil
 }
 
 // Options configures a scan.
@@ -207,7 +229,15 @@ func Scan(opts Options) Result {
 			}
 			return false
 		}
-		return info.IsDir() && !Protected(root)
+		if !info.IsDir() {
+			return false
+		}
+		hidden, err := protected(root)
+		if err != nil {
+			res.Unreadable = append(res.Unreadable, err)
+			return false
+		}
+		return !hidden
 	}
 
 	for _, root := range opts.CacheRoots {
@@ -226,15 +256,27 @@ func Scan(opts Options) Result {
 		// skip the whole tree. Resolve the root only; nested links still stop
 		// the walk, which is what keeps it inside the tree.
 		root = realPath(root)
+		// The root's own name comes from the caller, not the directory, so
+		// DIST on a case-insensitive volume may be dist: look up the stored
+		// name when only the case differs from a pattern.
+		rootName := filepath.Base(root)
+		if foldsToPattern(pats, rootName) {
+			stored, err := storedName(filepath.Dir(root), rootName)
+			if err != nil {
+				res.Unreadable = append(res.Unreadable, err)
+				continue
+			}
+			rootName = stored
+		}
 		// The callback never returns an error, so WalkDir only fails on a root
 		// we already know is a directory.
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				if d != nil && d.IsDir() {
-					res.Unreadable = append(res.Unreadable, err)
-					return fs.SkipDir
-				}
-				return nil
+				// WalkDir passes an error only for the root or a directory
+				// it could not list: either way the scan below it is
+				// incomplete.
+				res.Unreadable = append(res.Unreadable, err)
+				return fs.SkipDir
 			}
 			// WalkDir reports a symlinked directory as a non-dir entry, so this
 			// also stops the walk from following links out of the root.
@@ -242,6 +284,9 @@ func Scan(opts Options) Result {
 				return nil
 			}
 			name := d.Name()
+			if path == root {
+				name = rootName
+			}
 			// .git, .venv, .next, .worktrees and the like are already skipped
 			// by Spotlight, and so is everything under them.
 			if path != root && hiddenName(name) {
@@ -250,7 +295,18 @@ func Scan(opts Options) Result {
 			// A checkout first: a worktree or submodule named env, dist or
 			// target is a checkout, not build output. A linked worktree is a
 			// second copy and is reported; any other checkout is walked.
-			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			_, err = os.Lstat(filepath.Join(path, ".git"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				// A directory that cannot be searched may be a checkout or
+				// build output: neither can be told, so name the directory.
+				var pe *fs.PathError
+				if errors.As(err, &pe) {
+					err = &fs.PathError{Op: "search", Path: path, Err: pe.Err}
+				}
+				res.Unreadable = append(res.Unreadable, err)
+				return fs.SkipDir
+			}
+			if err == nil {
 				linked, err := linkedWorktree(path)
 				if err != nil {
 					// Unknown whether this is a second copy: say so rather
@@ -277,6 +333,20 @@ func Scan(opts Options) Result {
 		})
 	}
 	return res
+}
+
+// foldsToPattern reports whether name matches a pattern only when letter case
+// is ignored.
+func foldsToPattern(pats map[string]clean.Pattern, name string) bool {
+	if _, ok := pats[name]; ok {
+		return false
+	}
+	for p := range pats {
+		if strings.EqualFold(p, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxGitPointer bounds the read of a .git file: a real one is one short line.
@@ -334,13 +404,10 @@ func readGitPointer(path string) ([]byte, error) {
 		return nil, nil
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxGitPointer+1))
-	if err != nil {
-		return nil, err
-	}
 	if len(b) > maxGitPointer {
 		return nil, nil
 	}
-	return b, nil
+	return b, err
 }
 
 // realPath returns path with its symlinks resolved and made absolute, or as
@@ -350,9 +417,14 @@ func realPath(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
+	return physicalAbs(path)
+}
+
+// physicalAbs makes path absolute and clean. filepath.Abs would take the
+// logical $PWD, which can name a visible link to a hidden directory, so a
+// relative path is anchored on the physical working directory instead.
+func physicalAbs(path string) string {
 	if !filepath.IsAbs(path) {
-		// filepath.Abs would take the logical $PWD, which can name a
-		// visible link to a hidden directory; anchor on the physical one.
 		if wd, err := os.Getwd(); err == nil {
 			if physical, err := filepath.EvalSymlinks(wd); err == nil {
 				wd = physical

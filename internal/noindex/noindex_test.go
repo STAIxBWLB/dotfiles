@@ -206,15 +206,18 @@ func TestScanNamesUnreadableDirs(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can list any directory")
 	}
-	root := tree(t, "proj/locked/node_modules")
-	locked := filepath.Join(root, "proj/locked")
-	if err := os.Chmod(locked, 0o000); err != nil {
-		t.Fatal(err)
+	// locked cannot be searched; listless can be searched but not listed.
+	root := tree(t, "proj/listless/node_modules", "proj/locked/node_modules")
+	listless, locked := filepath.Join(root, "proj/listless"), filepath.Join(root, "proj/locked")
+	for dir, mode := range map[string]os.FileMode{listless: 0o311, locked: 0o000} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	res := Scan(Options{WalkRoots: []string{root}})
 	equal(t, found(root, res.Findings), nil)
-	equal(t, unreadable(res), []string{locked})
+	equal(t, unreadable(res), []string{listless, locked})
 }
 
 // A home the caller cannot traverse hides every default root behind a
@@ -422,5 +425,137 @@ func TestProtectedAnchorsOnPhysicalWorkingDir(t *testing.T) {
 	t.Chdir(link)
 	if !Protected("workspace") {
 		t.Error("Protected(workspace) under a visible link to a hidden cwd = false, want true")
+	}
+}
+
+// A directory that cannot be searched may be a checkout or build output, so
+// it is named as unreadable, not reported by its name.
+func TestScanNamesUnsearchableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search any directory")
+	}
+	root := tree(t, "proj/dist")
+	dist := filepath.Join(root, "proj/dist")
+	if err := os.Chmod(dist, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dist, 0o755) })
+	res := Scan(Options{WalkRoots: []string{root}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, unreadable(res), []string{dist})
+}
+
+// A .git that cannot be opened leaves the checkout unclassified.
+func TestScanNamesUnreadableGitFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read any file")
+	}
+	root := tree(t, "wt/src")
+	worktree(t, root, "wt", "wt")
+	gitFile := filepath.Join(root, "wt/.git")
+	if err := os.Chmod(gitFile, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	res := Scan(Options{WalkRoots: []string{filepath.Join(root, "wt")}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, unreadable(res), []string{gitFile})
+}
+
+// A scan root's name is the stored one: a directory really named DIST is not
+// dist, and on a case-insensitive volume DIST may name the directory dist.
+func TestScanJudgesRootByStoredName(t *testing.T) {
+	root := tree(t, "a/DIST")
+	equal(t, found(root, scan(Options{WalkRoots: []string{filepath.Join(root, "a/DIST")}})), nil)
+}
+
+func TestScanJudgesRootAliasByStoredName(t *testing.T) {
+	root := tree(t, "b/dist")
+	alias := filepath.Join(root, "b/DIST")
+	if _, err := os.Stat(alias); err != nil {
+		t.Skip("volume is case-sensitive")
+	}
+	equal(t, found(root, scan(Options{WalkRoots: []string{alias}})), []string{"dist b/DIST"})
+}
+
+// When the stored spelling of a .noindex name cannot be read, the root is
+// named as unreadable instead of being judged on the typed spelling.
+func TestScanNamesRootWhoseSpellingItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	root := tree(t, "p/cache.NOINDEX/proj/node_modules")
+	parent := filepath.Join(root, "p")
+	if err := os.Chmod(parent, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	res := Scan(Options{WalkRoots: []string{filepath.Join(parent, "cache.NOINDEX")}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, unreadable(res), []string{parent})
+}
+
+// Resolve answers as the kernel does: missing/.. and file/.. are errors, and
+// a relative path starts at the physical working directory.
+func TestResolve(t *testing.T) {
+	root := tree(t, ".projects/current")
+	write(t, filepath.Join(root, "file"), "")
+	for _, p := range []string{"missing/..", "file/.."} {
+		if got, err := Resolve(root + "/" + p); err == nil {
+			t.Errorf("Resolve(%s) = %s, want an error", p, got)
+		}
+	}
+	link := filepath.Join(root, "workspace")
+	if err := os.Symlink(".projects/current", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(link)
+	if got, err := Resolve(".."); err != nil || got != filepath.Join(root, ".projects") {
+		t.Fatalf("Resolve(..) in a linked cwd = %s, %v; want %s", got, err, filepath.Join(root, ".projects"))
+	}
+}
+
+// A case variant of .noindex that does not exist is judged as typed, so it
+// protects nothing; and a file is not a scan root.
+func TestScanSkipsMissingNoindexAndFileRoots(t *testing.T) {
+	root := tree(t, "proj/node_modules")
+	if Protected(filepath.Join(root, "gone.NOINDEX/x")) {
+		t.Fatal("a missing gone.NOINDEX was judged a .noindex directory")
+	}
+	write(t, filepath.Join(root, "file"), "")
+	res := Scan(Options{WalkRoots: []string{filepath.Join(root, "file")}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, unreadable(res), nil)
+}
+
+// A build-named root whose parent cannot be listed is named as unreadable:
+// its stored spelling decides whether it is build output.
+func TestScanNamesBuildRootItCannotSpell(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	root := tree(t, "a/DIST")
+	parent := filepath.Join(root, "a")
+	if err := os.Chmod(parent, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	res := Scan(Options{WalkRoots: []string{filepath.Join(parent, "DIST")}})
+	equal(t, found(root, res.Findings), nil)
+	equal(t, unreadable(res), []string{parent})
+}
+
+// A .git file that is not a gitdir pointer, or a link, still marks a checkout:
+// it is walked, not reported as a worktree.
+func TestScanWalksCheckoutWithForeignGitFile(t *testing.T) {
+	root := tree(t, "odd/node_modules", "linked/node_modules")
+	write(t, filepath.Join(root, "odd/.git"), "not a pointer\n")
+	write(t, filepath.Join(root, "pointer"), "gitdir: elsewhere\n")
+	if err := os.Symlink(filepath.Join(root, "pointer"), filepath.Join(root, "linked/.git")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	equal(t, found(root, scan(Options{WalkRoots: []string{root}})),
+		[]string{"node_modules linked/node_modules", "node_modules odd/node_modules"})
+	if b, err := readGitPointer(filepath.Join(root, "linked/.git")); b != nil || err != nil {
+		t.Fatalf("readGitPointer followed a link: %q, %v", b, err)
 	}
 }

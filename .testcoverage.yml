@@ -109,7 +109,7 @@ override:
     threshold: 91
   - path: ^internal/module$ # measured 21.9512% (207/943)
     threshold: 20
-  - path: ^internal/noindex$ # measured 92.6471% (126/136)
+  - path: ^internal/noindex$ # measured 96.3636% (159/165)
     threshold: 90
   - path: ^internal/profilesnap$ # measured 74.5455% (164/220)
     threshold: 73

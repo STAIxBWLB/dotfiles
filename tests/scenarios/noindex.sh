@@ -100,7 +100,7 @@ else
   ABORT "dot noindex --home -v exited $RC; every assertion below would be about a scan that did not run"
 fi
 
-assert_file_contains "$LOG" "$EXPECTED directories sit where Spotlight can index them" \
+assert_file_contains "$LOG" "^[^0-9]*$EXPECTED directories sit where Spotlight can index them" \
   "the report counts exactly $EXPECTED directories, so it neither missed nor over-reported"
 for want in \
   "node_modules $H/workspace/proj/node_modules" \
@@ -156,7 +156,7 @@ echo "--- group 3: an explicit path argument, present and absent ---"
 EXPL_LOG="$WORK_DIR/explicit.log"
 dot noindex --home "$H" "$H/workspace/proj" > "$EXPL_LOG" 2>&1 || ABORT "dot noindex with a path argument failed"
 cat "$EXPL_LOG"
-assert_file_contains "$EXPL_LOG" "3 directories sit where Spotlight can index them" \
+assert_file_contains "$EXPL_LOG" "^[^0-9]*3 directories sit where Spotlight can index them" \
   "a path argument replaces the default roots: only the three matches inside the project are counted"
 
 MISS_LOG="$WORK_DIR/missing.log"
