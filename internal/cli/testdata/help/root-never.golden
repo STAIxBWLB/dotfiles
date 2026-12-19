@@ -27,7 +27,7 @@
   "  hub         Open a project's agent-hub console or window\n",
   "  layouts     List available workspace layouts\n",
   "  list        List registered projects and active tmux sessions\n",
-  "  noindex     Keep Spotlight out of build and cache directories\n",
+  "  noindex     Report build dirs and worktrees Spotlight can index\n",
   "  open        Launch or resume a tmux workspace\n",
   "  register    Register a project for workspace management\n",
   "  stop        Stop a tmux workspace session\n",

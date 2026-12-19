@@ -16,7 +16,7 @@
 
 **Moving to the cask:** the `dotfiles` cask (the `dot` binary plus the `dotfiles` back-compat link) replaces the earlier formula, and the tap moved to `staixbwlb/cask` in October 2026.
 
-- An install from the formula moves to the cask on the next `brew update` or `dot update` (the tap's `tap_migrations.json`). `dot update` then carries on as the cask and lists what still runs the formula's opt link (guard hooks, the noindex agent, the container shim) before you remove the old keg.
+- An install from the formula moves to the cask on the next `brew update` or `dot update` (the tap's `tap_migrations.json`). `dot update` then carries on as the cask and lists what still runs the formula's opt link (guard hooks, the container shim, a leftover noindex job) before you remove the old keg.
 - When brew could not move it, for example on a Linuxbrew prefix without a `Caskroom`, `dot update` names `brew uninstall --formula --force dotfiles && brew install --cask staixbwlb/cask/dotfiles`.
 - If `brew info dotfiles` names any other tap, run `brew trust staixbwlb/cask`, then `brew reinstall staixbwlb/cask/dotfiles`.
 - Homebrew 6 and later refuse a short cask name from an untrusted tap (`Refusing to load cask staixbwlb/cask/dotfiles from untrusted tap`). The full name `staixbwlb/cask/dotfiles` taps and trusts it as it installs. Taps that `dot apply` adds (`staixbwlb/cask`, `manaflow-ai/cmux`, `stablyai/orca`) are trusted automatically.
@@ -189,7 +189,13 @@ For a cautious apply, run `dot init --check-only`, `dot init --detect`, `dot dif
 
 `dot clean` always protects `_sys/`. Its safe set includes node modules, Python caches/environments, `.next`, `.cache`, and `.DS_Store`; `--all` adds `dist`, `build`, `out`, and `target` because those can hold deliverables.
 
-`dot noindex` walks project roots but marks cache roots at the top. `~/.claude` is excluded so plans and skills stay searchable. `build` and `out` are not marked because finished deliverables need to be findable. A marker affects only future Spotlight indexing; use `sudo mdutil -E /` to remove existing entries.
+`dot noindex` reports regenerable directories (`node_modules`, `target`, `dist`, `venv`, `__pycache__`) and linked git worktrees that sit where Spotlight indexes them; it writes nothing. Directories it cannot read are named in a warning, because the report is then incomplete. Project roots are walked and cache roots (`~/node_modules_store`, `~/Library/Caches`) are judged at the top. `build` and `out` are not reported because finished deliverables need to be findable.
+
+Spotlight skips a path with a dot-prefixed component or a directory whose name ends in `.noindex`, judged on the real path. On macOS 27 the `.metadata_never_index` marker, `chflags hidden` and `tmutil addexclusion` no longer keep it out, so older releases' marker sweep, its LaunchAgent and the shell hook are retired; `dot noindex uninstall` unloads an installed `com.dotfiles.noindex` job, checks that launchd dropped it and deletes its plist, and leftover marker files are inert. Under `--home` it can only delete the plist; a job already loaded for that user runs until they log out or boot it out.
+
+- Move a reported directory under a dot-prefixed one. For a linked worktree use `git worktree move <path> <repo>/.worktrees/<name>`, so Git keeps track of it. If it was moved with a plain `mv`, run `git -C <repo> worktree repair <new path>` from the main checkout. `git worktree move` refuses a worktree that contains submodules; after moving one of those by hand and repairing it, check each submodule with `git -C <new path> submodule status`.
+- Where an app expects a fixed visible path, keep the real directory dot-prefixed or `*.noindex` and leave a symlink. The new name must not exist yet, not even as a dangling link: `mv` would put the directory inside it. For example: `(cd ~/orca && test ! -e .workspaces && test ! -L .workspaces && mv workspaces .workspaces && ln -s .workspaces workspaces)`. Recreate a Python virtualenv as `.venv` rather than moving it: its scripts keep the old path.
+- System Settings > Spotlight > Search Privacy excludes a path in place, but only by hand; `sudo mdutil -P /System/Volumes/Data` shows the list.
 
 ## Watchdog operation
 

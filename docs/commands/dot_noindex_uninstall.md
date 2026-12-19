@@ -1,6 +1,6 @@
 ## dot noindex uninstall
 
-Remove the periodic noindex sweep
+Remove the LaunchAgent older releases installed
 
 ```
 dot noindex uninstall [flags]
@@ -32,5 +32,5 @@ dot noindex uninstall [flags]
 
 ### SEE ALSO
 
-* [dot noindex](dot_noindex.md)	 - Keep Spotlight out of build and cache directories
+* [dot noindex](dot_noindex.md)	 - Report build dirs and worktrees Spotlight can index
 

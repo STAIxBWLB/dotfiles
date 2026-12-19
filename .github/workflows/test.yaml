@@ -545,8 +545,8 @@ jobs:
             # produced no output at all would otherwise satisfy the skip grep by
             # having nothing to match rather than by having run. The anchor is
             # line-leading on purpose: the indented `~ SKIPPED:` lines that
-            # differential.sh, noindex.sh and differential-registry-gate.sh print
-            # are deliberate partial skips and stay green.
+            # differential.sh and differential-registry-gate.sh print are
+            # deliberate partial skips and stay green.
             if [ ! -s "$log" ]; then
               failed+=("$s")
               echo "::error title=Scenario produced no output::scenario $s wrote nothing, so the skip assertion would have passed by absence of evidence"
