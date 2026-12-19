@@ -2,6 +2,23 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.96.1
+
+`dot noindex` now reports the build and cache directories that Spotlight still indexes on macOS 27, instead of writing `.metadata_never_index` markers that no longer keep Spotlight out.
+
+### Fixed
+
+- On macOS 27, `dot noindex` said it had excluded your build directories, but Spotlight indexed them anyway: the `.metadata_never_index` marker it wrote no longer has any effect. `dot noindex [path...]` now only reports. It lists `node_modules`, `dist`, `target`, virtualenvs, `__pycache__`, linked git worktrees and visible cache roots that Spotlight indexes, and it writes nothing. Paths under a dot-prefixed or `*.noindex` directory are left out, since Spotlight skips those. Pass `-v` to see every path. The help and the Cleanup and indexing section of `docs/guides/maintenance.md` explain how to move each kind out of Spotlight's reach, or how to add it under System Settings > Spotlight > Search Privacy. (#624)
+- `dot noindex setup` no longer schedules a daily job, since the markers it would write have no effect. It now prints the report and uninstall commands for your home, then exits with an error. The commands print whole even in a narrow terminal, so you can paste them. (#624)
+- The shell's npm, yarn and bun wrappers and its directory-change hook no longer write marker files. Markers already on disk are harmless and stay where they are. (#624)
+
+### Action needed
+
+- Upgrade with `dot update` or `brew upgrade dotfiles`. Then run `dot apply --module shell` and open a new shell, so the old wrappers stop writing markers. (#624)
+- If an older release installed the daily noindex job, `dot noindex` warns about it. Remove it with `dot noindex uninstall`. (#624)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.96.0...v2.96.1
+
 ## v2.96.0
 
 `dot` now gives Grok the alean rules in `~/.grok/rules/dotfiles.md`, checks on every apply that each managed agent has its own instruction file, and no longer writes its `settings.json` template over a Claude profile through the hand-made links v2.95.0 still missed.
