@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
@@ -43,7 +44,7 @@ func pnpmNpmrcFile(rc *RunContext) templatedFile {
 // variable is set, and never falls back to ~/.bunfig.toml then, so a bunfig
 // outside the home would be a file dot cannot write and Bun would not read.
 func bunfigXDGDir(rc *RunContext) string {
-	dir := os.Getenv("XDG_CONFIG_HOME")
+	dir := config.XDGConfigHome()
 	if dir == "" || !filepath.IsAbs(dir) || rc.HomeDir == "" {
 		return ""
 	}
@@ -64,7 +65,7 @@ func bunfigPath(rc *RunContext) string {
 // bunfigOutsideHomeWarning reports an XDG_CONFIG_HOME outside the selected
 // home, where Bun reads a bunfig dot cannot manage.
 func bunfigOutsideHomeWarning(rc *RunContext) string {
-	dir := os.Getenv("XDG_CONFIG_HOME")
+	dir := config.XDGConfigHome()
 	if rc.HomeDir == "" || dir == "" || !filepath.IsAbs(dir) || bunfigXDGDir(rc) != "" {
 		return ""
 	}
