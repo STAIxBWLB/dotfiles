@@ -447,10 +447,12 @@ type opencodeProvider struct {
 		BaseURL string `json:"baseURL"`
 		APIKey  string `json:"apiKey"`
 	} `json:"options"`
-	Models map[string]struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"models"`
+	Models map[string]opencodeModel `json:"models"`
+}
+
+type opencodeModel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func discoverOpencode(home string, getenv func(string) string) ([]Target, error) {
@@ -462,6 +464,12 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 		}
 		dir = filepath.Join(configHome, "opencode")
 	}
+	// opencode merges opencode.json and then opencode.jsonc, so a key set in the
+	// jsonc file wins. Discovery reads them in that order and keeps the file each
+	// provider's endpoint came from, which is the file a person edits when the
+	// reported endpoint is wrong.
+	settings := opencodeSettings{Provider: map[string]opencodeProvider{}}
+	endpointSource := map[string]string{}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		path := filepath.Join(dir, name)
 		data, present, err := readAgentFile(path)
@@ -471,30 +479,63 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 		if !present {
 			continue
 		}
-		return opencodeTarget(path, data)
+		var layer opencodeSettings
+		document, err := jsoncDocument(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if err := json.Unmarshal(document, &layer); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		mergeOpencode(&settings, layer, path, endpointSource)
 	}
-	return nil, nil
+	return opencodeTarget(settings, endpointSource), nil
 }
 
-func opencodeTarget(path string, data []byte) ([]Target, error) {
-	document, err := jsoncDocument(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+// mergeOpencode layers one opencode config file over what the earlier files
+// set. Only the keys discovery reports are merged: the selected model, and each
+// provider's endpoint, key and model labels.
+func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, endpointSource map[string]string) {
+	if layer.Model != "" {
+		into.Model = layer.Model
 	}
-	var settings opencodeSettings
-	if err := json.Unmarshal(document, &settings); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	for providerName, provider := range layer.Provider {
+		current := into.Provider[providerName]
+		if provider.Options.BaseURL != "" {
+			current.Options.BaseURL = provider.Options.BaseURL
+			endpointSource[providerName] = path
+		}
+		if provider.Options.APIKey != "" {
+			current.Options.APIKey = provider.Options.APIKey
+		}
+		for modelKey, model := range provider.Models {
+			merged := current.Models[modelKey]
+			if model.ID != "" {
+				merged.ID = model.ID
+			}
+			if model.Name != "" {
+				merged.Name = model.Name
+			}
+			if current.Models == nil {
+				current.Models = map[string]opencodeModel{}
+			}
+			current.Models[modelKey] = merged
+		}
+		into.Provider[providerName] = current
 	}
+}
+
+func opencodeTarget(settings opencodeSettings, endpointSource map[string]string) []Target {
 	providerName, modelKey, ok := strings.Cut(settings.Model, "/")
 	if !ok || providerName == "" || modelKey == "" {
-		return nil, nil
+		return nil
 	}
 	provider, ok := settings.Provider[providerName]
 	// A catalog provider configures no endpoint, so there is nothing to report.
 	if !ok || provider.Options.BaseURL == "" {
-		return nil, nil
+		return nil
 	}
-	target := Target{Agent: "opencode", BaseURL: provider.Options.BaseURL, Model: modelKey, Source: path}
+	target := Target{Agent: "opencode", BaseURL: provider.Options.BaseURL, Model: modelKey, Source: endpointSource[providerName]}
 	if model, ok := provider.Models[modelKey]; ok {
 		if model.ID != "" {
 			target.Model = model.ID
@@ -510,7 +551,7 @@ func opencodeTarget(path string, data []byte) ([]Target, error) {
 	} else if provider.Options.APIKey != "" && !strings.Contains(provider.Options.APIKey, "{") {
 		target.Key.Literal = provider.Options.APIKey
 	}
-	return []Target{target}, nil
+	return []Target{target}
 }
 
 // readAgentFile reads one agent config file. A missing file is present=false
@@ -633,7 +674,7 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 	for number, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if depth > 0 {
-			depth += bracketDepth(line)
+			depth += bracketDepth(stripTomlComment(line))
 			continue
 		}
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -674,7 +715,7 @@ func jcodeTables(data []byte) (jcodeConfig, error) {
 			return config, fmt.Errorf("line %d: expected key = value", number+1)
 		}
 		if skipped {
-			depth = bracketDepth(value)
+			depth = bracketDepth(stripTomlComment(value))
 			continue
 		}
 		key = strings.TrimSpace(key)

@@ -178,14 +178,17 @@ func TestDiscoverOpencodeOverrides(t *testing.T) {
 	}
 }
 
-func TestDiscoverOpencodePrefersJSONAndAcceptsUnlistedModel(t *testing.T) {
+// TestDiscoverOpencodeMergesJSONThenJSONC pins opencode's own precedence: the
+// json file is read and then the jsonc file is layered over it, so a key set in
+// both takes the jsonc value while a key only the json file sets survives.
+func TestDiscoverOpencodeMergesJSONThenJSONC(t *testing.T) {
 	dir := t.TempDir()
 	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
   "model": "lab/renamed",
   "provider": {"lab": {"options": {"baseURL": "http://first.gateway.test:8443/v1", "apiKey": "literal-test-key"}}}
 }`)
 	writeFixture(t, filepath.Join(dir, "opencode.jsonc"), `{
-  // opencode.json is present, so this file is not read
+  // opencode layers this file over opencode.json
   "model": "lab/renamed",
   "provider": {"lab": {"options": {"baseURL": "http://second.gateway.test:8443/v1"}}}
 }`)
@@ -201,9 +204,42 @@ func TestDiscoverOpencodePrefersJSONAndAcceptsUnlistedModel(t *testing.T) {
 	}
 	want := []Target{{
 		Agent:   "opencode",
-		BaseURL: "http://first.gateway.test:8443/v1",
+		BaseURL: "http://second.gateway.test:8443/v1",
 		Model:   "renamed",
 		Key:     KeySource{Literal: "literal-test-key"},
+		Source:  filepath.Join(dir, "opencode.jsonc"),
+	}}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("targets mismatch\n got: %#v\nwant: %#v", targets, want)
+	}
+}
+
+// TestDiscoverOpencodeJSONCCompletesJSON pins the other direction of the merge:
+// the json file can set the endpoint alone, and the jsonc file then supplies the
+// model selection the json file leaves out.
+func TestDiscoverOpencodeJSONCCompletesJSON(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, filepath.Join(dir, "opencode.json"), `{
+  "provider": {"lab": {"options": {"baseURL": "http://first.gateway.test:8443/v1", "apiKey": "{env:OPENCODE_TEST_KEY}"}}}
+}`)
+	writeFixture(t, filepath.Join(dir, "opencode.jsonc"), `{
+  "model": "lab/coding"
+}`)
+	getenv := func(name string) string {
+		if name == "OPENCODE_CONFIG_DIR" {
+			return dir
+		}
+		return ""
+	}
+	targets, errs := Discover(t.TempDir(), getenv)
+	if len(errs) != 0 {
+		t.Fatalf("Discover returned errors: %v", errs)
+	}
+	want := []Target{{
+		Agent:   "opencode",
+		BaseURL: "http://first.gateway.test:8443/v1",
+		Model:   "coding",
+		Key:     KeySource{Env: "OPENCODE_TEST_KEY"},
 		Source:  filepath.Join(dir, "opencode.json"),
 	}}
 	if !reflect.DeepEqual(targets, want) {
@@ -706,6 +742,8 @@ func TestJcodeTables(t *testing.T) {
 		{name: "quoted table header refused", text: "[\"providers.lab\"]\nbase_url = \"http://host.test/v1\"\n", wantErr: "quoted table names are not supported"},
 		{name: "quoted array table refused", text: "[[providers.\"lab\".models]]\n", wantErr: "quoted array table names are not supported"},
 		{name: "multiline array", text: "[providers.lab]\ntools = [\n  \"shell\",\n]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "bracketed comment inside multiline array", text: "[providers.lab]\ntools = [\n  \"shell\", # see [notes\n]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
+		{name: "bracketed comment in skipped array table", text: "[[launch_hotkeys.entries]]\nchord = \"ctrl+;\" # see [notes\n\n[providers.lab]\nbase_url = \"http://host.test/v1\"\n", scalar: "base_url", want: "http://host.test/v1"},
 		{name: "multiline string refused", text: "[providers.lab]\nbase_url = \"\"\"x\"\"\"\n", wantErr: "multiline strings are not supported"},
 		{name: "unterminated array table", text: "[[providers.lab.models]\n", wantErr: "unterminated array table"},
 		{name: "unterminated table header", text: "[providers.lab\n", wantErr: "unterminated table header"},
@@ -740,17 +778,19 @@ func TestJcodeTables(t *testing.T) {
 // TestJcodeTablesSkipsOtherArrayTables pins that jcode's own launch hotkeys
 // table does not blind discovery: only providers.<name>.models is read, and the
 // keys of any other array table are dropped rather than stored under the table
-// header that preceded them.
+// header that preceded them. The bracketed comments are there because an
+// unbalanced '[' inside a comment used to keep the array depth above zero and
+// swallow the rest of the file.
 func TestJcodeTablesSkipsOtherArrayTables(t *testing.T) {
 	config, err := jcodeTables([]byte(`[launch_hotkeys]
 enabled = true
 
 [[launch_hotkeys.entries]]
-chord = "ctrl+;"
+chord = "ctrl+;" # see [notes
 dir = "/srv/test-workspace"
 tags = [
   "alpha",
-  "beta",
+  "beta", # see [notes
 ]
 
 [[providers.lab.models]]
