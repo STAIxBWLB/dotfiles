@@ -46,6 +46,7 @@ var aiExamples = map[string][]string{
 	"memory":                  {"dot ai memory --help"},
 	"memory archive":          {"dot ai memory archive claude old-notes.md", "dot ai memory archive claude old-notes.md --apply"},
 	"memory audit":            {"dot ai memory audit", "dot ai memory audit --agent claude,codex --json"},
+	"models":                  {"dot ai models", "dot ai models --probe --timeout 20s", "dot ai models --history --json"},
 	"policy apply":            {"dot ai policy apply", "dot ai policy apply --persist"},
 	"policy diff":             {"dot ai policy diff"},
 	"policy inspect":          {"dot ai policy inspect", "dot ai policy inspect --json"},

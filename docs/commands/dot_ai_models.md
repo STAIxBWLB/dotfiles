@@ -1,0 +1,51 @@
+## dot ai models
+
+Compare configured models with the last observed backends
+
+### Synopsis
+
+Show configured model IDs, labels and the most recent observations for
+Qwen, pi, jcode and OpenCode. By default this command reads local files only.
+
+--probe sends one chat completion with max_tokens set to 1 for each distinct
+endpoint, model and key. This can incur charges. Successful observations and
+the last 50 changes are kept locally. --dry-run skips probes and writes.
+
+```
+dot ai models [flags]
+```
+
+### Examples
+
+```
+  dot ai models
+  dot ai models --probe --timeout 20s
+  dot ai models --history --json
+```
+
+### Options
+
+```
+  -h, --help[=true|false]      help for models
+      --history[=true|false]   include the last 50 recorded changes
+      --json[=true|false]      emit a dot.ai.models/v1 JSON report
+      --probe[=true|false]     send a potentially billable request to each configured route
+      --timeout duration       time limit per probe (default 20s)
+```
+
+### Options inherited from parent commands
+
+```
+      --ascii[=true|false]     use ASCII markers regardless of locale
+      --color string           color output: auto, always or never (default "auto")
+      --config string          path to custom config YAML
+      --dry-run[=true|false]   show what would be done without executing
+      --home string            override home directory (for admin setup of other users)
+      --verbose[=true|false]   show library and debug logs on stderr
+      --yes[=true|false]       unattended mode (skip all prompts)
+```
+
+### SEE ALSO
+
+* [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
+

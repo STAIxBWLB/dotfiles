@@ -1,0 +1,190 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestAIModels(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("OPENCODE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const secret = "synthetic-key-626"
+	t.Setenv("DOT_TEST_MODEL_KEY", secret)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			t.Error("missing configured key")
+		}
+		if n > 2 {
+			http.Error(w, secret, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("X-Omniroute-Provider", fmt.Sprintf("backend-%d", n))
+		fmt.Fprint(w, `{"model":"deepseek-v4.1-flash"}`)
+	}))
+	defer server.Close()
+	setEndpoint := func(base string) {
+		config := fmt.Sprintf(`{"model":"proxy/choice","provider":{"proxy":{"options":{"baseURL":%q,"apiKey":"{env:DOT_TEST_MODEL_KEY}"},"models":{"choice":{"id":"coding","name":"Qwen chain"}}}}}`, base)
+		writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"), config)
+	}
+	setEndpoint(server.URL + "/v1")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml"), "locations:\n  backend-1: Test lab\n")
+	run := func(args ...string) string {
+		t.Helper()
+		out, diagnostics, err := runDotForTest(append([]string{"ai", "models"}, args...)...)
+		if strings.Contains(out+diagnostics+fmt.Sprint(err), secret) {
+			t.Fatal("key escaped through output or error")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := treeOf(t, home)
+	for _, args := range [][]string{nil, {"--probe", "--dry-run"}, {"--history"}} {
+		if out := run(args...); !strings.Contains(out, "not-probed") || !strings.Contains(out, "coding") {
+			t.Fatalf("offline inventory: %s", out)
+		}
+	}
+	if calls.Load() != 0 || !reflect.DeepEqual(before, treeOf(t, home)) {
+		t.Fatal("offline run probed or wrote files")
+	}
+	var report struct {
+		Schema string
+		Agents []struct {
+			Agent, Endpoint, Status, Label, Provider, Location string
+			Resolved                                           string `json:"resolved_model"`
+		}
+		Changes []any
+	}
+	out := run("--probe", "--json")
+	if err := json.Unmarshal([]byte(out), &report); err != nil || report.Schema != "dot.ai.models/v1" || report.Changes == nil || len(report.Agents) != 1 {
+		t.Fatalf("invalid models JSON: %s (%v)", out, err)
+	}
+	row := report.Agents[0]
+	if row.Agent != "opencode" || row.Endpoint != server.URL || row.Location != "Test lab" || row.Provider != "backend-1" || row.Label != "Qwen chain" || row.Status != "label-mismatch" || row.Resolved != "deepseek-v4.1-flash" {
+		t.Fatalf("unexpected observation: %+v", row)
+	}
+	for _, args := range [][]string{{"--probe"}, {"--history"}} {
+		if out := run(args...); !strings.Contains(out, "was backend-1, now backend-2") || !strings.Contains(out, "location was Test lab, now unmapped") {
+			t.Fatalf("provider or location change missing: %s", out)
+		}
+	}
+	var history struct {
+		History []struct{ Field, Was, Now string }
+	}
+	if err := json.Unmarshal([]byte(run("--history", "--json")), &history); err != nil || len(history.History) != 2 || history.History[0].Field != "provider" || history.History[1].Now != "unmapped" {
+		t.Fatalf("invalid JSON history: %v %v", history, err)
+	}
+	if out := run("--probe", "--json"); !strings.Contains(out, "unreachable") {
+		t.Fatalf("failed request: %s", out)
+	}
+	setEndpoint("https://example.invalid/v1")
+	if out := run(); !strings.Contains(out, "was "+server.URL+", now https://example.invalid") || !strings.Contains(out, "deepseek-v4.1-flash") {
+		t.Fatalf("offline change: %s", out)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("got %d requests", calls.Load())
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json"))
+	if err != nil || strings.Contains(string(raw), secret) {
+		t.Fatalf("missing or unsafe state (%v)", err)
+	}
+}
+
+func TestAIModelsUsageAndDiagnostics(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if _, _, err := runDotForTest("ai", "models", "--timeout", "0s"); err == nil || !strings.Contains(err.Error(), "--timeout") {
+		t.Fatalf("invalid timeout accepted: %v", err)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".qwen", "settings.json"), "{bad-input")
+	out, diag, err := runDotForTest("ai", "models", "--json")
+	if err != nil || !json.Valid([]byte(out)) || !strings.Contains(diag, "settings.json") || strings.Contains(diag, "bad-input") {
+		t.Fatalf("expected safe config warning and usable JSON: %s %s %v", out, diag, err)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml"), "locations: [broken")
+	out, diag, err = runDotForTest("ai", "models", "--json")
+	if err != nil || !json.Valid([]byte(out)) || strings.Count(diag, "ai-locations.yaml") != 1 {
+		t.Fatalf("expected exactly one map warning: %s %s %v", out, diag, err)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json"), "broken")
+	if _, _, err := runDotForTest("ai", "models", "--probe"); err == nil || !strings.Contains(err.Error(), "models.json") {
+		t.Fatalf("bad state must stop before probes: %v", err)
+	}
+}
+
+func TestAIModelsDiscoveryToProbe(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", t.TempDir())
+	const key = "test-only-shared-key"
+	for _, name := range []string{"QWEN_TEST_KEY", "JCODE_TEST_KEY"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PI_TEST_KEY", key)
+	t.Setenv("OPENCODE_TEST_KEY", key)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("did not resolve fixture key")
+		}
+		w.Header().Set("X-Omniroute-Provider", "fixture-provider")
+		fmt.Fprint(w, `{"model":"deepseek-v4.1-flash"}`)
+	}))
+	defer srv.Close()
+	// Keep the discovery fixtures untouched. Give all four agents the same
+	// local route so a single request must produce four observations.
+	baseURL := regexp.MustCompile(`https?://[^/"'\s]+`)
+	for _, rel := range []string{".qwen/settings.json", ".jcode/config.toml", ".pi/agent/settings.json", ".pi/agent/models.json", ".config/opencode/opencode.json"} {
+		data, err := os.ReadFile(filepath.Join("..", "aimodels", "testdata", "home", rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := strings.ReplaceAll(string(data), "vendor/coding-x", "coding")
+		body = baseURL.ReplaceAllString(body, srv.URL)
+		if strings.Contains(body, ".gateway.test") {
+			t.Fatal("fixture route was not redirected to the test server")
+		}
+		writeCLITestFile(t, filepath.Join(home, rel), body)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".qwen", ".env"), "QWEN_TEST_KEY="+key+"\n")
+	writeCLITestFile(t, filepath.Join(home, ".jcode", "config", "jcode", "lab.env"), "JCODE_TEST_KEY="+key+"\n")
+	before := treeOf(t, home)
+	out, diag, err := runDotForTest("--home", home, "ai", "models", "--probe")
+	if strings.Contains(out+diag+fmt.Sprint(err), key) {
+		t.Fatal("credential in output")
+	}
+	if err != nil || calls.Load() != 1 || strings.Count(out, "deepseek-v4.1-flash") != 4 || strings.Count(out, "label-mismatch") != 4 || strings.Count(out, "fixture-provider") != 4 {
+		t.Fatalf("four-agent probe (%d requests): %s %s %v", calls.Load(), out, diag, err)
+	}
+	after := treeOf(t, home)
+	statePath := filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json")
+	if after[statePath] == "" || strings.Contains(after[statePath], key) {
+		t.Fatal("missing or unsafe probe state")
+	}
+	delete(after, statePath)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("probe wrote outside its state file")
+	}
+}

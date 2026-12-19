@@ -58,6 +58,7 @@ dot ai [flags]
 * [dot ai import](dot_ai_import.md)	 - Import AI settings from a portable tar.gz archive
 * [dot ai mcp](dot_ai_mcp.md)	 - Register and inspect amem, vmem and ares MCP integrations
 * [dot ai memory](dot_ai_memory.md)	 - Audit and archive native agent memory
+* [dot ai models](dot_ai_models.md)	 - Compare configured models with the last observed backends
 * [dot ai policy](dot_ai_policy.md)	 - Inspect, resolve and reconcile AI operating policies
 * [dot ai prune](dot_ai_prune.md)	 - Delete older AI snapshots, keeping the newest N
 * [dot ai restore](dot_ai_restore.md)	 - Restore only AI settings (dot restore is the front door)
