@@ -14,11 +14,10 @@ longer keep it out (macOS 27), so the fix is where the directory lives:
 
   - move it under a dot-prefixed directory (a repo's .worktrees/, ~/.cache);
     move a linked worktree with git worktree move so Git keeps track of
-    it (after a plain mv: git -C <repo> worktree repair <new path>), or
+    it (after a plain mv: git -C REPO worktree repair NEW_PATH), or
   - keep the real directory dot-prefixed or *.noindex and leave a visible
-    symlink where an app expects a fixed path:
-      mv ~/orca/workspaces ~/orca/.workspaces
-      ln -s .workspaces ~/orca/workspaces
+    symlink where an app expects a fixed path, for example:
+    mv ~/orca/workspaces ~/orca/.workspaces && ln -s .workspaces ~/orca/workspaces
 
 System Settings > Spotlight > Search Privacy also excludes a path in place.
 It has to be added by hand there; sudo mdutil -P /System/Volumes/Data

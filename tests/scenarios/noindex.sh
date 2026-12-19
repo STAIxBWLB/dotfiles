@@ -11,6 +11,8 @@
 # Portability: only POSIX `find` features are used, so this runs against a
 # locally built binary as well as in the container.
 set -euo pipefail
+# The report wraps at COLUMNS; the greps below expect one line per row.
+unset COLUMNS
 # shellcheck source=tests/assert.sh disable=SC1091
 source "$(dirname "$0")/../assert.sh"
 

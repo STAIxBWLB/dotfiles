@@ -505,9 +505,11 @@ the volume stores. A path the user types (a `dot noindex` argument or
 a scan root whose name matches a build pattern only by case and a component
 spelled as a case variant of `.noindex`. On a case-insensitive volume, typing
 `dist` for a directory stored as `DIST`, or `cache.noindex` for one stored as
-`cache.NOINDEX`, can therefore report or miss one candidate.
+`cache.NOINDEX`, can therefore report a path that is protected or skip one
+that is not. When the typed path is a scan root or `--home`, that decision
+covers the whole tree below it: every candidate under it can be missing, and
+the report can come back clean.
 
 The command only reports and writes nothing, and the walk below a root uses
-stored names, so the error is one line in a report for a path typed in an
-unusual case. Look up every typed component's stored spelling if `dot noindex`
+stored names, so only paths typed in an unusual case are affected. Look up every typed component's stored spelling if `dot noindex`
 starts changing what it reports on, or if users scan case-variant paths.
