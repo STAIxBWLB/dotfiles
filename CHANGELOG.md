@@ -2,6 +2,30 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.98.0
+
+`dot ai models` now shows each agent's server and finds more of the keys its agents use, and the `node` module now manages `$XDG_CONFIG_HOME/.bunfig.toml` when that directory is inside your home, leaves a bunfig you wrote alone and keeps its pnpm and Bun files inside the home you select.
+
+### New
+
+- `dot ai models` adds a SERVER column. Details appear on their own line only when there is something to say, probe times show in local time with a rounded age, and differences this run finds against the last probe appear under "Changes since the last probe" (stored history stays under `--history`). Gateway provider IDs now appear only in `--json`. The text report says `gateway provider changed` instead. (#646)
+- You can now label a server in `dotfiles/ai-locations.yaml` under your config directory (`$XDG_CONFIG_HOME` when set, else `~/.config`; with `--home` or `DOTFILES_HOME`, that home's `.config`) by its `scheme://host[:port]`, as well as by provider ID or resolved model. Without that file the LOCATION column shows `-` with a hint, not `unmapped`. (#646)
+- When `XDG_CONFIG_HOME` is set to an absolute path inside your home, `dot apply --module node` now manages `$XDG_CONFIG_HOME/.bunfig.toml`, because Bun then reads its global settings from that file instead of `~/.bunfig.toml`. If it points outside your home, `dot apply` reports it and keeps managing `~/.bunfig.toml`. (#644)
+
+### Improved
+
+- `dot apply` no longer replaces a `.bunfig.toml` whose first line is not dot's header. It leaves the file alone and reports it, instead of backing it up and replacing it with dot's template. (#644)
+- `dot apply` now replaces a `.bunfig.toml` in one step, so a failed write no longer leaves an empty or partial file. The replaced file keeps its read, write and execute permissions and its owner and group. (#644)
+- `dot diff`, `dot apply --dry-run` and a run with nothing to change now report a `.bunfig.toml` that dot leaves alone, and warn when `XDG_CONFIG_HOME` keeps Bun from reading the file dot manages. (#644)
+
+### Fixed
+
+- `dot ai models --probe` reported `auth-missing` for an OpenCode key whose whole value is a `{file:...}` reference. It now reads a single `{file:path}` reference naming a regular file of at most 4 MiB. A reference with a variable inside its path still shows `auth-missing`. A pi key given as a `!command` now shows `key-command` instead of `auth-missing`. dot never runs the command. When dot can tell where an agent keeps its key, the `auth-missing` hint names the file or environment variable it checked. `dot ai models` without `--probe`, and `--probe --dry-run`, still read no key files. (#646)
+- With `--home` or `DOTFILES_HOME`, the `node` module and the state file could write outside the selected home when a parent directory such as `.config`, `.cache` or `.local/share` was a link to elsewhere. The pnpm and Bun settings, the pnpm directories and the state file now stay inside the selected home. dot refuses a pnpm `.config/pnpm/npmrc` or a `.bunfig.toml` that is a symlink or has more than one hard link. (#643)
+- With neither `HOME` nor `DOTFILES_HOME` set, the `node` module wrote `.bunfig.toml` into the current directory. The module now stops before writing it and asks you to set `HOME` or pass `--home`. (#644)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.97.0...v2.98.0
+
 ## v2.97.0
 
 `dot ai models` compares each coding agent's configured model and server with what the last probe reported, and the `node` module now sets Bun's default linker to isolated.
