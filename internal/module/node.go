@@ -61,18 +61,48 @@ func bunfigXDGPlacement(rc *RunContext) (dir string, outside bool) {
 	if xdg == "" || !filepath.IsAbs(xdg) || rc.HomeDir == "" {
 		return "", false
 	}
-	rel, err := filepath.Rel(resolveExistingPath(rc.HomeDir), resolveExistingPath(xdg))
-	switch {
-	case err != nil:
-		return xdg, true
-	case rel == ".":
+	home, xdgPath := resolveExistingPath(rc.HomeDir), resolveExistingPath(xdg)
+	rel, err := filepath.Rel(home, xdgPath)
+	if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+		// Spelling is not identity: a volume that ignores letter case answers
+		// to every casing of one directory, so a home and a config path spelled
+		// in different case are still one place. Compare the directories
+		// themselves before calling the path outside the home.
+		caseRel, ok := relativeToDirectory(home, xdgPath)
+		if !ok {
+			return xdg, true
+		}
+		rel = caseRel
+	}
+	if rel == "." {
 		return "", false
-	case !filepath.IsLocal(rel):
-		return xdg, true
 	}
 	// Bun reaches the same directory through the selected home's spelling, and
 	// keeping that spelling keeps the write inside the root dot opened on it.
 	return filepath.Join(rc.HomeDir, rel), false
+}
+
+// relativeToDirectory reports path's place inside dir when dir and one of path's
+// ancestors are the same directory, however each is spelled. Paths are compared
+// as files, which is what a volume that ignores letter case makes of one
+// directory named two ways.
+func relativeToDirectory(dir, path string) (string, bool) {
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return "", false
+	}
+	for prefix := path; ; prefix = filepath.Dir(prefix) {
+		if info, err := os.Stat(prefix); err == nil && os.SameFile(dirInfo, info) {
+			rel, err := filepath.Rel(prefix, path)
+			if err != nil {
+				return "", false
+			}
+			return rel, true
+		}
+		if parent := filepath.Dir(prefix); parent == prefix {
+			return "", false
+		}
+	}
 }
 
 // resolveExistingPath resolves the symlinks of the longest existing prefix of
