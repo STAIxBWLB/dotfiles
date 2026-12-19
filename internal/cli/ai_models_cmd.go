@@ -183,6 +183,8 @@ func modelDetails(a aimodels.Agent) []string {
 	}
 	var hint string
 	switch a.Status {
+	case "key-command":
+		hint = "pi reads this key by running a command, which dot runs only with --probe."
 	case "auth-missing":
 		hint = a.KeyHint
 	case "auth-rejected":

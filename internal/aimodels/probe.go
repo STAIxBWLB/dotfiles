@@ -40,10 +40,7 @@ func readOpencodeFile(path string) (string, error) {
 	if !present {
 		return "", os.ErrNotExist
 	}
-	bom, _ := utf8.DecodeRune(utf8BOM)
-	return strings.TrimFunc(string(data), func(r rune) bool {
-		return r == bom || ('\t' <= r && r <= '\r') || unicode.Is(unicode.Z, r)
-	}), nil
+	return jsTrim(string(data)), nil
 }
 
 // resolveHeaders resolves each opencode provider header. On failure it
@@ -71,7 +68,8 @@ func (t Target) resolveHeaders() ([][2]string, *providerHeader) {
 		default:
 			value = h.Value.Literal
 		}
-		resolved = append(resolved, [2]string{h.Name, value})
+		// The HTTP writer trims surrounding whitespace; redact what is sent.
+		resolved = append(resolved, [2]string{h.Name, strings.Trim(value, " \t")})
 	}
 	return resolved, nil
 }
@@ -92,35 +90,72 @@ const maxKeyCommandOutput = 64 << 10
 func runKeyCommand(ctx context.Context, command string, timeout time.Duration) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	cmd.Stdin = nil
-	cmd.Stderr = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	out := &limitedBuffer{limit: maxKeyCommandOutput}
-	cmd.Stdout = out
-	if err := cmd.Run(); err != nil || out.over || ctx.Err() != nil {
+	reader, writer, err := os.Pipe()
+	if err != nil {
 		return "", false
 	}
-	key := strings.TrimSpace(out.buf.String())
+	defer reader.Close()
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Stdin = nil
+	cmd.Stderr = nil
+	cmd.Stdout = writer
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		writer.Close()
+		return "", false
+	}
+	writer.Close()
+	// The deadline covers the whole capture, not just the shell: a helper
+	// may fork a child that keeps stdout open after the shell exits.
+	kill := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	type capture struct {
+		data []byte
+		err  error
+	}
+	done := make(chan capture, 1)
+	go func() {
+		data, err := io.ReadAll(io.LimitReader(reader, maxKeyCommandOutput+1))
+		done <- capture{data, err}
+	}()
+	var out capture
+	select {
+	case out = <-done:
+	case <-ctx.Done():
+		kill()
+		_ = reader.Close()
+		<-done
+		_ = cmd.Wait()
+		return "", false
+	}
+	if out.err != nil || len(out.data) > maxKeyCommandOutput {
+		kill()
+		_ = cmd.Wait()
+		return "", false
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	select {
+	case err = <-waited:
+	case <-ctx.Done():
+		kill()
+		if err = <-waited; err == nil {
+			err = ctx.Err()
+		}
+	}
+	if err != nil {
+		return "", false
+	}
+	// pi trims the output with JavaScript trim(), which includes a BOM.
+	key := jsTrim(string(out.data))
 	return key, key != ""
 }
 
-// limitedBuffer keeps at most limit bytes and fails the write past it, which
-// ends the copy from the command's stdout.
-type limitedBuffer struct {
-	buf   bytes.Buffer
-	limit int
-	over  bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.buf.Len()+len(p) > b.limit {
-		b.over = true
-		return 0, errors.New("key command output exceeds 64 KiB")
-	}
-	return b.buf.Write(p)
+// jsTrim matches JavaScript String.prototype.trim, including the BOM.
+func jsTrim(s string) string {
+	bom, _ := utf8.DecodeRune(utf8BOM)
+	return strings.TrimFunc(s, func(r rune) bool {
+		return r == bom || ('\t' <= r && r <= '\r') || unicode.Is(unicode.Z, r)
+	})
 }
 
 // Look up the configured name and, for jcode, its legacy alias. Never
@@ -280,10 +315,14 @@ func probeWithHeaders(ctx context.Context, target Target, key string, headers []
 		return empty, failed
 	}
 	for _, h := range headers {
-		if strings.EqualFold(h[0], "Content-Type") || strings.EqualFold(h[0], "Authorization") {
+		switch {
+		case dotOwnedHeader(h[0]):
 			continue
+		case strings.EqualFold(h[0], "Host"):
+			req.Host = h[1]
+		default:
+			req.Header.Set(h[0], h[1])
 		}
-		req.Header.Set(h[0], h[1])
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
@@ -380,13 +419,24 @@ func newProbeCache() probeCache {
 	return probeCache{results: map[requestID]probeResult{}, commands: map[string]keyCommandResult{}}
 }
 
+// dotOwnedHeader names the headers dot sets itself; a configured one is ignored.
+func dotOwnedHeader(name string) bool {
+	return strings.EqualFold(name, "Content-Type") || strings.EqualFold(name, "Authorization")
+}
+
+// headerDigest covers only the headers that reach the wire.
 func headerDigest(headers [][2]string) string {
-	if len(headers) == 0 {
-		return ""
-	}
 	h := sha256.New()
+	sent := false
 	for _, pair := range headers {
+		if dotOwnedHeader(pair[0]) {
+			continue
+		}
+		sent = true
 		fmt.Fprintf(h, "%d:%s%d:%s", len(pair[0]), pair[0], len(pair[1]), pair[1])
+	}
+	if !sent {
+		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

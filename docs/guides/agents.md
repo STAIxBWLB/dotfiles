@@ -365,6 +365,7 @@ I/O failures return a nonzero exit status.
 | --- | --- |
 | `not-probed` | Run `dot ai models --probe` to make the first observation. |
 | `auth-missing` | Check the named environment variable, key file, pi key command or OpenCode provider header. No request was sent. |
+| `key-command` | pi reads the key by running a command. `dot` runs it only with `--probe`, never by default or with `--dry-run`. |
 | `auth-rejected` | Verify access to the endpoint with the configured key (HTTP 401 or 403). |
 | `model-unknown` | Check the model ID against the endpoint's catalog. |
 | `unreachable` | Check the HTTP status, endpoint and connection, or increase `--timeout`. |

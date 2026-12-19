@@ -247,6 +247,10 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 			baseline = initial
 		}
 		changes := baseline.compare(row, fresh)
+		if row.Status == "" && !opts.Probe && t.keyCommand != "" {
+			// The pi key comes from a command, which runs only with --probe.
+			row.Status = "key-command"
+		}
 		if row.Status == "" {
 			switch {
 			case len(changes) > 0:

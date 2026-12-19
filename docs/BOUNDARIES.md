@@ -212,9 +212,14 @@ Dot-owned state trees:
   macOS or `$XDG_CONFIG_HOME/jcode/` (default `~/.config/jcode/`) on Linux.
   For a whole-value OpenCode `{file:path}` key, a probe reads the named
   regular file (up to 4 MiB). A leading `~/` uses the selected home and a
-  relative path starts in the OpenCode config directory. The command never
-  executes pi key commands, edits agent configs, or writes or backs up
-  the map, env files or OpenCode key file.
+  relative path starts in the OpenCode config directory. OpenCode
+  provider `options.headers` values are resolved the same way and sent
+  with the probe. A pi `!command` key runs only with `--probe` (never by
+  default or with `--dry-run`): `/bin/sh -c` with stdin closed and stderr
+  discarded, bounded by `--timeout` and 64 KiB of output. Header values,
+  the command text and its output never reach the report, its JSON, the
+  state or a log. The command never edits agent configs, or writes or
+  backs up the map, env files or OpenCode key file.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local
   installation receipts: adopted provider/path/version/status/check time.
   Native provider files remain native-installer owned.

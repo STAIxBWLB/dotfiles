@@ -201,6 +201,7 @@ func TestPiKeyCommandFailures650(t *testing.T) {
 		{"empty output", "printf '  \\n'"},
 		{"over limit", fmt.Sprintf("head -c %d /dev/zero | tr '\\0' a", big)},
 		{"timeout", "sleep 5; printf secret-output-650"},
+		{"forked child keeps stdout", "(sleep 5; printf late) & printf secret-output-650"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -209,7 +210,7 @@ func TestPiKeyCommandFailures650(t *testing.T) {
 			home, targets := piHome(t, srv.URL, tc.command)
 			started := time.Now()
 			report := inspectFixture(t, Options{Home: home, Probe: true, Timeout: 300 * time.Millisecond}, targets...)
-			if time.Since(started) > 3*time.Second {
+			if time.Since(started) > time.Second {
 				t.Error("command outlived --timeout")
 			}
 			row := report.Agents[0]
@@ -241,8 +242,25 @@ func TestPiKeyCommandRunsOnlyWhenProbing650(t *testing.T) {
 	if _, err := os.Lstat(marker); !os.IsNotExist(err) || calls.Load() != 0 {
 		t.Fatal("command ran or a request was sent without --probe")
 	}
-	if targets[0].keyCommand == "" {
-		t.Fatal("discovery lost the command marker")
+	if report.Agents[0].Status != "key-command" {
+		t.Fatalf("row status %q, want key-command", report.Agents[0].Status)
 	}
 	assertNoSecrets(t, home, report, marker)
+}
+
+func TestOpencodeHeaderCaseOverride650(t *testing.T) {
+	srv, seen := headerServer(t)
+	provider := func(headers string) string {
+		return fmt.Sprintf(`{"model":"lab/chat","provider":{"lab":{"options":{"baseURL":%q,"apiKey":%q,"headers":%s}}}}`, srv.URL, testKey, headers)
+	}
+	// The earlier spelling sorts after the later one and holds an
+	// unresolvable reference; the later layer must still win.
+	home, targets := opencodeHome(t, map[string]string{
+		"config.json":   provider(`{"x-route":"{env:HEADER_650_NEVER_SET}"}`),
+		"opencode.json": provider(`{"X-Route":"late"}`),
+	})
+	report := inspectFixture(t, Options{Home: home, Probe: true}, targets...)
+	if report.Agents[0].Status == "auth-missing" || len(seen()) != 1 || seen()[0].Get("X-Route") != "late" {
+		t.Fatalf("later layer did not win: %+v", report.Agents[0])
+	}
 }

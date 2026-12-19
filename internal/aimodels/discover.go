@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -713,6 +714,9 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 			current.Options.APIKey = provider.Options.APIKey
 		}
 		for name, value := range provider.Options.Headers {
+			// HTTP field names are case-insensitive, so a later layer that
+			// spells a header differently still replaces the earlier one.
+			name = http.CanonicalHeaderKey(name)
 			if current.Options.Headers == nil {
 				current.Options.Headers = map[string]string{}
 			}

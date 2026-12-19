@@ -135,3 +135,22 @@ func TestModels645SafeChanges(t *testing.T) {
 		t.Error("unsanitized report field")
 	}
 }
+
+func TestModels650PiKeyCommandOffline(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", home)
+	marker := filepath.Join(home, "command-ran")
+	pi := filepath.Join(home, ".pi/agent")
+	writeCLITestFile(t, filepath.Join(pi, "settings.json"), `{"defaultProvider":"lab","defaultModel":"coding"}`)
+	writeCLITestFile(t, filepath.Join(pi, "models.json"), fmt.Sprintf(`{"providers":{"lab":{"baseUrl":"https://llm.example","apiKey":%q}}}`, "!touch "+marker))
+	for _, args := range [][]string{{"ai", "models"}, {"ai", "models", "--probe", "--dry-run"}} {
+		out, _, err := runDotForTest(append(args, "--color=never")...)
+		if err != nil || !strings.Contains(out, "key-command") || !strings.Contains(out, "only with --probe") || strings.Contains(out, "touch") {
+			t.Fatalf("%v: expected key-command row without the command:\n%s", args, out)
+		}
+		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+			t.Fatalf("%v ran the key command", args)
+		}
+	}
+}
