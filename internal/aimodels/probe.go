@@ -17,16 +17,24 @@ import (
 	"unicode/utf8"
 )
 
+func (t Target) probeKey() (string, error) {
+	if t.Key.File == "" {
+		return resolveKey(t.Agent, t.Key), nil
+	}
+	data, _, err := readAgentFile(t.Key.File)
+	if err != nil {
+		return "", err
+	}
+	// OpenCode trims file contents with JavaScript trim(), including BOMs.
+	bom, _ := utf8.DecodeRune(utf8BOM)
+	return strings.TrimFunc(string(data), func(r rune) bool {
+		return r == bom || ('\t' <= r && r <= '\r') || unicode.Is(unicode.Z, r)
+	}), nil
+}
+
 // Look up the configured name and, for jcode, its legacy alias. Never
 // source a shell file or add its assignments to the process environment.
 func resolveKey(agent string, source KeySource) string {
-	if source.File != "" {
-		data, present, err := readAgentFile(source.File)
-		if err != nil || !present {
-			return ""
-		}
-		return strings.TrimSpace(string(data))
-	}
 	if source.Env == "" {
 		return strings.TrimSpace(source.Literal)
 	}
@@ -241,6 +249,7 @@ type requestID struct{ base, model, key string }
 type probeResult struct {
 	Observation
 	failure *probeError
+	keyHint string
 }
 type probeCache map[requestID]probeResult
 
@@ -258,9 +267,9 @@ func (probes probeCache) run(ctx context.Context, t Target, timeout time.Duratio
 	if t.keyCommand {
 		return probeResult{failure: &probeError{status: "key-command"}}
 	}
-	key := resolveKey(t.Agent, t.Key)
-	if key == "" {
-		return probeResult{failure: &probeError{status: "auth-missing"}}
+	key, keyErr := t.probeKey()
+	if keyErr != nil || key == "" {
+		return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: t.Key.missingHint(keyErr)}
 	}
 	id := requestID{probeBase(t.BaseURL), t.Model, key}
 	if res, ok := probes[id]; ok {

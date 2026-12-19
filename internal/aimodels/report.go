@@ -103,8 +103,10 @@ func (a Agent) location(locations map[string]string) string {
 
 // Only names of key sources may reach a report. Never include a literal,
 // command text or the contents of a referenced file.
-func (k KeySource) missingHint() string {
+func (k KeySource) missingHint(cause error) string {
 	switch {
+	case k.File != "" && errors.Is(cause, errAgentFileTooLarge):
+		return k.File + ": " + errAgentFileTooLarge.Error()
 	case k.File != "":
 		return "Check that " + k.File + " is a readable regular file containing the key."
 	case k.Env != "" && k.DotEnv != "":
@@ -211,9 +213,7 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 			if res.failure != nil {
 				row.Status = res.failure.status
 				row.HTTPStatus = res.failure.code
-				if row.Status == "auth-missing" {
-					row.KeyHint = t.Key.missingHint()
-				}
+				row.KeyHint = res.keyHint
 			} else {
 				row.Observation = res.Observation
 				row.ObservedEndpoint = row.Endpoint

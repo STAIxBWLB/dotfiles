@@ -732,8 +732,7 @@ func opencodeTarget(settings opencodeSettings, endpointSource map[string]string,
 	if name, ok := envReference(provider.Options.APIKey); ok {
 		target.Key.Env = name
 	} else if ref, ok := strings.CutPrefix(provider.Options.APIKey, "{file:"); ok {
-		if path, whole := strings.CutSuffix(ref, "}"); whole && !strings.ContainsAny(path, "{}") {
-			path = strings.TrimSpace(path)
+		if path, whole := strings.CutSuffix(ref, "}"); whole && !strings.ContainsRune(path, '}') {
 			switch {
 			case strings.HasPrefix(path, "~/"):
 				target.Key.File = filepath.Join(home, path[2:])
@@ -748,6 +747,8 @@ func opencodeTarget(settings opencodeSettings, endpointSource map[string]string,
 	}
 	return []Target{target}
 }
+
+var errAgentFileTooLarge = errors.New("file larger than 4 MiB. To retry, trim the file or move it aside")
 
 // readAgentFile reads bounded regular files. Open nonblocking so a FIFO
 // cannot stall discovery or key lookup before the probe timeout starts.
@@ -770,7 +771,7 @@ func readAgentFile(path string) (data []byte, present bool, err error) {
 		return nil, false, fmt.Errorf("%w; check that the file is readable so discovery includes this agent", err)
 	}
 	if len(data) > 4<<20 {
-		return nil, false, fmt.Errorf("%s: config larger than 4 MiB; trim the file or move it aside", path)
+		return nil, false, fmt.Errorf("%s: %w", path, errAgentFileTooLarge)
 	}
 	return data, true, nil
 }
