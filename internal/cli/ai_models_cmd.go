@@ -50,7 +50,7 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	explicit := homeOverrideFrom(cmd) != ""
 	getenv := os.Getenv
 	if explicit {
-		// Pinned homes ignore the caller's OpenCode and XDG directories.
+		// Pinned homes ignore the caller's agent and XDG directories.
 		getenv = func(string) string { return "" }
 	}
 	targets, warnings := aimodels.Discover(home, getenv)

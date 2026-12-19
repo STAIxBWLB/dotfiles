@@ -348,8 +348,10 @@ I/O failures return a nonzero exit status.
 | `model-unknown` | Check the model ID against the endpoint's catalog. |
 | `unreachable` | Check the HTTP status, endpoint and connection, or increase `--timeout`. |
 
-Failed probes preserve the last successful result. To inspect a separate
-home, use `--home` or `DOTFILES_HOME`. With neither set, OpenCode uses
+Failed probes preserve the last successful result. Use `--home` or
+`DOTFILES_HOME` to inspect a separate home and ignore the shell's config
+directories. With neither set, Qwen, pi and jcode honor `QWEN_HOME`,
+`PI_CODING_AGENT_DIR` and `JCODE_HOME`, respectively. OpenCode uses
 `OPENCODE_CONFIG_DIR` or the `opencode` directory under `XDG_CONFIG_HOME`.
 The location map follows the same XDG configuration root as `dot`.
 

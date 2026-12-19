@@ -109,14 +109,18 @@ func TestAIModelsUsageAndDiagnostics(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("DOTFILES_HOME", "")
-	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	qwen := t.TempDir()
+	t.Setenv("QWEN_HOME", qwen)
+	for _, name := range []string{"PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	if _, _, err := runDotForTest("ai", "models", "--timeout", "0s"); err == nil || !strings.Contains(err.Error(), "--timeout") {
 		t.Fatalf("invalid timeout accepted: %v", err)
 	}
-	writeCLITestFile(t, filepath.Join(home, ".qwen", "settings.json"), "{bad-input")
+	writeCLITestFile(t, filepath.Join(qwen, "settings.json"), "{bad-input")
 	out, diag, err := runDotForTest("ai", "models", "--json")
-	if err != nil || !json.Valid([]byte(out)) || !strings.Contains(diag, "settings.json") || strings.Contains(diag, "bad-input") {
+	if err != nil || !json.Valid([]byte(out)) || !strings.Contains(diag, filepath.Join(qwen, "settings.json")) || strings.Contains(diag, "bad-input") {
 		t.Fatalf("expected safe config warning and usable JSON: %s %s %v", out, diag, err)
 	}
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml"), "locations: [broken")
@@ -134,6 +138,9 @@ func TestAIModelsDiscoveryToProbe(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DOTFILES_HOME", t.TempDir())
+	for _, name := range []string{"QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
 	const key = "test-only-shared-key"
 	for _, name := range []string{"QWEN_TEST_KEY", "JCODE_TEST_KEY"} {
 		t.Setenv(name, "")
