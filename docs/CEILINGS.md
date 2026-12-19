@@ -496,3 +496,18 @@ have no schedule and switch only when the command is run by hand.
 The block this answers is rare and lasts hours, so a ten-minute lag is
 acceptable. Revisit it if a Linux host needs the switch unattended (add a
 systemd user timer), or if git gains a per-request transport fallback.
+
+## Case variants of a typed noindex path
+
+`internal/noindex/noindex.go` judges directories the walk finds by the names
+the volume stores. A path the user types (a `dot noindex` argument or
+`--home`) is judged by its typed spelling, except that `storedName` looks up
+a scan root whose name matches a build pattern only by case and a component
+spelled as a case variant of `.noindex`. On a case-insensitive volume, typing
+`dist` for a directory stored as `DIST`, or `cache.noindex` for one stored as
+`cache.NOINDEX`, can therefore report or miss one candidate.
+
+The command only reports and writes nothing, and the walk below a root uses
+stored names, so the error is one line in a report for a path typed in an
+unusual case. Look up every typed component's stored spelling if `dot noindex`
+starts changing what it reports on, or if users scan case-variant paths.

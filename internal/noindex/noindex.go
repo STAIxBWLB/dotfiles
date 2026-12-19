@@ -145,6 +145,10 @@ func protected(path string) (bool, error) {
 	return false, nil
 }
 
+// ponytail: known ceiling. See docs/CEILINGS.md (case variants of a typed
+// noindex path): only a typed name that differs from its pattern by case is
+// looked up, so a typed spelling can still decide a candidate.
+//
 // storedName returns the name parent stores for its entry name. EvalSymlinks
 // and Lstat keep the caller's spelling, which on a case-insensitive volume may
 // differ from the stored one. A name that does not resolve is returned as

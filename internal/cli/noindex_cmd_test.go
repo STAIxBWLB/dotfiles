@@ -218,3 +218,14 @@ func TestNoindexUninstallResolvesHome(t *testing.T) {
 		t.Fatalf("plist of the home holding the link was removed: %v", err)
 	}
 }
+
+// A home that cannot be used says how to find out why and what to pass.
+func TestNoindexNamesUnusableHome(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone")
+	for _, args := range [][]string{{"noindex"}, {"noindex", "uninstall"}} {
+		_, _, err := runDotForTest(append([]string{"--home", missing, "--color=never"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "ls -ld") || !strings.Contains(err.Error(), "--home") {
+			t.Fatalf("%v with a missing home: err=%v, want a recovery step", args, err)
+		}
+	}
+}

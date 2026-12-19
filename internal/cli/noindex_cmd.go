@@ -288,7 +288,7 @@ func noindexHome(cmd *cobra.Command) (string, error) {
 	home := homeFromCmd(cmd)
 	resolved, err := noindex.Resolve(home)
 	if err != nil {
-		return "", fmt.Errorf("cannot use home %s: %w", home, err)
+		return "", fmt.Errorf("cannot use home %s: %w; check it and its parents with ls -ld, then pass an existing home you can read with --home", home, err)
 	}
 	return resolved, nil
 }
