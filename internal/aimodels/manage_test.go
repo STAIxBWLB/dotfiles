@@ -194,6 +194,9 @@ func TestLabelsSetCreatesDanglingSymlinkTarget(t *testing.T) {
 			home := t.TempDir()
 			file := filepath.Join(home, "map.yaml")
 			target := filepath.Join(home, "maps", "labels.yaml")
+			if err := os.Mkdir(filepath.Dir(target), 0700); err != nil {
+				t.Fatal(err)
+			}
 			linkValue := "maps/labels.yaml"
 			if chain {
 				linkValue = "next.yaml"
@@ -211,8 +214,8 @@ func TestLabelsSetCreatesDanglingSymlinkTarget(t *testing.T) {
 			if err != nil || !slices.Equal(preview.Changes, []LabelChange{{"pi", edit.Key, "started"}}) {
 				t.Fatalf("dry-run changes: %+v, %v", preview.Changes, err)
 			}
-			if _, err := os.Stat(filepath.Dir(target)); !os.IsNotExist(err) {
-				t.Fatalf("dry run created target directory or failed to inspect it: %v", err)
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatalf("dry run created the target or failed to inspect it: %v", err)
 			}
 
 			edit.DryRun = false
@@ -464,5 +467,82 @@ func TestLabelsReportDirectoryAndStateReadErrors(t *testing.T) {
 	}
 	if _, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: "adopt", DryRun: true}); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("unreadable state: %v", err)
+	}
+}
+
+func TestLabelsSetResolvesSymlinkParentsBeforeDotDot(t *testing.T) {
+	for _, tc := range []struct {
+		name, dest string
+	}{
+		{"missing parent", "missing/../actual.yaml"},
+		{"linked parent", "linkdir/../actual.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			file := filepath.Join(home, "map.yaml")
+			if err := os.Symlink(tc.dest, file); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Home: home, LocationFile: file}
+			edit := LabelEdit{Action: "set", Key: "route", Fields: map[string]string{fieldLocation: "Lab"}}
+			wrong := filepath.Join(home, "actual.yaml")
+			if tc.name == "missing parent" {
+				for _, dry := range []bool{false, true} {
+					edit.DryRun = dry
+					if _, err := ManageLabels(t.Context(), opts, nil, edit); err == nil ||
+						!strings.Contains(err.Error(), "label map target directory") ||
+						!strings.Contains(err.Error(), "does not exist; create it first") {
+						t.Errorf("missing component was not refused with dry-run=%t: %v", dry, err)
+					}
+				}
+				if _, err := os.Lstat(filepath.Join(home, "missing")); !os.IsNotExist(err) {
+					t.Errorf("created the missing path component: %v", err)
+				}
+			} else {
+				other := t.TempDir()
+				nested := filepath.Join(other, "inner")
+				if err := os.Mkdir(nested, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(nested, filepath.Join(home, "linkdir")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ManageLabels(t.Context(), opts, nil, edit); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(file)
+				if err != nil {
+					t.Errorf("link still dangles: %v", err)
+				} else if want, err := os.Stat(filepath.Join(other, "actual.yaml")); err != nil || !os.SameFile(info, want) {
+					t.Errorf("link did not resolve to the target in the other directory: %v", err)
+				} else if got := labelFile(t, file); got != "locations:\n  route: Lab\n" {
+					t.Errorf("target contents: %q", got)
+				}
+			}
+			if _, err := os.Lstat(wrong); !os.IsNotExist(err) {
+				t.Errorf("created the lexically cleaned path: %v", err)
+			}
+		})
+	}
+}
+
+func TestLabelsSetRejectsDanglingLinksWithoutFilename(t *testing.T) {
+	home := t.TempDir()
+	for _, dest := range []string{"missing/", "missing/.", "missing/.."} {
+		t.Run(dest, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "map.yaml")
+			if err := os.Symlink(home+"/"+dest, file); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ManageLabels(t.Context(), Options{Home: home, LocationFile: file}, nil, LabelEdit{
+				Action: "set", Key: "route", Fields: map[string]string{fieldLocation: "Lab"},
+			})
+			if err == nil || !strings.Contains(err.Error(), "target must name a file") {
+				t.Fatalf("invalid destination accepted: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "missing")); !os.IsNotExist(err) {
+				t.Fatalf("invalid destination created a file: %v", err)
+			}
+		})
 	}
 }

@@ -160,13 +160,13 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 	if warning != "" {
 		return result, fmt.Errorf("%s", warning)
 	}
-	if edit.Action != "list" && !edit.DryRun {
+	if edit.Action != "list" {
 		var err error
 		target, err = labelTarget(file)
 		if err != nil {
 			return result, err
 		}
-		if m != nil || edit.Action == "set" {
+		if !edit.DryRun && (m != nil || edit.Action == "set") {
 			release, err := lockModelDirectory(ctx, target, "label map")
 			if err != nil {
 				return result, err
@@ -384,9 +384,23 @@ func resolveLabelPath(file string, links int) (string, error) {
 			return "", err
 		}
 		if !filepath.IsAbs(dest) {
-			dest = filepath.Join(filepath.Dir(file), dest)
+			dest = filepath.Dir(file) + "/" + dest
 		}
-		return resolveLabelPath(dest, links-1)
+		// Resolve the raw parent before joining. Cleaning a link's text
+		// first can skip missing components or change where ".." leads.
+		sep := strings.LastIndexByte(dest, '/')
+		dir, base := dest[:sep+1], dest[sep+1:]
+		if base == "" || base == "." || base == ".." {
+			return "", fmt.Errorf("label map target must name a file: %s", dest)
+		}
+		parent, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				err = fmt.Errorf("label map target directory %s does not exist; create it first: %w", dir, err)
+			}
+			return "", err
+		}
+		return resolveLabelPath(filepath.Join(parent, base), links-1)
 	}
 	if dir := filepath.Dir(file); os.IsNotExist(statErr) && dir != file {
 		parent, err := resolveLabelPath(dir, links)
@@ -408,7 +422,7 @@ func labelTarget(file string) (string, error) {
 		return "", fmt.Errorf("cannot inspect label map target %s: %w", target, err)
 	}
 
-	// Missing directories will be created under the nearest existing parent.
+	// Only a plain map path can reach a parent that still needs creation.
 	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
 		info, err := os.Stat(dir)
 		if os.IsNotExist(err) && filepath.Dir(dir) != dir {

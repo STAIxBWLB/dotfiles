@@ -388,7 +388,8 @@ without a location label. `set` changes the fields you supply. `unset`
 removes the fields you supply or the entire key when called without field
 flags. `adopt` copies a server's location into an unlabelled provider ID
 from the last observation for each agent. Its dry run prints the same plan
-without writing. All four subcommands read local files and make no network
+without writing. When the map is a symlink, create the target directory
+before editing. All four subcommands read local files and make no network
 requests.
 
 The report flags a `label-mismatch` when the final part of the resolved
