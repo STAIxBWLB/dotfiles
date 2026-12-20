@@ -1,11 +1,14 @@
 package aimodels
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -60,7 +63,7 @@ func assertNoSecrets(t *testing.T, home string, report Report, secrets ...string
 	}
 	for _, secret := range secrets {
 		if strings.Contains(string(raw), secret) || strings.Contains(string(state), secret) {
-			t.Fatalf("report or state contains %q", secret)
+			t.Fatal("report or state contains private request data")
 		}
 	}
 }
@@ -96,7 +99,7 @@ func TestOpencodeProviderHeaders650(t *testing.T) {
 		"Content-Type":    "application/json",
 	} {
 		if got.Get(name) != want {
-			t.Errorf("header %s = %q, want %q", name, got.Get(name), want)
+			t.Errorf("wrong value for header %s", name)
 		}
 	}
 	assertNoSecrets(t, home, report, "env-client-id", "file-client-secret", "literal-value-650", "configured-650")
@@ -191,7 +194,7 @@ func TestPiKeyCommand650(t *testing.T) {
 	}
 	for _, h := range seen() {
 		if h.Get("Authorization") != "Bearer pi-command-key-650" {
-			t.Errorf("server saw %q", h.Get("Authorization"))
+			t.Error("wrong authorization on pi request")
 		}
 	}
 	if data, _ := os.ReadFile(marker); string(data) != "x\n" {
@@ -228,7 +231,7 @@ func TestPiKeyCommandFailures650(t *testing.T) {
 			}
 			for _, secret := range []string{tc.command, "secret-output-650", "printf", "sleep"} {
 				if strings.Contains(row.KeyHint, secret) {
-					t.Errorf("hint leaks %q", secret)
+					t.Error("hint leaks command data")
 				}
 			}
 			assertNoSecrets(t, home, report, "secret-output-650", tc.command)
@@ -336,5 +339,125 @@ func TestHeaderValuesInResponseMetadata650(t *testing.T) {
 			}
 			assertNoSecrets(t, home, report, secret)
 		})
+	}
+}
+
+func TestShortLiteralHeaderEcho650(t *testing.T) {
+	const token = "fixture-Z9"
+	for _, field := range []string{"model", "gateway", "provider"} {
+		t.Run(field, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				model, gateway, provider := "org/answer", "gateway", "provider"
+				if calls.Add(1) == 2 {
+					value := r.Header.Get("X-Proxy")
+					if value != token {
+						t.Error("missing proxy credential on request")
+					}
+					switch field {
+					case "model":
+						model = value + "/answer"
+					case "gateway":
+						gateway = "via-" + value
+					case "provider":
+						provider = value
+					}
+				}
+				w.Header().Set("X-Omniroute-Model", gateway)
+				w.Header().Set("X-Omniroute-Provider", provider)
+				fmt.Fprintf(w, `{"model":%q}`, model)
+			}))
+			defer srv.Close()
+			target := Target{Agent: "opencode", Model: "chat", Label: "Answer", BaseURL: srv.URL, Key: KeySource{Literal: testKey},
+				headers: []providerHeader{{Name: "X-Proxy", Value: KeySource{Literal: " " + token + " "}}}}
+			opts := Options{Home: t.TempDir(), Probe: true, History: true}
+			first := inspectFixture(t, opts, target).Agents[0]
+			report := inspectFixture(t, opts, target)
+			row := report.Agents[0]
+			if !row.ObservedAt.After(first.ObservedAt) || row.Status == "unreachable" || row.LabelMismatch {
+				t.Error("successful response lost or hidden model treated as a label mismatch")
+			}
+			assertNoSecrets(t, opts.Home, report, token)
+			opts.Probe = false
+			saved := inspectFixture(t, opts, target)
+			if !saved.Agents[0].ObservedAt.Equal(row.ObservedAt) || (field != "gateway" && len(saved.History) == 0) {
+				t.Fatal("fresh observation or history not persisted")
+			}
+			assertNoSecrets(t, opts.Home, saved, token)
+		})
+	}
+}
+
+func TestTransportOwnedHeaders650(t *testing.T) {
+	srv, seen := headerServer(t)
+	for _, name := range []string{"content-length", "TRANSFER-ENCODING", "Trailer"} {
+		body := fmt.Sprintf(`{"model":"lab/chat","provider":{"lab":{"options":{"baseURL":%q,"apiKey":%q,"headers":{%q:"fixture-framing"}}}}}`, srv.URL, testKey, name)
+		home, targets := opencodeHome(t, map[string]string{"config.json": body})
+		row := inspectFixture(t, Options{Home: home, Probe: true}, targets...).Agents[0]
+		if row.Status != "auth-missing" || !strings.Contains(row.KeyHint, http.CanonicalHeaderKey(name)) ||
+			!strings.Contains(row.KeyHint, "config.json") || !strings.Contains(row.KeyHint, "Remove") || strings.Contains(row.KeyHint, "fixture-framing") {
+			t.Errorf("missing safe remedy for %s", name)
+		}
+	}
+	if len(seen()) != 0 {
+		t.Error("sent a request with unsupported framing headers")
+	}
+}
+
+func TestEmptyPiCommand650(t *testing.T) {
+	srv, seen := headerServer(t)
+	home, targets := piHome(t, srv.URL, "")
+	if row := inspectFixture(t, Options{Home: home}, targets...).Agents[0]; row.Status != "key-command" {
+		t.Error("empty command lost its offline marker")
+	}
+	row := inspectFixture(t, Options{Home: home, Probe: true}, targets...).Agents[0]
+	if row.Status != "auth-missing" || !strings.Contains(row.KeyHint, "the key command in "+targets[0].Source) || len(seen()) != 0 {
+		t.Error("empty command should stop the probe and name the command source")
+	}
+}
+
+func TestCanceledPiCommand650(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	marker := filepath.Join(t.TempDir(), "ran")
+	t.Setenv("DOT_TEST_PI_MARKER", marker)
+	_, targets := piHome(t, "https://example.invalid", `: > "$DOT_TEST_PI_MARKER"; printf fixture`)
+	res := newProbeCache().run(ctx, targets[0], time.Second)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) || res.failure == nil || res.failure.status != "auth-missing" {
+		t.Fatal("already canceled probe started a command or used its key")
+	}
+}
+
+func TestProbeHTTP2Debug650(t *testing.T) {
+	// Go reads http2debug at process startup. Capture all diagnostics in
+	// the parent so a regression cannot print even these fixture values.
+	const header = "fixture-header-debug"
+	if os.Getenv("DOT_TEST_MODELS_HTTP2") == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestProbeHTTP2Debug650$")
+		cmd.Env = append(os.Environ(), "GODEBUG=http2debug=2", "DOT_TEST_MODELS_HTTP2=1")
+		out, err := cmd.CombinedOutput()
+		if strings.Contains(string(out), header) || strings.Contains(string(out), testKey) {
+			t.Fatal("probe credentials appeared in transport diagnostics")
+		}
+		if err != nil {
+			t.Fatal("probe under HTTP/2 debug logging failed")
+		}
+		return
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Proxy") != header || r.Header.Get("Authorization") != "Bearer "+testKey {
+			t.Error("probe dropped credentials")
+		}
+		fmt.Fprint(w, `{"model":"org/answer"}`)
+	}))
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
+	srv.StartTLS()
+	defer srv.Close()
+	http.DefaultTransport = srv.Client().Transport
+	target := Target{BaseURL: srv.URL, Model: "chat", Key: KeySource{Literal: testKey},
+		headers: []providerHeader{{Name: "X-Proxy", Value: KeySource{Literal: header}}}}
+	if res := newProbeCache().run(t.Context(), target, 5*time.Second); res.ResolvedModel != "org/answer" {
+		t.Fatal("probe lost its response")
 	}
 }

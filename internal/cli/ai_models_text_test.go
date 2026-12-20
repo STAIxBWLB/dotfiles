@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,5 +154,35 @@ func TestModels650PiKeyCommandOffline(t *testing.T) {
 		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
 			t.Fatalf("%v ran the key command", args)
 		}
+	}
+}
+
+func TestModels650PiCommandSelectedHome(t *testing.T) {
+	caller, selected := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", caller)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(caller, ".config"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(caller, ".pi", "agent"))
+	for _, home := range []string{caller, selected} {
+		key := "fixture-selected"
+		if home == caller {
+			key = "fixture-caller"
+		}
+		writeCLITestFile(t, filepath.Join(home, ".config", "fixture"), key)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-selected" {
+			t.Error("key command read a different home's credential")
+		}
+		fmt.Fprint(w, `{"model":"org/answer"}`)
+	}))
+	defer server.Close()
+	pi := filepath.Join(selected, ".pi", "agent")
+	writeCLITestFile(t, filepath.Join(pi, "settings.json"), `{"defaultProvider":"lab","defaultModel":"coding"}`)
+	command := `!test . -ef "$HOME" && test "$PI_CODING_AGENT_DIR" -ef "$HOME/.pi/agent" && cat "$XDG_CONFIG_HOME/fixture"`
+	writeCLITestFile(t, filepath.Join(pi, "models.json"), fmt.Sprintf(`{"providers":{"lab":{"baseUrl":%q,"apiKey":%q}}}`, server.URL, command))
+	out, diag, err := runDotForTest("ai", "models", "--probe", "--home", selected)
+	if err != nil || diag != "" || !strings.Contains(out, "org/answer") || strings.Contains(out, "fixture-") {
+		t.Error("pi command did not use the selected home and profile")
 	}
 }
