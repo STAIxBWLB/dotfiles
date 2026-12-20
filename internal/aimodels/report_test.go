@@ -487,3 +487,22 @@ func TestModelStateErrors(t *testing.T) {
 		t.Fatal("unreadable map ignored")
 	}
 }
+
+func TestProbeDoesNotSaveWhenStateDirectoryBecomesBlocked(t *testing.T) {
+	opts := Options{Home: t.TempDir(), Probe: true}
+	dir := filepath.Dir(modelStateFile(opts.Home))
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := os.WriteFile(dir, []byte("blocked"), 0600); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"model":"demo"}`)
+	}))
+	defer server.Close()
+	target := Target{Agent: "pi", BaseURL: server.URL, Model: "demo", Key: KeySource{Literal: testKey}}
+	if _, err := Inspect(t.Context(), []Target{target}, opts); err == nil || !strings.Contains(err.Error(), "create model state directory") {
+		t.Fatalf("probe did not report blocked directory: %v", err)
+	}
+}

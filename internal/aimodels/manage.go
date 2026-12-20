@@ -3,6 +3,7 @@ package aimodels
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,19 +30,15 @@ type locationMap struct {
 
 func readLocations(file string) (*locationMap, string) {
 	info, err := os.Stat(file)
+	var data []byte
+	if err == nil && info.Mode().IsRegular() {
+		data, err = os.ReadFile(file)
+	}
 	if os.IsNotExist(err) {
 		return nil, ""
 	}
-	unreadable := fmt.Sprintf("cannot read %s. Check read permissions to show locations", file)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, unreadable
-	}
-	data, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
-		return nil, ""
-	}
-	if err != nil {
-		return nil, unreadable
+		return nil, fmt.Sprintf("cannot read %s. Check read permissions to show locations", file)
 	}
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -239,9 +236,7 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 		return result, fmt.Errorf("unknown label operation")
 	}
 	if changed && !edit.DryRun {
-		if err := m.save(file, target); err != nil {
-			return result, err
-		}
+		return result, m.save(file, target)
 	}
 	return result, nil
 }
@@ -380,34 +375,24 @@ func resolveLabelPath(file string, links int) (string, error) {
 		return resolved, err
 	}
 	info, statErr := os.Lstat(file)
-	if os.IsNotExist(statErr) {
-		dir := filepath.Dir(file)
-		if dir == file {
-			return "", statErr
+	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		if links == 0 {
+			return "", unix.ELOOP
 		}
-		parent, err := resolveLabelPath(dir, links)
+		dest, err := os.Readlink(file)
 		if err != nil {
 			return "", err
 		}
-		return filepath.Join(parent, filepath.Base(file)), nil
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(file), dest)
+		}
+		return resolveLabelPath(dest, links-1)
 	}
-	if statErr != nil {
-		return "", statErr
+	if dir := filepath.Dir(file); os.IsNotExist(statErr) && dir != file {
+		parent, err := resolveLabelPath(dir, links)
+		return filepath.Join(parent, filepath.Base(file)), err
 	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		return "", err
-	}
-	if links == 0 {
-		return "", unix.ELOOP
-	}
-	dest, err := os.Readlink(file)
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(dest) {
-		dest = filepath.Join(filepath.Dir(file), dest)
-	}
-	return resolveLabelPath(dest, links-1)
+	return "", errors.Join(err, statErr)
 }
 
 func labelTarget(file string) (string, error) {
@@ -440,30 +425,19 @@ func labelTarget(file string) (string, error) {
 }
 
 func (m *locationMap) save(file, target string) error {
-	var buf bytes.Buffer
-	encoder := yaml.NewEncoder(&buf)
-	encoder.SetIndent(2)
-	if err := encoder.Encode(m.doc); err != nil {
-		return fmt.Errorf("cannot encode label map %s", target)
-	}
-	if err := encoder.Close(); err != nil {
-		return fmt.Errorf("cannot encode label map %s", target)
-	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".dot-labels-*")
 	if err != nil {
 		return fmt.Errorf("cannot create replacement for label map %s: %w", target, err)
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("cannot set permissions for label map %s: %w", target, err)
+	err = tmp.Chmod(0600)
+	if err == nil {
+		encoder := yaml.NewEncoder(tmp)
+		encoder.SetIndent(2)
+		err = errors.Join(encoder.Encode(m.doc), encoder.Close())
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("cannot write label map %s: %w", target, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("cannot close replacement for label map %s: %w", target, err)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return fmt.Errorf("cannot prepare replacement for label map %s: %w", target, err)
 	}
 	confirmed, err := labelTarget(file)
 	if err != nil {
@@ -472,8 +446,5 @@ func (m *locationMap) save(file, target string) error {
 	if confirmed != target {
 		return fmt.Errorf("label map target changed at %s", file)
 	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
-		return fmt.Errorf("cannot replace label map %s: %w", target, err)
-	}
-	return nil
+	return os.Rename(tmp.Name(), target)
 }
