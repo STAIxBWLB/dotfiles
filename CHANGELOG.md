@@ -2,6 +2,17 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.100.0
+
+`dot ai suite` now judges the `asuite` and `ast` links in `~/.local/bin` the way your shell resolves them, and `dot ai models --probe` says when an OpenCode header file is too large.
+
+### Fixed
+
+- `dot ai suite doctor` and `dot ai suite install` could accept an `asuite` or `ast` link in `~/.local/bin` as asuite's own when its relative target went through a linked directory and then `..`, even though the shell resolved it somewhere else. Both commands now follow the link the way the system does, so such a link is reported as not asuite's. Links that point straight at asuite's copy are accepted as before. (#659)
+- When an OpenCode provider header read a `{file:path}` larger than 4 MiB, `dot ai models --probe` reported the row as auth-missing with a hint that only asked for a readable regular file, which pointed you at permissions. The hint now says the file is larger than 4 MiB and tells you to trim it or point the header at a smaller file. The hint names the header and config file, never the header file's path or contents. (#661)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.99.0...v2.100.0
+
 ## v2.99.0
 
 `dot ai models --probe` now reaches OpenCode providers behind an access proxy and pi keys given as a `!command`, `dot ai family` is retired in favor of `asuite`, and `dot ai suite` accepts the `ast` link that asuite now manages.
