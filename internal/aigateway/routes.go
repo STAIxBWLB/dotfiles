@@ -233,17 +233,22 @@ func boolField(row map[string]any, fallback bool, keys ...string) bool {
 	return fallback
 }
 
-func nodeFrom(row map[string]any) Node {
+// nodeFrom derives a node's state from its provider connections: 3.8.53
+// nodes carry no enabled flag, so a node is active when one of its
+// connections is, and its last test is the best active connection's status.
+func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
-		BaseURL: redactURL(str(row, "baseUrl", "base_url")),
-		Active:  boolField(row, true, "enabled", "isActive", "is_active", "active"),
+		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
-	n.LastTest = "unknown"
-	if s := str(row, "lastTestStatus", "testStatus", "lastTest", "last_test"); s != "" {
-		n.LastTest = s
-	} else if _, ok := row["lastLatencyMs"].(float64); ok {
-		n.LastTest = "ok"
+	for _, c := range conns {
+		if c.Provider != n.ID || !c.Active {
+			continue
+		}
+		n.Active = true
+		if c.Test != "" && (n.LastTest == "unknown" || c.Test == "active" || c.Test == "ok") {
+			n.LastTest = c.Test
+		}
 	}
 	return n
 }
@@ -278,7 +283,7 @@ func targetOf(item any) string {
 		if name := str(v, "comboName", "combo"); name != "" {
 			return "combo:" + name
 		}
-		if provider, pattern := str(v, "providerId"), str(v, "modelPattern"); provider != "" && pattern != "" {
+		if provider, pattern := str(v, "providerId", "provider"), str(v, "modelPattern"); provider != "" && pattern != "" {
 			return provider + "/" + pattern
 		}
 		return str(v, "model", "id", "target")
@@ -286,18 +291,65 @@ func targetOf(item any) string {
 	return ""
 }
 
-func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
-	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-nodes", nil)
+// nodeRows pages through GET /api/provider-nodes and returns raw node rows.
+func (m *Manager) nodeRows(ctx context.Context, t Target) ([]map[string]any, error) {
+	var all []map[string]any
+	for page := 0; page < 100; page++ {
+		v, err := m.api(ctx, t, http.MethodGet, fmt.Sprintf("/api/provider-nodes?offset=%d&limit=%d", len(all), pageSize), nil)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := collection(v, "provider nodes", "nodes")
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+		total, _ := v.(map[string]any)["total"].(float64)
+		if len(rows) < pageSize || float64(len(all)) >= total {
+			return all, nil
+		}
+	}
+	return nil, errors.New("gateway lists more than 100 pages of provider nodes. Check the gateway")
+}
+
+const pageSize = 100
+
+// connections reads provider connections. Only the provider, ID, active flag
+// and test status are kept; credentials are never retained.
+func (m *Manager) connections(ctx context.Context, t Target) ([]connection, error) {
+	v, err := m.api(ctx, t, http.MethodGet, "/api/providers", nil)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := collection(v, "provider nodes", "nodes")
+	rows, err := collection(v, "provider connections", "connections")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]connection, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
+			Active: boolField(row, true, "isActive", "is_active"), Test: str(row, "testStatus", "test_status")})
+	}
+	return out, nil
+}
+
+type connection struct {
+	ID, Provider, Test string
+	Active             bool
+}
+
+func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
+	rows, err := m.nodeRows(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	conns, err := m.connections(ctx, t)
 	if err != nil {
 		return nil, err
 	}
 	var nodes []Node
 	for _, row := range rows {
-		if n := nodeFrom(row); n.ID != "" {
+		if n := nodeFrom(row, conns); n.ID != "" {
 			nodes = append(nodes, n)
 		}
 	}

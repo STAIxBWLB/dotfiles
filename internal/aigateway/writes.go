@@ -2,6 +2,8 @@ package aigateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,7 +69,14 @@ func redact(v any) any {
 var changeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 func (m *Manager) snapshot(change string, objects any) (string, error) {
-	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + strings.Trim(changeName.ReplaceAllString(change, "-"), "-") + ".json"
+	// Bound the file name below the common 255-byte limit; the full IDs stay
+	// in the snapshot content.
+	label := strings.Trim(changeName.ReplaceAllString(change, "-"), "-")
+	if len(label) > 120 {
+		sum := sha256.Sum256([]byte(change))
+		label = label[:100] + "-" + hex.EncodeToString(sum[:])[:16]
+	}
+	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + label + ".json"
 	path := filepath.Join(m.home, backupDir, name)
 	data, err := json.MarshalIndent(map[string]any{"schema": "dot.ai.gateway.backup/v1", "change": change, "objects": redact(objects)}, "", "  ")
 	if err != nil {
@@ -80,44 +89,65 @@ func (m *Manager) snapshot(change string, objects any) (string, error) {
 }
 
 func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]any, error) {
-	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-nodes/"+url.PathEscape(id), nil)
+	rows, err := m.nodeRows(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	row, err := object(v, "node")
-	if err != nil {
-		return nil, err
-	}
-	if inner, wrapped := row["node"].(map[string]any); wrapped {
-		row = inner
-	}
-	if str(row, "id") != id {
-		return nil, fmt.Errorf("gateway has no node %s. Check the ID with dot ai gateway routes", id)
-	}
-	return row, nil
-}
-
-// TestNode runs GET /api/provider-nodes/{id}?test=true and summarizes the
-// result as ok or failed.
-func (m *Manager) TestNode(ctx context.Context, t Target, id string) string {
-	raw, err := m.api(ctx, t, http.MethodGet, "/api/provider-nodes/"+url.PathEscape(id)+"?test=true", nil)
-	if err != nil {
-		return "failed"
-	}
-	v, ok := raw.(map[string]any)
-	if !ok {
-		return "unknown"
-	}
-	if s := str(v, "error"); s != "" {
-		return "failed"
-	}
-	for _, key := range []string{"ok", "success", "valid", "healthy"} {
-		if b, isBool := v[key].(bool); isBool && !b {
-			return "failed"
+	for _, row := range rows {
+		if str(row, "id") == id {
+			return row, nil
 		}
 	}
-	return "ok"
+	return nil, fmt.Errorf("gateway has no node %s. Check the ID with dot ai gateway routes", id)
 }
+
+// TestNode tests each active provider connection of a node with
+// POST /api/providers/{id}/test. It returns ok when one passes, failed when
+// all fail, and unavailable when the node has no active connection or the
+// test route cannot be reached.
+func (m *Manager) TestNode(ctx context.Context, t Target, id string) string {
+	conns, err := m.connections(ctx, t)
+	if err != nil {
+		return "unavailable"
+	}
+	result := "unavailable"
+	for _, c := range conns {
+		if c.Provider != id || !c.Active || c.ID == "" {
+			continue
+		}
+		raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
+		var he *HTTPError
+		switch {
+		case errors.As(err, &he) && he.Status >= 400 && he.Status < 500 && he.Status != 404:
+			result = "failed"
+			continue
+		case err != nil:
+			continue
+		}
+		v, _ := raw.(map[string]any)
+		if testPassed(v) {
+			return "ok"
+		}
+		result = "failed"
+	}
+	return result
+}
+
+func testPassed(v map[string]any) bool {
+	if v == nil || str(v, "error") != "" {
+		return false
+	}
+	for _, key := range []string{"valid", "ok", "success", "healthy"} {
+		if b, isBool := v[key].(bool); isBool {
+			return b
+		}
+	}
+	return false
+}
+
+// nodeUpdateFields are the fields 3.8.53's PUT /api/provider-nodes/{id}
+// replaces. Each is copied from the stored node so the update keeps them.
+var nodeUpdateFields = []string{"name", "prefix", "apiType", "baseUrl", "chatPath", "modelsPath", "customHeaders", "iconUrl", "dailyQuotaResetTimezone", "dailyQuotaResetHour"}
 
 // NodeSetURL points a node at a new base URL.
 func (m *Manager) NodeSetURL(ctx context.Context, t Target, id, raw string, dryRun bool) (WriteResult, error) {
@@ -128,17 +158,27 @@ func (m *Manager) NodeSetURL(ctx context.Context, t Target, id, raw string, dryR
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return WriteResult{}, errors.New("invalid node url. Pass an absolute HTTP(S) URL without credentials, query or fragment")
 	}
-	return m.nodeWrite(ctx, t, id, "node-set-url-"+id, dryRun, map[string]any{"baseUrl": raw}, func(n Node) bool { return strings.TrimRight(n.BaseURL, "/") == strings.TrimRight(raw, "/") })
+	return m.nodeWrite(ctx, t, id, "node-set-url-"+id, dryRun, raw, func(n Node) bool { return strings.TrimRight(n.BaseURL, "/") == strings.TrimRight(raw, "/") })
 }
 
-func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dryRun bool, body map[string]any, applied func(Node) bool) (WriteResult, error) {
+func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dryRun bool, baseURL string, applied func(Node) bool) (WriteResult, error) {
 	res := WriteResult{Change: change, DryRun: dryRun}
 	before, err := m.nodeRaw(ctx, t, id)
 	if err != nil {
 		return res, err
 	}
-	res.Before = nodeFrom(before)
-	res.Plan = []string{fmt.Sprintf("PUT /api/provider-nodes/%s baseUrl=%v", id, body["baseUrl"])}
+	res.Before = nodeFrom(before, nil)
+	body := map[string]any{}
+	for _, field := range nodeUpdateFields {
+		if v, ok := before[field]; ok && v != nil {
+			body[field] = v
+		}
+	}
+	body["baseUrl"] = baseURL
+	if str(body, "name") == "" || str(body, "prefix") == "" {
+		return res, fmt.Errorf("node %s has no name or prefix to keep. Check it in the OmniRoute dashboard", id)
+	}
+	res.Plan = []string{fmt.Sprintf("PUT /api/provider-nodes/%s baseUrl=%s", id, redactURL(baseURL))}
 	if dryRun {
 		return res, nil
 	}
@@ -152,9 +192,9 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if err != nil {
 		return res, &ReadBackError{res.Snapshot, "node " + id}
 	}
-	node := nodeFrom(after)
+	node := nodeFrom(after, nil)
 	res.After = node
-	if !applied(node) {
+	if !applied(node) || !sameExcept(before, after, "baseUrl", "updatedAt", "updated_at") {
 		return res, &ReadBackError{res.Snapshot, "node " + id}
 	}
 	res.Test = m.TestNode(ctx, t, id)
@@ -184,6 +224,14 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, fmt.Errorf("gateway has no combo %s. Check the name with dot ai gateway routes", key)
 	}
 	models := comboModels(combo.raw["models"], targets)
+	for _, step := range models {
+		if row, ok := step.(map[string]any); ok && str(row, "kind") == "provider-wildcard" {
+			return res, errors.New("combo has a provider wildcard step, which the 3.8.53 PATCH route cannot accept back. Edit this combo in the OmniRoute dashboard")
+		}
+		if strings.Contains(targetOf(step), "*") {
+			return res, errors.New("wildcard targets cannot be written through the 3.8.53 PATCH route. Edit this combo in the OmniRoute dashboard")
+		}
+	}
 	res.Before, res.Plan = combo.Targets, []string{fmt.Sprintf("PATCH /api/combos/%s models=%s", combo.ID, strings.Join(targets, ","))}
 	if dryRun {
 		res.After = targets
@@ -204,7 +252,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, &ReadBackError{res.Snapshot, "combo " + key}
 	}
 	res.After = got.Targets
-	if !slices.Equal(got.Targets, targets) || !sameExcept(combo.raw, got.raw, "models", "updatedAt", "updated_at") {
+	if !slices.Equal(got.Targets, targets) || !sameExcept(combo.raw, got.raw, "models", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") {
 		return res, &ReadBackError{res.Snapshot, "combo " + key}
 	}
 	return res, nil
@@ -235,7 +283,7 @@ func comboModels(current any, targets []string) []any {
 			out = append(out, existing[target][0])
 			existing[target] = existing[target][1:]
 		case strings.HasPrefix(target, "combo:"):
-			out = append(out, map[string]any{"comboName": strings.TrimPrefix(target, "combo:")})
+			out = append(out, map[string]any{"kind": "combo-ref", "comboName": strings.TrimPrefix(target, "combo:")})
 		case objects:
 			out = append(out, map[string]any{"model": target})
 		default:

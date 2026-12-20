@@ -116,20 +116,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 		}
-		p.KV("Gateway", report.Gateway)
-		p.KV("Pinned version", report.Pin)
-		p.KV("Installed version", report.Version)
-		p.KV("Version status", report.VersionStatus)
-		p.KV("Managed binary", fmt.Sprint(report.Managed))
-		p.KV("Service", report.Service)
-		if report.Listen != "" {
-			p.KV("Bind address", report.Listen)
-			if runtime.GOOS == "darwin" && report.BindLoopback != nil && !*report.BindLoopback {
-				p.Warn("The macOS gateway bind is outside loopback.")
-			}
-		}
-		p.KV("Health", report.Health)
-		printGatewayFindings(p, report.Checks)
+		printGatewayStatus(p, report)
 	case "setup":
 		downgrade, _ := cmd.Flags().GetBool("allow-downgrade")
 		note, err := m.Setup(ctx, name, entry, listen, downgrade)
@@ -293,16 +280,24 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 
 func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aigateway.DoctorInput {
 	in := aigateway.DoctorInput{Gateways: settings}
-	opts, targets, _ := aiModelInputs(cmd)
+	opts, targets, warnings := aiModelInputs(cmd)
+	for _, warning := range warnings {
+		in.InputErrors = append(in.InputErrors, warning.Error())
+	}
 	for _, t := range targets {
 		in.Agents = append(in.Agents, aigateway.AgentRoute{Agent: t.Agent, BaseURL: t.BaseURL, Model: t.Model})
 	}
 	report, err := aimodels.Inspect(cmd.Context(), targets, opts)
 	if err != nil {
+		in.InputErrors = append(in.InputErrors, "model state could not be read: "+err.Error())
 		return in
+	}
+	if report.Warning != "" {
+		in.InputErrors = append(in.InputErrors, report.Warning)
 	}
 	labels, err := aimodels.ManageLabels(cmd.Context(), opts, report.Agents, aimodels.LabelEdit{Action: "list"})
 	if err != nil {
+		in.InputErrors = append(in.InputErrors, "location map could not be read: "+err.Error())
 		return in
 	}
 	for _, row := range labels.Rows {
@@ -318,7 +313,15 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	status, err := m.Status(cmd.Context(), target.Name, target.Entry)
+	if err != nil {
+		return err
+	}
 	findings := m.Checks(cmd.Context(), target, gatewayDoctorInput(cmd, settings))
+	if findings == nil {
+		findings = []aigateway.Finding{}
+	}
+	status.Checks = findings
 	failed := 0
 	for _, f := range findings {
 		if f.Fails {
@@ -326,14 +329,11 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		if findings == nil {
-			findings = []aigateway.Finding{}
-		}
-		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "findings": findings}); err != nil {
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "status": status, "findings": findings}); err != nil {
 			return err
 		}
 	} else {
-		printGatewayFindings(printerFrom(cmd), findings)
+		printGatewayStatus(printerFrom(cmd), status)
 	}
 	if failed > 0 {
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("gateway doctor found %d problem(s). Fix the items above and rerun dot ai gateway doctor", failed)}
@@ -352,4 +352,21 @@ func printGatewayFindings(p *Printer, findings []aigateway.Finding) {
 		}
 		p.Warn("%s: %s", modelCell(subject), modelCell(f.Detail))
 	}
+}
+
+func printGatewayStatus(p *Printer, report aigateway.Report) {
+	p.KV("Gateway", report.Gateway)
+	p.KV("Pinned version", report.Pin)
+	p.KV("Installed version", report.Version)
+	p.KV("Version status", report.VersionStatus)
+	p.KV("Managed binary", fmt.Sprint(report.Managed))
+	p.KV("Service", report.Service)
+	if report.Listen != "" {
+		p.KV("Bind address", report.Listen)
+		if runtime.GOOS == "darwin" && report.BindLoopback != nil && !*report.BindLoopback {
+			p.Warn("The macOS gateway bind is outside loopback.")
+		}
+	}
+	p.KV("Health", report.Health)
+	printGatewayFindings(p, report.Checks)
 }

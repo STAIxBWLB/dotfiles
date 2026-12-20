@@ -29,6 +29,8 @@ type DoctorInput struct {
 	Gateways     config.GatewaysConfig
 	Agents       []AgentRoute
 	UnusedLabels []string // location map keys no agent matched (#663 unused)
+	// InputErrors name agent configs or the location map that could not be read.
+	InputErrors []string
 }
 
 // Checks reports the route-level doctor findings for one gateway.
@@ -36,6 +38,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	var out []Finding
 	add := func(check, subject, detail string, fails bool) {
 		out = append(out, Finding{check, subject, detail, fails})
+	}
+	for _, msg := range in.InputErrors {
+		add("inputs", "", msg+". Fix the file so doctor can check it", true)
 	}
 	if m.platform == "darwin" {
 		if state, err := m.readState(); err == nil && state.RunsHere && state.Gateway == t.Name {
@@ -115,13 +120,39 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	for url := range urls {
 		known[url] = true
 	}
+	var unchecked []string
+	if len(in.UnusedLabels) > 0 {
+		names := make([]string, 0, len(in.Gateways.Entries))
+		for name := range in.Gateways.Entries {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			if name == t.Name {
+				continue
+			}
+			other, err := m.Routes(ctx, Target{Name: name, Entry: in.Gateways.Entries[name]})
+			if err != nil {
+				unchecked = append(unchecked, name)
+				continue
+			}
+			for _, n := range other.Nodes {
+				known[n.ID], known[n.Prefix] = true, true
+			}
+			for _, id := range other.Models {
+				known[id] = true
+			}
+			for _, c := range other.Combos {
+				known[c.Name] = true
+			}
+		}
+	}
 	for _, key := range in.UnusedLabels {
 		if known[key] || known[normalURL(key)] {
 			continue
 		}
-		if len(in.Gateways.Entries) > 1 {
-			// Another gateway's inventory may hold the key; report without failing.
-			add("labels", key, "location map key matches nothing on gateway "+t.Name+". Run doctor for the other gateways before removing it", false)
+		if len(unchecked) > 0 {
+			add("labels", key, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
 		} else {
 			add("labels", key, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
 		}

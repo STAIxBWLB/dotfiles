@@ -164,7 +164,7 @@ func installFakeGateway(t *testing.T, bin string) string {
 		t.Fatal(err)
 	}
 	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false}`)
-	node := `{"id":"gpu1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
+	node := `{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-route-token" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -172,13 +172,11 @@ func installFakeGateway(t *testing.T, bin string) string {
 		}
 		switch r.URL.Path {
 		case "/api/provider-nodes":
-			fmt.Fprintf(w, `{"nodes":[%s]}`, node)
-		case "/api/provider-nodes/gpu1":
-			if r.URL.Query().Get("test") == "true" {
-				fmt.Fprint(w, `{"ok":true}`)
-			} else {
-				fmt.Fprint(w, node)
-			}
+			fmt.Fprintf(w, `{"nodes":[%s],"total":1}`, node)
+		case "/api/providers":
+			fmt.Fprint(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]}`)
+		case "/api/providers/conn1/test":
+			fmt.Fprint(w, `{"valid":true}`)
 		case "/api/combos":
 			fmt.Fprint(w, `{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}`)
 		case "/api/v1/models":

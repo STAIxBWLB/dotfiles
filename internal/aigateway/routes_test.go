@@ -65,35 +65,36 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 		path := r.URL.Path
 		switch {
 		case r.Method == "GET" && path == "/api/provider-nodes":
-			emit(map[string]any{"nodes": nodes})
-		case strings.HasPrefix(path, "/api/provider-nodes/"):
-			id := strings.TrimPrefix(path, "/api/provider-nodes/")
-			for _, n := range nodes {
-				row := n.(map[string]any)
-				if row["id"] != id {
-					continue
-				}
-				switch {
-				case r.Method == "GET" && r.URL.Query().Get("test") == "true":
-					if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
-						emit(map[string]any{"ok": false, "error": "connection refused"})
-					} else {
-						emit(map[string]any{"ok": true})
-					}
-				case r.Method == "GET":
-					emit(map[string]any{"node": row})
-				case r.Method == "PUT":
-					if !frozen() {
-						for k, v := range body {
-							row[k] = v
-						}
-					}
-					write("nodes.json", nodes)
-					emit(row)
-				}
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			end := min(len(nodes), offset+limit)
+			emit(map[string]any{"nodes": nodes[min(offset, end):end], "total": len(nodes)})
+		case r.Method == "PUT" && strings.HasPrefix(path, "/api/provider-nodes/"):
+			// 3.8.53 replaces these fields and requires name and prefix.
+			if body["name"] == nil || body["prefix"] == nil {
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			w.WriteHeader(http.StatusNotFound)
+			for _, n := range nodes {
+				row := n.(map[string]any)
+				if row["id"] != strings.TrimPrefix(path, "/api/provider-nodes/") || frozen() {
+					continue
+				}
+				for _, k := range []string{"name", "prefix", "baseUrl", "customHeaders"} {
+					row[k] = body[k]
+				}
+			}
+			write("nodes.json", nodes)
+			emit(map[string]any{"ok": true})
+		case r.Method == "GET" && path == "/api/providers":
+			emit(map[string]any{"connections": read("connections.json")})
+		case r.Method == "POST" && strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/test"):
+			id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/providers/"), "/test")
+			if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
+				emit(map[string]any{"valid": false, "error": "connection refused"})
+			} else {
+				emit(map[string]any{"valid": true})
+			}
 		case r.Method == "GET" && path == "/api/combos":
 			emit(map[string]any{"combos": read("combos.json")})
 		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/"):
@@ -165,6 +166,9 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
 	put(t, filepath.Join(dir, "nodes.json"), `[
  {"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"Authorization":"Bearer `+routeSecret+`"},"apiKey":"`+routeSecret+`"},
  {"id":"gpu2","name":"GPU 2","prefix":"g2","baseUrl":"http://10.0.0.2:8000/v1","enabled":false}]`, 0600)
+	put(t, filepath.Join(dir, "connections.json"), `[
+ {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`"},
+ {"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	put(t, filepath.Join(dir, "combos.json"), `[
  {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
  {"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
@@ -200,7 +204,7 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	if strings.Contains(string(out), routeSecret) {
 		t.Fatal("routes JSON leaked a credential")
 	}
-	if !strings.Contains(f.requests(t), "GET /api/provider-nodes\n") {
+	if !strings.Contains(f.requests(t), "GET /api/provider-nodes?offset=0") {
 		t.Fatal("routes must read nodes over HTTP")
 	}
 }
@@ -266,7 +270,7 @@ func TestNodeWritesSnapshotApplyAndTest(t *testing.T) {
 	if err != nil || res.Test != "ok" || res.Snapshot == "" {
 		t.Fatalf("set-url: %+v %v", res, err)
 	}
-	if !strings.Contains(f.requests(t), "PUT /api/provider-nodes/gpu1\nGET /api/provider-nodes/gpu1\nGET /api/provider-nodes/gpu1?test=true") {
+	if !strings.Contains(f.requests(t), "PUT /api/provider-nodes/gpu1\nGET /api/provider-nodes?offset=0&limit=100\nGET /api/providers\nPOST /api/providers/conn1/test") {
 		t.Fatalf("node write must PUT, read back and test: %s", f.requests(t))
 	}
 	if res, err = f.m.ModelAdd(ctx, f.t, "gpu1", "new-model", 4096, false); err != nil || res.Snapshot == "" {
@@ -320,7 +324,7 @@ func TestDoctorFindings(t *testing.T) {
 		t.Fatalf("clean gateway reported %+v", clean)
 	}
 	put(t, filepath.Join(f.dir, "settings.json"), `{"visionBridgeEnabled":true,"modalityBridgeVisionMode":"auto","modalityBridgeAudioEnabled":true}`, 0600)
-	put(t, filepath.Join(f.dir, "fail-gpu1"), "", 0600)
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
 	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c3","name":"slow","models":["g2/qwen","g1/qwen"]}]`, 0600)
 	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"0.0.0.0","port":"20128"}`, 0600)
 	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{
@@ -378,5 +382,41 @@ func TestTransportFailures(t *testing.T) {
 	}
 	if load(t, filepath.Join(f.dir, "requests.log")) != before {
 		t.Fatal("an empty token must send no request")
+	}
+}
+
+func TestNodeSetURLKeepsStoredFields(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, filepath.Join(f.dir, "nodes.json")); !strings.Contains(got, `"customHeaders":{"Authorization"`) || !strings.Contains(got, `"name":"GPU 1"`) {
+		t.Fatalf("PUT dropped stored node fields: %s", got)
+	}
+}
+
+func TestSnapshotNameIsBounded(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	long := strings.Repeat("m", 200)
+	path, err := f.m.snapshot("model-add-"+long+"-"+long, map[string]any{"id": long})
+	if err != nil || len(filepath.Base(path)) > 200 || !strings.Contains(load(t, path), long) {
+		t.Fatalf("snapshot name not bounded: %s %v", path, err)
+	}
+}
+
+func TestDoctorLabelsCheckOtherGateways(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	other := newRouteFixture(t, "linux")
+	put(t, filepath.Join(other.dir, "nodes.json"), `[{"id":"far","prefix":"farp","baseUrl":"http://10.9.9.9/v1"}]`, 0600)
+	gateways := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "remote": other.t.Entry}}
+	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"farp", "stale"}})
+	if hasFinding(got, "labels", "farp") || !hasFinding(got, "labels", "stale") {
+		t.Fatalf("labels across gateways: %+v", got)
+	}
+	gateways.Entries["broken"] = config.GatewayConfig{URL: other.t.Entry.URL, Version: "3.8.53"}
+	got = f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}, InputErrors: []string{"bad.json unreadable"}})
+	if hasFinding(got, "labels", "stale") || !slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "labels" && !x.Fails }) || !hasFinding(got, "inputs", "") {
+		t.Fatalf("unreadable gateway must downgrade, input errors must fail: %+v", got)
 	}
 }
