@@ -57,25 +57,27 @@ func transportOwnedHeader(name string) bool {
 	return false
 }
 
-// Resolve values once for the request, cache key and response filter.
-func (t Target) resolveHeaders() ([]wireHeader, *providerHeader) {
+// Resolve values once for the request, cache key and response filter. The
+// error is the failed read behind the returned header, nil for every other
+// failure, and it names the file, so only a hint may translate it.
+func (t Target) resolveHeaders() ([]wireHeader, *providerHeader, error) {
 	resolved := make([]wireHeader, 0, len(t.headers))
 	for i, h := range t.headers {
 		if h.broken || transportOwnedHeader(h.Name) {
-			return nil, &t.headers[i]
+			return nil, &t.headers[i], nil
 		}
 		var value string
 		switch {
 		case h.Value.File != "":
 			v, err := readOpencodeFile(h.Value.File)
 			if err != nil {
-				return nil, &t.headers[i]
+				return nil, &t.headers[i], err
 			}
 			value = v
 		case h.Value.Env != "":
 			v, ok := os.LookupEnv(h.Value.Env)
 			if !ok {
-				return nil, &t.headers[i]
+				return nil, &t.headers[i], nil
 			}
 			value = v
 		default:
@@ -86,14 +88,18 @@ func (t Target) resolveHeaders() ([]wireHeader, *providerHeader) {
 			resolved = append(resolved, wireHeader{h.Name, strings.Trim(value, " \t")})
 		}
 	}
-	return resolved, nil
+	return resolved, nil, nil
 }
 
 // hint names the header and the config file that set it, never the
 // value or the referenced file's content.
-func (h providerHeader) hint() string {
+func (h providerHeader) hint(err error) string {
 	if transportOwnedHeader(h.Name) {
 		return "The HTTP transport sets request framing. Remove the provider header " + strconv.Quote(h.Name) + " from " + h.Source + " and retry with --probe."
+	}
+	if errors.Is(err, errAgentFileTooLarge) {
+		return "Check the provider header " + strconv.Quote(h.Name) + " in " + h.Source +
+			": the file it reads is larger than 4 MiB. Trim the file or point the header at a smaller file, then retry with --probe."
 	}
 	return "Check the provider header " + strconv.Quote(h.Name) + " in " + h.Source +
 		": its value must be one {env:NAME} that is set, one {file:path} naming a readable regular file, or a literal without {. Then retry with --probe."
@@ -516,9 +522,9 @@ func (probes probeCache) run(ctx context.Context, t Target, timeout time.Duratio
 			return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: t.Key.missingHint(keyErr)}
 		}
 	}
-	headers, bad := t.resolveHeaders()
+	headers, bad, cause := t.resolveHeaders()
 	if bad != nil {
-		return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: bad.hint()}
+		return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: bad.hint(cause)}
 	}
 	id := requestID{probeBase(t.BaseURL), t.Model, key, headerDigest(headers)}
 	if res, ok := probes.results[id]; ok {
