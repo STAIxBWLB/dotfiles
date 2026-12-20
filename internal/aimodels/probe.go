@@ -45,8 +45,20 @@ func readOpencodeFile(path string) (string, error) {
 
 // resolveHeaders resolves each opencode provider header. On failure it
 // returns the header that could not be resolved, never its value.
-func (t Target) resolveHeaders() ([][2]string, *providerHeader) {
-	resolved := make([][2]string, 0, len(t.headers))
+// wireHeader is a resolved header as sent. secret marks a value that may be a
+// credential: one read from the environment or a file, or a long literal.
+type wireHeader struct {
+	name, value string
+	secret      bool
+}
+
+// minSecretLiteral is the shortest literal header value treated as a
+// credential. Shorter literals such as a route or tenant name commonly
+// appear in model metadata and are not redacted.
+const minSecretLiteral = 16
+
+func (t Target) resolveHeaders() ([]wireHeader, *providerHeader) {
+	resolved := make([]wireHeader, 0, len(t.headers))
 	for i, h := range t.headers {
 		if h.broken {
 			return nil, &t.headers[i]
@@ -69,7 +81,9 @@ func (t Target) resolveHeaders() ([][2]string, *providerHeader) {
 			value = h.Value.Literal
 		}
 		// The HTTP writer trims surrounding whitespace; redact what is sent.
-		resolved = append(resolved, [2]string{h.Name, strings.Trim(value, " \t")})
+		value = strings.Trim(value, " \t")
+		secret := h.Value.Literal == "" || len(value) >= minSecretLiteral
+		resolved = append(resolved, wireHeader{h.Name, value, secret})
 	}
 	return resolved, nil
 }
@@ -300,7 +314,7 @@ func probe(ctx context.Context, target Target, key string) (Observation, error) 
 
 // probeWithHeaders sends extra headers before dot's own Content-Type and
 // Authorization, so a configured header of either name cannot replace them.
-func probeWithHeaders(ctx context.Context, target Target, key string, headers [][2]string) (Observation, error) {
+func probeWithHeaders(ctx context.Context, target Target, key string, headers []wireHeader) (Observation, error) {
 	var empty Observation
 	failed := &probeError{status: "unreachable"}
 	u := parseBaseURL(target.BaseURL)
@@ -318,12 +332,12 @@ func probeWithHeaders(ctx context.Context, target Target, key string, headers []
 	}
 	for _, h := range headers {
 		switch {
-		case dotOwnedHeader(h[0]):
+		case dotOwnedHeader(h.name):
 			continue
-		case strings.EqualFold(h[0], "Host"):
-			req.Host = h[1]
+		case strings.EqualFold(h.name, "Host"):
+			req.Host = h.value
 		default:
-			req.Header.Set(h[0], h[1])
+			req.Header.Set(h.name, h.value)
 		}
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -362,17 +376,23 @@ func probeWithHeaders(ctx context.Context, target Target, key string, headers []
 		Provider:      resp.Header.Get("X-Omniroute-Provider"),
 		ObservedAt:    time.Now().UTC(),
 	}
-	secrets := []string{key}
-	for _, h := range headers {
-		if h[1] != "" {
-			secrets = append(secrets, h[1])
-		}
+	if strings.Contains(obs.ResolvedModel, key) || strings.Contains(obs.GatewayModel, key) || strings.Contains(obs.Provider, key) {
+		return empty, failed
 	}
-	for _, s := range []string{obs.ResolvedModel, obs.GatewayModel, obs.Provider} {
-		for _, secret := range secrets {
-			if strings.Contains(s, secret) {
-				return empty, failed
-			}
+	// A header credential echoed in metadata is dropped from the optional
+	// fields. Only the resolved model, the observation itself, fails.
+	for _, h := range headers {
+		if !h.secret || h.value == "" || dotOwnedHeader(h.name) {
+			continue
+		}
+		if strings.Contains(obs.ResolvedModel, h.value) {
+			return empty, failed
+		}
+		if strings.Contains(obs.GatewayModel, h.value) {
+			obs.GatewayModel = ""
+		}
+		if strings.Contains(obs.Provider, h.value) {
+			obs.Provider = ""
 		}
 	}
 	return obs, nil
@@ -427,15 +447,15 @@ func dotOwnedHeader(name string) bool {
 }
 
 // headerDigest covers only the headers that reach the wire.
-func headerDigest(headers [][2]string) string {
+func headerDigest(headers []wireHeader) string {
 	h := sha256.New()
 	sent := false
 	for _, pair := range headers {
-		if dotOwnedHeader(pair[0]) {
+		if dotOwnedHeader(pair.name) {
 			continue
 		}
 		sent = true
-		fmt.Fprintf(h, "%d:%s%d:%s", len(pair[0]), pair[0], len(pair[1]), pair[1])
+		fmt.Fprintf(h, "%d:%s%d:%s", len(pair.name), pair.name, len(pair.value), pair.value)
 	}
 	if !sent {
 		return ""

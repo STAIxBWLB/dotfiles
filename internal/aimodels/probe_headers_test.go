@@ -54,7 +54,10 @@ func assertNoSecrets(t *testing.T, home string, report Report, secrets ...string
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, _ := os.ReadFile(filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json"))
+	state, err := os.ReadFile(filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	for _, secret := range secrets {
 		if strings.Contains(string(raw), secret) || strings.Contains(string(state), secret) {
 			t.Fatalf("report or state contains %q", secret)
@@ -77,8 +80,11 @@ func TestOpencodeProviderHeaders650(t *testing.T) {
 		"opencode.jsonc": provider(`{"X-Layer":"late"}`),
 	})
 	report := inspectFixture(t, Options{Home: home, Probe: true}, targets...)
-	if report.Agents[0].Status == "auth-missing" || len(seen()) != 1 {
-		t.Fatalf("probe not sent: %+v", report.Agents[0])
+	if report.Agents[0].ResolvedModel != "org/answer" || len(seen()) != 1 {
+		t.Fatalf("probe not observed: %+v", report.Agents[0])
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json")); err != nil {
+		t.Fatalf("successful observation not saved: %v", err)
 	}
 	got := seen()[0]
 	for name, want := range map[string]string{
@@ -293,5 +299,42 @@ func TestOpencodeHostAndMalformedFile650(t *testing.T) {
 	}
 	if _, ok := opencodeValue("{file:}", "/cfg/opencode.json", "/home"); ok {
 		t.Fatal("an empty file reference must not resolve")
+	}
+}
+
+func TestHeaderValuesInResponseMetadata650(t *testing.T) {
+	const secret = "proxy-secret-value-650"
+	t.Setenv("HEADER_650_SECRET", secret)
+	for _, tc := range []struct {
+		name, model, gateway string
+		ok                   bool
+	}{
+		{"short literal in model", "lab/coder", "lab-route", true},
+		{"secret in gateway model", "org/answer", "via-" + secret, true},
+		{"secret in resolved model", secret + "/coder", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Omniroute-Model", tc.gateway)
+				w.Header().Set("X-Omniroute-Provider", "provider-"+secret)
+				fmt.Fprintf(w, `{"model":%q}`, tc.model)
+			}))
+			defer srv.Close()
+			target := Target{Agent: "opencode", BaseURL: srv.URL, Model: "chat", Key: KeySource{Literal: testKey}, headers: []providerHeader{
+				{Name: "X-Tenant", Value: KeySource{Literal: "lab"}},
+				{Name: "X-Token", Value: KeySource{Env: "HEADER_650_SECRET"}},
+				{Name: "Authorization", Value: KeySource{Literal: "org"}},
+			}}
+			home := t.TempDir()
+			report := inspectFixture(t, Options{Home: home, Probe: true}, target)
+			row := report.Agents[0]
+			if tc.ok != (row.ResolvedModel == tc.model) {
+				t.Fatalf("observation kept=%v, want %v: %+v", row.ResolvedModel == tc.model, tc.ok, row)
+			}
+			if tc.ok && (row.Provider != "" || strings.Contains(row.GatewayModel, secret)) {
+				t.Fatalf("metadata leaks the header: %+v", row)
+			}
+			assertNoSecrets(t, home, report, secret)
+		})
 	}
 }

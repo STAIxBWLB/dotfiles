@@ -713,10 +713,17 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 		if provider.Options.APIKey != "" {
 			current.Options.APIKey = provider.Options.APIKey
 		}
-		for name, value := range provider.Options.Headers {
-			// HTTP field names are case-insensitive, so a later layer that
-			// spells a header differently still replaces the earlier one.
-			name = http.CanonicalHeaderKey(name)
+		// HTTP field names are case-insensitive, so a later layer that
+		// spells a header differently still replaces the earlier one. Within
+		// one file, spellings apply in sorted order so the result is stable.
+		spellings := make([]string, 0, len(provider.Options.Headers))
+		for name := range provider.Options.Headers {
+			spellings = append(spellings, name)
+		}
+		sort.Strings(spellings)
+		for _, spelling := range spellings {
+			value := provider.Options.Headers[spelling]
+			name := http.CanonicalHeaderKey(spelling)
 			if current.Options.Headers == nil {
 				current.Options.Headers = map[string]string{}
 			}

@@ -318,8 +318,8 @@ dot ai models --history --json
 ```
 
 Only `--probe` sends a chat completion. It requests one output token and
-**may incur charges**. Agents sharing the same base URL, model ID and key
-share one request. Each request has a 20-second timeout by default.
+**may incur charges**. Agents sharing the same base URL, model ID, key
+and sent OpenCode headers share one request. Each request has a 20-second timeout by default.
 The request also carries OpenCode's provider `options.headers` (for
 example an access proxy's service token), resolved like the key, without
 replacing dot's `Content-Type` or `Authorization`. A pi key written as
