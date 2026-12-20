@@ -139,6 +139,33 @@ func TestOpencodeUnresolvableHeader650(t *testing.T) {
 	}
 }
 
+func TestOpencodeHeaderFileTooLarge657(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+	const marker = "marker-657-header-secret"
+	oversized := filepath.Join(t.TempDir(), "oversized-token-657")
+	modelFile(t, oversized, marker+strings.Repeat("x", (4<<20)+1-len(marker)))
+	body := fmt.Sprintf(`{"model":"lab/chat","provider":{"lab":{"options":{"baseURL":%q,"apiKey":%q,"headers":{"X-Big-Token":"{file:%s}"}}}}}`, srv.URL, testKey, oversized)
+	home, targets := opencodeHome(t, map[string]string{"opencode.json": body})
+	report := inspectFixture(t, Options{Home: home, Probe: true}, targets...)
+	row := report.Agents[0]
+	if row.Status != "auth-missing" || calls.Load() != 0 {
+		t.Fatalf("expected the probe to stop: %+v", row)
+	}
+	config := filepath.Join(home, ".config", "opencode", "opencode.json")
+	for _, want := range []string{"X-Big-Token", config, "4 MiB", "Trim the file", "smaller file"} {
+		if !strings.Contains(row.KeyHint, want) {
+			t.Errorf("hint lacks %q: %s", want, row.KeyHint)
+		}
+	}
+	for _, leak := range []string{marker, oversized} {
+		if strings.Contains(row.KeyHint, leak) {
+			t.Errorf("hint leaks %q: %s", leak, row.KeyHint)
+		}
+	}
+}
+
 func TestProbeHeaderSetsAreDistinct650(t *testing.T) {
 	srv, seen := headerServer(t)
 	a := Target{Agent: "opencode", BaseURL: srv.URL, Model: "chat", Key: KeySource{Literal: testKey},
