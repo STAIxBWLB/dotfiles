@@ -3,6 +3,9 @@ package aigateway
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,11 +52,6 @@ backup)
   test "$OMNIROUTE_CLI_TOKEN" = "fixture-gateway-secret-values" || exit 4
   echo "fixture-gateway-secret-values"
   ;;
-health)
-  echo "health $OMNIROUTE_BASE_URL" >> "$HOME/calls"
-  test ! -f "$HOME/unhealthy" || exit 5
-  echo "fixture-gateway-secret-values"
-  ;;
 *) exit 9 ;;
 esac
 `, 0700)
@@ -75,7 +73,14 @@ echo "fixture-gateway-secret-values"
 echo "launchctl $*" >> "$HOME/calls"
 case "$1" in
 print)
-  test -f "$HOME/running" || exit 1
+  if test -f "$HOME/manager-unavailable"; then
+    echo 'Operation not permitted' >&2
+    exit 1
+  fi
+  if ! test -f "$HOME/running"; then
+    echo 'Could not find service "io.dotfiles.omniroute" in domain for user gui: 501' >&2
+    exit 113
+  fi
   printf 'state = running\nfixture-gateway-secret-values\n'
   ;;
 bootstrap)
@@ -97,7 +102,11 @@ enable)
   grep -q 'OMNIROUTE_SERVER_HOST=192.0.2.10' "$HOME/.config/systemd/user/dot-omniroute.service" || exit 3
   touch "$HOME/running"
   ;;
-restart|start) touch "$HOME/running" ;;
+restart)
+  test ! -f "$HOME/restart-fails" || exit 5
+  touch "$HOME/running"
+  ;;
+start) touch "$HOME/running" ;;
 stop) rm -f "$HOME/running" ;;
 is-active)
   if test -f "$HOME/running"; then echo active; else echo inactive; exit 3; fi
@@ -120,6 +129,20 @@ echo Linger=no
 		}
 		return func() {}, nil
 	}
+	m.healthClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		f, err := os.OpenFile(calls, os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = fmt.Fprintln(f, "health "+req.URL.String())
+		_ = f.Close()
+		status := "healthy"
+		if _, err := os.Stat(filepath.Join(home, "unhealthy")); err == nil {
+			status = "degraded"
+		}
+		body := fmt.Sprintf(`{"status":%q,"ignored":%q}`, status, fixtureSecret)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
 	m.waitTimeout, m.waitInterval = time.Second, 10*time.Millisecond
 	return m, config.GatewayConfig{Version: "3.8.53", URL: "http://example.invalid:20128/v1"}, calls
 }
@@ -128,10 +151,11 @@ func TestMacSetupUsesLoopbackAndKeepsSecretOutputPrivate(t *testing.T) {
 	m, entry, calls := fixture(t, "darwin")
 	ctx := t.Context()
 	status, err := m.Status(ctx, "lab", entry)
-	if err != nil || status.RunsHere || status.Service != "not-enrolled" || load(t, calls) != "" {
+	if err != nil || status.RunsHere || status.Service != "not-enrolled" || load(t, calls) != "health http://example.invalid:20128/api/monitoring/health\n" {
 		t.Fatalf("synced config triggered a local operation: %+v, %v", status, err)
 	}
-	if err := m.Control(ctx, "lab", "start"); err == nil || load(t, calls) != "" {
+	put(t, calls, "", 0600)
+	if err := m.Control(ctx, "lab", "start", entry); err == nil || load(t, calls) != "" {
 		t.Fatalf("unconfigured start ran a command: %v", err)
 	}
 	if _, err := m.Setup(ctx, "lab", entry, "", false); err != nil {
@@ -184,14 +208,18 @@ func TestLinuxSetupWritesBindBeforeEnableAndOnlyReadsLinger(t *testing.T) {
 		!strings.Contains(got, "loginctl show-user ") || strings.Contains(got, "autostart") || strings.Contains(got, "enable-linger") {
 		t.Fatalf("unexpected Linux commands: %s", got)
 	}
-	if err := m.Control(ctx, "lab", "stop"); err != nil {
+	if err := m.Control(ctx, "lab", "stop", entry); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Control(ctx, "lab", "start"); err != nil {
+	if err := m.Control(ctx, "lab", "start", entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Control(ctx, "lab", "restart", entry); err != nil {
 		t.Fatal(err)
 	}
 	events, sources, err := m.Logs("lab")
-	if err != nil || len(events) != 3 || events[1].State != "inactive" || events[2].State != "running" ||
+	if err != nil || len(events) != 4 || events[1].State != "inactive" || events[2].State != "running" ||
+		events[3].Action != "restart" || events[3].ExitStatus != 0 ||
 		!reflect.DeepEqual(sources, []string{"journalctl --user -u dot-omniroute.service"}) {
 		t.Fatalf("unexpected lifecycle history: %v, %v, %v", events, sources, err)
 	}
@@ -209,7 +237,7 @@ func TestUpgradeBacksUpBeforeNpmAndRestartThenChecksHealth(t *testing.T) {
 		t.Fatalf("downgrade was not refused before side effects: %v", err)
 	}
 	result, err := m.Install(ctx, "lab", entry, "3.8.55", false)
-	want := []string{"backup create", "npm install", "systemctl --user restart", "health http://192.0.2.10:20128"}
+	want := []string{"backup create", "npm install", "systemctl --user restart", "health http://192.0.2.10:20128/api/monitoring/health"}
 	got := load(t, calls)
 	if err != nil || result.Installed != "3.8.55" || !strings.Contains(result.Detail, ".omniroute/backups") {
 		t.Fatalf("upgrade: %+v, %v", result, err)
@@ -223,5 +251,86 @@ func TestUpgradeBacksUpBeforeNpmAndRestartThenChecksHealth(t *testing.T) {
 	}
 	if strings.Contains(load(t, calls)+fmt.Sprint(result), fixtureSecret) {
 		t.Fatal("upgrade disclosed a credential")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestPublicGatewayHealthUsesAnonymousReadOnlyRequest(t *testing.T) {
+	m, entry, calls := fixture(t, "linux")
+	seen := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		seen <- req.Method + " " + req.URL.Path
+		for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Omniroute-Cli-Token"} {
+			if req.Header.Get(name) != "" {
+				t.Errorf("health sent %s", name)
+			}
+		}
+		fmt.Fprint(w, `{"status":"healthy","version":"99.0.0"}`)
+	}))
+	defer server.Close()
+	t.Setenv("OMNIROUTE_API_KEY", fixtureSecret)
+	t.Setenv("HTTP_PROXY", "http://fixture:credential@example.invalid")
+	m.healthClient, entry.URL = healthHTTP, server.URL+"/gateway/v1/"
+	report, err := m.Status(t.Context(), "lab", entry)
+	var request string
+	select {
+	case request = <-seen:
+	default:
+	}
+	if err != nil || report.Health != "healthy" || report.Version != "" || report.RunsHere ||
+		request != "GET /gateway/api/monitoring/health" || load(t, calls) != "" {
+		t.Fatalf("unexpected anonymous probe: %+v, %v, request %q", report, err, request)
+	}
+	if _, err := os.Stat(filepath.Join(m.home, stateFile)); !os.IsNotExist(err) {
+		t.Fatalf("health created host state: %v", err)
+	}
+}
+
+func TestFailedUpgradeReconcilesInstalledPin(t *testing.T) {
+	for _, failure := range []string{"restart-fails", "unhealthy"} {
+		t.Run(failure, func(t *testing.T) {
+			m, entry, calls := fixture(t, "linux")
+			ctx := t.Context()
+			if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
+				t.Fatal(err)
+			}
+			toggle := filepath.Join(m.home, failure)
+			put(t, toggle, "", 0600)
+			if _, err := m.Install(ctx, "lab", entry, "3.8.55", false); err == nil {
+				t.Fatal("upgrade unexpectedly succeeded")
+			}
+			if state, err := m.readState(); err != nil || !state.InstallPending || strings.TrimSpace(load(t, filepath.Join(m.home, "version"))) != "3.8.55" {
+				t.Fatalf("expected installed binary and pending service reconciliation: %+v, %v", state, err)
+			}
+			if err := os.Remove(toggle); err != nil {
+				t.Fatal(err)
+			}
+			put(t, calls, "", 0600)
+			result, err := m.Install(ctx, "lab", entry, "3.8.55", false)
+			trace := load(t, calls)
+			if err != nil || result.Status != "reconciled" || strings.Contains(trace, "backup") || strings.Contains(trace, "npm") ||
+				!strings.Contains(trace, "systemctl --user restart") || !strings.Contains(trace, healthPath) {
+				t.Fatalf("retry did not reconcile without another install: %+v, %v, %s", result, err, trace)
+			}
+			put(t, calls, "", 0600)
+			result, err = m.Install(ctx, "lab", entry, "3.8.55", false)
+			if err != nil || result.Status != "pinned" || load(t, calls) != "" {
+				t.Fatalf("completed recovery should be idempotent: %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestLaunchAgentStatusDistinguishesMissingFromUnavailable(t *testing.T) {
+	m, _, _ := fixture(t, "darwin")
+	if got := m.serviceStatus(t.Context()); got != "stopped" {
+		t.Fatalf("missing agent: %s", got)
+	}
+	put(t, filepath.Join(m.home, "manager-unavailable"), "", 0600)
+	if got := m.serviceStatus(t.Context()); got != "unavailable" {
+		t.Fatalf("unavailable manager: %s", got)
 	}
 }

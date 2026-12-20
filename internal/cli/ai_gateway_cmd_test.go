@@ -2,8 +2,12 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,14 +18,15 @@ func TestAIGatewayCLIUsesFixtureConfigWithoutActivation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	path := filepath.Join(home, ".config", "dotfiles", "config.yaml")
-	writeCLITestFile(t, path, `ai:
+	server := gatewayHealthFixture(t)
+	writeCLITestFile(t, path, fmt.Sprintf(`ai:
   gateways:
     default: lab
     lab:
-      url: http://127.0.0.1:20128/v1
+      url: %s/v1
       version: 3.8.53
       runs_here: true
-`)
+`, server.URL))
 	run := func(code int, args ...string) string {
 		t.Helper()
 		out, diag, err := runDotForTest(append([]string{"ai", "gateway"}, args...)...)
@@ -45,8 +50,21 @@ func TestAIGatewayCLIUsesFixtureConfigWithoutActivation(t *testing.T) {
 		row.Gateway != "lab" || row.Pin != "3.8.53" || row.RunsHere || row.Service != "not-enrolled" {
 		t.Fatalf("unexpected status: %s, %v", out, err)
 	}
-	if out := run(0, "setup", "--dry-run"); !strings.Contains(out, "Would setup gateway lab") {
+	if out := run(0, "setup", "--listen", "127.0.0.1", "--dry-run"); !strings.Contains(out, "Would setup gateway lab") {
 		t.Fatalf("unexpected setup preview: %s", out)
+	}
+	for _, args := range [][]string{
+		{"setup", "--listen", "bad", "--dry-run"},
+		{"setup", "--listen=", "--dry-run"},
+		{"install", "--version", "bad", "--dry-run"},
+		{"install", "--version=", "--dry-run"},
+	} {
+		if out := run(1, args...); strings.Contains(out, "Dry run") {
+			t.Fatalf("invalid preview succeeded: %v", args)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		run(1, "setup", "--dry-run")
 	}
 	if out := run(1, "setup"); !strings.Contains(out, "current user's home") {
 		t.Fatalf("unexpected alternate home refusal: %s", out)
@@ -64,4 +82,16 @@ func TestAIGatewayCLIUsesFixtureConfigWithoutActivation(t *testing.T) {
 	if out := run(1, "status", "--json"); strings.Contains(out, "fixture-private-token") {
 		t.Fatal("status exposed credentials from invalid configuration")
 	}
+}
+
+func gatewayHealthFixture(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/monitoring/health" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected gateway probe: %s %s", r.Method, r.URL.Path)
+		}
+		fmt.Fprint(w, `{"status":"healthy"}`)
+	}))
+	t.Cleanup(server.Close)
+	return server
 }

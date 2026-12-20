@@ -68,11 +68,26 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 	}
 	p := printerFrom(cmd)
 	action := cmd.Name()
+	m := aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != "")
+	listen, _ := cmd.Flags().GetString("listen")
+	version, _ := cmd.Flags().GetString("version")
+	if cmd.Flags().Changed("listen") && listen == "" {
+		return errors.New("gateway bind address is empty. Pass --listen with an IPv4 or IPv6 address")
+	}
+	if cmd.Flags().Changed("version") {
+		if err := aigateway.ValidateVersion(version); err != nil {
+			return err
+		}
+	}
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && action != "status" && action != "logs" {
+		if action == "setup" {
+			if err := m.ValidateSetup(name, listen); err != nil {
+				return err
+			}
+		}
 		p.Line("Dry run. Would %s gateway %s.", action, name)
 		return nil
 	}
-	m := aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != "")
 	ctx := cmd.Context()
 	switch action {
 	case "status":
@@ -97,7 +112,6 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		}
 		p.KV("Health", report.Health)
 	case "setup":
-		listen, _ := cmd.Flags().GetString("listen")
 		downgrade, _ := cmd.Flags().GetBool("allow-downgrade")
 		note, err := m.Setup(ctx, name, entry, listen, downgrade)
 		if note != "" {
@@ -108,7 +122,6 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		}
 		p.Line("Gateway %s is enrolled and healthy.", name)
 	case "install":
-		version, _ := cmd.Flags().GetString("version")
 		downgrade, _ := cmd.Flags().GetBool("allow-downgrade")
 		result, err := m.Install(ctx, name, entry, version, downgrade)
 		if result.Detail != "" {
@@ -136,7 +149,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 			p.Line("Raw logs: %s", modelCell(source))
 		}
 	default:
-		if err := m.Control(ctx, name, action); err != nil {
+		if err := m.Control(ctx, name, action, entry); err != nil {
 			return err
 		}
 		p.Line("Gateway %s service action %s completed.", name, action)

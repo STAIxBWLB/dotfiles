@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -294,13 +295,14 @@ func goldenSuiteAstFixture(entry string) func(t *testing.T) (home, root string) 
 func goldenAIGatewayFixture(t *testing.T) (home, root string) {
 	home, root = goldenAIFixture(t)
 	p := filepath.Join(home, ".config", "dotfiles", "config.yaml")
-	writeCLITestFile(t, p, `ai:
+	server := gatewayHealthFixture(t)
+	writeCLITestFile(t, p, fmt.Sprintf(`ai:
   gateways:
     default: lab
     lab:
-      url: http://127.0.0.1:20128/v1
+      url: %s/v1
       version: 3.8.53
-`)
+`, server.URL))
 	return home, root
 }
 

@@ -244,7 +244,8 @@ Dot-owned state trees:
   Linux setup reads systemd lingering status and leaves enabling it to
   the operator. Dot does not write OmniRoute's autostart files.
 - `~/.local/share/dotfiles/ai/gateway/state.json` records host enrollment,
-  the service bind and the latest lifecycle events. It stays outside the
+  the service bind, any pending install reconciliation, and the latest
+  lifecycle events. It stays outside the
   synced configuration. The LaunchAgent writes OmniRoute output to
   `~/.local/log/dotfiles/omniroute.out.log` and `omniroute.err.log`.
   The Linux service sends its output to the journal. `dot ai gateway logs`

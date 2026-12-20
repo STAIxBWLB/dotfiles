@@ -225,6 +225,17 @@ func (m *Manager) managerCommand(ctx context.Context, bin string, args ...string
 func launchDomain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
 func launchTarget() string { return launchDomain() + "/" + launchLabel }
 
+var errLaunchServiceNotFound = errors.New("launchd service not found")
+
+func launchServiceNotFound(diagnostic string) bool {
+	for line := range strings.SplitSeq(diagnostic, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), `Could not find service "`+launchLabel+`" in domain `) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) activate(ctx context.Context) error {
 	if m.platform == "linux" {
 		running := m.serviceStatus(ctx) == "running"
@@ -241,7 +252,11 @@ func (m *Manager) activate(ctx context.Context) error {
 		}
 		return nil
 	}
-	if _, err := m.managerCommand(ctx, "launchctl", "print", launchTarget()); err == nil {
+	_, err := m.managerCommand(ctx, "launchctl", "print", launchTarget())
+	if err != nil && !errors.Is(err, errLaunchServiceNotFound) {
+		return errors.New("cannot query the OmniRoute LaunchAgent. Check the current graphical login and retry")
+	}
+	if err == nil {
 		if err := m.changeService(ctx, "stop"); err != nil {
 			return err
 		}
@@ -269,7 +284,10 @@ func (m *Manager) changeService(ctx context.Context, action string) error {
 		_, err = m.managerCommand(ctx, "launchctl", "bootout", launchTarget())
 	} else {
 		if _, err := m.managerCommand(ctx, "launchctl", "print", launchTarget()); err != nil {
-			return m.bootstrap(ctx)
+			if errors.Is(err, errLaunchServiceNotFound) {
+				return m.bootstrap(ctx)
+			}
+			return errors.New("cannot query the OmniRoute LaunchAgent. Check the current graphical login and retry")
 		}
 		args := []string{"kickstart"}
 		if action == "restart" {
@@ -296,8 +314,11 @@ func (m *Manager) serviceStatus(ctx context.Context) string {
 		}
 	}
 	out, err := m.managerCommand(ctx, "launchctl", "print", launchTarget())
-	if err != nil {
+	if errors.Is(err, errLaunchServiceNotFound) {
 		return "stopped"
+	}
+	if err != nil {
+		return "unavailable"
 	}
 	if strings.Contains(out, "state = running") {
 		return "running"
