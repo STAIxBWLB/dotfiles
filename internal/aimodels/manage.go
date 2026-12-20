@@ -158,23 +158,24 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 		}
 	}
 	file := opts.LocationFile
+	target := file
 	m, warning := readLocations(file)
 	if warning != "" {
 		return result, fmt.Errorf("%s", warning)
 	}
 	if edit.Action != "list" && !edit.DryRun {
-		target, err := labelTarget(file)
+		var err error
+		target, err = labelTarget(file)
 		if err != nil {
 			return result, err
 		}
-		file = target
 		if m != nil || edit.Action == "set" {
-			release, err := lockModelDirectory(ctx, file, "label map")
+			release, err := lockModelDirectory(ctx, target, "label map")
 			if err != nil {
 				return result, err
 			}
 			defer release()
-			m, warning = readLocations(file)
+			m, warning = readLocations(target)
 			if warning != "" {
 				return result, fmt.Errorf("%s", warning)
 			}
@@ -238,7 +239,7 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 		return result, fmt.Errorf("unknown label operation")
 	}
 	if changed && !edit.DryRun {
-		if err := m.save(file); err != nil {
+		if err := m.save(file, target); err != nil {
 			return result, err
 		}
 	}
@@ -371,35 +372,74 @@ func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bo
 	return changed
 }
 
+// Resolve existing paths normally. On a missing leaf, follow the link
+// itself or resolve its parent and keep the missing component.
+func resolveLabelPath(file string, links int) (string, error) {
+	resolved, err := filepath.EvalSymlinks(file)
+	if !os.IsNotExist(err) {
+		return resolved, err
+	}
+	info, statErr := os.Lstat(file)
+	if os.IsNotExist(statErr) {
+		dir := filepath.Dir(file)
+		if dir == file {
+			return "", statErr
+		}
+		parent, err := resolveLabelPath(dir, links)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(parent, filepath.Base(file)), nil
+	}
+	if statErr != nil {
+		return "", statErr
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return "", err
+	}
+	if links == 0 {
+		return "", unix.ELOOP
+	}
+	dest, err := os.Readlink(file)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(filepath.Dir(file), dest)
+	}
+	return resolveLabelPath(dest, links-1)
+}
+
 func labelTarget(file string) (string, error) {
-	target := file
-	if _, err := os.Lstat(file); err == nil {
-		resolved, err := filepath.EvalSymlinks(file)
-		if err != nil {
-			return "", fmt.Errorf("cannot resolve label map %s: %w", file, err)
-		}
-		target = resolved
-		info, err := os.Stat(target)
-		if err != nil {
-			return "", fmt.Errorf("cannot inspect label map target %s: %w", target, err)
-		}
+	target, err := resolveLabelPath(file, 40)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve label map %s: %w", file, err)
+	}
+	if info, err := os.Stat(target); err == nil {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0222 == 0 || unix.Access(target, unix.W_OK) != nil {
 			return "", fmt.Errorf("label map target %s is not a writable regular file", target)
 		}
 	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("cannot inspect label map %s: %w", file, err)
+		return "", fmt.Errorf("cannot inspect label map target %s: %w", target, err)
 	}
-	return target, nil
+
+	// Missing directories will be created under the nearest existing parent.
+	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if os.IsNotExist(err) && filepath.Dir(dir) != dir {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("cannot inspect label map parent %s: %w", dir, err)
+		}
+		if !info.IsDir() || info.Mode().Perm()&0222 == 0 || unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
+			return "", fmt.Errorf("label map target %s has an unwritable parent %s", target, dir)
+		}
+		return target, nil
+	}
 }
 
-func (m *locationMap) save(target string) error {
-	confirmed, err := labelTarget(target)
-	if err != nil {
-		return err
-	}
-	if confirmed != target {
-		return fmt.Errorf("label map target changed at %s", target)
-	}
+func (m *locationMap) save(file, target string) error {
 	var buf bytes.Buffer
 	encoder := yaml.NewEncoder(&buf)
 	encoder.SetIndent(2)
@@ -424,6 +464,13 @@ func (m *locationMap) save(target string) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("cannot close replacement for label map %s: %w", target, err)
+	}
+	confirmed, err := labelTarget(file)
+	if err != nil {
+		return err
+	}
+	if confirmed != target {
+		return fmt.Errorf("label map target changed at %s", file)
 	}
 	if err := os.Rename(tmp.Name(), target); err != nil {
 		return fmt.Errorf("cannot replace label map %s: %w", target, err)

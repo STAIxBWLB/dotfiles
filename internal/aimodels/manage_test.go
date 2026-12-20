@@ -179,3 +179,112 @@ func labelFile(t *testing.T, file string) string {
 	}
 	return string(data)
 }
+
+func TestLabelsSetCreatesDanglingSymlinkTarget(t *testing.T) {
+	for _, chain := range []bool{false, true} {
+		name := "relative link"
+		if chain {
+			name = "relative chain"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			file := filepath.Join(home, "map.yaml")
+			target := filepath.Join(home, "maps", "labels.yaml")
+			linkValue := "maps/labels.yaml"
+			if chain {
+				linkValue = "next.yaml"
+				if err := os.Symlink("maps/labels.yaml", filepath.Join(home, linkValue)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(linkValue, file); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{Home: home, LocationFile: file}
+			agents := []Agent{{Agent: "pi", Endpoint: "https://example.invalid"}}
+			edit := LabelEdit{Action: "set", Key: agents[0].Endpoint, Fields: map[string]string{fieldLocation: "Lab"}, DryRun: true}
+			preview, err := ManageLabels(t.Context(), opts, agents, edit)
+			if err != nil || !slices.Equal(preview.Changes, []LabelChange{{"pi", edit.Key, "started"}}) {
+				t.Fatalf("dry-run changes: %+v, %v", preview.Changes, err)
+			}
+			if _, err := os.Stat(filepath.Dir(target)); !os.IsNotExist(err) {
+				t.Fatalf("dry run created target directory or failed to inspect it: %v", err)
+			}
+
+			edit.DryRun = false
+			result, err := ManageLabels(t.Context(), opts, agents, edit)
+			if err != nil || !slices.Equal(result.Changes, preview.Changes) {
+				t.Fatalf("write did not match dry run: %+v, %v", result.Changes, err)
+			}
+			if got := labelFile(t, target); got != "locations:\n  https://example.invalid: Lab\n" {
+				t.Fatalf("target contents: %s", got)
+			}
+			if got, err := os.Readlink(file); err != nil || got != linkValue {
+				t.Fatalf("link changed: %q, %v", got, err)
+			}
+			if chain {
+				if got, err := os.Readlink(filepath.Join(home, linkValue)); err != nil || got != "maps/labels.yaml" {
+					t.Fatalf("second link changed: %q, %v", got, err)
+				}
+			}
+			if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0600 {
+				t.Fatalf("target permissions: %v, %v", info, err)
+			}
+		})
+	}
+}
+
+func TestLabelMapRefusesUnwritableDanglingTarget(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "map.yaml")
+	parent := filepath.Join(home, "readonly")
+	if err := os.Mkdir(parent, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0700) })
+	if err := os.Symlink("readonly/labels.yaml", file); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ManageLabels(t.Context(), Options{Home: home, LocationFile: file}, nil, LabelEdit{
+		Action: "set", Key: "route", Fields: map[string]string{fieldLocation: "Lab"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "unwritable parent") || !strings.Contains(err.Error(), "readonly/labels.yaml") {
+		t.Fatalf("expected a refusal naming the target: %v", err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("refused write created a target: %v", err)
+	}
+}
+
+func TestLabelMapSaveRefusesRetargetedLink(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "map.yaml")
+	modelFile(t, filepath.Join(home, "before.yaml"), "locations: {}\n")
+	if err := os.Symlink("before.yaml", file); err != nil {
+		t.Fatal(err)
+	}
+	target, err := labelTarget(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, warning := readLocations(file)
+	if warning != "" || m == nil {
+		t.Fatal(warning)
+	}
+	m.edit("route", map[string]string{fieldLocation: "Lab"}, false)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("after.yaml", file); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.save(file, target); err == nil || !strings.Contains(err.Error(), "target changed") {
+		t.Fatalf("retargeted link was not refused: %v", err)
+	}
+	if got := labelFile(t, target); got != "locations: {}\n" {
+		t.Fatalf("original target changed: %s", got)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("refused write created the new target: %v", err)
+	}
+}
