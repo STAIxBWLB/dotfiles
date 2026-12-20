@@ -18,6 +18,7 @@ The files `dot` may write are listed in [BOUNDARIES.md](../BOUNDARIES.md), and a
 |---|---|
 | `cmd/dot` | Entry point: runs the cobra tree and maps errors to exit codes |
 | `internal/admission` | Per-repository heavy-job slot and the host health gate behind `dot admit` |
+| `internal/aigateway` | Host enrollment, pinned OmniRoute installs, and user service lifecycle |
 | `internal/aihandoff` | Small development notes shared between local agents |
 | `internal/aimemory` | Audit of the agents' native memory stores, and the reversible archive |
 | `internal/aimodels` | Reports the endpoint and model each agent is configured to use |

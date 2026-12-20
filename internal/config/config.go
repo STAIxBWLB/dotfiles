@@ -16,13 +16,14 @@ import (
 
 // Config is the root configuration struct, mapped from profile YAML + user state.
 type Config struct {
-	Extends       string         `yaml:"extends,omitempty"`
-	Modules       ModulesConfig  `yaml:"modules"`
-	Watchdog      WatchdogConfig `yaml:"watchdog,omitempty"`
-	Packages      []string       `yaml:"packages"`
-	PackagesExtra []string       `yaml:"packages_extra"`
-	Casks         []string       `yaml:"casks,omitempty"`
-	CasksExtra    []string       `yaml:"casks_extra,omitempty"`
+	Extends       string          `yaml:"extends,omitempty"`
+	Modules       ModulesConfig   `yaml:"modules"`
+	AI            GatewaySettings `yaml:"ai,omitempty"`
+	Watchdog      WatchdogConfig  `yaml:"watchdog,omitempty"`
+	Packages      []string        `yaml:"packages"`
+	PackagesExtra []string        `yaml:"packages_extra"`
+	Casks         []string        `yaml:"casks,omitempty"`
+	CasksExtra    []string        `yaml:"casks_extra,omitempty"`
 	// Populated from user state, not profile YAML
 	Name       string `yaml:"-"`
 	Email      string `yaml:"-"`

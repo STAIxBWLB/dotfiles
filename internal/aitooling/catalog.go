@@ -20,6 +20,7 @@ func Catalog() []Entry {
 		{"grok", "agent", "Grok", "grok"}, {"opencode", "agent", "OpenCode", "opencode"},
 		{"gencode", "agent", "Genspark Gencode", "gencode"}, {"pi", "agent", "pi", "pi"},
 		{"antigravity", "agent", "Antigravity CLI", "agy"},
+		{"omniroute", "gateway", "OmniRoute", "omniroute"},
 	}
 }
 

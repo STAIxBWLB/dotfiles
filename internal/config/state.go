@@ -35,7 +35,8 @@ import (
 // Version 6 adds the admission block, for the same reason.
 // Version 7 adds the remote block, for the same reason.
 // Version 8 adds modules.ai.claude_config_dirs, for the same reason.
-const currentSchemaVersion = 8
+// Version 9 adds ai.gateways, for the same reason.
+const currentSchemaVersion = 9
 
 // peekSchemaVersion recovers the top-level schema_version from raw state bytes
 // with a second decode into a one-field struct.
@@ -303,6 +304,7 @@ type UserState struct {
 	GithubUser    string             `yaml:"github_user"`
 	Timezone      string             `yaml:"timezone"`
 	Profile       string             `yaml:"profile"`
+	AI            GatewaySettings    `yaml:"ai,omitempty"`
 	Modules       UserModulesState   `yaml:"modules,omitempty"`
 	SSH           UserSSHState       `yaml:"ssh,omitempty"`
 	Secrets       SecretsUserConfig  `yaml:"secrets,omitempty"`
@@ -592,6 +594,9 @@ func (s *UserState) Validate() error {
 	}
 	if s.Modules.Guard.FreezeDir != "" && !filepath.IsAbs(s.Modules.Guard.FreezeDir) {
 		return fmt.Errorf("modules.guard.freeze_dir must be an absolute path (got %q)", s.Modules.Guard.FreezeDir)
+	}
+	if err := s.AI.Gateways.Validate(); err != nil {
+		return err
 	}
 	if err := ValidateAIPolicy(s.Modules.AI.Policy); err != nil {
 		return err

@@ -51,6 +51,7 @@ dot ai [flags]
 * [dot ai backup](dot_ai_backup.md)	 - Snapshot only AI settings (dot backup is the front door)
 * [dot ai coauthor-guard](dot_ai_coauthor-guard.md)	 - Warn or block AI-added Co-authored commit trailers
 * [dot ai export](dot_ai_export.md)	 - Export AI settings to a portable tar.gz archive
+* [dot ai gateway](dot_ai_gateway.md)	 - Manage an OmniRoute gateway
 * [dot ai handoff](dot_ai_handoff.md)	 - Share local development notes across selected agents
 * [dot ai hooks](dot_ai_hooks.md)	 - Manage dot-owned Claude Code hooks
 * [dot ai hud](dot_ai_hud.md)	 - Manage dot-native Claude Code and Codex HUD status lines
