@@ -25,7 +25,8 @@ var labelFields = [...]string{fieldLocation, fieldName, fieldProviderName}
 
 type locationMap struct {
 	doc, entries *yaml.Node
-	values       map[string]map[string]string
+	source       []byte
+	values       map[string]locationValue
 }
 
 func readLocations(file string) (*locationMap, string) {
@@ -46,49 +47,69 @@ func readLocations(file string) (*locationMap, string) {
 	return nil, fmt.Sprintf("invalid location map %s. Under locations, use nonempty labels or entries with location, name or provider_name, then retry", file)
 }
 
-func decodeLocations(data []byte) *locationMap {
-	var doc yaml.Node
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	if decoder.Decode(&doc) != nil || decoder.Decode(new(yaml.Node)) != io.EOF {
+type locationValue map[string]string
+
+// The decoder callback keeps scalar decoding, aliases, and merges in the
+// same yaml.v3 decoder that owns the document. A string value is shorthand
+// for a location. Mapping fields are validated after yaml.v3 resolves them.
+func (v *locationValue) UnmarshalYAML(decode func(any) error) error {
+	var scalar string
+	if err := decode(&scalar); err == nil {
+		if scalar == "" {
+			return errors.New("empty location label")
+		}
+		*v = locationValue{fieldLocation: scalar}
 		return nil
 	}
-	return parseLocations(&doc)
+	var fields map[string]string
+	if err := decode(&fields); err != nil || len(fields) == 0 {
+		return errors.New("expected a location label or a mapping of label fields")
+	}
+	for field, value := range fields {
+		if !slices.Contains(labelFields[:], field) || value == "" {
+			return errors.New("unknown or empty label field")
+		}
+	}
+	*v = fields
+	return nil
 }
 
-func parseLocations(doc *yaml.Node) *locationMap {
-	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+func decodeLocations(data []byte) *locationMap {
+	var doc struct {
+		Locations map[string]locationValue `yaml:"locations"`
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if decoder.Decode(&doc) != nil || doc.Locations == nil || decoder.Decode(new(any)) != io.EOF {
 		return nil
 	}
-	root := doc.Content[0].Content
-	if len(root) != 2 || scalarLabel(root[0]) != "locations" || labelNode(root[1]).Kind != yaml.MappingNode {
-		return nil
-	}
-	m := &locationMap{doc: doc, entries: labelNode(root[1]), values: map[string]map[string]string{}}
-	for i := 0; i < len(m.entries.Content); i += 2 {
-		key, value := scalarLabel(m.entries.Content[i]), labelNode(m.entries.Content[i+1])
-		if key == "" || m.values[key] != nil {
-			return nil
+	// yaml.v3 leaves null map values at their zero value. Like the legacy
+	// string map, they name a key without assigning a location label.
+	for key, value := range doc.Locations {
+		if value == nil {
+			doc.Locations[key] = locationValue{}
 		}
-		fields := map[string]string{}
-		switch {
-		case value.Kind == yaml.ScalarNode:
-			if fields[fieldLocation] = scalarLabel(value); fields[fieldLocation] == "" {
-				return nil
-			}
-		case value.Kind == yaml.MappingNode && len(value.Content) > 0:
-			for j := 0; j < len(value.Content); j += 2 {
-				field, v := scalarLabel(value.Content[j]), scalarLabel(value.Content[j+1])
-				if !slices.Contains(labelFields[:], field) || v == "" || fields[field] != "" {
-					return nil
-				}
-				fields[field] = v
-			}
-		default:
-			return nil
-		}
-		m.values[key] = fields
 	}
-	return m
+	return &locationMap{source: data, values: doc.Locations}
+}
+
+// Read operations use the typed decode. The node tree is only needed when
+// editing, to find the explicit entry and retain its YAML formatting.
+func (m *locationMap) prepareEdit() bool {
+	if m.entries != nil {
+		return true
+	}
+	var doc yaml.Node
+	if yaml.Unmarshal(m.source, &doc) == nil && len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode {
+		root := doc.Content[0].Content
+		for i := 0; i < len(root); i += 2 {
+			if scalarLabel(root[i]) == "locations" && labelNode(root[i+1]).Kind == yaml.MappingNode {
+				m.doc, m.entries = &doc, labelNode(root[i+1])
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func labelNode(n *yaml.Node) *yaml.Node {
@@ -120,7 +141,7 @@ func (m *locationMap) match(a Agent, field string) (value, key string) {
 		keys = []string{a.Provider}
 	}
 	for _, k := range keys {
-		if value := m.values[k][field]; value != "" {
+		if value := m.values[k][field]; k != "" && value != "" {
 			return value, k
 		}
 	}
@@ -201,11 +222,14 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 	if m == nil {
 		entries := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		root := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{stringNode("locations"), entries}}
-		m = &locationMap{doc: &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}, entries: entries, values: map[string]map[string]string{}}
+		m = &locationMap{doc: &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}, entries: entries, values: map[string]locationValue{}}
 	}
 
 	if edit.Action == "list" {
 		return m.list(agents), nil
+	}
+	if !m.prepareEdit() {
+		return result, fmt.Errorf("cannot find an explicit locations mapping in %s. Define locations directly before editing, then retry", file)
 	}
 	before := m.matches(agents)
 	var changed bool
@@ -279,8 +303,12 @@ func (m *locationMap) list(agents []Agent) Labels {
 			byKey[key] = append(byKey[key], agents[i].Agent)
 		}
 	}
-	for i := 0; i < len(m.entries.Content); i += 2 {
-		key := m.entries.Content[i].Value
+	keys := make([]string, 0, len(m.values))
+	for key := range m.values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
 		fields := m.values[key]
 		names := byKey[key]
 		result.Rows = append(result.Rows, LabelRow{

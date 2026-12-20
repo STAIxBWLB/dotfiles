@@ -101,7 +101,7 @@ func TestLabelMapRefusalsAndSymlink(t *testing.T) {
 	for _, malformed := range []string{
 		"locations: {x: ''}\n", "locations: {x: {}}\n", "locations: {x: {unknown: private-marker}}\n",
 		"locations: {x: A, x: B}\n", "locations: {}\nother: private-marker\n", "- locations\n",
-		"locations: {x: null}\n", "locations: {x: {location: null}}\n",
+		"locations: {x: {location: null}}\n",
 	} {
 		modelFile(t, file, malformed)
 		_, warning := readLocations(file)
@@ -280,6 +280,9 @@ func TestLabelMapSaveRefusesRetargetedLink(t *testing.T) {
 	if warning != "" || m == nil {
 		t.Fatal(warning)
 	}
+	if !m.prepareEdit() {
+		t.Fatal("missing editable locations")
+	}
 	m.edit("route", map[string]string{fieldLocation: "Lab"}, false)
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
@@ -317,7 +320,7 @@ func TestLabelsListAndChangeWinningKey(t *testing.T) {
 	}
 	result := run("list", "", nil)
 	if result.Schema != "dot.ai.models.labels/v1" || result.Unlabelled != 1 || len(result.Rows) != 3 ||
-		!slices.Equal(result.Rows[0].Agents, []string{"pi"}) || !result.Rows[1].Unused || !result.Rows[2].Unused {
+		!slices.Equal(result.Rows[1].Agents, []string{"pi"}) || !result.Rows[0].Unused || !result.Rows[2].Unused {
 		t.Fatalf("list: %+v", result)
 	}
 	run("unset", "absent", nil)
@@ -414,6 +417,9 @@ func TestLabelSaveRefusesInvalidDestination(t *testing.T) {
 	if warning != "" || m == nil {
 		t.Fatal(warning)
 	}
+	if !m.prepareEdit() {
+		t.Fatal("missing editable locations")
+	}
 	m.edit("route", map[string]string{fieldLocation: "Lab"}, false)
 	if err := m.save(file, filepath.Join(home, "missing", "labels.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing staging directory: %v", err)
@@ -437,6 +443,9 @@ func TestLabelSaveRechecksTargetPermissions(t *testing.T) {
 	}
 	if err := os.Chmod(file, 0400); err != nil {
 		t.Fatal(err)
+	}
+	if !m.prepareEdit() {
+		t.Fatal("missing editable locations")
 	}
 	m.edit("route", map[string]string{fieldLocation: "Lab"}, false)
 	if err := m.save(file, target); err == nil || !strings.Contains(err.Error(), "not a writable regular file") {
