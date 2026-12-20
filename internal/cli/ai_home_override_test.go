@@ -88,11 +88,11 @@ func TestAIFamilyDoesNotFindProcessHomeBinaryWithDotfilesHome(t *testing.T) {
 	}
 	out, stderr, err := runDotForTest("ai", "mcp", "status", "amem")
 	if err != nil || strings.Contains(out+stderr, "0.99.9") || strings.Contains(out+stderr, bin) ||
-		!strings.Contains(out, "amem is not installed for "+selected) || !strings.Contains(out, "dot ai family install amem") {
+		!strings.Contains(out, "amem is not installed for "+selected) || !hasScopedSuiteInstall(out, selected, "amem") {
 		t.Fatalf("status = %q %q, %v", out, stderr, err)
 	}
 	_, _, err = runDotForTest("--dry-run", "ai", "mcp", "install", "amem")
-	if err == nil || !strings.Contains(err.Error(), "amem is not installed for "+selected) || !strings.Contains(err.Error(), "dot ai family install amem") {
+	if err == nil || !strings.Contains(err.Error(), "amem is not installed for "+selected) || !hasScopedSuiteInstall(err.Error(), selected, "amem") {
 		t.Fatalf("install returned %v", err)
 	}
 }
@@ -119,7 +119,12 @@ func TestAIInstructionHintKeepsExplicitHomeFlag(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	out, stderr, err := runDotForTest("--home", home, "ai", "mcp", "status", "vmem")
 	if err != nil || !strings.Contains(out, "dot ai agents apply --home "+shellQuote(home)) ||
-		!strings.Contains(out, "dot ai family install vmem --home "+shellQuote(home)) {
+		!hasScopedSuiteInstall(out, home, "vmem") {
 		t.Fatalf("status = %q %q, %v", out, stderr, err)
 	}
+}
+
+func hasScopedSuiteInstall(text, home, tool string) bool {
+	return strings.Contains(text, "dot admit --class maintenance -- /usr/bin/env -i HOME="+shellQuote(home)+" PATH=") &&
+		strings.Contains(text, " asuite install "+tool)
 }

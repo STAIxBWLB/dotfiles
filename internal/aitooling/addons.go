@@ -34,7 +34,7 @@ const askillBunMissing = "askill runs on bun, which is not on PATH; install bun,
 func (e *Engine) resolveAskill() (bin, missing string) {
 	bin = e.askillBinary()
 	if bin == "" {
-		return "", "askill is required; run dot ai family install askill"
+		return "", "askill is required. Run " + e.SuiteMutationHint("install askill")
 	}
 	if e.find("bun") == "" {
 		return "", askillBunMissing
@@ -76,7 +76,7 @@ func (e *Engine) askillTargets(ctx context.Context, bin string) ([]string, error
 	}
 	if json.Unmarshal([]byte(out), &capabilities) != nil || capabilities.SchemaVersion != 2 ||
 		!capabilities.SelectedSync || !capabilities.List || len(capabilities.Targets) == 0 {
-		return nil, errors.New("installed askill lacks the selected skill federation contract; run dot ai family update askill")
+		return nil, fmt.Errorf("installed askill lacks the selected skill federation contract. Run %s", e.SuiteMutationHint("update askill"))
 	}
 	return capabilities.Targets, nil
 }
@@ -99,7 +99,7 @@ func (e *Engine) SkillChoices(ctx context.Context) ([]string, error) {
 		Installable bool   `json:"installable"`
 	}
 	if err := json.Unmarshal([]byte(out), &records); err != nil || records == nil {
-		return nil, errors.New("askill returned an incompatible skill list; run dot ai family update askill")
+		return nil, fmt.Errorf("askill returned an incompatible skill list. Run %s", e.SuiteMutationHint("update askill"))
 	}
 	var names []string
 	for _, record := range records {
@@ -196,7 +196,7 @@ func (e *Engine) skills(ctx context.Context, s config.AIToolingConfig, op Operat
 		}
 		if !decoded || !report.valid(agent, mode, s.Skills) {
 			r.Status = "unknown"
-			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent + "; run dot ai family update askill"
+			r.Detail = "askill returned an incomplete or incompatible setup report for " + agent + ". Run " + e.SuiteMutationHint("update askill")
 			return incomplete()
 		}
 		if mode == "apply" {

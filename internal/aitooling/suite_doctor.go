@@ -59,6 +59,17 @@ func (e *Engine) SuiteCommandPrefix() string {
 	return ""
 }
 
+var suiteToolID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// ValidSuiteToolID checks tool names used in instruction blocks and shell hints.
+func ValidSuiteToolID(id string) bool { return suiteToolID.MatchString(id) }
+
+// SuiteMutationHint scopes asuite to the selected home while dot admits the
+// command in the caller's maintenance slot.
+func (e *Engine) SuiteMutationHint(action string) string {
+	return "dot admit --class maintenance -- " + e.SuiteCommandPrefix() + "asuite " + action
+}
+
 func (e *Engine) doctorDotCommand(command string) string {
 	if e.opts.ExplicitHome {
 		return command + " --home " + doctorShellQuote(e.opts.HomeDir)
@@ -302,12 +313,16 @@ func (e *Engine) legacyServedFindings() []SuiteFinding {
 				}
 			}
 		}
+		next := e.SuiteCommandPrefix() + "asuite status"
+		if ValidSuiteToolID(id) {
+			next = e.SuiteMutationHint("install " + id + " --adopt")
+		}
 		out = append(out, SuiteFinding{
 			Check:  "legacy-store-served",
 			State:  SuiteFindingWarn,
 			Detail: fmt.Sprintf("%s is still served from the legacy store (%s)", entry.Name(), id),
 			Path:   link,
-			Next:   e.doctorDotCommand("dot ai family install " + id + " --adopt"),
+			Next:   next,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -376,7 +391,7 @@ func (e *Engine) scanSuiteLegacyEntries(out []SuiteFinding, matcher *regexp.Rege
 			if id == "dot" {
 				continue
 			}
-			adopt := e.doctorDotCommand("dot ai family install "+id+" --adopt") + ", then "
+			adopt := e.SuiteMutationHint("install "+id+" --adopt") + ", then "
 			next := "run " + e.doctorDotCommand(suiteInstallHint) + ", then rerun " + e.doctorDotCommand("dot ai suite doctor")
 			if syncCommand != "" {
 				sync := syncCommand + " --tools " + id

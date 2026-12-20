@@ -10,7 +10,7 @@ The selectable agent environments are Claude, Codex, Kimi, Qwen, Grok,
 OpenCode, Genspark Gencode, pi and Antigravity. Dot manages no add-ons:
 ripwire, Open Code Review and GSD stay owned by their own installers, and
 alean installs the ripwire engine it verifies. Project memory is
-amem. Dot delegates its installation to asuite and manages registration as
+amem. asuite installs it. Dot manages registration as
 described under `~/.copilot/mcp-config.json` below. claude-mem is retired, and dot neither
 reads nor writes what is left of it.
 Selection limits managed writes; it does not hide existing globally
@@ -640,7 +640,7 @@ removed keeps the claim in place, since that mirror still has a container in it.
 
 - Legacy family-tool prefixes under `~/.local/share/dotfiles/tools/<id>/`
   are read-only to dot. To migrate tools previously installed by dot, use
-  `dot ai family install <ids> --adopt` with those IDs.
+  `dot admit --class maintenance -- asuite install <ids> --adopt` with those IDs.
   The standalone dot install tree is documented separately above.
 - `~/.agenthub/releases`, where `ahub upgrade` keeps project daemons.
 - any tool skill root outside the explicit peer filesystem transport above,
@@ -654,11 +654,6 @@ removed keeps the claim in place, since that mirror still has a container in it.
   `modules.ai.skills.ssot_path`
 - `~/.maru/env/**`
 
-Delegated `dot ai family` mutations let asuite write its suite store
-(default `~/.agenthub/suite/`) and `~/.local/bin/<bin>` entries. With `--adopt`, asuite can replace existing
-entries at those PATH locations, including regular files. asuite also
-refreshes its own console plugin manifests during install and rollback.
-
 Dot may scan skill directories for diagnostics. Backups and restores exclude
 skill trees. Dot calls `askill capabilities --json` before delegating selected
 deployment through `askill setup <host> --skills <csv>`. Missing support defers
@@ -669,9 +664,10 @@ ownership of its own bundle.
 
 ## asuite Owns
 
-asuite owns the agent tool family (#483). Dot runs asuite through
-`dot ai family` and reads its paths for diagnostics. The shared launcher
-name is documented below.
+asuite manages family tool installs, updates, rollbacks and status. Dot
+bootstraps the manager with `dot ai suite install` and checks the installation
+with `dot ai suite doctor`. Adoption can replace existing family tool
+entries in `~/.local/bin`, including regular files.
 
 - The family store: asuite's suite store (default `~/.agenthub/suite`) and the
   legacy prefixes `~/.local/share/dotfiles/tools/<id>/` that asuite adopts.

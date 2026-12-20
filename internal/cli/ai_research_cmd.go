@@ -51,7 +51,7 @@ run 'asuite sync --hosts kiro --apply'.`,
 				if hint := missingFamilyToolForHome(cmd, "ares"); hint != "" {
 					return fmt.Errorf("%s", hint)
 				}
-				return fmt.Errorf("ares is not on PATH: install %s %s (for example `dot ai family install ares`), then re-run", aisettings.AresPackage, aisettings.AresSupportedRange)
+				return fmt.Errorf("ares is not on PATH: install %s %s (for example `dot admit --class maintenance -- asuite install ares`), then re-run", aisettings.AresPackage, aisettings.AresSupportedRange)
 			}
 			install := mgr.Install
 			if dryRun {

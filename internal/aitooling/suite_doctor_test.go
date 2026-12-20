@@ -64,7 +64,7 @@ func TestSuiteDoctorFlagsLegacyStoreLeftovers(t *testing.T) {
 			hosts = append(hosts, f)
 		}
 	}
-	if len(served) != 1 || !strings.Contains(served[0].Detail, "amem") || served[0].Next != e.doctorDotCommand("dot ai family install amem --adopt") {
+	if len(served) != 1 || !strings.Contains(served[0].Detail, "amem") || served[0].Next != "dot admit --class maintenance -- "+e.SuiteCommandPrefix()+"asuite install amem --adopt" {
 		t.Fatalf("served = %+v", served)
 	}
 	if len(hosts) != 2 {
@@ -153,7 +153,7 @@ func TestSuiteDoctorReportsAllLegacyPathsOnOneLine(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 	for i, id := range []string{"amem", "vmem", "ares"} {
-		if got[i].Path != path || got[i].Line != 1 || !strings.Contains(got[i].Next, e.doctorDotCommand("dot ai family install "+id+" --adopt")) {
+		if got[i].Path != path || got[i].Line != 1 || !strings.Contains(got[i].Next, "dot admit --class maintenance -- "+e.SuiteCommandPrefix()+"asuite install "+id+" --adopt") {
 			t.Errorf("finding %d = %+v", i, got[i])
 		}
 	}
@@ -303,7 +303,7 @@ func TestSuiteDoctorGuidesKiroThroughSuiteAndCopilotThroughDotMCP(t *testing.T) 
 		t.Fatalf("findings = %+v", got)
 	}
 	for _, finding := range got {
-		adopt := e.doctorDotCommand("dot ai family install vmem --adopt") + ", then "
+		adopt := "dot admit --class maintenance -- " + e.SuiteCommandPrefix() + "asuite install vmem --adopt, then "
 		want := adopt + e.doctorDotCommand("dot ai mcp install vmem")
 		if strings.HasSuffix(finding.Path, "/.kiro/settings/mcp.json") {
 			kiro := "/usr/bin/env -i HOME=" + doctorShellQuote(e.opts.HomeDir) + " PATH=" + doctorShellQuote(e.pathEnv()) + " " + doctorShellQuote(bin) + " sync --hosts kiro --tools vmem"
@@ -411,7 +411,7 @@ func TestSuiteDoctorFollowsSymlinkChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := e.legacyServedFindings()
-	if len(got) != 1 || !strings.Contains(got[0].Detail, "(amem)") || got[0].Next != e.doctorDotCommand("dot ai family install amem --adopt") {
+	if len(got) != 1 || !strings.Contains(got[0].Detail, "(amem)") || got[0].Next != "dot admit --class maintenance -- "+e.SuiteCommandPrefix()+"asuite install amem --adopt" {
 		t.Fatalf("served findings = %+v", got)
 	}
 }
@@ -425,7 +425,7 @@ func TestSuiteDoctorKiroWithoutSuiteAndOpenCodeAdoption(t *testing.T) {
 	writeDoctorFile(t, filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"), `{"command":"~/.local/share/dotfiles/tools/atex/bin/atex"}`, 0o600)
 	got := e.legacyHostEntryFindings()
 	want := map[string]string{
-		"OPENCODE_CONFIG_CONTENT":                                      "dot ai family install vmem --adopt, then update or unset OPENCODE_CONFIG_CONTENT",
+		"OPENCODE_CONFIG_CONTENT":                                      "dot admit --class maintenance -- asuite install vmem --adopt, then update or unset OPENCODE_CONFIG_CONTENT",
 		filepath.Join(e.opts.HomeDir, ".kiro", "settings", "mcp.json"): "run dot ai suite install (agent-suite v0.1.15+ required for Kiro), then rerun dot ai suite doctor",
 	}
 	seen := 0
@@ -478,7 +478,7 @@ func TestSuiteDoctorRemediationStaysInExplicitHome(t *testing.T) {
 	}
 	flag := " --home " + doctorShellQuote(e.opts.HomeDir)
 	for _, finding := range got {
-		if !strings.Contains(finding.Next, "dot ai family install amem --adopt"+flag) {
+		if !strings.Contains(finding.Next, "dot admit --class maintenance -- "+e.SuiteCommandPrefix()+"asuite install amem --adopt") {
 			t.Fatalf("adopt hint = %q", finding.Next)
 		}
 		sync := " sync --tools amem"

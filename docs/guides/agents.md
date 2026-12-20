@@ -57,9 +57,10 @@ with its pi companion, and it leaves every installed copy as it is; keep,
 update or remove each with its own installer, npm or each agent's own plugin
 command. alean installs the ripwire engine it verifies (`alean engine install`).
 
-`dot ai family` delegates install, update, rollback and status to asuite.
-Changes take the host-wide maintenance slot; host load does not defer them.
-Status and dry runs leave that slot free. asuite owns the family catalog.
+Use asuite to install, update, roll back and check family tools. Run changes
+through `dot admit --class maintenance --` for the host-wide maintenance slot
+and load checks. Run status and previews directly with asuite.
+
 Install the manager first with `dot ai suite install`. Dot verifies the release
 archive against its SHA-256 asset before activating the binary under
 `~/.local/share/dotfiles/asuite/bin/`. The default minimum is 0.1.3. Set
@@ -70,16 +71,22 @@ archive against its SHA-256 asset before activating the binary under
 
 ```bash
 dot ai suite install
-dot ai family install amem vmem --adopt
-dot ai family update
-dot ai family status
-dot ai family rollback amem
+asuite status
+asuite install amem vmem --adopt --dry-run
+dot admit --class maintenance -- asuite install amem vmem --adopt
+dot admit --class maintenance -- asuite update
+dot admit --class maintenance -- asuite rollback amem
 ```
 
 Name only tools previously installed by dot when using `--adopt`. Adoption
 replaces existing `~/.local/bin/<bin>` entries, including regular files. The legacy
-`~/.local/share/dotfiles/tools/` family installs stay in place. Add
-`--dry-run` to preview family installs, updates or rollbacks.
+`~/.local/share/dotfiles/tools/` family installs stay in place. For a preview,
+add `--dry-run` to `asuite install`, `asuite update` or `asuite rollback`.
+
+For another home, use the command printed by `dot ai suite doctor --home <dir>`
+when it recommends adoption. asuite reads `HOME` for the bin directory.
+`AGENT_SUITE_HOME` and `AGENTHUB_HOME` can redirect its store, so the printed
+command clears both for an explicit home.
 
 `dot ai suite doctor` checks the handover without writing anything. It fails
 when asuite is missing or older than the minimum. It warns about family
@@ -104,8 +111,8 @@ you can merge your own server entries by hand. The warning also shows how
 to preview and apply registration for the agent-suite tools.
 
 Project memory is [amem](https://github.com/STAIxBWLB/agent-mem)
-(`@staix/agent-mem`), which dot registers but installs only through
-`dot ai family install amem`. Install a release
+(`@staix/agent-mem`). Install it with
+`dot admit --class maintenance -- asuite install amem`. Choose a release
 inside the range `dot ai mcp status amem` names (`>=0.14.0 <1.0.0` unless the
 installed amem publishes its own; every amem that shares a memory home must run
 0.14.0 or later), then:
@@ -207,8 +214,8 @@ generic vault server (`obsidian`, @bitbonsai/mcpvault) earns no grant, so nothin
 through it; removing such an entry from a config is the person's own step.
 
 Research studies run through [ares](https://github.com/STAIxBWLB/agent-research)
-(`@staix/agent-research`), which dot registers and installs only through
-`dot ai family install ares`. Install a release inside the range
+(`@staix/agent-research`). Install it with
+`dot admit --class maintenance -- asuite install ares`. Choose a release inside the range
 `dot ai mcp status ares` names (`>=0.1.0 <1.0.0` unless the installed ares
 publishes its own), then:
 
@@ -260,7 +267,7 @@ and reads `askill list --json` to offer installable skills during setup. It call
 `askill setup <agent> --skills <csv> --json` once per selected agent and adds
 `--apply` for writes. The installed askill release must advertise support for
 every selected agent. A missing askill can be installed with
-`dot ai family install askill`.
+`dot admit --class maintenance -- asuite install askill`.
 
 Dot migrates saved `modules.ai.skills.provider` values `maru` and `anchor` to
 `askill`, or to `path` when the config also saves `ssot_path`, so that the saved

@@ -868,7 +868,7 @@ func (c *AIToolingConfig) Clone() *AIToolingConfig {
 // ripwire, Open Code Review and GSD with its gsd-pi companion (dotfiles#588)
 // stay wherever the person installed them.
 var retiredTools = map[string]string{
-	"claude-mem": "it was replaced by amem; drop it from the list and install or update amem with dot ai family install amem or dot ai family update amem",
+	"claude-mem": "amem replaced it. Drop it from the list. For --home or DOTFILES_HOME, set HOME to that directory and unset AGENT_SUITE_HOME and AGENTHUB_HOME. Run dot admit --class maintenance -- asuite install amem or dot admit --class maintenance -- asuite update amem",
 	"ponytail":   "dot no longer manages it; keep, update or remove it with each agent's own plugin command",
 	"ripwire":    "dot no longer manages it; alean installs and verifies the ripwire engine (alean engine install), or keep, update or remove your own copy with its installer",
 	"ocr":        "dot no longer manages Open Code Review; keep, update or remove the npm package and the agent plugins with npm and each agent's own plugin command",

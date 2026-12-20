@@ -77,7 +77,7 @@ func runHub(cmd *cobra.Command, args []string) error {
 	}
 	if slot.tool == "" {
 		if _, err := osexec.LookPath("ahub"); err != nil {
-			return fmt.Errorf("ahub is not on PATH; install it with 'dot ai family install ahub'")
+			return fmt.Errorf("ahub is not on PATH. Run %s", familyEngine(cmd).SuiteMutationHint("install ahub"))
 		}
 	}
 	if !isSlot || os.Getenv("TMUX") == "" {
