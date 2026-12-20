@@ -473,11 +473,11 @@ func discoverPi(dir string) ([]Target, error) {
 	return []Target{target}, nil
 }
 
-// piKey recognizes the key forms pi's models.json holds that KeySource can
-// carry. pi expands `$NAME` and `${NAME}` from the environment and runs a value
-// with a leading `!` as a command. Discovery only records the command marker
-// on Target and leaves its KeySource empty. It undoes pi's `$$` and `$!`
-// escapes in literal keys.
+// piKey recognizes pi's `$NAME` and `${NAME}` environment references and
+// undoes the `$$` and `$!` escapes in literal keys. For a leading `!`,
+// discoverPi keeps the full command text after `!` in Target.keyCommand
+// for probing and leaves KeySource empty. Never persist, report or log
+// the command text.
 func piKey(value string) KeySource {
 	if value == "" || strings.HasPrefix(value, "!") {
 		return KeySource{}
