@@ -1,1 +1,1 @@
-{"change":"model-add-gpu1-qwen","dry_run":true,"plan":["omniroute models add gpu1 qwen --context-window 4096"]}
+{"change":"model-add-gpu1-qwen","dry_run":true,"plan":["POST /api/provider-models provider=gpu1 model=qwen context=4096"]}

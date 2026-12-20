@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -81,28 +80,32 @@ func (m *Manager) snapshot(change string, objects any) (string, error) {
 }
 
 func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]any, error) {
-	v, err := m.omniJSON(ctx, t, "node "+id, "nodes", "get", id)
+	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-nodes/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, err
 	}
-	row, ok := v.(map[string]any)
+	row, err := object(v, "node")
+	if err != nil {
+		return nil, err
+	}
 	if inner, wrapped := row["node"].(map[string]any); wrapped {
 		row = inner
 	}
-	if !ok || str(row, "id") == "" {
+	if str(row, "id") != id {
 		return nil, fmt.Errorf("gateway has no node %s. Check the ID with dot ai gateway routes", id)
 	}
 	return row, nil
 }
 
-// TestNode runs omniroute nodes test and summarizes the result as ok or failed.
+// TestNode runs GET /api/provider-nodes/{id}?test=true and summarizes the
+// result as ok or failed.
 func (m *Manager) TestNode(ctx context.Context, t Target, id string) string {
-	out, err := m.omni(ctx, t, "nodes", "test", id)
+	raw, err := m.api(ctx, t, http.MethodGet, "/api/provider-nodes/"+url.PathEscape(id)+"?test=true", nil)
 	if err != nil {
 		return "failed"
 	}
-	var v map[string]any
-	if json.Unmarshal(out, &v) != nil {
+	v, ok := raw.(map[string]any)
+	if !ok {
 		return "unknown"
 	}
 	if s := str(v, "error"); s != "" {
@@ -125,37 +128,25 @@ func (m *Manager) NodeSetURL(ctx context.Context, t Target, id, raw string, dryR
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return WriteResult{}, errors.New("invalid node url. Pass an absolute HTTP(S) URL without credentials, query or fragment")
 	}
-	return m.nodeWrite(ctx, t, id, "node-set-url-"+id, dryRun, []string{"--endpoint", raw}, func(n Node) bool { return strings.TrimRight(n.BaseURL, "/") == strings.TrimRight(raw, "/") })
+	return m.nodeWrite(ctx, t, id, "node-set-url-"+id, dryRun, map[string]any{"baseUrl": raw}, func(n Node) bool { return strings.TrimRight(n.BaseURL, "/") == strings.TrimRight(raw, "/") })
 }
 
-// NodeSetEnabled enables or disables a node.
-func (m *Manager) NodeSetEnabled(ctx context.Context, t Target, id string, enabled, dryRun bool) (WriteResult, error) {
-	if err := validID("node", id); err != nil {
-		return WriteResult{}, err
-	}
-	verb := "disable"
-	if enabled {
-		verb = "enable"
-	}
-	return m.nodeWrite(ctx, t, id, "node-"+verb+"-"+id, dryRun, []string{"--enabled", strconv.FormatBool(enabled)}, func(n Node) bool { return n.Active == enabled })
-}
-
-func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dryRun bool, flags []string, applied func(Node) bool) (WriteResult, error) {
+func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dryRun bool, body map[string]any, applied func(Node) bool) (WriteResult, error) {
 	res := WriteResult{Change: change, DryRun: dryRun}
 	before, err := m.nodeRaw(ctx, t, id)
 	if err != nil {
 		return res, err
 	}
 	res.Before = nodeFrom(before)
-	res.Plan = []string{fmt.Sprintf("omniroute nodes update %s %s", id, strings.Join(flags, " "))}
+	res.Plan = []string{fmt.Sprintf("PUT /api/provider-nodes/%s baseUrl=%v", id, body["baseUrl"])}
 	if dryRun {
 		return res, nil
 	}
 	if res.Snapshot, err = m.snapshot(change, map[string]any{"node": before}); err != nil {
 		return res, err
 	}
-	if _, err := m.omni(ctx, t, append([]string{"nodes", "update", id}, flags...)...); err != nil {
-		return res, fmt.Errorf("omniroute could not update node %s. Check the context's write scope; snapshot %s holds the prior state", id, res.Snapshot)
+	if _, err := m.api(ctx, t, http.MethodPut, "/api/provider-nodes/"+url.PathEscape(id), body); err != nil {
+		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
 	after, err := m.nodeRaw(ctx, t, id)
 	if err != nil {
@@ -201,21 +192,8 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	if res.Snapshot, err = m.snapshot(res.Change, map[string]any{"combo": combo.raw}); err != nil {
 		return res, err
 	}
-	body, err := json.Marshal(map[string]any{"models": models})
-	if err != nil {
-		return res, err
-	}
-	file, err := os.CreateTemp("", "dot-combo-*.json")
-	if err != nil {
-		return res, errors.New("cannot create a temporary request body. Check TMPDIR and retry")
-	}
-	defer os.Remove(file.Name())
-	_, werr := file.Write(body)
-	if cerr := file.Close(); werr != nil || cerr != nil {
-		return res, errors.New("cannot write a temporary request body. Check TMPDIR and retry")
-	}
-	if _, err := m.omni(ctx, t, "api", "combos", "patch-api-combos-id-", "--id", combo.ID, "--body", "@"+file.Name()); err != nil {
-		return res, fmt.Errorf("omniroute could not update combo %s. Check the context's write scope; snapshot %s holds the prior state", key, res.Snapshot)
+	if _, err := m.api(ctx, t, http.MethodPatch, "/api/combos/"+url.PathEscape(combo.ID), map[string]any{"models": models}); err != nil {
+		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
 	after, err := m.combos(ctx, t)
 	if err != nil {
@@ -292,19 +270,25 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	if err != nil {
 		return res, err
 	}
-	args := []string{"models", "add", node, model}
-	if contextWindow > 0 {
-		args = append(args, "--context-window", strconv.Itoa(contextWindow))
+	for _, row := range before {
+		if str(row, "id") == model {
+			return res, fmt.Errorf("model %s already exists on %s. Pick another ID or edit it in OmniRoute", model, node)
+		}
 	}
-	res.Plan = []string{"omniroute " + strings.Join(args, " ")}
+	// The body follows OmniRoute 3.8.53's own models add payload.
+	body := map[string]any{"provider": node, "modelId": model, "source": "manual"}
+	if contextWindow > 0 {
+		body["max_input_tokens"] = contextWindow
+	}
+	res.Plan = []string{fmt.Sprintf("POST /api/provider-models provider=%s model=%s context=%d", node, model, contextWindow)}
 	if dryRun {
 		return res, nil
 	}
 	if res.Snapshot, err = m.snapshot(res.Change, map[string]any{"node": node, "manual_models": before}); err != nil {
 		return res, err
 	}
-	if _, err := m.omni(ctx, t, args...); err != nil {
-		return res, fmt.Errorf("omniroute could not add model %s to %s. Check the context's write scope; snapshot %s holds the prior state", model, node, res.Snapshot)
+	if _, err := m.api(ctx, t, http.MethodPost, "/api/provider-models", body); err != nil {
+		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
 	after, err := m.manualModels(ctx, t, node)
 	if err != nil {
@@ -312,10 +296,10 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	}
 	found := false
 	for _, row := range after {
-		if str(row, "id", "modelId", "model") == model {
+		if str(row, "id") == model {
 			found = true
 			if contextWindow > 0 {
-				if n, _ := row["contextWindow"].(float64); int(n) != contextWindow {
+				if n, _ := row["inputTokenLimit"].(float64); int(n) != contextWindow {
 					found = false
 				}
 			}
@@ -329,9 +313,9 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 }
 
 func (m *Manager) manualModels(ctx context.Context, t Target, node string) ([]map[string]any, error) {
-	v, err := m.omniJSON(ctx, t, "manual models of "+node, "models", "manual", node)
+	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-models?"+url.Values{"provider": {node}}.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
-	return list(v, "models"), nil
+	return collection(v, "manual models", "models")
 }

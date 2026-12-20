@@ -181,9 +181,7 @@ func addAIGatewayRouteCmds(group *cobra.Command) {
 	routes.Flags().Bool("json", false, "emit a dot.ai.gateway.routes/v1 report")
 	node := &cobra.Command{Use: "node", Short: "Change a gateway provider node", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1 --dry-run", RunE: runAIGroupHelp}
 	setURL := &cobra.Command{Use: "set-url <node> <url>", Short: "Point a node at a new base URL", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
-	enable := &cobra.Command{Use: "enable <node>", Short: "Enable a node", Example: "dot ai gateway node enable gpu1", Args: cobra.ExactArgs(1), RunE: runAIGatewayWrite}
-	disable := &cobra.Command{Use: "disable <node>", Short: "Disable a node", Example: "dot ai gateway node disable gpu1", Args: cobra.ExactArgs(1), RunE: runAIGatewayWrite}
-	node.AddCommand(setURL, enable, disable)
+	node.AddCommand(setURL)
 	combo := &cobra.Command{Use: "combo", Short: "Change a gateway combo", Example: "dot ai gateway combo set coding gpu1/qwen3 gpu2/qwen3", RunE: runAIGroupHelp}
 	comboSet := &cobra.Command{Use: "set <combo> <target>...", Short: "Replace a combo's ordered targets", Example: "dot ai gateway combo set coding gpu2/qwen3 gpu1/qwen3 --dry-run", Args: cobra.MinimumNArgs(2), RunE: runAIGatewayWrite}
 	combo.AddCommand(comboSet)
@@ -191,7 +189,7 @@ func addAIGatewayRouteCmds(group *cobra.Command) {
 	modelAdd := &cobra.Command{Use: "add <node> <model-id>", Short: "Add a manual model to a node", Example: "dot ai gateway model add gpu1 qwen3-coder --context 131072", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
 	modelAdd.Flags().Int("context", 0, "context window in tokens")
 	model.AddCommand(modelAdd)
-	for _, c := range []*cobra.Command{setURL, enable, disable, comboSet, modelAdd} {
+	for _, c := range []*cobra.Command{setURL, comboSet, modelAdd} {
 		c.Flags().Bool("dry-run", false, "show the change without applying it")
 		c.Flags().Bool("json", false, "emit the write result as JSON")
 	}
@@ -261,8 +259,6 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 	switch cmd.Name() {
 	case "set-url":
 		result, err = m.NodeSetURL(ctx, target, args[0], args[1], dry)
-	case "enable", "disable":
-		result, err = m.NodeSetEnabled(ctx, target, args[0], cmd.Name() == "enable", dry)
 	case "set":
 		result, err = m.ComboSet(ctx, target, args[0], args[1:], dry)
 	case "add":

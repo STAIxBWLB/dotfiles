@@ -253,8 +253,10 @@ Dot-owned state trees:
   recovery backups to OmniRoute, which owns those backup files.
 - `~/.local/share/dotfiles/ai/gateway/**` holds dot-owned gateway records.
   `backups/<timestamp>-<change>.json` is the snapshot each route write
-  (`dot ai gateway node`, `combo set`, `model add`) takes before applying
-  its change through the OmniRoute CLI. Snapshots drop every field whose
+  (`dot ai gateway node set-url`, `combo set`, `model add`) takes before
+  sending its change to the gateway's management API. Route commands send
+  HTTP requests themselves and never run `omniroute`, whose startup writes
+  OmniRoute state under `DATA_DIR`. Snapshots drop every field whose
   name can carry a credential (keys, tokens, headers, passwords) and the
   userinfo and query of URLs. Dot never restores a snapshot on its own.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local

@@ -1,15 +1,19 @@
 package aigateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -59,40 +63,102 @@ func validID(kind, id string) error {
 	return nil
 }
 
-// omni runs the OmniRoute CLI against the selected gateway. Credentials reach
-// it only through the inherited environment variables named below or the
-// OmniRoute context, never through argv.
-func (m *Manager) omni(ctx context.Context, t Target, args ...string) ([]byte, error) {
-	bin := m.tooling.FindExecutable("omniroute")
-	if bin == "" {
-		return nil, errors.New("OmniRoute is not installed. Run dot ai gateway install and retry")
-	}
-	global := []string{"--output", "json", "--no-color"}
-	if t.Entry.Context != "" {
-		global = append(global, "--context", t.Entry.Context)
-	} else {
-		state, err := m.readState()
-		if err != nil {
-			return nil, err
-		}
-		if !state.RunsHere || state.Gateway != t.Name {
-			return nil, errors.New("gateway runs on another host and has no OmniRoute context. Create one with omniroute connect --scope write and set ai.gateways.<name>.context")
-		}
-		origin, err := gatewayOrigin(t.Entry.URL)
-		if err != nil {
-			return nil, err
-		}
-		global = append(global, "--base-url", origin)
-	}
-	out, err := m.run(ctx, m.omniEnv(t), bin, append(global, args...)...)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		err = errOmniFailed
-	}
-	return []byte(out), err
+// mgmtHTTP sends management requests. It uses no proxy or cookie jar and
+// refuses redirects, so the bearer token never leaves the gateway origin.
+var mgmtHTTP = &http.Client{
+	Transport: &http.Transport{},
+	Timeout:   30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 }
 
-// errOmniFailed marks a nonzero OmniRoute exit; its output is never shown.
-var errOmniFailed = errors.New("omniroute command failed")
+const maxResponse = 8 << 20
+
+// api sends one management request to the gateway origin with the token from
+// token_env and decodes the JSON response. It never runs the OmniRoute CLI.
+func (m *Manager) api(ctx context.Context, t Target, method, path string, body any) (any, error) {
+	if t.Entry.TokenEnv == "" {
+		return nil, fmt.Errorf("gateway %s has no token_env. Set ai.gateways.%s.token_env to the variable holding a scoped OmniRoute token", t.Name, t.Name)
+	}
+	token := os.Getenv(t.Entry.TokenEnv)
+	if token == "" {
+		return nil, fmt.Errorf("%s is empty. Export a scoped OmniRoute management token in %s and retry", t.Entry.TokenEnv, t.Entry.TokenEnv)
+	}
+	origin, err := gatewayOrigin(t.Entry.URL)
+	if err != nil {
+		return nil, err
+	}
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, origin+path, reader)
+	if err != nil {
+		return nil, fmt.Errorf("invalid gateway request %s %s. Check the ID and retry", method, pathOnly(path))
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := m.mgmtClient
+	if client == nil {
+		client = mgmtHTTP
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("gateway request %s %s failed to connect. Check that the gateway at %s is reachable", method, pathOnly(path), origin)
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		hint := "Check the gateway and retry"
+		switch {
+		case res.StatusCode >= 300 && res.StatusCode < 400:
+			hint = "Redirects are refused. Point ai.gateways.<name>.url at the gateway origin itself"
+		case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden:
+			hint = "Check that " + t.Entry.TokenEnv + " holds a token with the needed scope"
+		case res.StatusCode == http.StatusNotFound:
+			hint = "Check the ID with dot ai gateway routes"
+		}
+		return nil, &HTTPError{Method: method, Path: pathOnly(path), Status: res.StatusCode, hint: hint}
+	}
+	var v any
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
+	if err != nil || len(data) > maxResponse {
+		return nil, fmt.Errorf("gateway response to %s %s is unreadable or larger than 8 MiB. Check the gateway and retry", method, pathOnly(path))
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return map[string]any{}, nil
+	}
+	if json.Unmarshal(data, &v) != nil {
+		return nil, fmt.Errorf("gateway response to %s %s is not JSON. Check the gateway version and retry", method, pathOnly(path))
+	}
+	return v, nil
+}
+
+// HTTPError is a non-2xx management response. It names no header or body.
+type HTTPError struct {
+	Method, Path string
+	Status       int
+	hint         string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("gateway request %s %s returned HTTP %d. %s", e.Method, e.Path, e.Status, e.hint)
+}
+
+func pathOnly(p string) string {
+	path, _, _ := strings.Cut(p, "?")
+	return path
+}
 
 func gatewayOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
@@ -102,32 +168,28 @@ func gatewayOrigin(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
-func (m *Manager) omniEnv(t Target) []string {
-	env := []string{"HOME=" + m.home, "PATH=" + os.Getenv("PATH"), "OMNIROUTE_NO_UPDATE_NOTIFIER=1"}
-	for _, key := range []string{"OMNIROUTE_CLI_TOKEN", "OMNIROUTE_API_KEY", "XDG_CONFIG_HOME"} {
-		if value, ok := os.LookupEnv(key); ok {
-			env = append(env, key+"="+value)
-		}
+// object requires a JSON object response.
+func object(v any, what string) (map[string]any, error) {
+	row, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("gateway returned an unexpected %s response. Check the gateway version and retry", what)
 	}
-	if t.Entry.DataDir != "" {
-		env = append(env, "DATA_DIR="+t.Entry.DataDir)
-	}
-	return env
+	return row, nil
 }
 
-func (m *Manager) omniJSON(ctx context.Context, t Target, what string, args ...string) (any, error) {
-	out, err := m.omni(ctx, t, args...)
-	if err != nil {
-		if !errors.Is(err, errOmniFailed) {
-			return nil, err
+// collection requires an array, or an object wrapping one under a known key.
+func collection(v any, what string, keys ...string) ([]map[string]any, error) {
+	if _, ok := v.([]any); ok {
+		return list(v), nil
+	}
+	if obj, ok := v.(map[string]any); ok {
+		for _, key := range append(keys, "items", "data") {
+			if _, ok := obj[key].([]any); ok {
+				return list(obj[key]), nil
+			}
 		}
-		return nil, fmt.Errorf("omniroute could not read %s. Check the gateway context and its access scope, then retry", what)
 	}
-	var v any
-	if json.Unmarshal(out, &v) != nil {
-		return nil, fmt.Errorf("omniroute returned unreadable %s. Check the OmniRoute version and retry", what)
-	}
-	return v, nil
+	return nil, fmt.Errorf("gateway returned an unexpected %s response. Check the gateway version and retry", what)
 }
 
 // list accepts a bare array or an object wrapping one.
@@ -225,12 +287,16 @@ func targetOf(item any) string {
 }
 
 func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
-	v, err := m.omniJSON(ctx, t, "provider nodes", "nodes", "list")
+	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-nodes", nil)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := collection(v, "provider nodes", "nodes")
 	if err != nil {
 		return nil, err
 	}
 	var nodes []Node
-	for _, row := range list(v, "nodes") {
+	for _, row := range rows {
 		if n := nodeFrom(row); n.ID != "" {
 			nodes = append(nodes, n)
 		}
@@ -239,12 +305,16 @@ func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
 }
 
 func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
-	v, err := m.omniJSON(ctx, t, "combos", "api", "combos", "get-api-combos")
+	v, err := m.api(ctx, t, http.MethodGet, "/api/combos", nil)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := collection(v, "combos", "combos")
 	if err != nil {
 		return nil, err
 	}
 	var combos []Combo
-	for _, row := range list(v, "combos") {
+	for _, row := range rows {
 		if c := comboFrom(row); c.ID != "" {
 			combos = append(combos, c)
 		}
@@ -253,12 +323,16 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 }
 
 func (m *Manager) servedModels(ctx context.Context, t Target) ([]string, error) {
-	v, err := m.omniJSON(ctx, t, "served models", "api", "models", "get-api-v1-models")
+	v, err := m.api(ctx, t, http.MethodGet, "/api/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := collection(v, "served models", "models")
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
-	for _, row := range list(v, "models") {
+	for _, row := range rows {
 		if id := str(row, "id"); id != "" {
 			ids = append(ids, id)
 		}

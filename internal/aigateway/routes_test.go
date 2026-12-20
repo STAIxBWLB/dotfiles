@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,30 +19,19 @@ import (
 )
 
 // The test binary doubles as a fake omniroute when invoked through a symlink
-// of that name. Its state lives in JSON files next to the symlink.
+// of that name. Route commands must never run it: it records the call and fails.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "omniroute" {
-		os.Exit(fakeOmniRoute(filepath.Dir(os.Args[0]), os.Args[1:]))
+		os.WriteFile(filepath.Join(filepath.Dir(os.Args[0]), "cli-called"), []byte(strings.Join(os.Args[1:], " ")), 0600)
+		os.Exit(99)
 	}
 	os.Exit(m.Run())
 }
 
 const routeSecret = "route-secret-SHOULD-NOT-LEAK"
 
-func fakeOmniRoute(dir string, args []string) int {
-	logf, _ := os.OpenFile(filepath.Join(dir, "argv.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	logf.WriteString(strings.Join(args, " ") + "\n")
-	logf.Close()
-	if os.Getenv("OMNIROUTE_API_KEY") != routeSecret {
-		return 7 // the credential must arrive through the environment
-	}
-	for len(args) > 0 && strings.HasPrefix(args[0], "--") {
-		if args[0] == "--no-color" {
-			args = args[1:]
-		} else {
-			args = args[2:]
-		}
-	}
+// fakeGateway serves the 3.8.53 management routes from JSON files in dir.
+func fakeGateway(t *testing.T, dir string) *httptest.Server {
 	read := func(name string) any {
 		var v any
 		data, _ := os.ReadFile(filepath.Join(dir, name))
@@ -49,100 +42,101 @@ func fakeOmniRoute(dir string, args []string) int {
 		data, _ := json.Marshal(v)
 		os.WriteFile(filepath.Join(dir, name), data, 0600)
 	}
-	emit := func(v any) { json.NewEncoder(os.Stdout).Encode(v) }
 	frozen := func() bool { _, err := os.Stat(filepath.Join(dir, "frozen")); return err == nil }
-	nodes := func() []any { return read("nodes.json").([]any) }
-	cmd := strings.Join(args[:min(3, len(args))], " ")
-	switch {
-	case cmd == "nodes list":
-		emit(map[string]any{"items": nodes()})
-	case strings.HasPrefix(cmd, "nodes get "):
-		for _, n := range nodes() {
-			if n.(map[string]any)["id"] == args[2] {
-				emit(n)
-				return 0
-			}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, _ := os.OpenFile(filepath.Join(dir, "requests.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		fmt.Fprintf(f, "%s %s\n", r.Method, r.URL.RequestURI())
+		f.Close()
+		if r.Header.Get("Authorization") != "Bearer "+routeSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
-		return 1
-	case strings.HasPrefix(cmd, "nodes update "):
-		list := nodes()
-		for _, n := range list {
-			row := n.(map[string]any)
-			if row["id"] != args[2] || frozen() {
-				continue
+		if status, err := os.ReadFile(filepath.Join(dir, "status")); err == nil {
+			code, _ := strconv.Atoi(strings.TrimSpace(string(status)))
+			w.Header().Set("Location", "http://elsewhere.invalid/")
+			w.WriteHeader(code)
+			fmt.Fprint(w, `"error body"`)
+			return
+		}
+		emit := func(v any) { json.NewEncoder(w).Encode(v) }
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		nodes, _ := read("nodes.json").([]any)
+		path := r.URL.Path
+		switch {
+		case r.Method == "GET" && path == "/api/provider-nodes":
+			emit(map[string]any{"nodes": nodes})
+		case strings.HasPrefix(path, "/api/provider-nodes/"):
+			id := strings.TrimPrefix(path, "/api/provider-nodes/")
+			for _, n := range nodes {
+				row := n.(map[string]any)
+				if row["id"] != id {
+					continue
+				}
+				switch {
+				case r.Method == "GET" && r.URL.Query().Get("test") == "true":
+					if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
+						emit(map[string]any{"ok": false, "error": "connection refused"})
+					} else {
+						emit(map[string]any{"ok": true})
+					}
+				case r.Method == "GET":
+					emit(map[string]any{"node": row})
+				case r.Method == "PUT":
+					if !frozen() {
+						for k, v := range body {
+							row[k] = v
+						}
+					}
+					write("nodes.json", nodes)
+					emit(row)
+				}
+				return
 			}
-			for i := 3; i+1 < len(args); i += 2 {
-				switch args[i] {
-				case "--endpoint":
-					row["baseUrl"] = args[i+1]
-				case "--enabled":
-					row["enabled"] = args[i+1] == "true"
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == "GET" && path == "/api/combos":
+			emit(map[string]any{"combos": read("combos.json")})
+		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/"):
+			data, _ := json.Marshal(body)
+			os.WriteFile(filepath.Join(dir, "patch-body.json"), data, 0600)
+			combos := read("combos.json").([]any)
+			for _, c := range combos {
+				row := c.(map[string]any)
+				if row["id"] == strings.TrimPrefix(path, "/api/combos/") && !frozen() {
+					for k, v := range body {
+						row[k] = v
+					}
 				}
 			}
-		}
-		write("nodes.json", list)
-		emit(map[string]any{"ok": true})
-	case strings.HasPrefix(cmd, "nodes test "):
-		if _, err := os.Stat(filepath.Join(dir, "fail-"+args[2])); err == nil {
-			emit(map[string]any{"ok": false, "error": "connection refused"})
-			return 1
-		}
-		emit(map[string]any{"ok": true})
-	case cmd == "api combos get-api-combos":
-		emit(map[string]any{"combos": read("combos.json")})
-	case cmd == "api combos patch-api-combos-id-":
-		var id, body string
-		for i := 3; i+1 < len(args); i += 2 {
-			switch args[i] {
-			case "--id":
-				id = args[i+1]
-			case "--body":
-				body = args[i+1]
+			write("combos.json", combos)
+			emit(map[string]any{"ok": true})
+		case r.Method == "GET" && path == "/api/v1/models":
+			emit(map[string]any{"object": "list", "data": read("models.json")})
+		case r.Method == "GET" && path == "/api/settings":
+			emit(read("settings.json"))
+		case r.Method == "GET" && path == "/api/provider-models":
+			list, _ := read("manual.json").([]any)
+			if list == nil {
+				list = []any{}
 			}
-		}
-		data, err := os.ReadFile(strings.TrimPrefix(body, "@"))
-		if err != nil {
-			return 1
-		}
-		os.WriteFile(filepath.Join(dir, "patch-body.json"), data, 0600)
-		var patch map[string]any
-		json.Unmarshal(data, &patch)
-		combos := read("combos.json").([]any)
-		for _, c := range combos {
-			row := c.(map[string]any)
-			if row["id"] == id && !frozen() {
-				for k, v := range patch {
-					row[k] = v
+			emit(map[string]any{"models": list})
+		case r.Method == "POST" && path == "/api/provider-models":
+			list, _ := read("manual.json").([]any)
+			if !frozen() {
+				row := map[string]any{"id": body["modelId"], "apiKey": routeSecret}
+				if n, ok := body["max_input_tokens"]; ok {
+					row["inputTokenLimit"] = n
 				}
+				list = append(list, row)
 			}
+			write("manual.json", list)
+			emit(map[string]any{"ok": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		write("combos.json", combos)
-		emit(map[string]any{"ok": true})
-	case cmd == "api models get-api-v1-models":
-		emit(map[string]any{"object": "list", "data": read("models.json")})
-	case cmd == "api settings get-api-settings":
-		emit(read("settings.json"))
-	case strings.HasPrefix(cmd, "models manual "):
-		v := read("manual.json")
-		if v == nil {
-			v = []any{}
-		}
-		emit(v)
-	case strings.HasPrefix(cmd, "models add "):
-		list, _ := read("manual.json").([]any)
-		if !frozen() {
-			row := map[string]any{"id": args[3], "apiKey": routeSecret}
-			if len(args) > 5 && args[4] == "--context-window" {
-				row["contextWindow"] = json.Number(args[5])
-			}
-			list = append(list, row)
-		}
-		write("manual.json", list)
-		emit(map[string]any{"ok": true})
-	default:
-		return 2
-	}
-	return 0
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 type routeFixture struct {
@@ -167,20 +161,28 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	t.Setenv("OMNIROUTE_API_KEY", routeSecret)
+	t.Setenv("OMNIROUTE_LAB_TOKEN", routeSecret)
 	put(t, filepath.Join(dir, "nodes.json"), `[
- {"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","enabled":true,"customHeaders":{"Authorization":"Bearer `+routeSecret+`"},"apiKey":"`+routeSecret+`"},
+ {"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"Authorization":"Bearer `+routeSecret+`"},"apiKey":"`+routeSecret+`"},
  {"id":"gpu2","name":"GPU 2","prefix":"g2","baseUrl":"http://10.0.0.2:8000/v1","enabled":false}]`, 0600)
 	put(t, filepath.Join(dir, "combos.json"), `[
  {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
  {"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
 	put(t, filepath.Join(dir, "models.json"), `[{"id":"g1/qwen"},{"id":"g2/qwen"},{"id":"g1/small"}]`, 0600)
 	put(t, filepath.Join(dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
+	srv := fakeGateway(t, dir)
 	m := New(home, platform, true)
-	return routeFixture{m, Target{Name: "lab", Entry: config.GatewayConfig{URL: "http://127.0.0.1:20128/v1", Context: "lab", Version: "3.8.53"}}, dir, home}
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(filepath.Join(dir, "cli-called")); err == nil {
+			t.Errorf("route code ran omniroute %s", data)
+		}
+	})
+	return routeFixture{m, Target{Name: "lab", Entry: config.GatewayConfig{URL: srv.URL + "/v1", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.53"}}, dir, home}
 }
 
-func (f routeFixture) argv(t *testing.T) string { return load(t, filepath.Join(f.dir, "argv.log")) }
+func (f routeFixture) requests(t *testing.T) string {
+	return load(t, filepath.Join(f.dir, "requests.log"))
+}
 
 func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	f := newRouteFixture(t, "linux")
@@ -198,8 +200,8 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	if strings.Contains(string(out), routeSecret) {
 		t.Fatal("routes JSON leaked a credential")
 	}
-	if !strings.Contains(f.argv(t), "--context lab") {
-		t.Fatal("route reads must use the configured context")
+	if !strings.Contains(f.requests(t), "GET /api/provider-nodes\n") {
+		t.Fatal("routes must read nodes over HTTP")
 	}
 }
 
@@ -244,7 +246,6 @@ func TestReadBackMismatchNamesSnapshot(t *testing.T) {
 	for _, write := range []func() (WriteResult, error){
 		func() (WriteResult, error) { return f.m.ComboSet(ctx, f.t, "coding", []string{"g2/qwen"}, false) },
 		func() (WriteResult, error) { return f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.9:8000/v1", false) },
-		func() (WriteResult, error) { return f.m.NodeSetEnabled(ctx, f.t, "gpu2", true, false) },
 		func() (WriteResult, error) { return f.m.ModelAdd(ctx, f.t, "gpu1", "new-model", 0, false) },
 	} {
 		res, err := write()
@@ -265,17 +266,14 @@ func TestNodeWritesSnapshotApplyAndTest(t *testing.T) {
 	if err != nil || res.Test != "ok" || res.Snapshot == "" {
 		t.Fatalf("set-url: %+v %v", res, err)
 	}
-	if !strings.Contains(f.argv(t), "nodes test gpu1") {
-		t.Fatal("node write must run nodes test")
-	}
-	if res, err = f.m.NodeSetEnabled(ctx, f.t, "gpu2", true, false); err != nil || res.Snapshot == "" {
-		t.Fatalf("enable: %+v %v", res, err)
+	if !strings.Contains(f.requests(t), "PUT /api/provider-nodes/gpu1\nGET /api/provider-nodes/gpu1\nGET /api/provider-nodes/gpu1?test=true") {
+		t.Fatalf("node write must PUT, read back and test: %s", f.requests(t))
 	}
 	if res, err = f.m.ModelAdd(ctx, f.t, "gpu1", "new-model", 4096, false); err != nil || res.Snapshot == "" {
 		t.Fatalf("model add: %+v %v", res, err)
 	}
-	if !strings.Contains(f.argv(t), "models add gpu1 new-model --context-window 4096") {
-		t.Fatal("model add argv mismatch")
+	if _, err = f.m.ModelAdd(ctx, f.t, "gpu1", "new-model", 0, false); err == nil {
+		t.Fatal("model add must refuse an existing model")
 	}
 }
 
@@ -298,8 +296,8 @@ func TestNoSecretInArgvOutputOrBackups(t *testing.T) {
 	}
 	outputs = append(outputs, f.m.Checks(ctx, f.t, DoctorInput{}))
 	data, _ := json.Marshal(outputs)
-	if strings.Contains(string(data), routeSecret) || strings.Contains(f.argv(t), routeSecret) {
-		t.Fatal("credential leaked into output or argv")
+	if strings.Contains(string(data), routeSecret) || strings.Contains(f.requests(t), routeSecret) {
+		t.Fatal("credential leaked into output or a request URL")
 	}
 	filepath.WalkDir(filepath.Join(f.home, stateDir), func(path string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.Contains(load(t, path), routeSecret) {
@@ -317,7 +315,7 @@ func TestDoctorFindings(t *testing.T) {
 	f := newRouteFixture(t, "darwin")
 	ctx := context.Background()
 	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
-	clean := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", "http://127.0.0.1:20128/v1", "g1/qwen"}}})
+	clean := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "g1/qwen"}}})
 	if len(clean) != 0 {
 		t.Fatalf("clean gateway reported %+v", clean)
 	}
@@ -326,7 +324,7 @@ func TestDoctorFindings(t *testing.T) {
 	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c3","name":"slow","models":["g2/qwen","g1/qwen"]}]`, 0600)
 	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"0.0.0.0","port":"20128"}`, 0600)
 	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{
-		{"qwen", "http://127.0.0.1:20128/v1", "gone-model"},
+		{"qwen", f.t.Entry.URL, "gone-model"},
 		{"pi", "http://elsewhere:1/v1", "x"},
 	}, UnusedLabels: []string{"g1", "stale-key"}})
 	for _, want := range [][2]string{{"bridges", "vision"}, {"bridges", "audio"}, {"bind", "0.0.0.0"}, {"combo", "coding"}, {"combo", "slow"}, {"agent", "qwen"}, {"agent", "pi"}, {"labels", "stale-key"}} {
@@ -354,5 +352,31 @@ func TestComboModelsKeepsStepIdentity(t *testing.T) {
 	}
 	if c := comboFrom(map[string]any{"id": "x", "models": current}); !slices.Equal(c.Targets, []string{"g1/qwen", "g1/qwen", "combo:fallback", "g2/*"}) {
 		t.Fatalf("targets: %v", c.Targets)
+	}
+}
+
+func TestTransportFailures(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	for _, code := range []string{"302", "403", "500"} {
+		put(t, filepath.Join(f.dir, "status"), code, 0600)
+		_, err := f.m.Routes(ctx, f.t)
+		var he *HTTPError
+		if !errors.As(err, &he) || !strings.Contains(err.Error(), "GET /api/provider-nodes returned HTTP "+code) || strings.Contains(err.Error(), "elsewhere") {
+			t.Fatalf("status %s: %v", code, err)
+		}
+	}
+	os.Remove(filepath.Join(f.dir, "status"))
+	put(t, filepath.Join(f.dir, "settings.json"), `"denied"`, 0600)
+	if got := f.m.Checks(ctx, f.t, DoctorInput{}); !hasFinding(got, "bridges", "") {
+		t.Fatalf("an unreadable settings response must fail the bridge check: %+v", got)
+	}
+	before := load(t, filepath.Join(f.dir, "requests.log"))
+	t.Setenv("OMNIROUTE_LAB_TOKEN", "")
+	if _, err := f.m.Routes(ctx, f.t); err == nil || !strings.Contains(err.Error(), "OMNIROUTE_LAB_TOKEN is empty") {
+		t.Fatalf("empty token: %v", err)
+	}
+	if load(t, filepath.Join(f.dir, "requests.log")) != before {
+		t.Fatal("an empty token must send no request")
 	}
 }

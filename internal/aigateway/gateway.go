@@ -71,6 +71,7 @@ type Manager struct {
 	waitInterval   time.Duration
 	serviceHome    func() (string, error)
 	healthClient   *http.Client
+	mgmtClient     *http.Client
 }
 
 func New(home, platform string, explicitHome bool) *Manager {

@@ -34,7 +34,5 @@ dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1 --dry-run
 ### SEE ALSO
 
 * [dot ai gateway](dot_ai_gateway.md)	 - Manage an OmniRoute gateway
-* [dot ai gateway node disable](dot_ai_gateway_node_disable.md)	 - Disable a node
-* [dot ai gateway node enable](dot_ai_gateway_node_enable.md)	 - Enable a node
 * [dot ai gateway node set-url](dot_ai_gateway_node_set-url.md)	 - Point a node at a new base URL
 

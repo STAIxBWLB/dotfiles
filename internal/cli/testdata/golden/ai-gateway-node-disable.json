@@ -1,1 +1,0 @@
-{"change":"node-disable-gpu1","dry_run":true,"before":{"id":"gpu1","prefix":"g1","base_url":"http://10.0.0.1:8000/v1","active":true,"last_test":"unknown"},"plan":["omniroute nodes update gpu1 --enabled false"]}

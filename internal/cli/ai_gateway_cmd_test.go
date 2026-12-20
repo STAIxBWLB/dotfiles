@@ -113,20 +113,20 @@ func TestAIGatewayLifecycleUsesHostStateAfterConfigRemoval(t *testing.T) {
 	}
 }
 
-func TestAIGatewayRoutesAndDoctorUseFakeOmniRoute(t *testing.T) {
+func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	t.Setenv("DOTFILES_HOME", home)
 	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	url := installFakeGateway(t, bin)
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
   gateways:
     default: lab
     lab:
-      url: http://127.0.0.1:20128/v1
-      context: lab
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
       version: 3.8.53
 `)
-	installFakeOmniRoute(t, bin)
 	out, _, err := runDotForTest("ai", "gateway", "routes", "--json")
 	var routes struct {
 		Schema string `json:"schema"`
@@ -153,29 +153,50 @@ func TestAIGatewayRoutesAndDoctorUseFakeOmniRoute(t *testing.T) {
 	}
 }
 
-// installFakeOmniRoute puts a read-only fake omniroute in bin. It never
-// contacts a gateway; settings.json next to it holds the bridge flags.
-func installFakeOmniRoute(t *testing.T, bin string) {
+// installFakeGateway serves the management routes from an httptest server
+// and puts an omniroute in bin that fails when called, proving the route
+// commands never run the CLI. settings.json in bin holds the bridge flags.
+func installFakeGateway(t *testing.T, bin string) string {
 	t.Helper()
-	script := `#!/bin/sh
-test "$1" = --version && { echo 3.8.53; exit 0; }
-while test "${1#--}" != "$1"; do
-  if test "$1" = --no-color; then shift; else shift 2; fi
-done
-case "$1 $2 $3" in
-"nodes list "*) echo '{"items":[{"id":"gpu1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","enabled":true}]}' ;;
-"nodes get "*) echo '{"id":"gpu1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","enabled":true}' ;;
-"nodes test "*) echo '{"ok":true}' ;;
-"api combos get-api-combos") echo '{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}' ;;
-"api models get-api-v1-models") echo '{"data":[{"id":"g1/qwen"}]}' ;;
-"models manual "*) echo '[]' ;;
-"api settings get-api-settings") cat "$(dirname "$0")/settings.json" ;;
-*) exit 2 ;;
-esac
-`
-	writeCLITestFile(t, filepath.Join(bin, "omniroute"), script)
+	t.Setenv("OMNIROUTE_LAB_TOKEN", "fixture-route-token")
+	writeCLITestFile(t, filepath.Join(bin, "omniroute"), "#!/bin/sh\n# status reads the version, an informational call that writes nothing\ntest \"$1\" = --version && { echo 3.8.53; exit 0; }\ntouch \"$(dirname \"$0\")/cli-called\"\nexit 99\n")
 	if err := os.Chmod(filepath.Join(bin, "omniroute"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false}`)
+	node := `{"id":"gpu1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-route-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/provider-nodes":
+			fmt.Fprintf(w, `{"nodes":[%s]}`, node)
+		case "/api/provider-nodes/gpu1":
+			if r.URL.Query().Get("test") == "true" {
+				fmt.Fprint(w, `{"ok":true}`)
+			} else {
+				fmt.Fprint(w, node)
+			}
+		case "/api/combos":
+			fmt.Fprint(w, `{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}`)
+		case "/api/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"g1/qwen"}]}`)
+		case "/api/provider-models":
+			fmt.Fprint(w, `{"models":[]}`)
+		case "/api/settings":
+			data, _ := os.ReadFile(filepath.Join(bin, "settings.json"))
+			w.Write(data)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(func() {
+		server.Close()
+		if _, err := os.Stat(filepath.Join(bin, "cli-called")); err == nil {
+			t.Error("a gateway route command ran omniroute")
+		}
+	})
+	return server.URL
 }

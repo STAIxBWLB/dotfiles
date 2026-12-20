@@ -3,6 +3,7 @@ package aigateway
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -43,9 +44,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			}
 		}
 	}
-	if v, err := m.omniJSON(ctx, t, "settings", "api", "settings", "get-api-settings"); err != nil {
-		add("bridges", "", err.Error(), true)
-	} else if settings, ok := v.(map[string]any); ok {
+	v, err := m.api(ctx, t, http.MethodGet, "/api/settings", nil)
+	var settings map[string]any
+	if err == nil {
+		settings, err = object(v, "settings")
+	}
+	if err != nil {
+		add("bridges", "", "bridge settings could not be checked: "+err.Error(), true)
+	} else {
 		vision := bridgeFlag(settings, "modalityBridgeVisionEnabled", "visionBridgeEnabled")
 		audio := bridgeFlag(settings, "modalityBridgeAudioEnabled", "")
 		mode := str(settings, "modalityBridgeVisionMode", "visionBridgeMode")
