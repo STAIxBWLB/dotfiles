@@ -633,11 +633,15 @@ func patchConfigValues(data []byte, dialect configDialect, edits []configValueEd
 	if err != nil {
 		return nil, err
 	}
+	return applyConfigPatches(data, patches)
+}
+
+func applyConfigPatches(data []byte, patches []configPatch) ([]byte, error) {
 	slices.SortFunc(patches, func(a, b configPatch) int { return a.start - b.start })
 	var out bytes.Buffer
 	end := 0
 	for i, patch := range patches {
-		if patch.start < end || (i > 0 && patches[i-1].start == patch.start) {
+		if patch.start < end || patch.end < patch.start || patch.end > len(data) || (i > 0 && patches[i-1].start == patch.start) {
 			return nil, errConfigEntry
 		}
 		out.Write(data[end:patch.start])
@@ -670,18 +674,30 @@ func configJSONDocument(data []byte, dialect configDialect) ([]byte, error) {
 
 type jsonConfigNode struct {
 	configSpan
-	kind     json.Delim
-	children map[string]*jsonConfigNode
+	keySpan   configSpan
+	duplicate bool
+	kind      json.Delim
+	children  map[string]*jsonConfigNode
+}
+
+func parseConfigJSON(doc []byte) *jsonConfigNode {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.UseNumber()
+	return jsonConfigTree(dec, doc)
+}
+
+func jsonTokenStart(document []byte, start int) int {
+	for strings.ContainsRune(" \t\r\n,:", rune(document[start])) {
+		start++
+	}
+	return start
 }
 
 // The offsets come from a validated document. Token reads never need to
 // recover from malformed input, and quote escapes are interpreted by Go's
 // JSON decoder before looking up a field.
 func jsonConfigTree(dec *json.Decoder, document []byte) *jsonConfigNode {
-	start := int(dec.InputOffset())
-	for strings.ContainsRune(" \t\r\n,:", rune(document[start])) {
-		start++
-	}
+	start := jsonTokenStart(document, int(dec.InputOffset()))
 	token, _ := dec.Token()
 	node := &jsonConfigNode{configSpan: configSpan{start, int(dec.InputOffset())}}
 	node.kind, _ = token.(json.Delim)
@@ -691,12 +707,18 @@ func jsonConfigTree(dec *json.Decoder, document []byte) *jsonConfigNode {
 	node.children = map[string]*jsonConfigNode{}
 	for i := 0; dec.More(); i++ {
 		key := strconv.Itoa(i)
+		var span configSpan
 		if node.kind == '{' {
+			span.start = jsonTokenStart(document, int(dec.InputOffset()))
 			field, _ := dec.Token()
 			key = field.(string)
+			span.end = int(dec.InputOffset())
 		}
 		// JavaScript object parsing takes the last occurrence of a key.
-		node.children[key] = jsonConfigTree(dec, document)
+		child := jsonConfigTree(dec, document)
+		child.keySpan = span
+		child.duplicate = node.children[key] != nil
+		node.children[key] = child
 	}
 	_, _ = dec.Token()
 	node.end = int(dec.InputOffset())
@@ -708,9 +730,7 @@ func jsonConfigPatches(data []byte, dialect configDialect, edits []configValueEd
 	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(doc))
-	dec.UseNumber()
-	tree := jsonConfigTree(dec, doc)
+	tree := parseConfigJSON(doc)
 	patches := make([]configPatch, 0, len(edits))
 	for _, edit := range edits {
 		entry := tree
@@ -723,21 +743,23 @@ func jsonConfigPatches(data []byte, dialect configDialect, edits []configValueEd
 		if entry.kind != '{' {
 			return nil, errConfigEntry
 		}
-		value := jsonConfigString(edit.value)
-		if field := entry.children[edit.field]; field != nil {
-			patches = append(patches, configPatch{field.configSpan, value})
-			continue
-		}
-		text := jsonConfigString(edit.field) + ": " + value
-		if len(entry.children) > 0 {
-			text += ","
-		}
-		// Insert before the first field's leading trivia so that any comment
-		// documenting an existing field stays adjacent to it.
-		pos := entry.start + 1
-		patches = append(patches, configPatch{configSpan{pos, pos}, text})
+		patches = append(patches, jsonFieldPatch(entry, edit.field, edit.value))
 	}
 	return patches, nil
+}
+
+func jsonFieldPatch(entry *jsonConfigNode, key, value string) configPatch {
+	encoded := jsonConfigString(value)
+	if field := entry.children[key]; field != nil {
+		return configPatch{field.configSpan, encoded}
+	}
+	text := jsonConfigString(key) + ": " + encoded
+	if len(entry.children) > 0 {
+		text += ","
+	}
+	// Insert before leading trivia to keep comments with the existing field.
+	pos := entry.start + 1
+	return configPatch{configSpan{pos, pos}, text}
 }
 
 func jsonConfigString(value string) string {
@@ -878,17 +900,26 @@ func writeConfigPatch(ctx context.Context, path, target string, old, new []byte)
 	if err != nil || !present || resolved != target || !bytes.Equal(current, old) {
 		return "", fmt.Errorf("config %s changed since discovery. Review the new file and retry", path)
 	}
+	backup, err := backupConfig(target, old)
+	if err != nil {
+		return "", err
+	}
+	runner := dotexec.NewRunner(false, slog.New(slog.DiscardHandler))
+	if err := runner.WriteFileAtomic(target, new, 0600); err != nil {
+		_ = os.Remove(backup)
+		return "", configSaveError(target, err)
+	}
+	return backup, nil
+}
+
+func backupConfig(target string, data []byte) (string, error) {
 	backup := target + ".bak-" + time.Now().UTC().Format("20060102T150405.000000000Z")
 	f, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", configSaveError(target, err)
 	}
-	_, err = f.Write(old)
-	if err = errors.Join(err, f.Close()); err == nil {
-		runner := dotexec.NewRunner(false, slog.New(slog.DiscardHandler))
-		err = runner.WriteFileAtomic(target, new, 0600)
-	}
-	if err != nil {
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
 		_ = os.Remove(backup)
 		return "", configSaveError(target, err)
 	}

@@ -467,6 +467,42 @@ in `$JCODE_HOME/config/jcode/`. Otherwise `config.toml` stays in `~/.jcode/`
 and provider files go in `~/Library/Application Support/jcode/` on macOS
 or `$XDG_CONFIG_HOME/jcode/` on Linux (default `~/.config/jcode/`).
 
+### OpenCode model references and plugin roots
+
+- OpenCode's V1 configuration uses `model`, `small_model`,
+  `agent.<id>.model`, `mode.<id>.model` and `command.<id>.model` for
+  model references. Agent and command Markdown files can also specify models
+  in frontmatter. [V1 configuration](https://opencode.ai/v1/docs/config/),
+  [V1 commands](https://opencode.ai/v1/docs/commands/),
+  [OpenCode configuration schema](https://opencode.ai/config.json).
+- Native V2 configuration uses `model`, `agents.<id>.model`,
+  `commands.<id>.model`, `experimental.image_generate.model` and
+  `experimental.video_generate.model`. Those fields accept a model string
+  or an object with a `providerID`. The provider commands support the V1
+  form. They refuse V2 provider, agent and command keys and object model
+  references in the OpenCode config.
+  [OpenCode configuration schema](https://opencode.ai/config.json),
+  [V1 migration guide](https://opencode.ai/docs/migrate-v1/).
+- `plugins/` is the canonical directory under the OpenCode configuration
+  directory. OpenCode also discovers the legacy singular `plugin/`
+  directory. [V1 plugin loader](https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/config/plugin.ts),
+  [Plugins](https://opencode.ai/docs/plugins/),
+  [V1 migration guide](https://opencode.ai/docs/migrate-v1/).
+
+Use `dot ai models providers show opencode` to list provider definitions,
+model references, location labels and plugin matches. Add a provider ID to
+filter the report or `--json` for `dot.ai.models.providers/v1`.
+
+Preview a rename with `dot ai models providers rename opencode old new
+--dry-run`. Without `--dry-run`, the command edits the provider key and
+matching references. Supply `--name` to change the provider's display name
+in the same run. The command checks every
+target before writing and creates one owner-only backup beside each replaced
+file. The plugin report lists matching paths and line numbers for manual
+updates. Restart OpenCode to use the new ID. The next probe uses the same
+configured model and server. LOCATION still follows the gateway provider,
+the resolved model and the server through the existing location map.
+
 ## Adaptive Work Policies
 
 `modules.ai.policy` describes validated operating choices separately from agent

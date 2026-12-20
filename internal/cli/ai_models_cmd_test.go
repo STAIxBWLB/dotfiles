@@ -354,3 +354,57 @@ func TestAIModelNamesCLI(t *testing.T) {
 		t.Fatalf("missing malformed-config refusal: %s", out)
 	}
 }
+
+func TestAIModelProvidersCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", home)
+	dir := filepath.Join(home, ".config", "opencode")
+	path := filepath.Join(dir, "opencode.jsonc")
+	const secret, header, pluginContents = "fixture-credential", "fixture-header", "fixture-plugin-source"
+	writeCLITestFile(t, path, fmt.Sprintf(`{"provider":{"old":{"options":{"baseURL":"https://lab.invalid/v1","apiKey":%q,"headers":{"X-Test":%q}}}},"model":"old/item"}`, secret, header))
+	writeCLITestFile(t, filepath.Join(dir, "plugins", "match.ts"), "export const literal = 'old'; // "+pluginContents)
+	run := func(code int, args ...string) string {
+		t.Helper()
+		out, diag, err := runDotForTest(append([]string{"ai", "models", "providers"}, args...)...)
+		if ErrorExitCode(err) != code {
+			t.Fatalf("providers %v: exit %d, want %d (%v)", args, ErrorExitCode(err), code, err)
+		}
+		for _, value := range []string{secret, header, pluginContents} {
+			if strings.Contains(out+diag+fmt.Sprint(err), value) {
+				t.Fatal("provider command disclosed private config or plugin data")
+			}
+		}
+		if err != nil {
+			return out + diag + err.Error()
+		}
+		return out + diag
+	}
+	if out := run(0, "show", "opencode", "old", "--json"); !json.Valid([]byte(out)) || !strings.Contains(out, `"lines":[1]`) {
+		t.Fatalf("provider JSON: %s", out)
+	}
+	if out := run(0, "show", "opencode"); !strings.Contains(out, "old/item") || !strings.Contains(out, "match.ts") {
+		t.Fatalf("provider table: %s", out)
+	}
+	if out := run(2, "show", "pi"); !strings.Contains(out, "OpenCode only") {
+		t.Fatalf("agent validation: %s", out)
+	}
+	run(2, "rename", "opencode", "old")
+	before := treeOf(t, home)
+	if out := run(0, "rename", "opencode", "old", "new", "--dry-run"); !strings.Contains(out, "old/item -> new/item") ||
+		!reflect.DeepEqual(before, treeOf(t, home)) {
+		t.Fatalf("preview: %s", out)
+	}
+	if out := run(0, "rename", "opencode", "old", "new", "--name", "New"); !strings.Contains(out, "next launch") ||
+		!strings.Contains(out, "lines 1") || !strings.Contains(out, ".bak-") {
+		t.Fatalf("rename receipt: %s", out)
+	}
+	if out := run(0, "rename", "opencode", "old", "new"); !strings.Contains(out, "absent") {
+		t.Fatalf("rerun: %s", out)
+	}
+	run(1, "rename", "opencode", "new", "new")
+	writeCLITestFile(t, path, `{"providers":{}}`)
+	if out := run(1, "rename", "opencode", "new", "next"); !strings.Contains(out, "V1") || !strings.Contains(out, path) {
+		t.Fatalf("expected V2 refusal: %s", out)
+	}
+}

@@ -204,6 +204,11 @@ Dot-owned state trees:
   also edit provider names in pi and OpenCode. Each replacement follows
   symlinks to the target and creates one owner-only `.bak-<timestamp>`
   copy alongside the target. Reports and dry runs only read these files.
+- `dot ai models providers rename opencode` can rename a provider key in
+  the V1 OpenCode config, edit its display name and update model references
+  and provider-filter entries. Each changed file is replaced atomically
+  through any symlink and backed up beside its target. The location map
+  and plugin directories are read-only for this command.
 - `~/.local/share/dotfiles/ai/models.json` is the only state file written
   by `dot ai models --probe`. It stores machine-local observations and
   the last 50 changes, outside the AI backup and sync sets. It contains

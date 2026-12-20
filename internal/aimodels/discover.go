@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -722,6 +724,9 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 	}
 	for providerName, provider := range layer.Provider {
 		current := into.Provider[providerName]
+		if provider.Name != nil {
+			current.Name = provider.Name
+		}
 		if provider.Options.BaseURL != "" {
 			current.Options.BaseURL = provider.Options.BaseURL
 			endpointSource[providerName] = path
@@ -1282,4 +1287,128 @@ func bracketDepth(value string) int {
 		}
 	}
 	return depth
+}
+
+// openCodeLayer retains the original document and the origin of each
+// provider key and reference. Keeping layers separate lets rename detect
+// duplicate definitions and edit references that a later layer overrides.
+type openCodeLayer struct {
+	path       string
+	data       []byte
+	tree       *jsonConfigNode
+	model      string
+	providers  map[string]opencodeProvider
+	references []openCodeReference
+}
+
+type openCodeReference struct {
+	path  []string
+	node  *jsonConfigNode
+	value string
+	model bool
+}
+
+func readOpenCodeLayer(path string, data []byte) (openCodeLayer, error) {
+	layer := openCodeLayer{path: path, data: data}
+	doc, err := configJSONDocument(data, openCodeJSONC)
+	if err != nil {
+		return layer, configNameError(path, errConfigSyntax)
+	}
+	tree := parseConfigJSON(doc)
+	if tree.kind != '{' {
+		return layer, configNameError(path, errConfigSyntax)
+	}
+	layer.tree = tree
+	for _, field := range []string{"providers", "agents", "commands"} {
+		if tree.children[field] != nil {
+			return layer, openCodeV1Only(path, field)
+		}
+	}
+	if experimental := tree.children["experimental"]; experimental != nil {
+		for _, name := range []string{"image_generate", "video_generate"} {
+			if feature := experimental.children[name]; feature != nil {
+				if model := feature.children["model"]; model != nil && model.kind == '{' {
+					return layer, openCodeV1Only(path, "experimental."+name+".model")
+				}
+			}
+		}
+	}
+	add := func(node *jsonConfigNode, field []string, model bool) error {
+		if node == nil {
+			return nil
+		}
+		if model && node.kind == '{' {
+			return openCodeV1Only(path, strings.Join(field, "."))
+		}
+		if node.duplicate || data[node.start] != '"' {
+			return invalidOpenCodeField(path, field)
+		}
+		var value string
+		_ = json.Unmarshal(data[node.start:node.end], &value)
+		if len(field) == 1 && field[0] == "model" {
+			layer.model = value
+		}
+		layer.references = append(layer.references, openCodeReference{field, node, value, model})
+		return nil
+	}
+	for _, key := range []string{"model", "small_model"} {
+		if err := add(tree.children[key], []string{key}, true); err != nil {
+			return layer, err
+		}
+	}
+	for _, key := range []string{"agent", "mode", "command", "provider"} {
+		if entry := tree.children[key]; entry != nil && (entry.kind != '{' || entry.duplicate) {
+			return layer, invalidOpenCodeField(path, []string{key})
+		}
+	}
+	for _, key := range []string{"agent", "mode", "command"} {
+		block := tree.children[key]
+		if block == nil {
+			continue
+		}
+		for _, id := range slices.Sorted(maps.Keys(block.children)) {
+			entry := block.children[id]
+			if entry.kind != '{' || entry.duplicate {
+				return layer, invalidOpenCodeField(path, []string{key, id})
+			}
+			if err := add(entry.children["model"], []string{key, id, "model"}, true); err != nil {
+				return layer, err
+			}
+		}
+	}
+	for _, key := range []string{"enabled_providers", "disabled_providers"} {
+		block := tree.children[key]
+		if block == nil {
+			continue
+		}
+		if block.kind != '[' || block.duplicate {
+			return layer, invalidOpenCodeField(path, []string{key})
+		}
+		for i := range len(block.children) {
+			index := strconv.Itoa(i)
+			if err := add(block.children[index], []string{key, index}, false); err != nil {
+				return layer, err
+			}
+		}
+	}
+	if block := tree.children["provider"]; block != nil {
+		for _, id := range slices.Sorted(maps.Keys(block.children)) {
+			entry := block.children[id]
+			if entry.kind != '{' || entry.duplicate {
+				return layer, invalidOpenCodeField(path, []string{"provider", id})
+			}
+		}
+		if err := json.Unmarshal(doc[block.start:block.end], &layer.providers); err != nil {
+			return layer, invalidOpenCodeField(path, []string{"provider"})
+		}
+	}
+	return layer, nil
+}
+
+func openCodeV1Only(path, field string) error {
+	return fmt.Errorf("%s uses OpenCode V2 configuration at %s. This command supports only V1. Use a V1 config and retry", path, field)
+}
+
+func invalidOpenCodeField(path string, field []string) error {
+	return fmt.Errorf("%s has an invalid or repeated OpenCode field %s. Check the V1 config shape and retry", path, configPointer(field))
 }
