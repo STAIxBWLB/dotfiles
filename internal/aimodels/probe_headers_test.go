@@ -144,9 +144,13 @@ func TestOpencodeHeaderFileTooLarge657(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer srv.Close()
 	const marker = "marker-657-header-secret"
-	oversized := filepath.Join(t.TempDir(), "oversized-token-657")
+	oversized := filepath.Join(t.TempDir(), `quoted"dir`, "oversized-token-657")
 	modelFile(t, oversized, marker+strings.Repeat("x", (4<<20)+1-len(marker)))
-	body := fmt.Sprintf(`{"model":"lab/chat","provider":{"lab":{"options":{"baseURL":%q,"apiKey":%q,"headers":{"X-Big-Token":"{file:%s}"}}}}}`, srv.URL, testKey, oversized)
+	ref, err := json.Marshal("{file:" + oversized + "}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"model":"lab/chat","provider":{"lab":{"options":{"baseURL":%q,"apiKey":%q,"headers":{"X-Big-Token":%s}}}}}`, srv.URL, testKey, ref)
 	home, targets := opencodeHome(t, map[string]string{"opencode.json": body})
 	report := inspectFixture(t, Options{Home: home, Probe: true}, targets...)
 	row := report.Agents[0]
