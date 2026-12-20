@@ -1,0 +1,25 @@
+{
+  "minimum": "0.1.3",
+  "findings": [
+    {
+      "check": "asuite",
+      "state": "fail",
+      "detail": "asuite binary is missing",
+      "next": "dot ai suite install"
+    },
+    {
+      "check": "suite-path-link",
+      "state": "warn",
+      "detail": "managed asuite PATH link is missing",
+      "path": "@HOME@/.local/bin/asuite",
+      "next": "run dot ai suite install"
+    },
+    {
+      "check": "suite-path-link",
+      "state": "warn",
+      "detail": "entry is not a symlink to the managed asuite binary or to asuite's store alias @HOME@/.agenthub/suite/bin/ast",
+      "path": "@HOME@/.local/bin/ast",
+      "next": "remove or rename '@HOME@/.local/bin/ast', then run dot ai suite install"
+    }
+  ]
+}

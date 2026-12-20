@@ -121,6 +121,8 @@ func goldenCases() []goldenCase {
 		{surface: "ai handoff show", args: []string{"ai", "handoff", "show", "--json"}, fixture: goldenAIHandoffFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
+		{surface: "ai suite doctor", variant: "ast-store-alias", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenSuiteAstFixture("ast")},
+		{surface: "ai suite doctor", variant: "ast-store-launcher", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenSuiteAstFixture("asuite")},
 		{surface: "ai tools apply", args: []string{"ai", "tools", "apply", "--json", "--dry-run"}, fixture: goldenAIEmptySelectionFixture},
 		{surface: "ai tools status", args: []string{"ai", "tools", "status", "--json"}, fixture: goldenAIEmptySelectionFixture},
 		{surface: "ai update schedule enable", args: []string{"ai", "update", "schedule", "enable", "--json", "--dry-run"}, fixture: goldenAIScheduleFixture},
@@ -262,6 +264,27 @@ func goldenAIFixture(t *testing.T) (home, root string) {
 	writeCLITestFile(t, filepath.Join(f.home, ".claude", "skills", "golden-skill", "SKILL.md"), skill)
 	writeCLITestFile(t, filepath.Join(f.home, ".agenthub", "skills", "active", "golden-skill", "SKILL.md"), skill)
 	return f.home, f.root
+}
+
+// goldenSuiteAstFixture links ~/.local/bin/ast to an entry in asuite's store:
+// "ast" is the store alias dot accepts, "asuite" the store launcher it does not.
+func goldenSuiteAstFixture(entry string) func(t *testing.T) (home, root string) {
+	return func(t *testing.T) (home, root string) {
+		t.Helper()
+		home, root = goldenAIFixture(t)
+		t.Setenv("AGENT_SUITE_HOME", "")
+		t.Setenv("AGENTHUB_HOME", "")
+		target := filepath.Join(home, ".agenthub", "suite", "bin", entry)
+		writeCLITestFile(t, target, "")
+		link := filepath.Join(home, ".local", "bin", "ast")
+		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		return home, root
+	}
 }
 
 func goldenAIModelsFixture(t *testing.T) (home, root string) {
