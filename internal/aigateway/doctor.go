@@ -110,7 +110,13 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		known[url] = true
 	}
 	for _, key := range in.UnusedLabels {
-		if !known[key] && !known[normalURL(key)] {
+		if known[key] || known[normalURL(key)] {
+			continue
+		}
+		if len(in.Gateways.Entries) > 1 {
+			// Another gateway's inventory may hold the key; report without failing.
+			add("labels", key, "location map key matches nothing on gateway "+t.Name+". Run doctor for the other gateways before removing it", false)
+		} else {
 			add("labels", key, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
 		}
 	}
