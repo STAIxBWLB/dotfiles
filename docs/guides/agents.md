@@ -69,6 +69,12 @@ archive against its SHA-256 asset before activating the binary under
 `--version` below the installed asuite is refused unless you add
 `--allow-downgrade`.
 
+Those commands need `asuite` on `PATH`. `dot ai suite install` links
+`~/.local/bin/asuite` to its managed copy when that entry is missing, so a shell
+that has `~/.local/bin` on `PATH` finds it. A script whose `PATH` leaves that
+directory out can call `~/.local/share/dotfiles/asuite/bin/asuite` directly, or
+add `~/.local/bin` to its own `PATH`.
+
 ```bash
 dot ai suite install
 asuite status
