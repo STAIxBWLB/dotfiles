@@ -152,6 +152,17 @@ type qwenSettings struct {
 	ProviderProtocol map[string]string `json:"providerProtocol"`
 }
 
+// endpoint applies Qwen's fallback for a model entry without a base URL.
+func (s qwenSettings) endpoint(entryBaseURL string) string {
+	if entryBaseURL != "" {
+		return entryBaseURL
+	}
+	if s.Model.BaseURL != nil && *s.Model.BaseURL != "" {
+		return *s.Model.BaseURL
+	}
+	return s.Security.Auth.BaseURL
+}
+
 // qwenProviders is modelProviders kept in the order the file lists it.
 // qwen-code walks Object.entries(modelProviders), so file order is what picks
 // the family a model id resolves to and what breaks a tie between families; a
@@ -334,10 +345,6 @@ func discoverQwen(dir string) ([]Target, error) {
 	if settings.Model.Name == "" {
 		return nil, nil
 	}
-	target := Target{Agent: "qwen", Model: settings.Model.Name, Source: path}
-	if settings.Model.BaseURL != nil {
-		target.BaseURL = *settings.Model.BaseURL
-	}
 	// The entry is the one qwen-code picks: the model id and the persisted
 	// endpoint name it, and the selected auth type chooses between entries of
 	// the same id. Both walks are in file order, the order qwen-code's
@@ -382,22 +389,17 @@ func discoverQwen(dir string) ([]Target, error) {
 			chosen = 0
 		}
 	}
+	var entry qwenProvider
 	if chosen >= 0 {
-		c := candidates[chosen]
-		target.Label = c.entry.Name
-		target.Key = KeySource{Env: c.entry.EnvKey, Literal: c.entry.APIKey}
-		// An entry without an endpoint leaves the configured model.baseUrl in
-		// place; qwen-code falls back the same way rather than dropping the
-		// endpoint the settings name.
-		if c.entry.BaseURL != "" {
-			target.BaseURL = c.entry.BaseURL
-		}
+		entry = candidates[chosen].entry
+	}
+	target := Target{
+		Agent: "qwen", Model: settings.Model.Name, Source: path,
+		BaseURL: settings.endpoint(entry.BaseURL), Label: entry.Name,
+		Key: KeySource{Env: entry.EnvKey, Literal: entry.APIKey},
 	}
 	if target.Key.Env != "" {
 		target.Key.DotEnv = filepath.Join(dir, ".env")
-	}
-	if target.BaseURL == "" {
-		target.BaseURL = settings.Security.Auth.BaseURL
 	}
 	if target.BaseURL == "" {
 		return nil, nil

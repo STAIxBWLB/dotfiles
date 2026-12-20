@@ -153,7 +153,7 @@ func qwenNameEntries(file *nameConfigFile) ([]nameEntry, error) {
 				continue
 			}
 			row := file.entry("qwen", "model", model.ID, &model.Name, "modelProviders", family, strconv.Itoa(i))
-			row.baseURL = model.BaseURL
+			row.baseURL = conf.endpoint(model.BaseURL)
 			out = append(out, row)
 		}
 	}

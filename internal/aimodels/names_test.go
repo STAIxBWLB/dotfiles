@@ -414,3 +414,37 @@ func TestQwenNamesUsesLastFamilyValueAtFirstPosition(t *testing.T) {
 	}
 	requireConfigBytes(t, path, strings.Replace(data, "Current", "Wanted", 1))
 }
+
+func TestQwenNamesMatchesResolvedIDWithEndpointFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, modelURL, entryURL, cachedEndpoint string
+	}{
+		{"security auth only", "", "", "https://auth.invalid"},
+		{"persisted model endpoint", `,"baseUrl":"https://model.invalid/v1"`, "", "https://model.invalid"},
+		{"entry endpoint takes precedence", "", `,"baseUrl":"https://entry.invalid/v1"`, "https://entry.invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := fixtureNameOptions(t, "locations: {resolved: {name: Wanted}}")
+			path := filepath.Join(opts.Home, ".qwen", "settings.json")
+			data := `{"model":{"name":"alias"` + tc.modelURL + `},"security":{"auth":{"baseUrl":"https://auth.invalid/v1"}},` +
+				`"modelProviders":{"openai":[{"id":"alias","name":"Old"` + tc.entryURL + `}]}}`
+			writeFixture(t, path, data)
+			writeFixture(t, modelStateFile(opts.Home), `{"version":1,"last":{},"records":{"qwen":{`+
+				`"alias":{"resolved_model":"resolved","endpoint":"`+tc.cachedEndpoint+`"}}}}`)
+
+			report, err := ModelNames(opts, fixtureNameEnv)
+			if err != nil || len(report.Rows) != 1 {
+				t.Fatalf("expected a Qwen model row: %+v %v", report, err)
+			}
+			row := report.Rows[0]
+			if row.MatchedKey != "resolved" || row.Wanted != "Wanted" || row.Status != nameMismatch {
+				t.Fatalf("resolved name did not match: %+v", row)
+			}
+			result, err := ApplyNames(t.Context(), opts, fixtureNameEnv, false)
+			if err != nil || len(result.Files) != 1 || len(result.Refusals) != 0 {
+				t.Fatalf("expected the name to be written: %+v %v", result, err)
+			}
+			requireConfigBytes(t, path, strings.Replace(data, `"Old"`, `"Wanted"`, 1))
+		})
+	}
+}
