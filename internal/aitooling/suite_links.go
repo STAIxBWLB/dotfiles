@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -89,10 +90,30 @@ func (e *Engine) suiteStoreAlias() string {
 }
 
 // suiteLinkTarget normalizes directory aliases while keeping the binary name
-// itself, so links through a different launcher remain foreign.
+// itself, so links through a different launcher remain foreign. The parent is
+// split off without lexical cleaning: the OS follows a symlink before it
+// applies a later "..", and filepath.EvalSymlinks does the same.
 func suiteLinkTarget(path string) string {
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(dir, filepath.Base(path))
+	cut := strings.LastIndex(path, string(filepath.Separator))
+	if cut < 0 {
+		return filepath.Clean(path)
+	}
+	dir, name := path[:cut], path[cut+1:]
+	if dir == "" {
+		dir = string(filepath.Separator)
+	}
+	if name == "" || name == "." || name == ".." {
+		// A trailing separator or dot names a directory, never the binary;
+		// keep the raw spelling so it can never equal an accepted target.
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Join(resolved, name)
+	}
+	// An unresolvable parent with ".." cannot be compared lexically: the
+	// OS would follow any symlink before it, so keep the raw spelling.
+	if slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+		return path
 	}
 	return filepath.Clean(path)
 }
@@ -123,7 +144,9 @@ func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err e
 		return false, err
 	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(root.Name(), target)
+		// Join without filepath.Join, which would drop "hop/.." before hop
+		// is resolved.
+		target = root.Name() + string(filepath.Separator) + target
 	}
 	target = suiteLinkTarget(target)
 	if target == suiteLinkTarget(filepath.Join(e.opts.HomeDir, suiteBinaryRel)) {

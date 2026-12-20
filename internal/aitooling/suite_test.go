@@ -443,3 +443,94 @@ func TestSuiteForeignLinkMessageNamesAcceptedTargets(t *testing.T) {
 		}
 	}
 }
+
+// TestSuiteLinkResolvesDotDotAfterSymlink follows the OS: in hop/../store/bin/ast
+// the kernel resolves hop before "..", so a lexical join reaches the wrong file.
+func TestSuiteLinkResolvesDotDotAfterSymlink(t *testing.T) {
+	for _, name := range suitePATHNames {
+		t.Run(name, func(t *testing.T) {
+			e := testEngine(t)
+			writeDoctorSuite(t, e, DefaultSuiteMinimum)
+			store := suiteStoreForMode(t, e, "explicit-home")
+			entry := map[string]string{"asuite": "asuite", "ast": "ast"}[name]
+			writeDoctorFile(t, filepath.Join(store, "bin", entry), "", 0o700)
+			dir := filepath.Join(e.opts.HomeDir, suitePATHDir)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// hop points outside the PATH directory, where no store exists.
+			elsewhere := filepath.Join(t.TempDir(), "a", "b")
+			if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, filepath.Join(dir, "hop")); err != nil {
+				t.Fatal(err)
+			}
+			rel, err := filepath.Rel(dir, filepath.Join(store, "bin", entry))
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, name)
+			if err := os.Symlink("hop/../"+rel, link); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if _, err := e.suiteLinkState(root, name); !errors.Is(err, errForeignSuiteLink) {
+				t.Fatalf("hop/.. link state = %v, want foreign", err)
+			}
+			result, err := e.InstallSuite(context.Background(), "", "", false)
+			if err != nil || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "remove or rename") {
+				t.Fatalf("install = %+v, %v", result, err)
+			}
+			if findings := e.suitePATHFindings(); len(findings) != 1 || findings[0].Path != link {
+				t.Fatalf("doctor findings = %+v", findings)
+			}
+			// The same target without the symlink hop is the accepted store entry.
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(rel, link); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.suiteLinkState(root, name); err != nil {
+				t.Fatalf("plain relative store link = %v, want accepted", err)
+			}
+		})
+	}
+}
+
+// TestSuiteLinkRejectsTrailingSlashAlias: the OS cannot open a regular store
+// alias as a directory, so "<alias>/" must stay foreign.
+func TestSuiteLinkRejectsTrailingSlashAlias(t *testing.T) {
+	e := testEngine(t)
+	writeDoctorSuite(t, e, DefaultSuiteMinimum)
+	store := suiteStoreForMode(t, e, "explicit-home")
+	alias := filepath.Join(store, "bin", "ast")
+	writeDoctorFile(t, alias, "", 0o700)
+	link := filepath.Join(e.opts.HomeDir, suitePATHDir, "ast")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(alias+"/", link); err != nil {
+		t.Fatal(err)
+	}
+	astFinding := func() bool {
+		for _, f := range e.suitePATHFindings() {
+			if f.Path == link && strings.Contains(f.Detail, "store alias") {
+				return true
+			}
+		}
+		return false
+	}
+	if !astFinding() {
+		t.Fatalf("doctor findings = %+v", e.suitePATHFindings())
+	}
+	result, err := e.InstallSuite(context.Background(), "", "", false)
+	if err != nil || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "remove or rename") || !astFinding() {
+		t.Fatalf("install = %+v, %v", result, err)
+	}
+}
