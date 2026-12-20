@@ -374,8 +374,10 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	return combos, nil
 }
 
-func (m *Manager) servedModels(ctx context.Context, t Target) ([]string, error) {
-	v, err := m.api(ctx, t, http.MethodGet, "/api/v1/models", nil)
+func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, error) {
+	// /api/v1/models can require an inference key; /api/models is the
+	// management catalog the scoped token can read.
+	v, err := m.api(ctx, t, http.MethodGet, "/api/models", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -383,10 +385,23 @@ func (m *Manager) servedModels(ctx context.Context, t Target) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	// 3.8.53 lists {provider, model, fullModel, alias, available}. A model is
+	// served under provider/model and, for a node, under its prefix too.
+	prefix := map[string]string{}
+	for _, n := range nodes {
+		prefix[n.ID] = n.Prefix
+	}
 	var ids []string
 	for _, row := range rows {
-		if id := str(row, "id"); id != "" {
+		if available, ok := row["available"].(bool); ok && !available {
+			continue
+		}
+		if id := str(row, "fullModel", "id"); id != "" {
 			ids = append(ids, id)
+		}
+		provider, model := str(row, "provider"), str(row, "model")
+		if p := prefix[provider]; p != "" && model != "" {
+			ids = append(ids, p+"/"+model)
 		}
 	}
 	slices.Sort(ids)
@@ -404,7 +419,7 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	if err != nil {
 		return r, err
 	}
-	models, err := m.servedModels(ctx, t)
+	models, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}

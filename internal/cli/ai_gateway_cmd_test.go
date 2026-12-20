@@ -179,8 +179,8 @@ func installFakeGateway(t *testing.T, bin string) string {
 			fmt.Fprint(w, `{"valid":true}`)
 		case "/api/combos":
 			fmt.Fprint(w, `{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}`)
-		case "/api/v1/models":
-			fmt.Fprint(w, `{"data":[{"id":"g1/qwen"}]}`)
+		case "/api/models":
+			fmt.Fprint(w, `{"models":[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true}]}`)
 		case "/api/provider-models":
 			fmt.Fprint(w, `{"models":[]}`)
 		case "/api/settings":

@@ -91,24 +91,24 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if !ok {
 			continue
 		}
-		pinned := ""
-		if first, isObj := anyList(c.raw["models"])[0].(map[string]any); isObj {
-			pinned = str(first, "connectionId", "connection_id")
-		}
+		allowed := stepConnections(anyList(c.raw["models"])[0], c.raw)
 		active := node.Active
-		if pinned != "" {
-			active = slices.ContainsFunc(conns, func(x connection) bool { return x.ID == pinned && x.Active })
+		if len(allowed) > 0 {
+			active = slices.ContainsFunc(conns, func(x connection) bool { return slices.Contains(allowed, x.ID) && x.Provider == node.ID && x.Active })
 		}
 		result := "unavailable"
+		var testErr error
 		switch {
 		case !active:
 		case in.RunTests:
-			result = m.TestNode(ctx, t, node.ID, pinned)
+			result, testErr = m.TestNode(ctx, t, node.ID, allowed)
 		default:
-			result = storedResult(conns, node.ID, pinned)
+			result = storedResult(conns, node.ID, allowed)
 		}
 		if !active {
 			add("combo", c.label(), fmt.Sprintf("first target %s is on an inactive node or connection (%s). Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
+		} else if testErr != nil {
+			add("combo", c.label(), "the test of first target "+c.Targets[0]+" could not run: "+testErr.Error(), true)
 		} else if result == "failed" {
 			add("combo", c.label(), fmt.Sprintf("first target %s fails its node test on %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
 		}
@@ -208,10 +208,10 @@ func normalURL(raw string) string {
 }
 
 // storedResult reads the last stored test status without running a test.
-func storedResult(conns []connection, node, pinned string) string {
+func storedResult(conns []connection, node string, allowed []string) string {
 	result := "unavailable"
 	for _, c := range conns {
-		if c.Provider != node || !c.Active || pinned != "" && c.ID != pinned {
+		if c.Provider != node || !c.Active || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
 			continue
 		}
 		switch strings.ToLower(c.Test) {
@@ -222,4 +222,28 @@ func storedResult(conns []connection, node, pinned string) string {
 		}
 	}
 	return result
+}
+
+// stepConnections names the connections a combo step may route through: the
+// step's pinned connectionId, else its allowedConnectionIds, else the combo's.
+func stepConnections(step any, combo map[string]any) []string {
+	for _, source := range []any{step, combo} {
+		row, ok := source.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id := str(row, "connectionId", "connection_id"); id != "" {
+			return []string{id}
+		}
+		var ids []string
+		for _, v := range anyList(row["allowedConnectionIds"]) {
+			if id, ok := v.(string); ok && id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			return ids
+		}
+	}
+	return nil
 }

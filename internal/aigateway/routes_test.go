@@ -111,8 +111,8 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			write("combos.json", combos)
 			emit(map[string]any{"ok": true})
-		case r.Method == "GET" && path == "/api/v1/models":
-			emit(map[string]any{"object": "list", "data": read("models.json")})
+		case r.Method == "GET" && path == "/api/models":
+			emit(map[string]any{"models": read("models.json")})
 		case r.Method == "GET" && path == "/api/settings":
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":
@@ -172,7 +172,7 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
 	put(t, filepath.Join(dir, "combos.json"), `[
  {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
  {"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
-	put(t, filepath.Join(dir, "models.json"), `[{"id":"g1/qwen"},{"id":"g2/qwen"},{"id":"g1/small"}]`, 0600)
+	put(t, filepath.Join(dir, "models.json"), `[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true},{"provider":"gpu2","model":"qwen","fullModel":"gpu2/qwen","available":true},{"provider":"gpu1","model":"small","fullModel":"gpu1/small","available":true},{"provider":"gpu1","model":"off","fullModel":"gpu1/off","available":false}]`, 0600)
 	put(t, filepath.Join(dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
 	srv := fakeGateway(t, dir)
 	m := New(home, platform, true)
@@ -197,7 +197,7 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	if r.Schema != RoutesSchema || len(r.Nodes) != 2 || r.Nodes[1].Active || r.Nodes[0].Prefix != "g1" {
 		t.Fatalf("unexpected routes: %+v", r)
 	}
-	if !slices.Equal(r.Combos[0].Targets, []string{"g1/qwen", "g2/qwen"}) || !slices.Equal(r.Models, []string{"g1/qwen", "g1/small", "g2/qwen"}) {
+	if !slices.Equal(r.Combos[0].Targets, []string{"g1/qwen", "g2/qwen"}) || !slices.Equal(r.Models, []string{"g1/qwen", "g1/small", "g2/qwen", "gpu1/qwen", "gpu1/small", "gpu2/qwen"}) {
 		t.Fatalf("unexpected combos/models: %+v", r)
 	}
 	out, _ := json.Marshal(r)
@@ -460,5 +460,32 @@ func TestRedactKeepsLimits(t *testing.T) {
 	got := redact(map[string]any{"inputTokenLimit": 1.0, "outputTokenLimit": 2.0, "apiKey": "x", "customHeaders": map[string]any{}, "accessToken": "y"}).(map[string]any)
 	if len(got) != 2 || got["inputTokenLimit"] == nil || got["outputTokenLimit"] == nil {
 		t.Fatalf("redaction: %v", got)
+	}
+}
+
+func TestStepConnectionsAndStepsKept(t *testing.T) {
+	combo := map[string]any{"allowedConnectionIds": []any{"c9"}}
+	if got := stepConnections(map[string]any{"model": "g1/q", "allowedConnectionIds": []any{"a", "b"}}, combo); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("step allowlist: %v", got)
+	}
+	if got := stepConnections("g1/q", combo); !slices.Equal(got, []string{"c9"}) {
+		t.Fatalf("combo allowlist: %v", got)
+	}
+	sent := []any{map[string]any{"model": "g1/q", "weight": 3}}
+	if stepsKept(sent, []any{map[string]any{"model": "g1/q"}}) || !stepsKept(sent, []any{map[string]any{"model": "g1/q", "weight": 3.0, "id": "x"}}) {
+		t.Fatal("step read-back must compare the fields dot sent")
+	}
+}
+
+func TestTestNodeReturnsRefusal(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	if _, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.t.Entry.TokenEnv = "OMNIROUTE_OTHER_TOKEN"
+	t.Setenv("OMNIROUTE_OTHER_TOKEN", "wrong")
+	if _, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil); err == nil {
+		t.Fatal("a refused test must be an error, not a result")
 	}
 }

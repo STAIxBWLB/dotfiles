@@ -103,24 +103,24 @@ func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]
 	return nil, fmt.Errorf("gateway has no node %s. Check the ID with dot ai gateway routes", id)
 }
 
-// TestNode tests the active provider connections of a node, or only the
-// named connection, with POST /api/providers/{id}/test. The result is ok
-// when every tested connection passes, failed when one reports a failed
-// test, and unavailable when nothing could be tested (no active connection,
-// an access refusal, a skipped test or an unreachable route).
-func (m *Manager) TestNode(ctx context.Context, t Target, id, connectionID string) string {
+// TestNode tests the active provider connections of a node, limited to
+// allowed when it is set, with POST /api/providers/{id}/test. The result is
+// ok when every tested connection passes, failed when one reports a failed
+// test, and unavailable when no test ran (no active connection, a skipped
+// test). A refused or failed test request is returned as an error.
+func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []string) (string, error) {
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return "unavailable"
+		return "unavailable", err
 	}
 	tested, failed := 0, false
 	for _, c := range conns {
-		if c.Provider != id || !c.Active || c.ID == "" || connectionID != "" && c.ID != connectionID {
+		if c.Provider != id || !c.Active || c.ID == "" || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
 			continue
 		}
 		raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
 		if err != nil {
-			continue
+			return "unavailable", err
 		}
 		v, _ := raw.(map[string]any)
 		switch testOutcome(v) {
@@ -133,11 +133,11 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id, connectionID strin
 	}
 	switch {
 	case failed:
-		return "failed"
+		return "failed", nil
 	case tested == 0:
-		return "unavailable"
+		return "unavailable", nil
 	}
-	return "ok"
+	return "ok", nil
 }
 
 // testOutcome reads a connection test response. A skipped test, or one with
@@ -225,7 +225,10 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if !applied(node) || !sameExcept(before, after, "baseUrl", "updatedAt", "updated_at") {
 		return res, &ReadBackError{res.Snapshot, "node " + id}
 	}
-	res.Test = m.TestNode(ctx, t, id, "")
+	res.Test, err = m.TestNode(ctx, t, id, nil)
+	if err != nil {
+		return res, fmt.Errorf("node %s was updated, but its connection test could not run: %w", id, err)
+	}
 	return res, nil
 }
 
@@ -268,6 +271,15 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	if res.Snapshot, err = m.snapshot(res.Change, map[string]any{"combo": combo.raw}); err != nil {
 		return res, err
 	}
+	// The models array replaces the stored one, so refuse when the combo
+	// changed since it was read: stale steps would undo that edit.
+	fresh, err := m.combos(ctx, t)
+	if err != nil {
+		return res, err
+	}
+	if now, ok := findCombo(fresh, combo.ID); !ok || !reflect.DeepEqual(now.raw, combo.raw) {
+		return res, fmt.Errorf("combo %s changed while dot was preparing the update. Rerun the command to use its current steps", key)
+	}
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/combos/"+url.PathEscape(combo.ID), map[string]any{"models": models}); err != nil {
 		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
@@ -280,7 +292,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, &ReadBackError{res.Snapshot, "combo " + key}
 	}
 	res.After = got.Targets
-	if !slices.Equal(got.Targets, targets) || !sameExcept(combo.raw, got.raw, "models", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") {
+	if !slices.Equal(got.Targets, targets) || !stepsKept(models, anyList(got.raw["models"])) || !sameExcept(combo.raw, got.raw, "models", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") {
 		return res, &ReadBackError{res.Snapshot, "combo " + key}
 	}
 	return res, nil
@@ -345,7 +357,9 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	// 3.8.53 stores a manual model without its node prefix.
 	if raw, err := m.nodeRaw(ctx, t, node); err == nil {
 		if prefix := str(raw, "prefix"); prefix != "" {
-			model = strings.TrimPrefix(model, prefix+"/")
+			for strings.HasPrefix(model, prefix+"/") {
+				model = strings.TrimPrefix(model, prefix+"/")
+			}
 		}
 	} else {
 		return res, err
@@ -402,4 +416,35 @@ func (m *Manager) manualModels(ctx context.Context, t Target, node string) ([]ma
 		return nil, err
 	}
 	return collection(v, "manual models", "models")
+}
+
+// stepsKept reports whether every field dot sent for each step came back
+// unchanged. The server may add fields of its own.
+func stepsKept(sent, got []any) bool {
+	if len(sent) != len(got) {
+		return false
+	}
+	for i := range sent {
+		want, isObj := sent[i].(map[string]any)
+		if !isObj {
+			continue
+		}
+		have, ok := got[i].(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, v := range want {
+			if !reflect.DeepEqual(normalJSON(v), normalJSON(have[k])) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func normalJSON(v any) any {
+	data, _ := json.Marshal(v)
+	var out any
+	json.Unmarshal(data, &out)
+	return out
 }
