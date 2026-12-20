@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -335,5 +336,23 @@ func TestDoctorFindings(t *testing.T) {
 	}
 	if hasFinding(got, "labels", "g1") {
 		t.Error("a label keyed by a node prefix is in use")
+	}
+}
+
+func TestComboModelsKeepsStepIdentity(t *testing.T) {
+	current := []any{
+		map[string]any{"model": "g1/qwen", "connectionId": "a"},
+		map[string]any{"model": "g1/qwen", "connectionId": "b"},
+		map[string]any{"comboName": "fallback"},
+		map[string]any{"providerId": "g2", "modelPattern": "*"},
+	}
+	targets := []string{"g2/*", "combo:fallback", "g1/qwen", "g1/qwen"}
+	got := comboModels(current, targets)
+	want := []any{current[3], current[2], current[0], current[1]}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("steps lost identity: %v", got)
+	}
+	if c := comboFrom(map[string]any{"id": "x", "models": current}); !slices.Equal(c.Targets, []string{"g1/qwen", "g1/qwen", "combo:fallback", "g2/*"}) {
+		t.Fatalf("targets: %v", c.Targets)
 	}
 }

@@ -180,12 +180,9 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, errors.New("combo set needs at least one target. Pass the ordered targets")
 	}
 	for _, target := range targets {
-		if err := validID("target", target); err != nil {
-			return res, err
+		if !safeTarget.MatchString(target) {
+			return res, errors.New("invalid combo target. Use a target shown by dot ai gateway routes")
 		}
-	}
-	if dup := duplicate(targets); dup != "" {
-		return res, fmt.Errorf("target %s appears twice. Pass each target once", dup)
 	}
 	combos, err := m.combos(ctx, t)
 	if err != nil {
@@ -235,25 +232,19 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	return res, nil
 }
 
-func duplicate(items []string) string {
-	seen := map[string]bool{}
-	for _, item := range items {
-		if seen[item] {
-			return item
-		}
-		seen[item] = true
-	}
-	return ""
-}
+// safeTarget also admits combo:<name> references and provider wildcards.
+var safeTarget = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._:/@*-]{0,199}$`)
 
 // comboModels builds the complete ordered models array. Existing entries keep
 // their object form and fields; new entries follow the combo's form.
 func comboModels(current any, targets []string) []any {
-	existing := map[string]any{}
+	// Each existing step is reused once, in order, so steps that share a
+	// target (one model on several connections) keep their own identity.
+	existing := map[string][]any{}
 	objects := false
 	for _, item := range anyList(current) {
 		if target := targetOf(item); target != "" {
-			existing[target] = item
+			existing[target] = append(existing[target], item)
 		}
 		if _, ok := item.(map[string]any); ok {
 			objects = true
@@ -262,8 +253,11 @@ func comboModels(current any, targets []string) []any {
 	out := make([]any, 0, len(targets))
 	for _, target := range targets {
 		switch {
-		case existing[target] != nil:
-			out = append(out, existing[target])
+		case len(existing[target]) > 0:
+			out = append(out, existing[target][0])
+			existing[target] = existing[target][1:]
+		case strings.HasPrefix(target, "combo:"):
+			out = append(out, map[string]any{"comboName": strings.TrimPrefix(target, "combo:")})
 		case objects:
 			out = append(out, map[string]any{"model": target})
 		default:

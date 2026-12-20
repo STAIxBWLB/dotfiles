@@ -213,6 +213,12 @@ func targetOf(item any) string {
 	case string:
 		return v
 	case map[string]any:
+		if name := str(v, "comboName", "combo"); name != "" {
+			return "combo:" + name
+		}
+		if provider, pattern := str(v, "providerId"), str(v, "modelPattern"); provider != "" && pattern != "" {
+			return provider + "/" + pattern
+		}
 		return str(v, "model", "id", "target")
 	}
 	return ""
