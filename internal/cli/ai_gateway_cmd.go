@@ -317,7 +317,9 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	findings := m.Checks(cmd.Context(), target, gatewayDoctorInput(cmd, settings))
+	input := gatewayDoctorInput(cmd, settings)
+	input.RunTests = true
+	findings := m.Checks(cmd.Context(), target, input)
 	if findings == nil {
 		findings = []aigateway.Finding{}
 	}

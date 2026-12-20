@@ -31,6 +31,9 @@ type DoctorInput struct {
 	UnusedLabels []string // location map keys no agent matched (#663 unused)
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
+	// RunTests runs connection tests (doctor). Status leaves it false: a test
+	// writes its result to the connection record, so status reads stored results.
+	RunTests bool
 }
 
 // Checks reports the route-level doctor findings for one gateway.
@@ -72,6 +75,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 	}
 	routes, err := m.Routes(ctx, t)
+	var conns []connection
+	if err == nil {
+		conns, err = m.connections(ctx, t)
+	}
 	if err != nil {
 		add("routes", "", err.Error(), true)
 		return out
@@ -84,9 +91,25 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if !ok {
 			continue
 		}
-		if !node.Active {
-			add("combo", c.label(), fmt.Sprintf("first target %s is on inactive node %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
-		} else if m.TestNode(ctx, t, node.ID) == "failed" {
+		pinned := ""
+		if first, isObj := anyList(c.raw["models"])[0].(map[string]any); isObj {
+			pinned = str(first, "connectionId", "connection_id")
+		}
+		active := node.Active
+		if pinned != "" {
+			active = slices.ContainsFunc(conns, func(x connection) bool { return x.ID == pinned && x.Active })
+		}
+		result := "unavailable"
+		switch {
+		case !active:
+		case in.RunTests:
+			result = m.TestNode(ctx, t, node.ID, pinned)
+		default:
+			result = storedResult(conns, node.ID, pinned)
+		}
+		if !active {
+			add("combo", c.label(), fmt.Sprintf("first target %s is on an inactive node or connection (%s). Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
+		} else if result == "failed" {
 			add("combo", c.label(), fmt.Sprintf("first target %s fails its node test on %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
 		}
 	}
@@ -182,4 +205,21 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 
 func normalURL(raw string) string {
 	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+// storedResult reads the last stored test status without running a test.
+func storedResult(conns []connection, node, pinned string) string {
+	result := "unavailable"
+	for _, c := range conns {
+		if c.Provider != node || !c.Active || pinned != "" && c.ID != pinned {
+			continue
+		}
+		switch strings.ToLower(c.Test) {
+		case "error", "failed", "expired", "unavailable", "invalid":
+			return "failed"
+		case "active", "ok", "success", "valid":
+			result = "ok"
+		}
+	}
+	return result
 }

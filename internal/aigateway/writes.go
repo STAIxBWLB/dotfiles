@@ -38,7 +38,9 @@ func (e *ReadBackError) Error() string {
 	return fmt.Sprintf("read-back of %s does not match the requested change. Restore from snapshot %s and retry", e.What, e.Snapshot)
 }
 
-var secretKey = regexp.MustCompile(`(?i)key|token|secret|password|passwd|header|auth|credential|cookie`)
+// secretKey matches field names that can hold a credential. Numeric limits
+// such as inputTokenLimit are kept.
+var secretKey = regexp.MustCompile(`(?i)(^|[_-]|[a-z])(api[_-]?key|key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|password|passwd|headers?|authorization|auth|credentials?|cookies?)$`)
 
 // redact removes every field whose name can hold a credential, recursively.
 func redact(v any) any {
@@ -101,48 +103,61 @@ func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]
 	return nil, fmt.Errorf("gateway has no node %s. Check the ID with dot ai gateway routes", id)
 }
 
-// TestNode tests each active provider connection of a node with
-// POST /api/providers/{id}/test. It returns ok when one passes, failed when
-// all fail, and unavailable when the node has no active connection or the
-// test route cannot be reached.
-func (m *Manager) TestNode(ctx context.Context, t Target, id string) string {
+// TestNode tests the active provider connections of a node, or only the
+// named connection, with POST /api/providers/{id}/test. The result is ok
+// when every tested connection passes, failed when one reports a failed
+// test, and unavailable when nothing could be tested (no active connection,
+// an access refusal, a skipped test or an unreachable route).
+func (m *Manager) TestNode(ctx context.Context, t Target, id, connectionID string) string {
 	conns, err := m.connections(ctx, t)
 	if err != nil {
 		return "unavailable"
 	}
-	result := "unavailable"
+	tested, failed := 0, false
 	for _, c := range conns {
-		if c.Provider != id || !c.Active || c.ID == "" {
+		if c.Provider != id || !c.Active || c.ID == "" || connectionID != "" && c.ID != connectionID {
 			continue
 		}
 		raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
-		var he *HTTPError
-		switch {
-		case errors.As(err, &he) && he.Status >= 400 && he.Status < 500 && he.Status != 404:
-			result = "failed"
-			continue
-		case err != nil:
+		if err != nil {
 			continue
 		}
 		v, _ := raw.(map[string]any)
-		if testPassed(v) {
-			return "ok"
+		switch testOutcome(v) {
+		case "ok":
+			tested++
+		case "failed":
+			tested++
+			failed = true
 		}
-		result = "failed"
 	}
-	return result
+	switch {
+	case failed:
+		return "failed"
+	case tested == 0:
+		return "unavailable"
+	}
+	return "ok"
 }
 
-func testPassed(v map[string]any) bool {
-	if v == nil || str(v, "error") != "" {
-		return false
+// testOutcome reads a connection test response. A skipped test, or one with
+// no explicit result, did not run.
+func testOutcome(v map[string]any) string {
+	if v == nil {
+		return "unavailable"
+	}
+	if b, _ := v["skipped"].(bool); b {
+		return "unavailable"
 	}
 	for _, key := range []string{"valid", "ok", "success", "healthy"} {
 		if b, isBool := v[key].(bool); isBool {
-			return b
+			if b {
+				return "ok"
+			}
+			return "failed"
 		}
 	}
-	return false
+	return "unavailable"
 }
 
 // nodeUpdateFields are the fields 3.8.53's PUT /api/provider-nodes/{id}
@@ -167,7 +182,11 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if err != nil {
 		return res, err
 	}
-	res.Before = nodeFrom(before, nil)
+	conns, err := m.connections(ctx, t)
+	if err != nil {
+		return res, err
+	}
+	res.Before = nodeFrom(before, conns)
 	body := map[string]any{}
 	for _, field := range nodeUpdateFields {
 		if v, ok := before[field]; ok && v != nil {
@@ -185,6 +204,15 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if res.Snapshot, err = m.snapshot(change, map[string]any{"node": before}); err != nil {
 		return res, err
 	}
+	// PUT replaces every editable field, so refuse when the node changed
+	// since it was read: the body would undo that edit.
+	current, err := m.nodeRaw(ctx, t, id)
+	if err != nil {
+		return res, err
+	}
+	if !reflect.DeepEqual(current, before) {
+		return res, fmt.Errorf("node %s changed while dot was preparing the update. Rerun the command to use its current settings", id)
+	}
 	if _, err := m.api(ctx, t, http.MethodPut, "/api/provider-nodes/"+url.PathEscape(id), body); err != nil {
 		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
@@ -192,12 +220,12 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if err != nil {
 		return res, &ReadBackError{res.Snapshot, "node " + id}
 	}
-	node := nodeFrom(after, nil)
+	node := nodeFrom(after, conns)
 	res.After = node
 	if !applied(node) || !sameExcept(before, after, "baseUrl", "updatedAt", "updated_at") {
 		return res, &ReadBackError{res.Snapshot, "node " + id}
 	}
-	res.Test = m.TestNode(ctx, t, id)
+	res.Test = m.TestNode(ctx, t, id, "")
 	return res, nil
 }
 
@@ -313,6 +341,14 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	}
 	if contextWindow < 0 || contextWindow > 1<<53-1 {
 		return res, errors.New("invalid --context. Pass a positive token count")
+	}
+	// 3.8.53 stores a manual model without its node prefix.
+	if raw, err := m.nodeRaw(ctx, t, node); err == nil {
+		if prefix := str(raw, "prefix"); prefix != "" {
+			model = strings.TrimPrefix(model, prefix+"/")
+		}
+	} else {
+		return res, err
 	}
 	before, err := m.manualModels(ctx, t, node)
 	if err != nil {

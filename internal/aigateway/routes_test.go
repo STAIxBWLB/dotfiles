@@ -330,7 +330,7 @@ func TestDoctorFindings(t *testing.T) {
 	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{
 		{"qwen", f.t.Entry.URL, "gone-model"},
 		{"pi", "http://elsewhere:1/v1", "x"},
-	}, UnusedLabels: []string{"g1", "stale-key"}})
+	}, UnusedLabels: []string{"g1", "stale-key"}, RunTests: true})
 	for _, want := range [][2]string{{"bridges", "vision"}, {"bridges", "audio"}, {"bind", "0.0.0.0"}, {"combo", "coding"}, {"combo", "slow"}, {"agent", "qwen"}, {"agent", "pi"}, {"labels", "stale-key"}} {
 		if !hasFinding(got, want[0], want[1]) {
 			t.Errorf("missing finding %v in %+v", want, got)
@@ -418,5 +418,47 @@ func TestDoctorLabelsCheckOtherGateways(t *testing.T) {
 	got = f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}, InputErrors: []string{"bad.json unreadable"}})
 	if hasFinding(got, "labels", "stale") || !slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "labels" && !x.Fails }) || !hasFinding(got, "inputs", "") {
 		t.Fatalf("unreadable gateway must downgrade, input errors must fail: %+v", got)
+	}
+}
+
+func TestStatusChecksRunNoConnectionTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if strings.Contains(f.requests(t), "/test") || hasFinding(got, "combo", "coding") {
+		t.Fatalf("status checks must read stored results only: %+v %s", got, f.requests(t))
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error"}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("a stored failed test must be reported: %+v", got)
+	}
+}
+
+func TestDoctorTestsPinnedConnection(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[
+ {"id":"good","provider":"gpu1","isActive":true},{"id":"bad","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[{"model":"g1/qwen","connectionId":"bad"}]}]`, 0600)
+	put(t, filepath.Join(f.dir, "fail-bad"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !hasFinding(got, "combo", "coding") || strings.Contains(f.requests(t), "/api/providers/good/test") {
+		t.Fatalf("doctor must test only the pinned connection: %+v", got)
+	}
+}
+
+func TestModelAddStripsNodePrefix(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if _, err := f.m.ModelAdd(context.Background(), f.t, "gpu1", "g1/qwen", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "manual.json")), `"id":"qwen"`) {
+		t.Fatal("model add must send the ID without the node prefix")
+	}
+}
+
+func TestRedactKeepsLimits(t *testing.T) {
+	got := redact(map[string]any{"inputTokenLimit": 1.0, "outputTokenLimit": 2.0, "apiKey": "x", "customHeaders": map[string]any{}, "accessToken": "y"}).(map[string]any)
+	if len(got) != 2 || got["inputTokenLimit"] == nil || got["outputTokenLimit"] == nil {
+		t.Fatalf("redaction: %v", got)
 	}
 }
