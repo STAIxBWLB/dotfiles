@@ -23,6 +23,7 @@ const DefaultTimeout = 20 * time.Second
 
 type Options struct {
 	Home         string
+	ExplicitHome bool
 	LocationFile string
 	Probe        bool
 	History      bool
@@ -178,7 +179,10 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 	var results []probeResult
 	save := false
 	if opts.Probe {
-		probes := probeCache{}
+		probes := newProbeCache()
+		if opts.ExplicitHome {
+			probes.commandHome = opts.Home
+		}
 		results = make([]probeResult, len(targets))
 		for i, t := range targets {
 			results[i] = probes.run(ctx, t, opts.Timeout)
@@ -223,7 +227,8 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 		row.Location = row.location(locations)
 		if !row.ObservedAt.IsZero() {
 			row.AgeSeconds = max(0, int64(time.Since(row.ObservedAt).Seconds()))
-			row.LabelMismatch = row.Label != "" && !strings.Contains(strings.ToLower(row.Label), strings.ToLower(path.Base(row.ResolvedModel)))
+			row.LabelMismatch = row.ResolvedModel != "" && row.Label != "" &&
+				!strings.Contains(strings.ToLower(row.Label), strings.ToLower(path.Base(row.ResolvedModel)))
 		}
 		// A concurrent probe can refresh this alias or switch the agent
 		// to another one. In either case compare our sample against the
@@ -247,6 +252,10 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 			baseline = initial
 		}
 		changes := baseline.compare(row, fresh)
+		if row.Status == "" && !opts.Probe && t.keyCommand != nil {
+			// The pi key comes from a command, which runs only with --probe.
+			row.Status = "key-command"
+		}
 		if row.Status == "" {
 			switch {
 			case len(changes) > 0:

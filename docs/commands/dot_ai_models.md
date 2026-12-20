@@ -12,7 +12,11 @@ server (for example https://llm.example) under locations in
 ~/.config/dotfiles/ai-locations.yaml. The first matching key in that order wins.
 
 --probe sends one chat completion with max_tokens set to 1 for each distinct
-endpoint, model and key. This can incur charges. Successful observations and
+endpoint, model, key and header set. This can incur charges. The request
+carries the provider headers OpenCode's config sets (options.headers), and a
+pi key written as !command is read by running that command, only with --probe
+and never with --dry-run. Header values, the command and its output are never
+printed or saved. Successful observations and
 the last 50 changes are kept locally. --dry-run skips probes and writes.
 
 ```

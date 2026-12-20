@@ -104,7 +104,7 @@ func TestModels645PiCommand(t *testing.T) {
 	if len(errs) != 0 || len(targets) != 1 {
 		t.Fatal("pi route missing")
 	}
-	report := inspectFixture(t, Options{Home: home, Probe: true}, targets...)
+	report := inspectFixture(t, Options{Home: home}, targets...)
 	if report.Agents[0].Status != "key-command" {
 		t.Error("expected a distinct command status")
 	}

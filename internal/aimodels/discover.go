@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,13 +27,26 @@ type KeySource struct {
 
 // Target is the endpoint and model one agent is configured to use.
 type Target struct {
-	Agent      string // "qwen", "pi", "jcode", "opencode"
-	BaseURL    string // as configured, e.g. http://host:port/v1
-	Model      string // model id sent to the endpoint
-	Label      string // display name from the agent config, may be empty
-	Key        KeySource
-	Source     string // config file the target came from
-	keyCommand bool   // pi command present, without retaining its text
+	Agent   string // "qwen", "pi", "jcode", "opencode"
+	BaseURL string // as configured, e.g. http://host:port/v1
+	Model   string // model id sent to the endpoint
+	Label   string // display name from the agent config, may be empty
+	Key     KeySource
+	Source  string // config file the target came from
+	// A non-nil command records pi's `!` even when no text follows it.
+	// Only a probe runs it. Its text must stay out of reports and state.
+	keyCommand *string
+	// headers are opencode provider headers, resolved only by a probe.
+	headers []providerHeader
+}
+
+// providerHeader is one opencode provider header. The value is kept in its
+// unresolved form ({env:NAME}, {file:path} or a literal) and is never printed.
+type providerHeader struct {
+	Name   string
+	Value  KeySource
+	Source string // config file that set this header
+	broken bool   // a form discovery cannot resolve, such as a mixed substitution
 }
 
 // Discover reads each agent's config under home, honoring the home override
@@ -436,7 +451,9 @@ func discoverPi(dir string) ([]Target, error) {
 		return nil, nil
 	}
 	target := Target{Agent: "pi", BaseURL: provider.BaseURL, Model: settings.DefaultModel, Source: modelsPath}
-	target.keyCommand = strings.HasPrefix(provider.APIKey, "!")
+	if command, ok := strings.CutPrefix(provider.APIKey, "!"); ok {
+		target.keyCommand = &command
+	}
 	target.Key = piKey(provider.APIKey)
 	for _, model := range provider.Models {
 		if model.ID != settings.DefaultModel {
@@ -456,11 +473,11 @@ func discoverPi(dir string) ([]Target, error) {
 	return []Target{target}, nil
 }
 
-// piKey recognizes the key forms pi's models.json holds that KeySource can
-// carry. pi expands `$NAME` and `${NAME}` from the environment and runs a value
-// with a leading `!` as a command. Discovery only records the command marker
-// on Target and leaves its KeySource empty. It undoes pi's `$$` and `$!`
-// escapes in literal keys.
+// piKey recognizes pi's `$NAME` and `${NAME}` environment references and
+// undoes the `$$` and `$!` escapes in literal keys. For a leading `!`,
+// discoverPi keeps the full command text after `!` in Target.keyCommand
+// for probing and leaves KeySource empty. Never persist, report or log
+// the command text.
 func piKey(value string) KeySource {
 	if value == "" || strings.HasPrefix(value, "!") {
 		return KeySource{}
@@ -622,8 +639,9 @@ type opencodeSettings struct {
 
 type opencodeProvider struct {
 	Options struct {
-		BaseURL string `json:"baseURL"`
-		APIKey  string `json:"apiKey"`
+		BaseURL string            `json:"baseURL"`
+		APIKey  string            `json:"apiKey"`
+		Headers map[string]string `json:"headers"`
 	} `json:"options"`
 	Models map[string]opencodeModel `json:"models"`
 }
@@ -655,6 +673,7 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 	// edits when the reported endpoint is wrong.
 	settings := opencodeSettings{Provider: map[string]opencodeProvider{}}
 	endpointSource := map[string]string{}
+	headerSource := map[string]map[string]string{}
 	for _, name := range []string{"config.json", "opencode.json", "opencode.jsonc"} {
 		path := filepath.Join(dir, name)
 		data, present, err := readAgentFile(path)
@@ -672,15 +691,16 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 		if err := json.Unmarshal(document, &layer); err != nil {
 			return nil, unreadableConfig(path, err)
 		}
-		mergeOpencode(&settings, layer, path, endpointSource)
+		mergeOpencode(&settings, layer, path, endpointSource, headerSource)
 	}
-	return opencodeTarget(settings, endpointSource, home), nil
+	return opencodeTarget(settings, endpointSource, headerSource, home), nil
 }
 
 // mergeOpencode layers one opencode config file over what the earlier files
 // set. Only the keys discovery reports are merged: the selected model, and each
-// provider's endpoint, key and model labels.
-func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, endpointSource map[string]string) {
+// provider's endpoint, key, headers (per header name) and model labels.
+// headerSource records the file each provider header came from.
+func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, endpointSource map[string]string, headerSource map[string]map[string]string) {
 	if layer.Model != "" {
 		into.Model = layer.Model
 	}
@@ -692,6 +712,26 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 		}
 		if provider.Options.APIKey != "" {
 			current.Options.APIKey = provider.Options.APIKey
+		}
+		// HTTP field names are case-insensitive, so a later layer that
+		// spells a header differently still replaces the earlier one. Within
+		// one file, spellings apply in sorted order so the result is stable.
+		spellings := make([]string, 0, len(provider.Options.Headers))
+		for name := range provider.Options.Headers {
+			spellings = append(spellings, name)
+		}
+		sort.Strings(spellings)
+		for _, spelling := range spellings {
+			value := provider.Options.Headers[spelling]
+			name := http.CanonicalHeaderKey(spelling)
+			if current.Options.Headers == nil {
+				current.Options.Headers = map[string]string{}
+			}
+			if headerSource[providerName] == nil {
+				headerSource[providerName] = map[string]string{}
+			}
+			current.Options.Headers[name] = value
+			headerSource[providerName][name] = path
 		}
 		for modelKey, model := range provider.Models {
 			merged := current.Models[modelKey]
@@ -710,7 +750,7 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 	}
 }
 
-func opencodeTarget(settings opencodeSettings, endpointSource map[string]string, home string) []Target {
+func opencodeTarget(settings opencodeSettings, endpointSource map[string]string, headerSource map[string]map[string]string, home string) []Target {
 	providerName, modelKey, ok := strings.Cut(settings.Model, "/")
 	if !ok || providerName == "" || modelKey == "" {
 		return nil
@@ -729,23 +769,45 @@ func opencodeTarget(settings opencodeSettings, endpointSource map[string]string,
 	}
 	// All merged layers live in the same config directory. Keep only the
 	// path until a probe is requested. Mixed substitutions stay unsupported.
-	if name, ok := envReference(provider.Options.APIKey); ok {
-		target.Key.Env = name
-	} else if ref, ok := strings.CutPrefix(provider.Options.APIKey, "{file:"); ok {
+	target.Key, _ = opencodeValue(provider.Options.APIKey, target.Source, home)
+	names := make([]string, 0, len(provider.Options.Headers))
+	for name := range provider.Options.Headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		source := headerSource[providerName][name]
+		value, ok := opencodeValue(provider.Options.Headers[name], source, home)
+		target.headers = append(target.headers, providerHeader{Name: name, Value: value, Source: source, broken: !ok})
+	}
+	return []Target{target}
+}
+
+// opencodeValue reads the value forms opencode accepts for a key or header:
+// exactly one {env:NAME}, exactly one {file:path} (~/, absolute or relative to
+// the config file that set it), or a literal without `{`. ok is false for any
+// other nonempty form.
+func opencodeValue(value, configFile, home string) (KeySource, bool) {
+	if name, ok := envReference(value); ok {
+		return KeySource{Env: name}, true
+	}
+	if ref, ok := strings.CutPrefix(value, "{file:"); ok {
 		if path, whole := strings.CutSuffix(ref, "}"); whole && !strings.ContainsRune(path, '}') {
 			switch {
 			case strings.HasPrefix(path, "~/"):
-				target.Key.File = filepath.Join(home, path[2:])
+				return KeySource{File: filepath.Join(home, path[2:])}, true
 			case filepath.IsAbs(path):
-				target.Key.File = path
+				return KeySource{File: path}, true
 			case path != "":
-				target.Key.File = filepath.Join(filepath.Dir(target.Source), path)
+				return KeySource{File: filepath.Join(filepath.Dir(configFile), path)}, true
 			}
 		}
-	} else if provider.Options.APIKey != "" && !strings.Contains(provider.Options.APIKey, "{") {
-		target.Key.Literal = provider.Options.APIKey
+		return KeySource{}, false
 	}
-	return []Target{target}
+	if !strings.Contains(value, "{") {
+		return KeySource{Literal: value}, true
+	}
+	return KeySource{}, false
 }
 
 var errAgentFileTooLarge = errors.New("file larger than 4 MiB. To retry, trim the file or move it aside")
