@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 func TestLabelMapFieldOrder(t *testing.T) {
@@ -100,6 +101,7 @@ func TestLabelMapRefusalsAndSymlink(t *testing.T) {
 	for _, malformed := range []string{
 		"locations: {x: ''}\n", "locations: {x: {}}\n", "locations: {x: {unknown: private-marker}}\n",
 		"locations: {x: A, x: B}\n", "locations: {}\nother: private-marker\n", "- locations\n",
+		"locations: {x: null}\n", "locations: {x: {location: null}}\n",
 	} {
 		modelFile(t, file, malformed)
 		_, warning := readLocations(file)
@@ -346,8 +348,8 @@ func TestLabelsRejectInvalidOperations(t *testing.T) {
 		want string
 	}{
 		{LabelEdit{Action: "set", Key: " "}, "nonempty"},
-		{LabelEdit{Action: "set", Key: "route", Fields: map[string]string{"unknown": "Lab"}}, "valid names"},
-		{LabelEdit{Action: "set", Key: "route", Fields: map[string]string{fieldLocation: ""}}, "nonempty values"},
+		{LabelEdit{Action: "set", Key: "route", Fields: map[string]string{"unknown": "Lab"}}, "invalid label fields"},
+		{LabelEdit{Action: "set", Key: "route", Fields: map[string]string{fieldLocation: ""}}, "nonempty value"},
 		{LabelEdit{Action: "set", Key: "route"}, "at least one"},
 		{LabelEdit{Action: "adopt"}, "unsupported model state"},
 		{LabelEdit{Action: "unknown"}, "unknown label operation"},
@@ -544,5 +546,81 @@ func TestLabelsSetRejectsDanglingLinksWithoutFilename(t *testing.T) {
 				t.Fatalf("invalid destination created a file: %v", err)
 			}
 		})
+	}
+}
+
+func TestStringLocationMapKeepsLegacyScalarAndAliasValues(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "labels.yaml")
+	const fixture = `locations:
+  primary: &room "Lab"
+  reused: *room
+  number: 0x10
+  enabled: true
+  ratio: 1.50
+`
+	modelFile(t, file, fixture)
+	var legacy struct{ Locations map[string]string }
+	if err := yaml.Unmarshal([]byte(fixture), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	m, warning := readLocations(file)
+	if warning != "" || m == nil {
+		t.Fatalf("legacy map was refused: %s", warning)
+	}
+	for key, want := range legacy.Locations {
+		a := Agent{Observation: Observation{Provider: key}}
+		if got, matched := a.location(m); got != want || matched != key {
+			t.Errorf("%q: got (%q, %q), legacy label %q", key, got, matched, want)
+		}
+	}
+	opts := Options{Home: home, LocationFile: file}
+	if _, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: "set", Key: "reused", Fields: map[string]string{fieldLocation: "Other"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := labelFile(t, file); !strings.Contains(got, `primary: &room "Lab"`) || !strings.Contains(got, `reused: "Other"`) {
+		t.Fatalf("edit changed the anchor or did not detach the alias: %s", got)
+	}
+}
+
+func TestLabelsEditAliasesInMappingValuesAndKeys(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "labels.yaml")
+	const fixture = `locations:
+  key-source: &selected alternate
+  &field name: &room Lab
+  template: &labels
+    location: *room
+    *field : Model
+  *selected : *labels # alternate route
+`
+	modelFile(t, file, fixture)
+	opts := Options{Home: home, LocationFile: file}
+	for _, edit := range []LabelEdit{
+		{Action: "set", Key: "alternate", Fields: map[string]string{fieldName: "New model"}},
+		{Action: "unset", Key: "alternate", Fields: map[string]string{fieldLocation: ""}},
+	} {
+		if _, err := ManageLabels(t.Context(), opts, nil, edit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, warning := readLocations(file)
+	if warning != "" || m == nil {
+		t.Fatal(warning)
+	}
+	if m.values["template"][fieldLocation] != "Lab" || m.values["template"][fieldName] != "Model" ||
+		m.values["alternate"][fieldLocation] != "" || m.values["alternate"][fieldName] != "New model" {
+		t.Fatalf("editing an alias changed a shared value or lost a field: %#v", m.values)
+	}
+	before := labelFile(t, file)
+	if !strings.Contains(before, "# alternate route") {
+		t.Fatalf("detaching the alias lost its comment: %s", before)
+	}
+	if _, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: "unset", Key: "name"}); err == nil ||
+		!strings.Contains(err.Error(), "Check the YAML anchors and aliases") {
+		t.Fatalf("removal would leave dangling YAML aliases: %v", err)
+	}
+	if after := labelFile(t, file); after != before {
+		t.Fatalf("refused edit replaced the map: %s", after)
 	}
 }

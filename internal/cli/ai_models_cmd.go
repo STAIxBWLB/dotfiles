@@ -138,7 +138,7 @@ func runAIModelLabels(cmd *cobra.Command, args []string) error {
 				edit.Fields[field], _ = cmd.Flags().GetString(flag)
 			} else if edit.Action == "unset" && cmd.Flags().Changed(flag) {
 				if selected, _ := cmd.Flags().GetBool(flag); !selected {
-					return fmt.Errorf("--%s must be enabled to remove that field", flag)
+					return fmt.Errorf("--%s is disabled. Pass --%s without =false to remove that field", flag, flag)
 				}
 				edit.Fields[field] = ""
 			}
@@ -158,7 +158,7 @@ func runAIModelLabels(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%s", modelCell(err.Error()))
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+		return labelOutputError(json.NewEncoder(cmd.OutOrStdout()).Encode(result))
 	}
 	if edit.Action == "list" {
 		table := tabwriter.NewWriter(p.Out, 0, 0, 2, ' ', 0)
@@ -172,7 +172,7 @@ func runAIModelLabels(cmd *cobra.Command, args []string) error {
 				modelCell(row.Name), modelCell(row.ProviderName), modelCell(agents))
 		}
 		if err := table.Flush(); err != nil {
-			return err
+			return labelOutputError(err)
 		}
 		p.Line("Unlabelled agents: %d", result.Unlabelled)
 	}
@@ -182,6 +182,13 @@ func runAIModelLabels(cmd *cobra.Command, args []string) error {
 		} else {
 			p.Line("%s: %s %s", modelCell(change.Agent), change.Status, modelCell(change.Key))
 		}
+	}
+	return nil
+}
+
+func labelOutputError(err error) error {
+	if err != nil {
+		return fmt.Errorf("cannot write labels output: %w. Check the output destination and retry", err)
 	}
 	return nil
 }

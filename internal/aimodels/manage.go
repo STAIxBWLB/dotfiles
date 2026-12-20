@@ -38,16 +38,21 @@ func readLocations(file string) (*locationMap, string) {
 		return nil, ""
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, fmt.Sprintf("cannot read %s. Check read permissions to show locations", file)
+		return nil, fmt.Sprintf("cannot read %s. Use a readable regular file for the location map, then retry", file)
 	}
+	if m := decodeLocations(data); m != nil {
+		return m, ""
+	}
+	return nil, fmt.Sprintf("invalid location map %s. Under locations, use nonempty labels or entries with location, name or provider_name, then retry", file)
+}
+
+func decodeLocations(data []byte) *locationMap {
 	var doc yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	if decoder.Decode(&doc) == nil && decoder.Decode(new(yaml.Node)) == io.EOF {
-		if m := parseLocations(&doc); m != nil {
-			return m, ""
-		}
+	if decoder.Decode(&doc) != nil || decoder.Decode(new(yaml.Node)) != io.EOF {
+		return nil
 	}
-	return nil, fmt.Sprintf("invalid location map %s. Set locations to a mapping of provider IDs, model IDs or servers to labels", file)
+	return parseLocations(&doc)
 }
 
 func parseLocations(doc *yaml.Node) *locationMap {
@@ -55,38 +60,53 @@ func parseLocations(doc *yaml.Node) *locationMap {
 		return nil
 	}
 	root := doc.Content[0].Content
-	if len(root) != 2 || !labelScalar(root[0]) || root[0].Value != "locations" || root[1].Kind != yaml.MappingNode {
+	if len(root) != 2 || scalarLabel(root[0]) != "locations" || labelNode(root[1]).Kind != yaml.MappingNode {
 		return nil
 	}
-	m := &locationMap{doc: doc, entries: root[1], values: map[string]map[string]string{}}
+	m := &locationMap{doc: doc, entries: labelNode(root[1]), values: map[string]map[string]string{}}
 	for i := 0; i < len(m.entries.Content); i += 2 {
-		key, value := m.entries.Content[i], m.entries.Content[i+1]
-		if !labelScalar(key) || m.values[key.Value] != nil {
+		key, value := scalarLabel(m.entries.Content[i]), labelNode(m.entries.Content[i+1])
+		if key == "" || m.values[key] != nil {
 			return nil
 		}
 		fields := map[string]string{}
 		switch {
-		case labelScalar(value):
-			fields[fieldLocation] = value.Value
+		case value.Kind == yaml.ScalarNode:
+			if fields[fieldLocation] = scalarLabel(value); fields[fieldLocation] == "" {
+				return nil
+			}
 		case value.Kind == yaml.MappingNode && len(value.Content) > 0:
 			for j := 0; j < len(value.Content); j += 2 {
-				field, v := value.Content[j], value.Content[j+1]
-				if !labelScalar(field) || !slices.Contains(labelFields[:], field.Value) ||
-					!labelScalar(v) || fields[field.Value] != "" {
+				field, v := scalarLabel(value.Content[j]), scalarLabel(value.Content[j+1])
+				if !slices.Contains(labelFields[:], field) || v == "" || fields[field] != "" {
 					return nil
 				}
-				fields[field.Value] = v.Value
+				fields[field] = v
 			}
 		default:
 			return nil
 		}
-		m.values[key.Value] = fields
+		m.values[key] = fields
 	}
 	return m
 }
 
-func labelScalar(n *yaml.Node) bool {
-	return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!str" && n.Value != ""
+func labelNode(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
+}
+
+func scalarLabel(n *yaml.Node) string {
+	n = labelNode(n)
+	var value string
+	if n.Kind == yaml.ScalarNode {
+		// Use yaml.v3's string decoding so legacy non-null scalars retain
+		// their original text, including numeric and Boolean spellings.
+		_ = n.Decode(&value)
+	}
+	return value
 }
 
 func (m *locationMap) match(a Agent, field string) (value, key string) {
@@ -143,15 +163,15 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 	var result Labels
 	if edit.Action == "set" || edit.Action == "unset" {
 		if strings.TrimSpace(edit.Key) == "" {
-			return result, fmt.Errorf("label key must be nonempty")
+			return result, fmt.Errorf("label key must be nonempty. Pass a provider ID, model ID or server as the key")
 		}
 		for field, value := range edit.Fields {
 			if !slices.Contains(labelFields[:], field) || (edit.Action == "set" && value == "") {
-				return result, fmt.Errorf("label fields must have valid names and nonempty values when set")
+				return result, fmt.Errorf("invalid label fields or empty value. Set a nonempty value with --location, --name or --provider-name")
 			}
 		}
 		if edit.Action == "set" && len(edit.Fields) == 0 {
-			return result, fmt.Errorf("set requires at least one label field")
+			return result, fmt.Errorf("set requires at least one label field. Pass --location, --name or --provider-name with a value")
 		}
 	}
 	file := opts.LocationFile
@@ -233,7 +253,7 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 			result.Changes = append(result.Changes, change)
 		}
 	default:
-		return result, fmt.Errorf("unknown label operation")
+		return result, fmt.Errorf("unknown label operation. Use labels list, set, unset or adopt")
 	}
 	if changed && !edit.DryRun {
 		return result, m.save(file, target)
@@ -277,19 +297,29 @@ func stringNode(value string) *yaml.Node {
 
 func (m *locationMap) edit(key string, fields map[string]string, unset bool) bool {
 	for i := 0; i < len(m.entries.Content); i += 2 {
-		if m.entries.Content[i].Value != key {
+		if scalarLabel(m.entries.Content[i]) != key {
 			continue
 		}
 		if unset && len(fields) == 0 {
 			m.removeKey(i, key)
 			return true
 		}
-		value := m.entries.Content[i+1]
+		original := m.entries.Content[i+1]
+		value := detachedLabelValue(original)
 		if !editLabelValue(value, m.values[key], fields, unset) {
 			return false
 		}
 		if len(m.values[key]) == 0 {
 			m.removeKey(i, key)
+		} else {
+			if original.Kind == yaml.AliasNode && value.Kind == yaml.MappingNode && value.Style&yaml.FlowStyle == 0 && value.LineComment != "" {
+				// Keep the alias's inline comment with the entry key when
+				// expanding it into a block mapping.
+				keyNode := m.entries.Content[i]
+				keyNode.HeadComment = strings.TrimSpace(keyNode.HeadComment + "\n" + value.LineComment)
+				value.LineComment = ""
+			}
+			m.entries.Content[i+1] = value
 		}
 		return true
 	}
@@ -308,6 +338,24 @@ func (m *locationMap) removeKey(i int, key string) {
 	m.entries.Content = slices.Delete(m.entries.Content, i, i+2)
 }
 
+// Editing an alias copies its value into the edited entry. Preserve the
+// original anchors and keep the alias site's comments on the replacement.
+func detachedLabelValue(node *yaml.Node) *yaml.Node {
+	if node.Kind != yaml.AliasNode {
+		return node
+	}
+	value := *labelNode(node)
+	value.Anchor = ""
+	value.HeadComment, value.LineComment, value.FootComment = node.HeadComment, node.LineComment, node.FootComment
+	value.Content = slices.Clone(value.Content)
+	for i, child := range value.Content {
+		copy := *child
+		copy.Anchor = ""
+		value.Content[i] = &copy
+	}
+	return &value
+}
+
 func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bool) bool {
 	if unset {
 		if node.Kind != yaml.MappingNode {
@@ -319,7 +367,7 @@ func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bo
 		}
 		changed := false
 		for i := len(node.Content) - 2; i >= 0; i -= 2 {
-			field := node.Content[i].Value
+			field := scalarLabel(node.Content[i])
 			if _, ok := fields[field]; ok {
 				node.Content = slices.Delete(node.Content, i, i+2)
 				delete(current, field)
@@ -329,7 +377,7 @@ func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bo
 		return changed
 	}
 	if location := fields[fieldLocation]; node.Kind != yaml.MappingNode && len(fields) == 1 && location != "" {
-		if node.Value == location {
+		if current[fieldLocation] == location {
 			return false
 		}
 		node.Kind, node.Tag, node.Value = yaml.ScalarNode, "!!str", location
@@ -352,8 +400,10 @@ func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bo
 		}
 		found := false
 		for i := 0; i < len(node.Content); i += 2 {
-			if node.Content[i].Value == field {
-				node.Content[i+1].Value = value
+			if scalarLabel(node.Content[i]) == field {
+				child := detachedLabelValue(node.Content[i+1])
+				child.Kind, child.Tag, child.Value = yaml.ScalarNode, "!!str", value
+				node.Content[i+1] = child
 				found = true
 				break
 			}
@@ -391,12 +441,12 @@ func resolveLabelPath(file string, links int) (string, error) {
 		sep := strings.LastIndexByte(dest, '/')
 		dir, base := dest[:sep+1], dest[sep+1:]
 		if base == "" || base == "." || base == ".." {
-			return "", fmt.Errorf("label map target must name a file: %s", dest)
+			return "", fmt.Errorf("label map target must name a file: %s. Point ai-locations.yaml at a regular file, then retry", dest)
 		}
 		parent, err := filepath.EvalSymlinks(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
-				err = fmt.Errorf("label map target directory %s does not exist; create it first: %w", dir, err)
+				err = fmt.Errorf("label map target directory %s does not exist; create it first, then retry: %w", dir, err)
 			}
 			return "", err
 		}
@@ -412,14 +462,14 @@ func resolveLabelPath(file string, links int) (string, error) {
 func labelTarget(file string) (string, error) {
 	target, err := resolveLabelPath(file, 40)
 	if err != nil {
-		return "", fmt.Errorf("cannot resolve label map %s: %w", file, err)
+		return "", fmt.Errorf("cannot resolve label map %s: %w. Check the symlink and its target, then retry", file, err)
 	}
 	if info, err := os.Stat(target); err == nil {
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0222 == 0 || unix.Access(target, unix.W_OK) != nil {
-			return "", fmt.Errorf("label map target %s is not a writable regular file", target)
+			return "", fmt.Errorf("label map target %s is not a writable regular file. Make it writable or point ai-locations.yaml at a writable file, then retry", target)
 		}
 	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("cannot inspect label map target %s: %w", target, err)
+		return "", fmt.Errorf("cannot inspect label map target %s: %w. Check its path and permissions, then retry", target, err)
 	}
 
 	// Only a plain map path can reach a parent that still needs creation.
@@ -429,36 +479,47 @@ func labelTarget(file string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("cannot inspect label map parent %s: %w", dir, err)
+			return "", fmt.Errorf("cannot inspect label map parent %s: %w. Check its path and permissions, then retry", dir, err)
 		}
 		if !info.IsDir() || info.Mode().Perm()&0222 == 0 || unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
-			return "", fmt.Errorf("label map target %s has an unwritable parent %s", target, dir)
+			return "", fmt.Errorf("label map target %s has an unwritable parent %s. Make the directory writable or choose another target, then retry", target, dir)
 		}
 		return target, nil
 	}
 }
 
 func (m *locationMap) save(file, target string) error {
+	var buf bytes.Buffer
+	encoder := yaml.NewEncoder(&buf)
+	encoder.SetIndent(2)
+	if err := errors.Join(encoder.Encode(m.doc), encoder.Close()); err != nil || decodeLocations(buf.Bytes()) == nil {
+		return fmt.Errorf("edit would produce an invalid location map %s. Check the YAML anchors and aliases, then retry", file)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".dot-labels-*")
 	if err != nil {
-		return fmt.Errorf("cannot create replacement for label map %s: %w", target, err)
+		return labelWriteError(target, err)
 	}
 	defer os.Remove(tmp.Name())
 	err = tmp.Chmod(0600)
 	if err == nil {
-		encoder := yaml.NewEncoder(tmp)
-		encoder.SetIndent(2)
-		err = errors.Join(encoder.Encode(m.doc), encoder.Close())
+		_, err = tmp.Write(buf.Bytes())
 	}
 	if err := errors.Join(err, tmp.Close()); err != nil {
-		return fmt.Errorf("cannot prepare replacement for label map %s: %w", target, err)
+		return labelWriteError(target, err)
 	}
 	confirmed, err := labelTarget(file)
 	if err != nil {
 		return err
 	}
 	if confirmed != target {
-		return fmt.Errorf("label map target changed at %s", file)
+		return fmt.Errorf("label map target changed at %s. Check where ai-locations.yaml points, then retry", file)
 	}
-	return os.Rename(tmp.Name(), target)
+	return labelWriteError(target, os.Rename(tmp.Name(), target))
+}
+
+func labelWriteError(target string, err error) error {
+	if err != nil {
+		return fmt.Errorf("cannot write label map %s: %w. Check file and directory permissions and available space, then retry", target, err)
+	}
+	return nil
 }
