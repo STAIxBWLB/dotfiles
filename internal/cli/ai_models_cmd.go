@@ -42,7 +42,7 @@ the last 50 changes are kept locally. --dry-run skips probes and writes.`,
 	cmd.Flags().Duration("timeout", aimodels.DefaultTimeout, "time limit per probe")
 	cmd.Flags().Bool("history", false, "include the last 50 recorded changes")
 	cmd.Flags().Bool("json", false, "emit a dot.ai.models/v1 JSON report")
-	cmd.AddCommand(newLabelsCmd())
+	cmd.AddCommand(newLabelsCmd(), newAIModelsNamesCmd())
 	return cmd
 }
 
@@ -77,6 +77,12 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 }
 
 func aiModelInputs(cmd *cobra.Command) (aimodels.Options, []aimodels.Target, []error) {
+	opts, getenv := aiModelOptions(cmd)
+	targets, warnings := aimodels.Discover(opts.Home, getenv)
+	return opts, targets, warnings
+}
+
+func aiModelOptions(cmd *cobra.Command) (aimodels.Options, func(string) string) {
 	home := homeFromCmd(cmd)
 	explicit := homeOverrideFrom(cmd) != ""
 	getenv := os.Getenv
@@ -84,11 +90,92 @@ func aiModelInputs(cmd *cobra.Command) (aimodels.Options, []aimodels.Target, []e
 		// Pinned homes ignore the caller's agent and XDG directories.
 		getenv = func(string) string { return "" }
 	}
-	targets, warnings := aimodels.Discover(home, getenv)
 	return aimodels.Options{
 		Home: home, ExplicitHome: explicit,
 		LocationFile: filepath.Join(config.ConfigHome(home, explicit), "dotfiles", "ai-locations.yaml"),
-	}, targets, warnings
+	}, getenv
+}
+
+func newAIModelsNamesCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use: "names", Short: "Compare or apply configured display names",
+		Example: `dot ai models names --check
+  dot ai models names --apply --dry-run`,
+		Args: cobra.NoArgs, RunE: runAIModelNames,
+	}
+	cmd.Flags().Bool("check", false, "exit 1 when a managed name is missing or differs")
+	cmd.Flags().Bool("json", false, "emit a dot.ai.models.names/v1 report")
+	cmd.Flags().Bool("apply", false, "update managed names in existing agent config entries")
+	cmd.MarkFlagsMutuallyExclusive("apply", "check")
+	cmd.MarkFlagsMutuallyExclusive("apply", "json")
+	return cmd
+}
+
+func runAIModelNames(cmd *cobra.Command, _ []string) error {
+	flags := cmd.Flags()
+	apply, _ := flags.GetBool("apply")
+	dry, _ := flags.GetBool("dry-run")
+	opts, getenv := aiModelOptions(cmd)
+	p := printerFrom(cmd)
+	if apply {
+		result, err := aimodels.ApplyNames(cmd.Context(), opts, getenv, dry)
+		for _, refusal := range result.Refusals {
+			p.Warn("%s", modelCell(refusal.Error()))
+		}
+		if err != nil {
+			return fmt.Errorf("%s", modelCell(err.Error()))
+		}
+		for _, file := range result.Files {
+			for _, row := range file.Rows {
+				p.Line("%s %s: %s -> %s", modelCell(file.File), modelCell(row.SourceField), modelCell(row.Current), modelCell(row.Wanted))
+			}
+			if !dry {
+				p.Line("Updated %s (backup %s).", modelCell(file.File), modelCell(file.Backup))
+			}
+		}
+		switch {
+		case len(result.Files) == 0:
+			p.Line("No config files changed.")
+		case dry:
+			p.Line("Would update %d config file(s).", len(result.Files))
+		default:
+			p.Line("Updated %d config file(s). Agents show the new names after their next launch.", len(result.Files))
+		}
+		if len(result.Refusals) > 0 {
+			return fmt.Errorf("some agent configs were refused. Address the reported errors and retry")
+		}
+		return nil
+	}
+
+	report, err := aimodels.ModelNames(opts, getenv)
+	for _, warning := range report.Warnings {
+		p.Warn("%s", modelCell(warning.Error()))
+	}
+	if err != nil {
+		return fmt.Errorf("%s", modelCell(err.Error()))
+	}
+	if asJSON, _ := flags.GetBool("json"); asJSON {
+		err = json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+	} else {
+		table := tabwriter.NewWriter(p.Out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(table, "AGENT	SCOPE	CONFIGURED	CURRENT NAME	WANTED NAME	STATUS")
+		for _, row := range report.Rows {
+			fmt.Fprintf(table, "%s	%s	%s	%s	%s	%s\n", modelCell(row.Agent), row.Scope, modelCell(row.Configured),
+				modelCell(row.Current), modelCell(row.Wanted), row.Status)
+		}
+		err = table.Flush()
+	}
+	if err != nil {
+		return fmt.Errorf("cannot write names report: %w. Check the output destination and retry", err)
+	}
+	if check, _ := flags.GetBool("check"); check {
+		for _, row := range report.Rows {
+			if row.NeedsChange() {
+				return fmt.Errorf("managed display names differ. Review the report and run dot ai models names --apply to update them")
+			}
+		}
+	}
+	return nil
 }
 
 func newLabelsCmd() *cobra.Command {

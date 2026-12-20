@@ -1,0 +1,1 @@
+{"schema":"dot.ai.models.names/v1","rows":[{"agent":"opencode","scope":"model","configured":"coding","current_name":"Coding alias","wanted_name":"","status":"not-managed","matched_key":"","source_file":"@HOME@/.config/opencode/opencode.json","source_field":"/provider/lab/models/coding/name"}]}

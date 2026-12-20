@@ -198,6 +198,12 @@ Dot-owned state trees:
   `dotfiles/ai-locations.yaml` map in the selected config directory.
   They replace the map atomically at mode 0600 and follow a symlink to
   its target. `labels list` and dry runs read local files only.
+- `dot ai models names --apply` can replace or add one `name` field
+  per existing model entry in Qwen `settings.json`, pi `models.json`,
+  jcode `config.toml` and OpenCode's merged JSON/JSONC configs. It can
+  also edit provider names in pi and OpenCode. Each replacement follows
+  symlinks to the target and creates one owner-only `.bak-<timestamp>`
+  copy alongside the target. Reports and dry runs only read these files.
 - `~/.local/share/dotfiles/ai/models.json` is the only state file written
   by `dot ai models --probe`. It stores machine-local observations and
   the last 50 changes, outside the AI backup and sync sets. It contains
