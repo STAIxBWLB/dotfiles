@@ -445,6 +445,6 @@ func stepsKept(sent, got []any) bool {
 func normalJSON(v any) any {
 	data, _ := json.Marshal(v)
 	var out any
-	json.Unmarshal(data, &out)
+	_ = json.Unmarshal(data, &out)
 	return out
 }
