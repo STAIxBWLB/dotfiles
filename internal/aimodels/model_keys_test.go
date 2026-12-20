@@ -91,6 +91,34 @@ func TestModels645OpenCodeOversizedFile(t *testing.T) {
 	}
 }
 
+func TestModels645PiCommand(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".pi", "agent")
+	marker := filepath.Join(home, "command-ran")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	modelFile(t, filepath.Join(dir, "settings.json"), `{"defaultProvider":"lab","defaultModel":"coding"}`)
+	modelFile(t, filepath.Join(dir, "models.json"), fmt.Sprintf(`{"providers":{"lab":{"baseUrl":%q,"apiKey":%q}}}`, server.URL, "!touch "+marker))
+	targets, errs := Discover(home, func(string) string { return "" })
+	if len(errs) != 0 || len(targets) != 1 {
+		t.Fatal("pi route missing")
+	}
+	report := inspectFixture(t, Options{Home: home}, targets...)
+	if report.Agents[0].Status != "key-command" {
+		t.Error("expected a distinct command status")
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(raw), marker) || calls.Load() != 0 {
+		t.Error("printed command or sent a request")
+	}
+	for _, name := range []string{marker, filepath.Join(home, ".local")} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Fatal("executed a command or wrote state")
+		}
+	}
+}
+
 func TestModels645NonRegularKey(t *testing.T) {
 	home := t.TempDir()
 	file := filepath.Join(home, "pipe")

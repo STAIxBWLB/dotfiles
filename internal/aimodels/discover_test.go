@@ -122,7 +122,7 @@ func TestDiscoverMalformedConfigKeepsReading(t *testing.T) {
 			Label:      "Malformed Neighbor Combo",
 			Key:        KeySource{},
 			Source:     filepath.Join(home, ".pi", "agent", "models.json"),
-			keyCommand: "security find-generic-password -s test-fixture -w",
+			keyCommand: new("security find-generic-password -s test-fixture -w"),
 		},
 		{
 			Agent:   "opencode",

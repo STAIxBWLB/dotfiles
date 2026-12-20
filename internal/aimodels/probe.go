@@ -43,24 +43,25 @@ func readOpencodeFile(path string) (string, error) {
 	return jsTrim(string(data)), nil
 }
 
-// resolveHeaders resolves each opencode provider header. On failure it
-// returns the header that could not be resolved, never its value.
-// wireHeader is a resolved header as sent. secret marks a value that may be a
-// credential: one read from the environment or a file, or a long literal.
+// wireHeader contains only headers that the probe actually sends.
 type wireHeader struct {
 	name, value string
-	secret      bool
 }
 
-// minSecretLiteral is the shortest literal header value treated as a
-// credential. Shorter literals such as a route or tenant name commonly
-// appear in model metadata and are not redacted.
-const minSecretLiteral = 16
+// Go computes the framing from the request and ignores Header.Set for it.
+func transportOwnedHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Content-Length", "Transfer-Encoding", "Trailer":
+		return true
+	}
+	return false
+}
 
+// Resolve values once for the request, cache key and response filter.
 func (t Target) resolveHeaders() ([]wireHeader, *providerHeader) {
 	resolved := make([]wireHeader, 0, len(t.headers))
 	for i, h := range t.headers {
-		if h.broken {
+		if h.broken || transportOwnedHeader(h.Name) {
 			return nil, &t.headers[i]
 		}
 		var value string
@@ -80,17 +81,20 @@ func (t Target) resolveHeaders() ([]wireHeader, *providerHeader) {
 		default:
 			value = h.Value.Literal
 		}
-		// The HTTP writer trims surrounding whitespace; redact what is sent.
-		value = strings.Trim(value, " \t")
-		secret := h.Value.Literal == "" || len(value) >= minSecretLiteral
-		resolved = append(resolved, wireHeader{h.Name, value, secret})
+		if !dotOwnedHeader(h.Name) {
+			// Match the HTTP writer's trimming before filtering echoes.
+			resolved = append(resolved, wireHeader{h.Name, strings.Trim(value, " \t")})
+		}
 	}
 	return resolved, nil
 }
 
-// headerHint names the header and the config file that set it, never the
+// hint names the header and the config file that set it, never the
 // value or the referenced file's content.
 func (h providerHeader) hint() string {
+	if transportOwnedHeader(h.Name) {
+		return "The HTTP transport sets request framing. Remove the provider header " + strconv.Quote(h.Name) + " from " + h.Source + " and retry with --probe."
+	}
 	return "Check the provider header " + strconv.Quote(h.Name) + " in " + h.Source +
 		": its value must be one {env:NAME} that is set, one {file:path} naming a readable regular file, or a literal without {. Then retry with --probe."
 }
@@ -104,13 +108,27 @@ var keyCommandShell = "/bin/sh"
 // runKeyCommand runs a pi `!command` key the way pi does: through /bin/sh -c
 // with stdin closed and stderr discarded, using trimmed stdout as the key.
 // The command text and output never leave this function except as the key.
-func runKeyCommand(ctx context.Context, command string, timeout time.Duration) (string, bool) {
+func runKeyCommand(ctx context.Context, command string, timeout time.Duration, home string) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.Command(keyCommandShell, "-c", command)
-	cmd.Stdin = nil
-	cmd.Stderr = nil
+	cmd := exec.CommandContext(ctx, keyCommandShell, "-c", command)
+	// Start checks cancellation. Once started, the capture below owns
+	// cancellation of the whole process group, even after the shell exits.
+	cmd.Cancel = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if home != "" {
+		dir, err := filepath.Abs(home)
+		if err != nil {
+			return "", false
+		}
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(), "HOME="+dir, "DOTFILES_HOME="+dir,
+			"PI_CODING_AGENT_DIR="+filepath.Join(dir, ".pi", "agent"),
+			"XDG_CONFIG_HOME="+filepath.Join(dir, ".config"),
+			"XDG_DATA_HOME="+filepath.Join(dir, ".local", "share"),
+			"XDG_STATE_HOME="+filepath.Join(dir, ".local", "state"),
+			"XDG_CACHE_HOME="+filepath.Join(dir, ".cache"))
+	}
 	reader, writer, err := os.Pipe()
 	if err == nil {
 		defer reader.Close()
@@ -154,11 +172,9 @@ func runKeyCommand(ctx context.Context, command string, timeout time.Duration) (
 	case err = <-waited:
 	case <-ctx.Done():
 		kill()
-		if err = <-waited; err == nil {
-			err = ctx.Err()
-		}
+		err = <-waited
 	}
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return "", false
 	}
 	// pi trims the output with JavaScript trim(), which includes a BOM.
@@ -312,8 +328,11 @@ func probe(ctx context.Context, target Target, key string) (Observation, error) 
 	return probeWithHeaders(ctx, target, key, nil)
 }
 
-// probeWithHeaders sends extra headers before dot's own Content-Type and
-// Authorization, so a configured header of either name cannot replace them.
+// net/http reads http2debug at startup. Its frame diagnostics include raw
+// header values, so use HTTP/1.1 for probes when those logs are enabled.
+var probeHTTP2Debug = strings.Contains(os.Getenv("GODEBUG"), "http2debug=1") ||
+	strings.Contains(os.Getenv("GODEBUG"), "http2debug=2")
+
 func probeWithHeaders(ctx context.Context, target Target, key string, headers []wireHeader) (Observation, error) {
 	var empty Observation
 	failed := &probeError{status: "unreachable"}
@@ -331,18 +350,26 @@ func probeWithHeaders(ctx context.Context, target Target, key string, headers []
 		return empty, failed
 	}
 	for _, h := range headers {
-		switch {
-		case dotOwnedHeader(h.name):
-			continue
-		case strings.EqualFold(h.name, "Host"):
+		if strings.EqualFold(h.name, "Host") {
 			req.Host = h.value
-		default:
+		} else {
 			req.Header.Set(h.name, h.value)
 		}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && probeHTTP2Debug {
+		tr := base.Clone()
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		// Clone can inherit an already initialized TLS list advertising h2.
+		if tr.TLSClientConfig != nil {
+			tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		client.Transport = tr
+		defer tr.CloseIdleConnections()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return empty, failed
@@ -379,14 +406,14 @@ func probeWithHeaders(ctx context.Context, target Target, key string, headers []
 	if strings.Contains(obs.ResolvedModel, key) || strings.Contains(obs.GatewayModel, key) || strings.Contains(obs.Provider, key) {
 		return empty, failed
 	}
-	// A header credential echoed in metadata is dropped from the optional
-	// fields. Only the resolved model, the observation itself, fails.
+	// Even a short routing label can be a credential. Omit only fields
+	// containing a value we sent, retaining the successful observation.
 	for _, h := range headers {
-		if !h.secret || h.value == "" || dotOwnedHeader(h.name) {
+		if h.value == "" {
 			continue
 		}
 		if strings.Contains(obs.ResolvedModel, h.value) {
-			return empty, failed
+			obs.ResolvedModel = ""
 		}
 		if strings.Contains(obs.GatewayModel, h.value) {
 			obs.GatewayModel = ""
@@ -433,8 +460,9 @@ type keyCommandResult struct {
 // probeCache holds one probe run's results. Each distinct pi key command
 // runs at most once per run.
 type probeCache struct {
-	results  map[requestID]probeResult
-	commands map[string]keyCommandResult
+	results     map[requestID]probeResult
+	commands    map[string]keyCommandResult
+	commandHome string
 }
 
 func newProbeCache() probeCache {
@@ -448,17 +476,12 @@ func dotOwnedHeader(name string) bool {
 
 // headerDigest covers only the headers that reach the wire.
 func headerDigest(headers []wireHeader) string {
-	h := sha256.New()
-	sent := false
-	for _, pair := range headers {
-		if dotOwnedHeader(pair.name) {
-			continue
-		}
-		sent = true
-		fmt.Fprintf(h, "%d:%s%d:%s", len(pair.name), pair.name, len(pair.value), pair.value)
-	}
-	if !sent {
+	if len(headers) == 0 {
 		return ""
+	}
+	h := sha256.New()
+	for _, pair := range headers {
+		fmt.Fprintf(h, "%d:%s%d:%s", len(pair.name), pair.name, len(pair.value), pair.value)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -475,11 +498,12 @@ func probeBase(base string) string {
 // Cache failures too. A shared alias may be billed even if the response is lost.
 func (probes probeCache) run(ctx context.Context, t Target, timeout time.Duration) probeResult {
 	var key string
-	if t.keyCommand != "" {
-		res, ran := probes.commands[t.keyCommand]
-		if !ran {
-			res.key, res.ok = runKeyCommand(ctx, t.keyCommand, timeout)
-			probes.commands[t.keyCommand] = res
+	if t.keyCommand != nil {
+		command := *t.keyCommand
+		res, ran := probes.commands[command]
+		if !ran && command != "" {
+			res.key, res.ok = runKeyCommand(ctx, command, timeout, probes.commandHome)
+			probes.commands[command] = res
 		}
 		if !res.ok {
 			return probeResult{failure: &probeError{status: "auth-missing"}, keyHint: "Check the key command in " + t.Source + ": it must exit 0 within --timeout and print a key of at most 64 KiB. Then retry with --probe."}

@@ -68,7 +68,7 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 		p.Warn("%s. Check the agent config file and retry", modelCell(warning.Error()))
 	}
 	report, err := aimodels.Inspect(cmd.Context(), targets, aimodels.Options{
-		Home: home, Probe: probe && !dry, Timeout: timeout, History: history,
+		Home: home, ExplicitHome: explicit, Probe: probe && !dry, Timeout: timeout, History: history,
 		LocationFile: filepath.Join(config.ConfigHome(home, explicit), "dotfiles", "ai-locations.yaml"),
 	})
 	if err != nil {

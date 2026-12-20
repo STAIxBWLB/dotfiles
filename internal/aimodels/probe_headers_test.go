@@ -148,6 +148,11 @@ func TestProbeHeaderSetsAreDistinct650(t *testing.T) {
 	b.headers = []providerHeader{{Name: "X-Route", Value: KeySource{Literal: "b"}}}
 	c := a
 	c.Agent = "third"
+	c.headers = []providerHeader{
+		{Name: "Authorization", Value: KeySource{Literal: "ignored"}},
+		{Name: "Content-Type", Value: KeySource{Literal: "text/plain"}},
+		{Name: "X-Route", Value: KeySource{Literal: " a "}},
+	}
 	probes := newProbeCache()
 	for _, target := range []Target{a, b, c} {
 		probes.run(t.Context(), target, time.Second)
@@ -183,7 +188,8 @@ func TestPiKeyCommand650(t *testing.T) {
 	second.Agent = "pi-copy"
 	marker := filepath.Join(home, "ran")
 	counted := targets[0]
-	counted.keyCommand = "echo x >> " + marker + "; " + command
+	t.Setenv("DOT_TEST_COMMAND_COUNT", marker)
+	counted.keyCommand = new(`echo x >> "$DOT_TEST_COMMAND_COUNT"; ` + command)
 	counted2 := counted
 	counted2.Agent = "pi-copy2"
 	report := inspectFixture(t, Options{Home: home, Probe: true}, targets[0], second, counted, counted2)
@@ -200,7 +206,7 @@ func TestPiKeyCommand650(t *testing.T) {
 	if data, _ := os.ReadFile(marker); string(data) != "x\n" {
 		t.Errorf("distinct command ran %q times, want once", data)
 	}
-	assertNoSecrets(t, home, report, "pi-command-key-650", "printf", marker)
+	assertNoSecrets(t, home, report, "pi-command-key-650", "printf", marker, "DOT_TEST_COMMAND_COUNT")
 }
 
 func TestPiKeyCommandFailures650(t *testing.T) {
@@ -277,13 +283,13 @@ func TestOpencodeHeaderCaseOverride650(t *testing.T) {
 func TestKeyCommandEdges650(t *testing.T) {
 	// The shell closes stdout but keeps running past the deadline.
 	started := time.Now()
-	if _, ok := runKeyCommand(t.Context(), "exec >&-; sleep 5", 200*time.Millisecond); ok || time.Since(started) > time.Second {
+	if _, ok := runKeyCommand(t.Context(), "exec >&-; sleep 5", 200*time.Millisecond, ""); ok || time.Since(started) > time.Second {
 		t.Fatal("a shell that outlives the deadline must fail within it")
 	}
 	saved := keyCommandShell
 	keyCommandShell = filepath.Join(t.TempDir(), "missing-shell")
 	defer func() { keyCommandShell = saved }()
-	if _, ok := runKeyCommand(t.Context(), "printf key", time.Second); ok {
+	if _, ok := runKeyCommand(t.Context(), "printf key", time.Second, ""); ok {
 		t.Fatal("a shell that cannot start must fail")
 	}
 }
@@ -309,12 +315,11 @@ func TestHeaderValuesInResponseMetadata650(t *testing.T) {
 	const secret = "proxy-secret-value-650"
 	t.Setenv("HEADER_650_SECRET", secret)
 	for _, tc := range []struct {
-		name, model, gateway string
-		ok                   bool
+		name, model, gateway, wantModel, wantGateway string
 	}{
-		{"short literal in model", "lab/coder", "lab-route", true},
-		{"secret in gateway model", "org/answer", "via-" + secret, true},
-		{"secret in resolved model", secret + "/coder", "", false},
+		{"short literal in model", "lab/coder", "lab-route", "", ""},
+		{"secret in gateway model", "org/answer", "via-" + secret, "org/answer", ""},
+		{"secret in resolved model", secret + "/coder", "safe-route", "", "safe-route"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -324,6 +329,7 @@ func TestHeaderValuesInResponseMetadata650(t *testing.T) {
 			}))
 			defer srv.Close()
 			target := Target{Agent: "opencode", BaseURL: srv.URL, Model: "chat", Key: KeySource{Literal: testKey}, headers: []providerHeader{
+				{Name: "X-Empty", Value: KeySource{Literal: "  "}},
 				{Name: "X-Tenant", Value: KeySource{Literal: "lab"}},
 				{Name: "X-Token", Value: KeySource{Env: "HEADER_650_SECRET"}},
 				{Name: "Authorization", Value: KeySource{Literal: "org"}},
@@ -331,11 +337,11 @@ func TestHeaderValuesInResponseMetadata650(t *testing.T) {
 			home := t.TempDir()
 			report := inspectFixture(t, Options{Home: home, Probe: true}, target)
 			row := report.Agents[0]
-			if tc.ok != (row.ResolvedModel == tc.model) {
-				t.Fatalf("observation kept=%v, want %v: %+v", row.ResolvedModel == tc.model, tc.ok, row)
+			if row.Status != "ok" || row.ObservedAt.IsZero() {
+				t.Fatal("a header overlap must not turn HTTP 200 into an unsuccessful probe")
 			}
-			if tc.ok && (row.Provider != "" || strings.Contains(row.GatewayModel, secret)) {
-				t.Fatalf("metadata leaks the header: %+v", row)
+			if row.Provider != "" || row.ResolvedModel != tc.wantModel || row.GatewayModel != tc.wantGateway {
+				t.Fatal("expected only fields containing a sent header value to be hidden")
 			}
 			assertNoSecrets(t, home, report, secret)
 		})
@@ -416,6 +422,26 @@ func TestEmptyPiCommand650(t *testing.T) {
 	}
 }
 
+func TestPiCommandRelativeHome650(t *testing.T) {
+	srv, seen := headerServer(t)
+	home, targets := piHome(t, srv.URL, `cat "$HOME/fixture"`)
+	modelFile(t, filepath.Join(home, "fixture"), "selected-fixture")
+	caller := t.TempDir()
+	modelFile(t, filepath.Join(caller, "fixture"), "caller-fixture")
+	t.Setenv("HOME", caller)
+	t.Chdir(filepath.Dir(home))
+	for _, explicit := range []bool{false, true} {
+		report := inspectFixture(t, Options{Home: filepath.Base(home), ExplicitHome: explicit, Probe: true}, targets...)
+		if report.Agents[0].ResolvedModel != "org/answer" {
+			t.Fatal("helper could not read its home-relative key")
+		}
+	}
+	got := seen()
+	if len(got) != 2 || got[0].Get("Authorization") != "Bearer caller-fixture" || got[1].Get("Authorization") != "Bearer selected-fixture" {
+		t.Fatal("pi helper did not honor the home selection")
+	}
+}
+
 func TestCanceledPiCommand650(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -442,9 +468,15 @@ func TestProbeHTTP2Debug650(t *testing.T) {
 		if err != nil {
 			t.Fatal("probe under HTTP/2 debug logging failed")
 		}
-		return
+		// Also check the protocol and the shared transport in this process.
+		saved := probeHTTP2Debug
+		probeHTTP2Debug = true
+		defer func() { probeHTTP2Debug = saved }()
 	}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 {
+			t.Error("debug probe negotiated HTTP/2")
+		}
 		if r.Header.Get("X-Proxy") != header || r.Header.Get("Authorization") != "Bearer "+testKey {
 			t.Error("probe dropped credentials")
 		}
@@ -454,10 +486,15 @@ func TestProbeHTTP2Debug650(t *testing.T) {
 	srv.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
 	srv.StartTLS()
 	defer srv.Close()
+	saved := http.DefaultTransport
 	http.DefaultTransport = srv.Client().Transport
+	defer func() { http.DefaultTransport = saved }()
 	target := Target{BaseURL: srv.URL, Model: "chat", Key: KeySource{Literal: testKey},
 		headers: []providerHeader{{Name: "X-Proxy", Value: KeySource{Literal: header}}}}
 	if res := newProbeCache().run(t.Context(), target, 5*time.Second); res.ResolvedModel != "org/answer" {
 		t.Fatal("probe lost its response")
+	}
+	if http.DefaultTransport != srv.Client().Transport || !srv.Client().Transport.(*http.Transport).ForceAttemptHTTP2 {
+		t.Error("probe changed the shared transport")
 	}
 }

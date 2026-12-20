@@ -33,9 +33,9 @@ type Target struct {
 	Label   string // display name from the agent config, may be empty
 	Key     KeySource
 	Source  string // config file the target came from
-	// keyCommand is the text after pi's `!`. It is run only by a probe and
-	// never reaches a report, its JSON, the saved state or a log.
-	keyCommand string
+	// A non-nil command records pi's `!` even when no text follows it.
+	// Only a probe runs it. Its text must stay out of reports and state.
+	keyCommand *string
 	// headers are opencode provider headers, resolved only by a probe.
 	headers []providerHeader
 }
@@ -452,7 +452,7 @@ func discoverPi(dir string) ([]Target, error) {
 	}
 	target := Target{Agent: "pi", BaseURL: provider.BaseURL, Model: settings.DefaultModel, Source: modelsPath}
 	if command, ok := strings.CutPrefix(provider.APIKey, "!"); ok {
-		target.keyCommand = command
+		target.keyCommand = &command
 	}
 	target.Key = piKey(provider.APIKey)
 	for _, model := range provider.Models {

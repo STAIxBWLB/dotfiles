@@ -318,17 +318,22 @@ dot ai models --history --json
 ```
 
 Only `--probe` sends a chat completion. It requests one output token and
-**may incur charges**. Agents sharing the same base URL, model ID, key
-and sent OpenCode headers share one request. Each request has a 20-second timeout by default.
-The request also carries OpenCode's provider `options.headers` (for
-example an access proxy's service token), resolved like the key, without
-replacing dot's `Content-Type` or `Authorization`. A pi key written as
-`!command` is read by running the command through `/bin/sh` within the
-timeout. Header values, the command and its output are never shown or
-saved. `--dry-run` skips all requests, commands and writes. A successful
+**may incur charges**. Agents with the same base URL, model ID, key and
+outgoing provider headers share one request. The default timeout is 20
+seconds. `--dry-run` skips all requests, commands and writes. A successful
 probe records the response body's model ID and any `x-omniroute-model` and
 `x-omniroute-provider` headers. An alias may select a different backend on
 the next request.
+
+OpenCode probes send the provider's `options.headers`, for example a
+service token for an access proxy. Later config files override individual
+headers by name, ignoring case. Each value can be a literal without `{`,
+`{env:NAME}` or `{file:path}`. `dot` supplies `Content-Type` and
+`Authorization`. Leave `Content-Length`, `Transfer-Encoding` and `Trailer`
+out of the config so the HTTP transport can handle request framing.
+Header values stay private. If a response field contains a sent header
+value, even a short label, that field is blank in the report and saved
+observation. The time and other fields are still recorded.
 
 The SERVER column shows the configured scheme, host and optional port.
 The detail lines show the last observation in local time and its age.
@@ -378,10 +383,16 @@ directories. With neither set, Qwen, pi and jcode honor `QWEN_HOME`,
 The location map follows the same XDG configuration root as `dot`.
 
 Before probing, check the endpoint and key source in each config. For an
-OpenCode `apiKey` consisting entirely of `{file:path}`, a probe reads a
-regular file up to 4 MiB and trims surrounding whitespace. A leading `~/`
-uses the selected home. Relative paths start at the config file's directory.
-`dot` never runs a pi key command beginning with `!`.
+OpenCode `apiKey` or header consisting entirely of `{file:path}`, a probe
+reads a regular file up to 4 MiB and trims surrounding whitespace. A leading
+`~/` uses the selected home. Relative paths start at the config file's directory.
+
+Only probe pi configs you trust. With `--probe`, each distinct pi
+`!command` runs once through `/bin/sh -c`, with closed input, discarded
+stderr, a `--timeout` deadline and a 64 KiB stdout limit. The trimmed
+output supplies the key. The command and its output are never shown or
+saved. With an explicit home the command runs there and uses that home's
+pi and XDG directories. It still runs with your permissions.
 
 If the named key is unset, `dot` looks for it in Qwen's `.env` or the jcode
 provider's `env_file`. For jcode, use a filename containing only ASCII
