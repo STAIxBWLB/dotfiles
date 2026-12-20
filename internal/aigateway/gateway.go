@@ -57,6 +57,8 @@ type Report struct {
 	Listen        string `json:"listen,omitempty"`
 	BindLoopback  *bool  `json:"bind_loopback,omitempty"`
 	Health        string `json:"health"`
+	// Checks are the doctor findings; status only reports them.
+	Checks []Finding `json:"checks"`
 }
 
 type Manager struct {

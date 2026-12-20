@@ -124,6 +124,13 @@ func goldenCases() []goldenCase {
 		{surface: "ai policy rollback", args: []string{"ai", "policy", "rollback", "--json", "--dry-run"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai handoff show", args: []string{"ai", "handoff", "show", "--json"}, fixture: goldenAIHandoffFixture},
 		{surface: "ai gateway status", args: []string{"ai", "gateway", "status", "--json"}, fixture: goldenAIGatewayFixture},
+		{surface: "ai gateway routes", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway doctor", args: []string{"ai", "gateway", "doctor", "--json"}, wantExit: 1, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway node enable", args: []string{"ai", "gateway", "node", "enable", "gpu1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway node disable", args: []string{"ai", "gateway", "node", "disable", "gpu1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway model add", args: []string{"ai", "gateway", "model", "add", "gpu1", "qwen", "--context", "4096", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", variant: "ast-store-alias", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenSuiteAstFixture("ast")},
@@ -303,6 +310,22 @@ func goldenAIGatewayFixture(t *testing.T) (home, root string) {
       url: %s/v1
       version: 3.8.53
 `, server.URL))
+	return home, root
+}
+
+func goldenAIGatewayRoutesFixture(t *testing.T) (home, root string) {
+	home, root = goldenAIFixture(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	installFakeOmniRoute(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: http://127.0.0.1:20128/v1
+      context: lab
+      version: 3.8.53
+`)
 	return home, root
 }
 

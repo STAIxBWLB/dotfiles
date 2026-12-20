@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
+	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
@@ -34,6 +36,7 @@ func newAIGatewayCmd() *cobra.Command {
 	} {
 		group.AddCommand(&cobra.Command{Use: item.action, Short: item.help, Example: "dot ai gateway " + item.action, Args: cobra.NoArgs, RunE: runAIGateway})
 	}
+	addAIGatewayRouteCmds(group)
 	return group
 }
 
@@ -105,6 +108,8 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
+		settings, _ := gatewaySettingsForCmd(cmd)
+		report.Checks = m.Checks(ctx, aigateway.Target{Name: name, Entry: entry}, gatewayDoctorInput(cmd, settings))
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 		}
@@ -121,6 +126,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		p.KV("Health", report.Health)
+		printGatewayFindings(p, report.Checks)
 	case "setup":
 		downgrade, _ := cmd.Flags().GetBool("allow-downgrade")
 		note, err := m.Setup(ctx, name, entry, listen, downgrade)
@@ -165,4 +171,183 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		p.Line("Gateway %s service action %s completed.", name, action)
 	}
 	return nil
+}
+
+func addAIGatewayRouteCmds(group *cobra.Command) {
+	routes := &cobra.Command{Use: "routes", Short: "List gateway nodes, combos and served models", Example: "dot ai gateway routes --json", Args: cobra.NoArgs, RunE: runAIGatewayRoutes}
+	routes.Flags().Bool("json", false, "emit a dot.ai.gateway.routes/v1 report")
+	node := &cobra.Command{Use: "node", Short: "Change a gateway provider node", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1 --dry-run", RunE: runAIGroupHelp}
+	setURL := &cobra.Command{Use: "set-url <node> <url>", Short: "Point a node at a new base URL", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
+	enable := &cobra.Command{Use: "enable <node>", Short: "Enable a node", Example: "dot ai gateway node enable gpu1", Args: cobra.ExactArgs(1), RunE: runAIGatewayWrite}
+	disable := &cobra.Command{Use: "disable <node>", Short: "Disable a node", Example: "dot ai gateway node disable gpu1", Args: cobra.ExactArgs(1), RunE: runAIGatewayWrite}
+	node.AddCommand(setURL, enable, disable)
+	combo := &cobra.Command{Use: "combo", Short: "Change a gateway combo", Example: "dot ai gateway combo set coding gpu1/qwen3 gpu2/qwen3", RunE: runAIGroupHelp}
+	comboSet := &cobra.Command{Use: "set <combo> <target>...", Short: "Replace a combo's ordered targets", Example: "dot ai gateway combo set coding gpu2/qwen3 gpu1/qwen3 --dry-run", Args: cobra.MinimumNArgs(2), RunE: runAIGatewayWrite}
+	combo.AddCommand(comboSet)
+	model := &cobra.Command{Use: "model", Short: "Change gateway models", Example: "dot ai gateway model add gpu1 qwen3-coder --context 131072", RunE: runAIGroupHelp}
+	modelAdd := &cobra.Command{Use: "add <node> <model-id>", Short: "Add a manual model to a node", Example: "dot ai gateway model add gpu1 qwen3-coder --context 131072", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
+	modelAdd.Flags().Int("context", 0, "context window in tokens")
+	model.AddCommand(modelAdd)
+	for _, c := range []*cobra.Command{setURL, enable, disable, comboSet, modelAdd} {
+		c.Flags().Bool("dry-run", false, "show the change without applying it")
+		c.Flags().Bool("json", false, "emit the write result as JSON")
+	}
+	doctor := &cobra.Command{Use: "doctor", Short: "Check gateway routes, bridges and agent configs", Example: "dot ai gateway doctor", Args: cobra.NoArgs, RunE: runAIGatewayDoctor}
+	doctor.Flags().Bool("json", false, "emit the findings as JSON")
+	group.AddCommand(routes, node, combo, model, doctor)
+}
+
+func gatewayTargetForCmd(cmd *cobra.Command) (*aigateway.Manager, aigateway.Target, config.GatewaysConfig, error) {
+	home := homeFromCmd(cmd)
+	if !filepath.IsAbs(home) {
+		return nil, aigateway.Target{}, config.GatewaysConfig{}, errors.New("gateway home must be absolute. Supply an absolute --home path")
+	}
+	settings, err := gatewaySettingsForCmd(cmd)
+	if err != nil {
+		return nil, aigateway.Target{}, settings, err
+	}
+	requested, _ := cmd.Flags().GetString("gateway")
+	name, entry, err := settings.Resolve(requested)
+	if err != nil {
+		return nil, aigateway.Target{}, settings, err
+	}
+	return aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != ""), aigateway.Target{Name: name, Entry: entry}, settings, nil
+}
+
+func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
+	m, target, _, err := gatewayTargetForCmd(cmd)
+	if err != nil {
+		return err
+	}
+	routes, err := m.Routes(cmd.Context(), target)
+	if err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(routes)
+	}
+	p := printerFrom(cmd)
+	p.Line("Gateway %s", routes.Gateway)
+	p.Line("Nodes:")
+	for _, n := range routes.Nodes {
+		active := "active"
+		if !n.Active {
+			active = "inactive"
+		}
+		p.Line("  %s  prefix %s  %s  %s  last test %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, n.LastTest)
+	}
+	p.Line("Combos:")
+	for _, c := range routes.Combos {
+		p.Line("  %s  %s", modelCell(c.Name), modelCell(strings.Join(c.Targets, " > ")))
+	}
+	p.Line("Models:")
+	for _, id := range routes.Models {
+		p.Line("  %s", modelCell(id))
+	}
+	return nil
+}
+
+func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
+	m, target, _, err := gatewayTargetForCmd(cmd)
+	if err != nil {
+		return err
+	}
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	ctx := cmd.Context()
+	var result aigateway.WriteResult
+	switch cmd.Name() {
+	case "set-url":
+		result, err = m.NodeSetURL(ctx, target, args[0], args[1], dry)
+	case "enable", "disable":
+		result, err = m.NodeSetEnabled(ctx, target, args[0], cmd.Name() == "enable", dry)
+	case "set":
+		result, err = m.ComboSet(ctx, target, args[0], args[1:], dry)
+	case "add":
+		window, _ := cmd.Flags().GetInt("context")
+		result, err = m.ModelAdd(ctx, target, args[0], args[1], window, dry)
+	}
+	if err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	p := printerFrom(cmd)
+	if dry {
+		for _, step := range result.Plan {
+			p.Line("Dry run. Would run %s", modelCell(step))
+		}
+		return nil
+	}
+	p.Line("Applied %s. Snapshot: %s", result.Change, result.Snapshot)
+	if result.Test != "" {
+		p.Line("Node test: %s", result.Test)
+		if result.Test == "failed" {
+			p.Warn("The node test failed. Check the server, or restore from %s", result.Snapshot)
+		}
+	}
+	return nil
+}
+
+func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aigateway.DoctorInput {
+	in := aigateway.DoctorInput{Gateways: settings}
+	opts, targets, _ := aiModelInputs(cmd)
+	for _, t := range targets {
+		in.Agents = append(in.Agents, aigateway.AgentRoute{Agent: t.Agent, BaseURL: t.BaseURL, Model: t.Model})
+	}
+	report, err := aimodels.Inspect(cmd.Context(), targets, opts)
+	if err != nil {
+		return in
+	}
+	labels, err := aimodels.ManageLabels(cmd.Context(), opts, report.Agents, aimodels.LabelEdit{Action: "list"})
+	if err != nil {
+		return in
+	}
+	for _, row := range labels.Rows {
+		if row.Unused {
+			in.UnusedLabels = append(in.UnusedLabels, row.Key)
+		}
+	}
+	return in
+}
+
+func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
+	m, target, settings, err := gatewayTargetForCmd(cmd)
+	if err != nil {
+		return err
+	}
+	findings := m.Checks(cmd.Context(), target, gatewayDoctorInput(cmd, settings))
+	failed := 0
+	for _, f := range findings {
+		if f.Fails {
+			failed++
+		}
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		if findings == nil {
+			findings = []aigateway.Finding{}
+		}
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "findings": findings}); err != nil {
+			return err
+		}
+	} else {
+		printGatewayFindings(printerFrom(cmd), findings)
+	}
+	if failed > 0 {
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("gateway doctor found %d problem(s). Fix the items above and rerun dot ai gateway doctor", failed)}
+	}
+	return nil
+}
+
+func printGatewayFindings(p *Printer, findings []aigateway.Finding) {
+	if len(findings) == 0 {
+		p.Line("No gateway route problems found.")
+	}
+	for _, f := range findings {
+		subject := f.Check
+		if f.Subject != "" {
+			subject += " " + f.Subject
+		}
+		p.Warn("%s: %s", modelCell(subject), modelCell(f.Detail))
+	}
 }

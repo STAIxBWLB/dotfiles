@@ -1,0 +1,142 @@
+package aigateway
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+)
+
+// Finding is one doctor or status check result. Fails marks a doctor failure.
+type Finding struct {
+	Check   string `json:"check"`
+	Subject string `json:"subject,omitempty"`
+	Detail  string `json:"detail"`
+	Fails   bool   `json:"fails"`
+}
+
+// AgentRoute is the endpoint and model one agent config names.
+type AgentRoute struct {
+	Agent, BaseURL, Model string
+}
+
+// DoctorInput carries the agent and location map facts the CLI discovered.
+type DoctorInput struct {
+	Gateways     config.GatewaysConfig
+	Agents       []AgentRoute
+	UnusedLabels []string // location map keys no agent matched (#663 unused)
+}
+
+// Checks reports the route-level doctor findings for one gateway.
+func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Finding {
+	var out []Finding
+	add := func(check, subject, detail string, fails bool) {
+		out = append(out, Finding{check, subject, detail, fails})
+	}
+	if m.platform == "darwin" {
+		if state, err := m.readState(); err == nil && state.RunsHere && state.Gateway == t.Name {
+			if ip, err := netip.ParseAddr(state.Listen); err == nil && !ip.IsLoopback() {
+				add("bind", state.Listen, "macOS gateway is bound outside loopback. Rerun dot ai gateway setup --listen 127.0.0.1", true)
+			}
+		}
+	}
+	if v, err := m.omniJSON(ctx, t, "settings", "api", "settings", "get-api-settings"); err != nil {
+		add("bridges", "", err.Error(), true)
+	} else if settings, ok := v.(map[string]any); ok {
+		vision := bridgeFlag(settings, "modalityBridgeVisionEnabled", "visionBridgeEnabled")
+		audio := bridgeFlag(settings, "modalityBridgeAudioEnabled", "")
+		mode := str(settings, "modalityBridgeVisionMode", "visionBridgeMode")
+		if vision {
+			detail := "vision modality bridge is enabled and can send user images to outside services"
+			if mode != "" {
+				detail += " (mode " + mode + ")"
+			}
+			add("bridges", "vision", detail+". Disable it in the OmniRoute settings", true)
+		}
+		if audio {
+			add("bridges", "audio", "audio modality bridge is enabled and can send user audio to outside services. Disable it in the OmniRoute settings", true)
+		}
+	}
+	routes, err := m.Routes(ctx, t)
+	if err != nil {
+		add("routes", "", err.Error(), true)
+		return out
+	}
+	for _, c := range routes.Combos {
+		if len(c.Targets) == 0 {
+			continue
+		}
+		node, ok := nodeForTarget(routes.Nodes, c.Targets[0])
+		if !ok {
+			continue
+		}
+		if !node.Active {
+			add("combo", c.label(), fmt.Sprintf("first target %s is on inactive node %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
+		} else if m.TestNode(ctx, t, node.ID) == "failed" {
+			add("combo", c.label(), fmt.Sprintf("first target %s fails its node test on %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
+		}
+	}
+	served := map[string]bool{}
+	for _, id := range routes.Models {
+		served[id] = true
+	}
+	for _, c := range routes.Combos {
+		served[c.Name] = true
+	}
+	urls := map[string]string{}
+	for name, g := range in.Gateways.Entries {
+		urls[normalURL(g.URL)] = name
+	}
+	for _, a := range in.Agents {
+		name, ok := urls[normalURL(a.BaseURL)]
+		switch {
+		case !ok:
+			add("agent", a.Agent, "base URL matches no gateway in ai.gateways. Point the agent at a defined gateway or add its gateway", true)
+		case name == t.Name && a.Model != "" && !served[a.Model]:
+			add("agent", a.Agent, fmt.Sprintf("model %s is not served by gateway %s. Change the agent model or add it to the gateway", a.Model, t.Name), true)
+		}
+	}
+	known := map[string]bool{}
+	for _, n := range routes.Nodes {
+		known[n.ID], known[n.Prefix] = true, true
+	}
+	for id := range served {
+		known[id] = true
+	}
+	for url := range urls {
+		known[url] = true
+	}
+	for _, key := range in.UnusedLabels {
+		if !known[key] && !known[normalURL(key)] {
+			add("labels", key, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Finding) int { return strings.Compare(a.Check, b.Check) })
+	return out
+}
+
+func (c Combo) label() string {
+	if c.Name == "" {
+		return c.ID
+	}
+	return c.Name
+}
+
+func bridgeFlag(settings map[string]any, primary, legacy string) bool {
+	if v, ok := settings[primary].(bool); ok {
+		return v
+	}
+	if legacy != "" {
+		if v, ok := settings[legacy].(bool); ok {
+			return v
+		}
+	}
+	return false
+}
+
+func normalURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}

@@ -112,3 +112,70 @@ func TestAIGatewayLifecycleUsesHostStateAfterConfigRemoval(t *testing.T) {
 		t.Fatalf("stop preview did not use local enrollment: %v, %s, %s", err, out, diag)
 	}
 }
+
+func TestAIGatewayRoutesAndDoctorUseFakeOmniRoute(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: http://127.0.0.1:20128/v1
+      context: lab
+      version: 3.8.53
+`)
+	installFakeOmniRoute(t, bin)
+	out, _, err := runDotForTest("ai", "gateway", "routes", "--json")
+	var routes struct {
+		Schema string `json:"schema"`
+		Combos []struct {
+			Targets []string `json:"targets"`
+		} `json:"combos"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &routes) != nil || routes.Schema != "dot.ai.gateway.routes/v1" || len(routes.Combos) != 1 {
+		t.Fatalf("routes: %v %s", err, out)
+	}
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil {
+		t.Fatalf("clean doctor failed: %v %s %s", err, out, diag)
+	}
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":true}`)
+	out, diag, err := runDotForTest("ai", "gateway", "doctor")
+	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "vision") {
+		t.Fatalf("doctor must exit 1 on an enabled bridge: %v %s %s", err, out, diag)
+	}
+	if out, _, err := runDotForTest("ai", "gateway", "status", "--json"); err != nil || !strings.Contains(out, `"checks"`) {
+		t.Fatalf("status must report checks and exit 0: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("read-only commands wrote state: %v", err)
+	}
+}
+
+// installFakeOmniRoute puts a read-only fake omniroute in bin. It never
+// contacts a gateway; settings.json next to it holds the bridge flags.
+func installFakeOmniRoute(t *testing.T, bin string) {
+	t.Helper()
+	script := `#!/bin/sh
+test "$1" = --version && { echo 3.8.53; exit 0; }
+while test "${1#--}" != "$1"; do
+  if test "$1" = --no-color; then shift; else shift 2; fi
+done
+case "$1 $2 $3" in
+"nodes list "*) echo '{"items":[{"id":"gpu1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","enabled":true}]}' ;;
+"nodes get "*) echo '{"id":"gpu1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","enabled":true}' ;;
+"nodes test "*) echo '{"ok":true}' ;;
+"api combos get-api-combos") echo '{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}' ;;
+"api models get-api-v1-models") echo '{"data":[{"id":"g1/qwen"}]}' ;;
+"models manual "*) echo '[]' ;;
+"api settings get-api-settings") cat "$(dirname "$0")/settings.json" ;;
+*) exit 2 ;;
+esac
+`
+	writeCLITestFile(t, filepath.Join(bin, "omniroute"), script)
+	if err := os.Chmod(filepath.Join(bin, "omniroute"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false}`)
+}

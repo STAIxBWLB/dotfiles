@@ -1,0 +1,1 @@
+{"findings":[{"check":"agent","subject":"jcode","detail":"base URL matches no gateway in ai.gateways. Point the agent at a defined gateway or add its gateway","fails":true}],"gateway":"lab","schema":"dot.ai.gateway.doctor/v1"}
