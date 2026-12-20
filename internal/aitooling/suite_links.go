@@ -103,7 +103,9 @@ func suiteLinkTarget(path string) string {
 		dir = string(filepath.Separator)
 	}
 	if name == "" || name == "." || name == ".." {
-		return filepath.Clean(path)
+		// A trailing separator or dot names a directory, never the binary;
+		// keep the raw spelling so it can never equal an accepted target.
+		return path
 	}
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		return filepath.Join(resolved, name)
