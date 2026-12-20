@@ -58,4 +58,5 @@ dot ai models [flags]
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
 * [dot ai models labels](dot_ai_models_labels.md)	 - Read or edit offline model labels
 * [dot ai models names](dot_ai_models_names.md)	 - Compare or apply configured display names
+* [dot ai models providers](dot_ai_models_providers.md)	 - Inspect and rename configured OpenCode providers
 

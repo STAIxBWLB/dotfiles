@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -42,7 +43,7 @@ the last 50 changes are kept locally. --dry-run skips probes and writes.`,
 	cmd.Flags().Duration("timeout", aimodels.DefaultTimeout, "time limit per probe")
 	cmd.Flags().Bool("history", false, "include the last 50 recorded changes")
 	cmd.Flags().Bool("json", false, "emit a dot.ai.models/v1 JSON report")
-	cmd.AddCommand(newLabelsCmd(), newAIModelsNamesCmd())
+	cmd.AddCommand(newLabelsCmd(), newAIModelsNamesCmd(), newAIModelsProvidersCmd())
 	return cmd
 }
 
@@ -176,6 +177,123 @@ func runAIModelNames(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	return nil
+}
+
+func newAIModelsProvidersCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "providers", Short: "Inspect and rename configured OpenCode providers"}
+	show := &cobra.Command{
+		Use: "show opencode [<provider>]", Short: "Show provider details and references",
+		Example: "dot ai models providers show opencode --json",
+		Args:    openCodeProviderArgs(cobra.RangeArgs(1, 2)), RunE: runAIModelProvidersShow,
+	}
+	show.Flags().Bool("json", false, "emit a dot.ai.models.providers/v1 report")
+	rename := &cobra.Command{
+		Use: "rename opencode <old> <new>", Short: "Rename an OpenCode V1 provider and its references",
+		Example: "dot ai models providers rename opencode old-provider new-provider --dry-run",
+		Args:    openCodeProviderArgs(cobra.ExactArgs(3)), RunE: runAIModelProvidersRename,
+	}
+	rename.Flags().String("name", "", "set the renamed provider's display name")
+	cmd.AddCommand(show, rename)
+	return cmd
+}
+
+func openCodeProviderArgs(count cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 && args[0] != "opencode" {
+			return fmt.Errorf("provider commands support OpenCode only. Pass opencode as the first argument")
+		}
+		return count(cmd, args)
+	}
+}
+
+func runAIModelProvidersShow(cmd *cobra.Command, args []string) error {
+	opts, getenv := aiModelOptions(cmd)
+	id := ""
+	if len(args) == 2 {
+		id = args[1]
+	}
+	report, err := aimodels.ShowOpenCodeProviders(opts, getenv, id)
+	if err != nil {
+		return fmt.Errorf("%s", modelCell(err.Error()))
+	}
+	p := printerFrom(cmd)
+	for _, warning := range report.Warnings {
+		p.Warn("%s", modelCell(warning.Error()))
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+	}
+	if len(report.Providers) == 0 {
+		p.Line("No configured OpenCode providers found.")
+	}
+	for _, row := range report.Providers {
+		p.Line("%s  %s  %s", modelCell(row.ID), modelCell(row.Name), modelCell(row.Server))
+		for _, file := range row.Files {
+			p.Line("  Definition: %s", modelCell(file))
+		}
+		for _, model := range row.Models {
+			p.Line("  Model: %s  %s", modelCell(model.ID), modelCell(model.Name))
+		}
+		for _, ref := range row.References {
+			p.Line("  Reference: %s %s  %s", modelCell(ref.File), modelCell(ref.Field), modelCell(ref.Value))
+		}
+		if row.LocationKey != "" {
+			p.Line("  Location: %s  %s", modelCell(row.LocationKey), modelCell(row.Location))
+		}
+		printProviderPlugins(p, "Plugins", row.Plugins)
+	}
+	return nil
+}
+
+func runAIModelProvidersRename(cmd *cobra.Command, args []string) error {
+	opts, getenv := aiModelOptions(cmd)
+	edit := aimodels.ProviderRename{Old: args[1], New: args[2]}
+	edit.DryRun, _ = cmd.Flags().GetBool("dry-run")
+	if cmd.Flags().Changed("name") {
+		name, _ := cmd.Flags().GetString("name")
+		edit.Name = &name
+	}
+	result, err := aimodels.RenameOpenCodeProvider(cmd.Context(), opts, getenv, edit)
+	if err != nil {
+		return fmt.Errorf("%s", modelCell(err.Error()))
+	}
+	p := printerFrom(cmd)
+	for _, warning := range result.Warnings {
+		p.Warn("%s", modelCell(warning.Error()))
+	}
+	if result.AlreadyRenamed {
+		p.Line("OpenCode provider %s is absent and %s exists. No files changed.", modelCell(edit.Old), modelCell(edit.New))
+	} else if edit.DryRun {
+		for _, change := range result.Changes {
+			p.Line("%s %s: %s -> %s", modelCell(change.File), modelCell(change.Field), modelCell(change.Value), modelCell(change.After))
+		}
+		p.Line("Dry run. No files changed.")
+	} else {
+		for _, file := range result.Files {
+			p.Line("Updated %s (backup %s).", modelCell(file.File), modelCell(file.Backup))
+		}
+		p.Line("OpenCode uses the new provider ID after its next launch. The next probe uses the same configured model and server.")
+	}
+	printProviderPlugins(p, "Update by hand", result.Plugins)
+	return nil
+}
+
+func printProviderPlugins(p *Printer, title string, matches []aimodels.ProviderPluginMatch) {
+	if len(matches) == 0 {
+		return
+	}
+	p.Section(title)
+	for _, match := range matches {
+		if match.UnscannedSymlink {
+			p.Line("  %s: symlink, not scanned. Check it by hand.", modelCell(match.File))
+			continue
+		}
+		lines := make([]string, len(match.Lines))
+		for i, line := range match.Lines {
+			lines[i] = strconv.Itoa(line)
+		}
+		p.Line("  %s (lines %s)", modelCell(match.File), strings.Join(lines, ", "))
+	}
 }
 
 func newLabelsCmd() *cobra.Command {
