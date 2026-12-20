@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -37,8 +38,10 @@ type hostState struct {
 	RunsHere       bool    `json:"runs_here"`
 	Listen         string  `json:"listen"`
 	Port           string  `json:"port"`
+	Scheme         string  `json:"scheme,omitempty"`
 	Events         []Event `json:"events,omitempty"`
 	DataDir        string  `json:"data_dir,omitempty"`
+	XDGConfigHome  *string `json:"xdg_config_home,omitempty"`
 	InstallPending bool    `json:"install_pending,omitempty"`
 }
 
@@ -256,7 +259,15 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	if port == "" {
 		port = defaultPort
 	}
-	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
+	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
+	next.XDGConfigHome = prior.XDGConfigHome
+	if next.XDGConfigHome == nil {
+		xdg := strings.TrimSpace(config.XDGConfigHome())
+		if xdg != "" && (!filepath.IsAbs(xdg) || strings.ContainsFunc(xdg, unicode.IsControl)) {
+			return "", errors.New("XDG_CONFIG_HOME must be an absolute path without control characters. Correct it or unset it and rerun setup")
+		}
+		next.XDGConfigHome = &xdg
+	}
 	if err := m.checkServiceFile(); err != nil {
 		return "", err
 	}

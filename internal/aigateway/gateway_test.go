@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +50,9 @@ case "$1" in
 --version) cat "$HOME/version" ;;
 backup)
   echo "backup $2" >> "$HOME/calls"
+  if test -f "$HOME/expected-xdg"; then
+    test "$XDG_CONFIG_HOME" = "$(cat "$HOME/expected-xdg")" || exit 10
+  fi
   test "$OMNIROUTE_CLI_TOKEN" = "fixture-gateway-secret-values" || exit 4
   test "$3" = --name || exit 6
   if test -f "$HOME/backup-empty"; then
@@ -129,6 +133,7 @@ echo Linger=no
 `, 0700)
 	t.Setenv("PATH", dir+":/bin:/usr/bin")
 	t.Setenv("OMNIROUTE_CLI_TOKEN", fixtureSecret)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	m := New(home, platform, true)
 	m.serviceHome = func() (string, error) { return home, nil }
 	m.acquire = func(_ context.Context, opts resourceguard.Options) (func(), error) {
@@ -298,6 +303,30 @@ func TestPublicGatewayHealthUsesAnonymousReadOnlyRequest(t *testing.T) {
 	}
 }
 
+func TestEnrolledGatewayHealthUsesHTTPS(t *testing.T) {
+	m, entry, _ := fixture(t, "darwin")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != healthPath {
+			t.Errorf("unexpected health request: %s %s", req.Method, req.URL.Path)
+		}
+		fmt.Fprint(w, `{"status":"healthy"}`)
+	}))
+	defer server.Close()
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.healthClient = server.Client()
+	entry.URL = "https://example.invalid:" + port + "/v1"
+	ctx := t.Context()
+	if _, err := m.Setup(ctx, "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Control(ctx, "lab", "restart"); err != nil {
+		t.Fatalf("restart did not use the enrolled HTTPS scheme: %v", err)
+	}
+}
+
 func TestFailedUpgradeReconcilesInstalledPin(t *testing.T) {
 	for _, failure := range []string{"restart-fails", "unhealthy"} {
 		t.Run(failure, func(t *testing.T) {
@@ -371,5 +400,52 @@ func TestUpgradeRequiresBackupOfExistingDatabase(t *testing.T) {
 	if err != nil || !strings.Contains(result.Detail, "Nothing to back up") || !strings.Contains(result.Detail, entry.DataDir) ||
 		result.Installed != "3.8.55" || strings.Contains(trace, "backup create") {
 		t.Fatalf("new data directory should be upgradeable without a backup: %+v, %v, %s", result, err, trace)
+	}
+}
+
+func TestUpgradeBacksUpDatabaseFromServiceDataDirectory(t *testing.T) {
+	for _, legacy := range []string{"missing", "empty", "with-db"} {
+		t.Run(legacy, func(t *testing.T) {
+			m, entry, calls := fixture(t, "linux")
+			xdg := filepath.Join(m.home, "omni config")
+			xdgDir := filepath.Join(xdg, "omniroute")
+			legacyDir := filepath.Join(m.home, ".omniroute")
+			t.Setenv("XDG_CONFIG_HOME", xdg)
+			put(t, filepath.Join(m.home, "expected-xdg"), xdg, 0600)
+			put(t, filepath.Join(xdgDir, storageDatabase), "XDG database", 0600)
+			wantDir := xdgDir
+			switch legacy {
+			case "empty":
+				put(t, filepath.Join(legacyDir, "unrelated"), "", 0600)
+			case "with-db":
+				put(t, filepath.Join(legacyDir, storageDatabase), "legacy database", 0600)
+				wantDir = legacyDir
+			}
+			ctx := t.Context()
+			if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
+				t.Fatal(err)
+			}
+			unit := load(t, m.serviceFile())
+			if !strings.Contains(unit, `Environment="XDG_CONFIG_HOME=`+xdg+`"`) ||
+				strings.Contains(unit, `Environment="DATA_DIR=`) {
+				t.Fatalf("unit did not pin the service's XDG environment: %s", unit)
+			}
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(m.home, "different shell config"))
+			put(t, filepath.Join(m.home, "backup-empty"), "", 0600)
+			put(t, calls, "", 0600)
+			_, err := m.Install(ctx, "lab", entry, "3.8.55", false)
+			trace := load(t, calls)
+			if err == nil || !strings.Contains(err.Error(), wantDir) ||
+				!strings.Contains(trace, "backup create") || strings.Contains(trace, "npm") {
+				t.Fatalf("missing backup should block the upgrade: %v, %s", err, trace)
+			}
+			if err := os.Remove(filepath.Join(m.home, "backup-empty")); err != nil {
+				t.Fatal(err)
+			}
+			result, err := m.Install(ctx, "lab", entry, "3.8.55", false)
+			if err != nil || !strings.Contains(result.Detail, filepath.Join(wantDir, "backups")) {
+				t.Fatalf("backup did not use %s: %+v, %v", wantDir, result, err)
+			}
+		})
 	}
 }

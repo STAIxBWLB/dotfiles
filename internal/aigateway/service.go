@@ -127,6 +127,9 @@ func (m *Manager) renderService(bin string, state hostState) error {
 		}
 	}
 	env := []serviceEnv{{"HOME", m.home}, {"PATH", pathEnv}, {"OMNIROUTE_SERVER_HOST", state.Listen}}
+	if state.XDGConfigHome != nil {
+		env = append(env, serviceEnv{"XDG_CONFIG_HOME", *state.XDGConfigHome})
+	}
 	if state.DataDir != "" {
 		env = append(env, serviceEnv{"DATA_DIR", state.DataDir})
 	}

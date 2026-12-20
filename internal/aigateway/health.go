@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,6 +29,21 @@ var healthHTTP = &http.Client{
 func (m *Manager) healthy(ctx context.Context, entry config.GatewayConfig, state hostState) bool {
 	base := strings.TrimSuffix(strings.TrimRight(entry.URL, "/"), "/v1")
 	if state.RunsHere {
+		scheme := state.Scheme
+		if scheme == "" {
+			// Legacy enrollment has no scheme. Control can run without synced config.
+			origin, err := url.Parse(entry.URL)
+			if err != nil {
+				return false
+			}
+			scheme = origin.Scheme
+			if scheme == "" {
+				scheme = "http"
+			}
+		}
+		if scheme != "http" && scheme != "https" {
+			return false
+		}
 		host := state.Listen
 		if addr, err := netip.ParseAddr(host); err == nil && addr.IsUnspecified() {
 			host = "127.0.0.1"
@@ -35,7 +51,7 @@ func (m *Manager) healthy(ctx context.Context, entry config.GatewayConfig, state
 				host = "::1"
 			}
 		}
-		base = "http://" + net.JoinHostPort(host, state.Port)
+		base = scheme + "://" + net.JoinHostPort(host, state.Port)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+healthPath, nil)
 	if err != nil || req.URL.User != nil {
