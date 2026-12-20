@@ -16,12 +16,12 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Fixed
 
-- After asuite 0.1.35 took over the `ast` alias, `dot ai suite doctor` and `dot ai suite install` warned that `~/.local/bin/ast` was not dot's link and told you to remove it, which would delete asuite's alias. Both commands now accept a link to asuite's own `ast`, and still create the link only when it is missing. (#655)
-- A new `.bunfig.toml` written by `dot apply --module node` was readable by everyone even under a strict umask such as `077`. New files now follow your umask. A replaced file keeps its existing permissions. (#649)
+- After asuite 0.1.35 took over the `ast` alias, `dot ai suite doctor` and `dot ai suite install` warned that `~/.local/bin/ast` was not dot's link and told you to remove it, which would delete asuite's alias. Both commands now accept a link to asuite's own `ast`. `dot ai suite install` still creates the link only when it is missing, and the doctor reports a missing link. (#655)
+- A new `.bunfig.toml` or `~/.config/pnpm/npmrc` written by `dot apply --module node` was readable by other users even under a strict umask such as `077`. New files now follow your umask. A replaced file keeps its existing permissions. (#649)
 
 ### Action needed
 
-- `dot ai family` and its subcommands are retired. It now exits with an error and prints the `asuite` command to use instead. Install, update and roll back family tools with `dot admit --class maintenance -- asuite install`, `asuite update` or `asuite rollback`, and check them with `asuite status`. `dot ai suite` is unchanged. Update scripts or aliases that call `dot ai family`. (#653)
+- `dot ai family` and its subcommands are retired. It now exits with an error and prints the `asuite` command to use instead. Install, update and roll back family tools through the maintenance admission wrapper, naming the tools: `dot admit --class maintenance -- asuite install <tool>...` (or `--all`), `dot admit --class maintenance -- asuite update`, and `dot admit --class maintenance -- asuite rollback <tool>` for one tool. Check them with `asuite status`. If you used `dot ai family` with `--home` or `--dry-run`, run the retired command once: it prints the replacement with your home and preview options kept. `dot ai suite` is unchanged. Upgrade with `dot update` or `brew upgrade dotfiles`, then update scripts or aliases that call `dot ai family`. (#653)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.98.0...v2.99.0
 
