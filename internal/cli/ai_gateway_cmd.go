@@ -16,7 +16,7 @@ import (
 
 func newAIGatewayCmd() *cobra.Command {
 	group := &cobra.Command{Use: "gateway", Short: "Manage an OmniRoute gateway", Example: "dot ai gateway status", RunE: runAIGroupHelp}
-	group.PersistentFlags().String("gateway", "", "configured gateway name (defaults to ai.gateways.default)")
+	group.PersistentFlags().String("gateway", "", "gateway name (defaults to ai.gateways.default or the enrolled service)")
 	setup := &cobra.Command{Use: "setup", Short: "Enroll this host and start OmniRoute", Example: "dot ai gateway setup --listen 127.0.0.1", Args: cobra.NoArgs, RunE: runAIGateway}
 	setup.Flags().String("listen", "", "address for the service bind (IPv4 or IPv6)")
 	setup.Flags().Bool("allow-downgrade", false, "allow installation of an older release")
@@ -57,18 +57,28 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 	if !filepath.IsAbs(home) {
 		return errors.New("gateway home must be absolute. Supply an absolute --home path")
 	}
-	settings, err := gatewaySettingsForCmd(cmd)
-	if err != nil {
-		return err
-	}
+	action := cmd.Name()
+	m := aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != "")
 	requested, _ := cmd.Flags().GetString("gateway")
-	name, entry, err := settings.Resolve(requested)
+	var (
+		name  string
+		entry config.GatewayConfig
+		err   error
+	)
+	switch action {
+	case "start", "stop", "restart", "logs":
+		name, err = m.EnrolledGateway(requested)
+	default:
+		var settings config.GatewaysConfig
+		settings, err = gatewaySettingsForCmd(cmd)
+		if err == nil {
+			name, entry, err = settings.Resolve(requested)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	p := printerFrom(cmd)
-	action := cmd.Name()
-	m := aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != "")
 	listen, _ := cmd.Flags().GetString("listen")
 	version, _ := cmd.Flags().GetString("version")
 	if cmd.Flags().Changed("listen") && listen == "" {
@@ -149,7 +159,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 			p.Line("Raw logs: %s", modelCell(source))
 		}
 	default:
-		if err := m.Control(ctx, name, action, entry); err != nil {
+		if err := m.Control(ctx, name, action); err != nil {
 			return err
 		}
 		p.Line("Gateway %s service action %s completed.", name, action)

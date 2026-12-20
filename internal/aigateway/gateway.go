@@ -354,23 +354,15 @@ func (m *Manager) install(ctx context.Context, version string, state *hostState,
 	if err != nil {
 		return aitooling.ItemResult{}, err
 	}
-	backupDone := false
+	var result aitooling.ItemResult
 	if binary.Version != "" && binary.Version != version {
 		if compareVersion(binary.Version, version) > 0 && !allowDowngrade {
-			return aitooling.ItemResult{}, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
+			return result, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
 		}
-		if _, err := m.run(ctx, m.backupEnv(*state), binary.Path, "backup", "create"); err != nil {
-			return aitooling.ItemResult{}, errors.New("OmniRoute backup failed. Check the gateway backup destination and retry before changing versions")
+		result.Detail, err = m.backup(ctx, binary.Path, *state)
+		if err != nil {
+			return result, err
 		}
-		backupDone = true
-	}
-	var result aitooling.ItemResult
-	if backupDone {
-		data := state.DataDir
-		if data == "" {
-			data = filepath.Join(m.home, ".omniroute")
-		}
-		result.Detail = "OmniRoute backup completed in " + filepath.Join(data, "backups")
 	}
 	if persistPending && binary.Version != version && !state.InstallPending {
 		state.InstallPending = true
@@ -441,7 +433,19 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 	return report, nil
 }
 
-func (m *Manager) Control(ctx context.Context, name, action string, entry config.GatewayConfig) error {
+// EnrolledGateway selects the local service without relying on synced definitions.
+func (m *Manager) EnrolledGateway(name string) (string, error) {
+	state, err := m.readState()
+	if err != nil {
+		return "", err
+	}
+	if !state.RunsHere || name != "" && state.Gateway != name {
+		return "", errors.New("gateway is not enrolled on this host. Select the enrolled gateway or run dot ai gateway setup")
+	}
+	return state.Gateway, nil
+}
+
+func (m *Manager) Control(ctx context.Context, name, action string) error {
 	if err := m.checkServiceHome(); err != nil {
 		return err
 	}
@@ -462,7 +466,7 @@ func (m *Manager) Control(ctx context.Context, name, action string, entry config
 	}
 	err = m.changeService(ctx, action)
 	if err == nil && action == "restart" {
-		err = m.waitHealthy(ctx, entry, state)
+		err = m.waitHealthy(ctx, config.GatewayConfig{}, state)
 	}
 	return m.recordEvent(ctx, state, action, err)
 }
@@ -482,19 +486,4 @@ func (m *Manager) waitHealthy(ctx context.Context, entry config.GatewayConfig, s
 		case <-ticker.C:
 		}
 	}
-}
-
-func (m *Manager) backupEnv(state hostState) []string {
-	env := []string{"HOME=" + m.home, "PATH=" + os.Getenv("PATH"), "OMNIROUTE_NO_UPDATE_NOTIFIER=1"}
-	if state.RunsHere {
-		for _, key := range []string{"OMNIROUTE_CLI_TOKEN", "OMNIROUTE_API_KEY"} {
-			if value, ok := os.LookupEnv(key); ok {
-				env = append(env, key+"="+value)
-			}
-		}
-	}
-	if state.DataDir != "" {
-		env = append(env, "DATA_DIR="+state.DataDir, "OMNIROUTE_CLI_SKIP_DEFAULT_DATA_ENV=1")
-	}
-	return env
 }

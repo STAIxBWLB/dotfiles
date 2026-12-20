@@ -50,6 +50,14 @@ case "$1" in
 backup)
   echo "backup $2" >> "$HOME/calls"
   test "$OMNIROUTE_CLI_TOKEN" = "fixture-gateway-secret-values" || exit 4
+  test "$3" = --name || exit 6
+  if test -f "$HOME/backup-empty"; then
+    echo 'No files to backup (database not initialized)'
+    exit 0
+  fi
+  target="${DATA_DIR:-"$HOME/.omniroute"}/backups/omniroute-backup-$4"
+  mkdir -p "$target" || exit 7
+  echo 'fake backup' > "$target/storage.sqlite" || exit 8
   echo "fixture-gateway-secret-values"
   ;;
 *) exit 9 ;;
@@ -155,7 +163,7 @@ func TestMacSetupUsesLoopbackAndKeepsSecretOutputPrivate(t *testing.T) {
 		t.Fatalf("synced config triggered a local operation: %+v, %v", status, err)
 	}
 	put(t, calls, "", 0600)
-	if err := m.Control(ctx, "lab", "start", entry); err == nil || load(t, calls) != "" {
+	if err := m.Control(ctx, "lab", "start"); err == nil || load(t, calls) != "" {
 		t.Fatalf("unconfigured start ran a command: %v", err)
 	}
 	if _, err := m.Setup(ctx, "lab", entry, "", false); err != nil {
@@ -208,13 +216,13 @@ func TestLinuxSetupWritesBindBeforeEnableAndOnlyReadsLinger(t *testing.T) {
 		!strings.Contains(got, "loginctl show-user ") || strings.Contains(got, "autostart") || strings.Contains(got, "enable-linger") {
 		t.Fatalf("unexpected Linux commands: %s", got)
 	}
-	if err := m.Control(ctx, "lab", "stop", entry); err != nil {
+	if err := m.Control(ctx, "lab", "stop"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Control(ctx, "lab", "start", entry); err != nil {
+	if err := m.Control(ctx, "lab", "start"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Control(ctx, "lab", "restart", entry); err != nil {
+	if err := m.Control(ctx, "lab", "restart"); err != nil {
 		t.Fatal(err)
 	}
 	events, sources, err := m.Logs("lab")
@@ -231,6 +239,7 @@ func TestUpgradeBacksUpBeforeNpmAndRestartThenChecksHealth(t *testing.T) {
 	if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
 		t.Fatal(err)
 	}
+	put(t, filepath.Join(m.home, ".omniroute", storageDatabase), "fake database", 0600)
 	put(t, calls, "", 0600)
 	if _, err := m.Install(ctx, "lab", entry, "3.8.52", false); err == nil ||
 		!strings.Contains(err.Error(), "downgrade") || load(t, calls) != "" {
@@ -297,6 +306,7 @@ func TestFailedUpgradeReconcilesInstalledPin(t *testing.T) {
 			if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
 				t.Fatal(err)
 			}
+			put(t, filepath.Join(m.home, ".omniroute", storageDatabase), "fake database", 0600)
 			toggle := filepath.Join(m.home, failure)
 			put(t, toggle, "", 0600)
 			if _, err := m.Install(ctx, "lab", entry, "3.8.55", false); err == nil {
@@ -332,5 +342,34 @@ func TestLaunchAgentStatusDistinguishesMissingFromUnavailable(t *testing.T) {
 	put(t, filepath.Join(m.home, "manager-unavailable"), "", 0600)
 	if got := m.serviceStatus(t.Context()); got != "unavailable" {
 		t.Fatalf("unavailable manager: %s", got)
+	}
+}
+
+func TestUpgradeRequiresBackupOfExistingDatabase(t *testing.T) {
+	m, entry, calls := fixture(t, "linux")
+	ctx := t.Context()
+	entry.DataDir = filepath.Join(m.home, "gateway data")
+	if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
+		t.Fatal(err)
+	}
+	database := filepath.Join(entry.DataDir, storageDatabase)
+	put(t, database, "fake database", 0600)
+	put(t, filepath.Join(m.home, "backup-empty"), "", 0600)
+	put(t, calls, "", 0600)
+	_, err := m.Install(ctx, "lab", entry, "3.8.55", false)
+	trace := load(t, calls)
+	if err == nil || !strings.Contains(err.Error(), entry.DataDir) || !strings.Contains(err.Error(), "did not create a database backup") ||
+		!strings.Contains(trace, "backup create") || strings.Contains(trace, "npm") || strings.Contains(trace, "restart") {
+		t.Fatalf("missing backup did not stop upgrade: %v, %s", err, trace)
+	}
+	if err := os.Remove(database); err != nil {
+		t.Fatal(err)
+	}
+	put(t, calls, "", 0600)
+	result, err := m.Install(ctx, "lab", entry, "3.8.55", false)
+	trace = load(t, calls)
+	if err != nil || !strings.Contains(result.Detail, "Nothing to back up") || !strings.Contains(result.Detail, entry.DataDir) ||
+		result.Installed != "3.8.55" || strings.Contains(trace, "backup create") {
+		t.Fatalf("new data directory should be upgradeable without a backup: %+v, %v, %s", result, err, trace)
 	}
 }

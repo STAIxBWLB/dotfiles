@@ -95,3 +95,20 @@ func gatewayHealthFixture(t *testing.T) *httptest.Server {
 	t.Cleanup(server.Close)
 	return server
 }
+
+func TestAIGatewayLifecycleUsesHostStateAfterConfigRemoval(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	writeCLITestFile(t, filepath.Join(home, ".local", "share", "dotfiles", "ai", "gateway", "state.json"),
+		`{"gateway":"former","runs_here":true,"listen":"127.0.0.1","port":"20128","events":[{"time":"2026-12-20T12:00:00Z","action":"setup","state":"running","exit_status":0}]}`)
+	out, diag, err := runDotForTest("ai", "gateway", "logs")
+	if err != nil || !strings.Contains(out, "setup") || !strings.Contains(out, "Raw logs") {
+		t.Fatalf("logs did not use local enrollment: %v, %s, %s", err, out, diag)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), "ai: [invalid")
+	out, diag, err = runDotForTest("ai", "gateway", "stop", "--gateway", "former", "--dry-run")
+	if err != nil || !strings.Contains(out, "Would stop gateway former") {
+		t.Fatalf("stop preview did not use local enrollment: %v, %s, %s", err, out, diag)
+	}
+}

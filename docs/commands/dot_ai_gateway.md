@@ -15,7 +15,7 @@ dot ai gateway status
 ### Options
 
 ```
-      --gateway string      configured gateway name (defaults to ai.gateways.default)
+      --gateway string      gateway name (defaults to ai.gateways.default or the enrolled service)
   -h, --help[=true|false]   help for gateway
 ```
 
