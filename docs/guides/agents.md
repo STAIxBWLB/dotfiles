@@ -394,6 +394,33 @@ reading. When an edit would change a shared or inherited value, expand that
 entry by hand and retry. Other entries remain editable. All four subcommands
 read local files and make no network requests.
 
+Use `dot ai models names` to compare the map's names with the configured
+model catalogs and managed pi and OpenCode providers. `--json` emits
+`dot.ai.models.names/v1`, including the matched map key and the source
+file and field. The field is a JSON Pointer with zero-based array indices.
+
+| Status | Meaning |
+| --- | --- |
+| `ok` | The configured display name matches the map. |
+| `name-mismatch` | The config and the map supply different names. |
+| `no-name` | The map supplies a name and the configured field is missing or empty. |
+| `not-managed` | The map supplies no name for this model. |
+
+`dot ai models names --check` exits 1 for `name-mismatch` or `no-name`.
+Run `dot ai models names --apply --dry-run` to preview value edits.
+`dot ai models names --apply` updates the existing entries and preserves
+the surrounding bytes. For OpenCode it changes the file whose name wins
+across `config.json`, `opencode.json` and `opencode.jsonc`. When none of
+the layers gives the entry a name, it adds the field to the last layer
+that contains the entry. Each updated file is replaced atomically, with
+one `.bak-<timestamp>` copy beside the resolved file. Invalid or unwritable
+files are listed in the receipt and other eligible files are updated.
+
+Pi rejects a `models.json` with an empty model or provider name. To enable
+apply for that file, set the name or delete the empty field by hand.
+A deleted field can be added on the next run. Running agents pick up the
+updated names after their next launch. These commands use local files.
+
 The report flags a `label-mismatch` when the final part of the resolved
 model ID is missing from a nonempty label, ignoring case. It reports
 changes in the endpoint, configured model, resolved model, provider and

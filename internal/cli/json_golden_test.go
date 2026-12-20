@@ -112,6 +112,7 @@ func goldenCases() []goldenCase {
 		{surface: "git transport", args: []string{"git", "transport", "--json"}, fixture: goldenGitTransportFixture},
 		{surface: "ai memory audit", args: []string{"ai", "memory", "audit", "--json"}, wantExit: 1, fixture: goldenMemoryFixture},
 		{surface: "ai models", args: []string{"ai", "models", "--json"}, fixture: goldenAIModelsFixture},
+		{surface: "ai models names", args: []string{"ai", "models", "names", "--json"}, fixture: goldenAIModelsFixture},
 		{surface: "ai models labels list", args: []string{"ai", "models", "labels", "list", "--json"}, fixture: goldenAIModelLabelsFixture},
 		{surface: "ai policy inspect", args: []string{"ai", "policy", "inspect", "--json"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai policy resolve", args: []string{"ai", "policy", "resolve", "--task", "status", "--project", "@ROOT@", "--json"}, fixture: goldenAIPolicyFixture},

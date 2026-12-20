@@ -310,3 +310,47 @@ func TestAIModelLabelsCommands(t *testing.T) {
 		t.Fatalf("ambient map changed: %v", err)
 	}
 }
+
+func TestAIModelNamesCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DOTFILES_HOME", home)
+	const key, header, private = "fixture-auth-token", "fixture-header", "fixture-unknown-field"
+	config := filepath.Join(home, ".config", "opencode", "opencode.jsonc")
+	data := fmt.Sprintf(`{"provider":{"p":{"options":{"apiKey":%q,"headers":{"X-Test":%q}},
+		"models":{"model":{"name":"Old","unknown":%q},"manual":{"name":"Manual"}}}}}`, key, header, private)
+	writeCLITestFile(t, config, data)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml"), "locations: {model: {name: Wanted}}")
+	run := func(code int, args ...string) string {
+		t.Helper()
+		out, diag, err := runDotForTest(append([]string{"ai", "models", "names"}, args...)...)
+		if ErrorExitCode(err) != code {
+			t.Fatalf("names %v: exit %d, want %d (%v)", args, ErrorExitCode(err), code, err)
+		}
+		for _, secret := range []string{key, header, private} {
+			if strings.Contains(out+diag+fmt.Sprint(err), secret) {
+				t.Fatal("name command disclosed private config data")
+			}
+		}
+		return out + diag
+	}
+	if out := run(1, "--check", "--json"); !strings.Contains(out, `"status":"name-mismatch"`) {
+		t.Fatalf("missing JSON mismatch: %s", out)
+	}
+	before := treeOf(t, home)
+	if out := run(0, "--apply", "--dry-run"); !strings.Contains(out, "Old -> Wanted") || !reflect.DeepEqual(before, treeOf(t, home)) {
+		t.Fatalf("dry run did not preserve fixture: %s", out)
+	}
+	if out := run(0, "--apply"); !strings.Contains(out, "next launch") || !strings.Contains(out, ".bak-") {
+		t.Fatalf("missing apply receipt: %s", out)
+	}
+	if out := run(0, "--check"); !strings.Contains(out, "not-managed") || !strings.Contains(out, "ok") {
+		t.Fatalf("check report: %s", out)
+	}
+	run(2, "--apply", "--check")
+	run(2, "--json", "--apply")
+	writeCLITestFile(t, config, fmt.Sprintf(`{"provider":{"p":{"options":{"apiKey":%q,"headers":{"X-Test":%q}}, "models":{%q:`, key, header, private))
+	if out := run(1, "--apply"); !strings.Contains(out, "did not parse") {
+		t.Fatalf("missing malformed-config refusal: %s", out)
+	}
+}

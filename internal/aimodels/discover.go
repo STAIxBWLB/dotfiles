@@ -413,15 +413,16 @@ type piModels struct {
 }
 
 type piProvider struct {
+	Name    *string   `json:"name"`
 	BaseURL string    `json:"baseUrl"`
 	APIKey  string    `json:"apiKey"`
 	Models  []piModel `json:"models"`
 }
 
 type piModel struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	BaseURL string `json:"baseUrl"`
+	ID      string  `json:"id"`
+	Name    *string `json:"name"`
+	BaseURL string  `json:"baseUrl"`
 }
 
 func discoverPi(dir string) ([]Target, error) {
@@ -459,7 +460,7 @@ func discoverPi(dir string) ([]Target, error) {
 		if model.ID != settings.DefaultModel {
 			continue
 		}
-		target.Label = model.Name
+		target.Label = nameValue(model.Name)
 		// pi resolves the endpoint as the model entry's baseUrl, else the
 		// provider's, so a model entry naming one is the endpoint pi calls.
 		if model.BaseURL != "" {
@@ -638,6 +639,7 @@ type opencodeSettings struct {
 }
 
 type opencodeProvider struct {
+	Name    *string `json:"name"`
 	Options struct {
 		BaseURL string            `json:"baseURL"`
 		APIKey  string            `json:"apiKey"`
@@ -647,11 +649,11 @@ type opencodeProvider struct {
 }
 
 type opencodeModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID   string  `json:"id"`
+	Name *string `json:"name"`
 }
 
-func discoverOpencode(home string, getenv func(string) string) ([]Target, error) {
+func opencodeConfigDir(home string, getenv func(string) string) (string, error) {
 	// The XDG base directory specification treats a relative value as invalid,
 	// so home's .config answers in its place. OPENCODE_CONFIG_DIR replaces that
 	// global directory outright rather than layering over it (#626), and a
@@ -663,9 +665,19 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 	dir := filepath.Join(configHome, "opencode")
 	if override := getenv("OPENCODE_CONFIG_DIR"); override != "" {
 		if !filepath.IsAbs(override) {
-			return nil, fmt.Errorf("OPENCODE_CONFIG_DIR is relative (%q); set it to an absolute directory or unset it so discovery reads %s", override, dir)
+			return "", fmt.Errorf("OPENCODE_CONFIG_DIR is relative (%q); set it to an absolute directory or unset it so discovery reads %s", override, dir)
 		}
 		dir = filepath.Clean(override)
+	}
+	return dir, nil
+}
+
+var opencodeConfigFiles = [...]string{"config.json", "opencode.json", "opencode.jsonc"}
+
+func discoverOpencode(home string, getenv func(string) string) ([]Target, error) {
+	dir, err := opencodeConfigDir(home, getenv)
+	if err != nil {
+		return nil, err
 	}
 	// opencode merges config.json, then opencode.json, then opencode.jsonc, so a
 	// key set in a later file wins. Discovery reads them in that order and keeps
@@ -674,7 +686,7 @@ func discoverOpencode(home string, getenv func(string) string) ([]Target, error)
 	settings := opencodeSettings{Provider: map[string]opencodeProvider{}}
 	endpointSource := map[string]string{}
 	headerSource := map[string]map[string]string{}
-	for _, name := range []string{"config.json", "opencode.json", "opencode.jsonc"} {
+	for _, name := range opencodeConfigFiles {
 		path := filepath.Join(dir, name)
 		data, present, err := readAgentFile(path)
 		if err != nil {
@@ -738,7 +750,7 @@ func mergeOpencode(into *opencodeSettings, layer opencodeSettings, path string, 
 			if model.ID != "" {
 				merged.ID = model.ID
 			}
-			if model.Name != "" {
+			if model.Name != nil && *model.Name != "" {
 				merged.Name = model.Name
 			}
 			if current.Models == nil {
@@ -765,7 +777,7 @@ func opencodeTarget(settings opencodeSettings, endpointSource map[string]string,
 		if model.ID != "" {
 			target.Model = model.ID
 		}
-		target.Label = model.Name
+		target.Label = nameValue(model.Name)
 	}
 	// All merged layers live in the same config directory. Keep only the
 	// path until a probe is requested. Mixed substitutions stay unsupported.
@@ -866,6 +878,10 @@ func piJSON(data []byte) []byte {
 // stripTrailingCommas drops a comma that sits just before a closing bracket,
 // the trailing commas pi and opencode accept and strict JSON does not.
 func stripTrailingCommas(data []byte) []byte {
+	return stripConfigCommas(data, false)
+}
+
+func stripConfigCommas(data []byte, preserveOffsets bool) []byte {
 	out := make([]byte, 0, len(data))
 	inString, escaped := false, false
 	for i := 0; i < len(data); i++ {
@@ -893,6 +909,9 @@ func stripTrailingCommas(data []byte) []byte {
 				next++
 			}
 			if next < len(data) && (data[next] == '}' || data[next] == ']') {
+				if preserveOffsets {
+					out = append(out, ' ')
+				}
 				continue
 			}
 		}
@@ -905,17 +924,17 @@ func stripTrailingCommas(data []byte) []byte {
 // everything else byte for byte so json errors still point at the original
 // text. Trailing commas are left in place: only opencode accepts those.
 func stripJSONComments(data []byte) ([]byte, error) {
-	return stripComments(data, true)
+	return stripComments(data, true, false)
 }
 
 // stripLineComments removes `//` comments only, the comment form pi's loader
 // accepts, and leaves a block comment for the decoder to refuse.
 func stripLineComments(data []byte) []byte {
-	stripped, _ := stripComments(data, false)
+	stripped, _ := stripComments(data, false, false)
 	return stripped
 }
 
-func stripComments(data []byte, blocks bool) ([]byte, error) {
+func stripComments(data []byte, blocks, preserveOffsets bool) ([]byte, error) {
 	stripped := make([]byte, 0, len(data))
 	inString, escaped := false, false
 	for i := 0; i < len(data); i++ {
@@ -938,6 +957,9 @@ func stripComments(data []byte, blocks bool) ([]byte, error) {
 			stripped = append(stripped, char)
 		case char == '/' && i+1 < len(data) && data[i+1] == '/':
 			for i < len(data) && data[i] != '\n' {
+				if preserveOffsets {
+					stripped = append(stripped, ' ')
+				}
 				i++
 			}
 			if i < len(data) {
@@ -947,6 +969,14 @@ func stripComments(data []byte, blocks bool) ([]byte, error) {
 			end := bytes.Index(data[i+2:], []byte("*/"))
 			if end < 0 {
 				return nil, errors.New("unterminated block comment; close it with */")
+			}
+			if preserveOffsets {
+				for _, b := range data[i : i+end+4] {
+					if b != '\n' && b != '\r' {
+						b = ' '
+					}
+					stripped = append(stripped, b)
+				}
 			}
 			i += end + 3
 		default:

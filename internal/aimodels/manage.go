@@ -3,13 +3,21 @@ package aimodels
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
@@ -579,4 +587,314 @@ func labelWriteError(target string, err error) error {
 		return fmt.Errorf("cannot write label map %s: %w. Check file and directory permissions and available space, then retry", target, err)
 	}
 	return nil
+}
+
+// configDialect specifies the syntax accepted by the agent that owns a file.
+type configDialect int
+
+const (
+	qwenJSON configDialect = iota
+	piConfigJSON
+	openCodeJSONC
+	jcodeTOML
+)
+
+// configValueEdit addresses a field inside an existing object or table. Array
+// indices are zero-based path segments. The edit can insert the field, but
+// never creates the entry. The name command uses this for one string at a time.
+type configValueEdit struct {
+	entry []string
+	field string
+	value string
+}
+
+type configSpan struct {
+	start, end int
+}
+
+type configPatch struct {
+	configSpan
+	text string
+}
+
+var (
+	errConfigSyntax = errors.New("the config did not parse")
+	errConfigEntry  = errors.New("the addressed entry or field is missing or ambiguous")
+)
+
+func patchConfigValues(data []byte, dialect configDialect, edits []configValueEdit) ([]byte, error) {
+	var patches []configPatch
+	var err error
+	if dialect == jcodeTOML {
+		patches, err = tomlConfigPatches(data, edits)
+	} else {
+		patches, err = jsonConfigPatches(data, dialect, edits)
+	}
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(patches, func(a, b configPatch) int { return a.start - b.start })
+	var out bytes.Buffer
+	end := 0
+	for i, patch := range patches {
+		if patch.start < end || (i > 0 && patches[i-1].start == patch.start) {
+			return nil, errConfigEntry
+		}
+		out.Write(data[end:patch.start])
+		out.WriteString(patch.text)
+		end = patch.end
+	}
+	out.Write(data[end:])
+	return out.Bytes(), nil
+}
+
+// Make the agent's JSON dialect readable by encoding/json without shifting
+// any byte offsets. The result is only used to read and locate values.
+func configJSONDocument(data []byte, dialect configDialect) ([]byte, error) {
+	prefix := 0
+	if dialect != openCodeJSONC && bytes.HasPrefix(data, utf8BOM) {
+		prefix = len(utf8BOM)
+	}
+	document, err := stripComments(data[prefix:], dialect != piConfigJSON, true)
+	if err != nil {
+		return nil, errConfigSyntax
+	}
+	if dialect != qwenJSON {
+		document = stripConfigCommas(document, true)
+	}
+	if !json.Valid(document) {
+		return nil, errConfigSyntax
+	}
+	return append(bytes.Repeat([]byte{' '}, prefix), document...), nil
+}
+
+type jsonConfigNode struct {
+	configSpan
+	kind     json.Delim
+	children map[string]*jsonConfigNode
+}
+
+// The offsets come from a validated document. Token reads never need to
+// recover from malformed input, and quote escapes are interpreted by Go's
+// JSON decoder before looking up a field.
+func jsonConfigTree(dec *json.Decoder, document []byte) *jsonConfigNode {
+	start := int(dec.InputOffset())
+	for strings.ContainsRune(" \t\r\n,:", rune(document[start])) {
+		start++
+	}
+	token, _ := dec.Token()
+	node := &jsonConfigNode{configSpan: configSpan{start, int(dec.InputOffset())}}
+	node.kind, _ = token.(json.Delim)
+	if node.kind != '{' && node.kind != '[' {
+		return node
+	}
+	node.children = map[string]*jsonConfigNode{}
+	for i := 0; dec.More(); i++ {
+		key := strconv.Itoa(i)
+		if node.kind == '{' {
+			field, _ := dec.Token()
+			key = field.(string)
+		}
+		// JavaScript object parsing takes the last occurrence of a key.
+		node.children[key] = jsonConfigTree(dec, document)
+	}
+	_, _ = dec.Token()
+	node.end = int(dec.InputOffset())
+	return node
+}
+
+func jsonConfigPatches(data []byte, dialect configDialect, edits []configValueEdit) ([]configPatch, error) {
+	doc, err := configJSONDocument(data, dialect)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.UseNumber()
+	tree := jsonConfigTree(dec, doc)
+	patches := make([]configPatch, 0, len(edits))
+	for _, edit := range edits {
+		entry := tree
+		for _, segment := range edit.entry {
+			entry = entry.children[segment]
+			if entry == nil {
+				return nil, errConfigEntry
+			}
+		}
+		if entry.kind != '{' {
+			return nil, errConfigEntry
+		}
+		value := jsonConfigString(edit.value)
+		if field := entry.children[edit.field]; field != nil {
+			patches = append(patches, configPatch{field.configSpan, value})
+			continue
+		}
+		text := jsonConfigString(edit.field) + ": " + value
+		if len(entry.children) > 0 {
+			text += ","
+		}
+		// Insert before the first field's leading trivia so that any comment
+		// documenting an existing field stays adjacent to it.
+		pos := entry.start + 1
+		patches = append(patches, configPatch{configSpan{pos, pos}, text})
+	}
+	return patches, nil
+}
+
+func jsonConfigString(value string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(value)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func tomlConfigPatches(data []byte, edits []configValueEdit) ([]configPatch, error) {
+	// The decoder validates the whole file (including duplicate definitions
+	// and the parts we do not edit). The expression parser supplies offsets.
+	var document map[string]any
+	if toml.Unmarshal(data, &document) != nil {
+		return nil, errConfigSyntax
+	}
+	var parser unstable.Parser
+	parser.Reset(data)
+	var table []string
+	var offset int
+	counts := map[string]int{}
+	patches := make([]configPatch, len(edits))
+	found := make([]bool, len(edits))
+	for parser.NextExpression() {
+		node := parser.Expression()
+		switch node.Kind {
+		case unstable.ArrayTable, unstable.Table:
+			table = nil
+			key := node.Key()
+			for key.Next() {
+				component := key.Node()
+				table = append(table, string(component.Data))
+				offset = int(component.Raw.Offset + component.Raw.Length)
+			}
+			if node.Kind == unstable.ArrayTable {
+				id := configPointer(table)
+				index := counts[id]
+				counts[id]++
+				table = append(table, strconv.Itoa(index))
+			}
+			// Insert after the header's line, including its trailing comment.
+			// Preserve CRLF and handle a header at EOF without a newline.
+			end := bytes.IndexByte(data[offset:], '\n')
+			newline := "\n"
+			if end == -1 {
+				offset = len(data)
+			} else {
+				offset += end + 1
+				if offset >= 2 && data[offset-2] == '\r' {
+					newline = "\r\n"
+				}
+			}
+			for i, edit := range edits {
+				if !slices.Equal(table, edit.entry) {
+					continue
+				}
+				text := edit.field + " = " + tomlConfigString(edit.value) + newline
+				if end == -1 {
+					text = newline + text
+				}
+				patches[i] = configPatch{configSpan{offset, offset}, text}
+				found[i] = true
+			}
+		case unstable.KeyValue:
+			key := node.Key()
+			key.Next()
+			field := string(key.Node().Data)
+			if key.Next() {
+				continue
+			}
+			for i, edit := range edits {
+				if field != edit.field || !slices.Equal(table, edit.entry) {
+					continue
+				}
+				value := node.Value()
+				if value.Kind != unstable.String {
+					return nil, errConfigEntry
+				}
+				span := configSpan{int(value.Raw.Offset), int(value.Raw.Offset + value.Raw.Length)}
+				patches[i] = configPatch{span, tomlConfigString(edit.value)}
+			}
+		}
+	}
+	if parser.Error() != nil {
+		return nil, errConfigSyntax
+	}
+	if slices.Contains(found, false) {
+		return nil, errConfigEntry
+	}
+	return patches, nil
+}
+
+// TOML basic strings use the same escapes as JSON strings and also
+// disallow a literal ASCII DEL.
+func tomlConfigString(value string) string {
+	return strings.ReplaceAll(jsonConfigString(value), string(rune(127)), `\u007F`)
+}
+
+// configPointer encodes an unambiguous entry or field address in the receipt.
+func configPointer(path []string) string {
+	var b strings.Builder
+	for _, part := range path {
+		b.WriteByte('/')
+		b.WriteString(strings.NewReplacer("~", "~0", "/", "~1").Replace(part))
+	}
+	return b.String()
+}
+
+func configWriteTarget(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve config %s. Restore the file or its symlink target and retry", path)
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0222 == 0 || unix.Access(target, unix.W_OK) != nil {
+		return "", fmt.Errorf("config target %s is not a writable regular file. Restore write access and retry", target)
+	}
+	dir := filepath.Dir(target)
+	parent, err := os.Stat(dir)
+	if err != nil || parent.Mode().Perm()&0222 == 0 || unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
+		return "", fmt.Errorf("config target %s has an unwritable parent %s. Restore directory write access and retry", target, dir)
+	}
+	return target, nil
+}
+
+func writeConfigPatch(ctx context.Context, path, target string, old, new []byte) (string, error) {
+	release, err := lockModelDirectory(ctx, target, "agent config")
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	resolved, err := configWriteTarget(path)
+	if err != nil {
+		return "", err
+	}
+	current, present, err := readAgentFile(target)
+	if err != nil || !present || resolved != target || !bytes.Equal(current, old) {
+		return "", fmt.Errorf("config %s changed since discovery. Review the new file and retry", path)
+	}
+	backup := target + ".bak-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+	f, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", configSaveError(target, err)
+	}
+	_, err = f.Write(old)
+	if err = errors.Join(err, f.Close()); err == nil {
+		runner := dotexec.NewRunner(false, slog.New(slog.DiscardHandler))
+		err = runner.WriteFileAtomic(target, new, 0600)
+	}
+	if err != nil {
+		_ = os.Remove(backup)
+		return "", configSaveError(target, err)
+	}
+	return backup, nil
+}
+
+func configSaveError(path string, err error) error {
+	return fmt.Errorf("cannot back up or replace config %s: %w. Check file permissions and disk space, then retry", path, err)
 }
