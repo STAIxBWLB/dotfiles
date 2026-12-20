@@ -347,13 +347,19 @@ They include the observed server or gateway model only when it differs
 from the table. Use `--json` to see provider IDs, including the previous
 and current IDs when the gateway provider changes.
 
-To name locations, create `~/.config/dotfiles/ai-locations.yaml`. For example,
+The location map is `dotfiles/ai-locations.yaml` under `$XDG_CONFIG_HOME`
+or `~/.config`. A home set with `--home` or `DOTFILES_HOME` uses that
+home's `.config` directory.
 
 ```yaml
 locations:
   provider-a: Lab GPU
-  vendor/model-b: Shared service
+  vendor/model-b:
+    location: Shared service
+    name: Model B
   "https://llm.example": Research lab
+  provider-b:
+    provider_name: Research gateway
 ```
 
 The report checks the provider ID first, then the resolved model ID,
@@ -361,8 +367,29 @@ then the configured SERVER value (`scheme://host[:port]`). A server label
 works before the first probe. With no map, LOCATION shows `-` and the
 report ends with the path to create. With a map but no match, it shows
 `unmapped`. A malformed map produces one warning and leaves locations blank.
-The labels are yours to maintain. A provider ID alone does not identify a
-physical host.
+The JSON report includes the winning key as `location_key`. A provider
+ID alone does not identify a physical host.
+
+A string sets only `location`. A mapping can also store `name` and
+`provider_name`. Model names use the configured model ID first and
+the resolved model ID second. Provider names use the provider ID.
+Each lookup skips keys that lack the requested field. Older versions
+of `dot` warn and leave locations blank when the map uses mapping values.
+
+```bash
+dot ai models labels list --json
+dot ai models labels set vendor/model-b --location "Shared service" --name "Model B"
+dot ai models labels unset vendor/model-b --name
+dot ai models labels adopt --dry-run
+```
+
+`labels list` marks keys unused for location lookup and counts agents
+without a location label. `set` changes the fields you supply. `unset`
+removes the fields you supply or the entire key when called without field
+flags. `adopt` copies a server's location into an unlabelled provider ID
+from the last observation for each agent. Its dry run prints the same plan
+without writing. All four subcommands read local files and make no network
+requests.
 
 The report flags a `label-mismatch` when the final part of the resolved
 model ID is missing from a nonempty label, ignoring case. It reports

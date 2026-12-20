@@ -42,6 +42,7 @@ the last 50 changes are kept locally. --dry-run skips probes and writes.`,
 	cmd.Flags().Duration("timeout", aimodels.DefaultTimeout, "time limit per probe")
 	cmd.Flags().Bool("history", false, "include the last 50 recorded changes")
 	cmd.Flags().Bool("json", false, "emit a dot.ai.models/v1 JSON report")
+	cmd.AddCommand(newLabelsCmd())
 	return cmd
 }
 
@@ -55,22 +56,13 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	dry, _ := flags.GetBool("dry-run")
 	history, _ := flags.GetBool("history")
 	asJSON, _ := flags.GetBool("json")
-	home := homeFromCmd(cmd)
-	explicit := homeOverrideFrom(cmd) != ""
-	getenv := os.Getenv
-	if explicit {
-		// Pinned homes ignore the caller's agent and XDG directories.
-		getenv = func(string) string { return "" }
-	}
-	targets, warnings := aimodels.Discover(home, getenv)
+	opts, targets, warnings := aiModelInputs(cmd)
+	opts.Probe, opts.Timeout, opts.History = probe && !dry, timeout, history
 	p := printerFrom(cmd)
 	for _, warning := range warnings {
 		p.Warn("%s. Check the agent config file and retry", modelCell(warning.Error()))
 	}
-	report, err := aimodels.Inspect(cmd.Context(), targets, aimodels.Options{
-		Home: home, ExplicitHome: explicit, Probe: probe && !dry, Timeout: timeout, History: history,
-		LocationFile: filepath.Join(config.ConfigHome(home, explicit), "dotfiles", "ai-locations.yaml"),
-	})
+	report, err := aimodels.Inspect(cmd.Context(), targets, opts)
 	if err != nil {
 		return err
 	}
@@ -81,6 +73,116 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 	}
 	printAIModels(p, report, history)
+	return nil
+}
+
+func aiModelInputs(cmd *cobra.Command) (aimodels.Options, []aimodels.Target, []error) {
+	home := homeFromCmd(cmd)
+	explicit := homeOverrideFrom(cmd) != ""
+	getenv := os.Getenv
+	if explicit {
+		// Pinned homes ignore the caller's agent and XDG directories.
+		getenv = func(string) string { return "" }
+	}
+	targets, warnings := aimodels.Discover(home, getenv)
+	return aimodels.Options{
+		Home: home, ExplicitHome: explicit,
+		LocationFile: filepath.Join(config.ConfigHome(home, explicit), "dotfiles", "ai-locations.yaml"),
+	}, targets, warnings
+}
+
+func newLabelsCmd() *cobra.Command {
+	labels := &cobra.Command{Use: "labels", Short: "Read or edit offline model labels"}
+	list := &cobra.Command{
+		Use: "list", Short: "List map entries and the agents they label", Args: cobra.NoArgs, RunE: runAIModelLabels,
+		Example: "dot ai models labels list --json",
+	}
+	list.Flags().Bool("json", false, "emit a dot.ai.models.labels/v1 report")
+	adopt := &cobra.Command{
+		Use: "adopt", Short: "Copy observed server labels to provider IDs", Args: cobra.NoArgs, RunE: runAIModelLabels,
+		Example: "dot ai models labels adopt --dry-run",
+	}
+	labels.AddCommand(list, newLabelEditCmd(false), newLabelEditCmd(true), adopt)
+	return labels
+}
+
+func newLabelEditCmd(unset bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use: "set <key>", Short: "Set selected fields on a map entry", Args: cobra.ExactArgs(1), RunE: runAIModelLabels,
+		Example: `dot ai models labels set vendor/model --location "Shared lab"`,
+	}
+	if unset {
+		cmd.Use, cmd.Short = "unset <key>", "Remove selected fields or the entire entry"
+		cmd.Example = "dot ai models labels unset vendor/model --location"
+	}
+	for _, f := range []struct{ flag, label string }{
+		{"location", "location label"}, {"name", "model display name"}, {"provider-name", "provider display name"},
+	} {
+		if unset {
+			cmd.Flags().Bool(f.flag, false, "remove the "+f.label)
+		} else {
+			cmd.Flags().String(f.flag, "", "set the "+f.label)
+		}
+	}
+	return cmd
+}
+
+func runAIModelLabels(cmd *cobra.Command, args []string) error {
+	edit := aimodels.LabelEdit{Action: cmd.Name(), Fields: map[string]string{}}
+	edit.DryRun, _ = cmd.Flags().GetBool("dry-run")
+	if len(args) > 0 {
+		edit.Key = args[0]
+		for _, flag := range []string{"location", "name", "provider-name"} {
+			field := strings.ReplaceAll(flag, "-", "_")
+			if edit.Action == "set" && cmd.Flags().Changed(flag) {
+				edit.Fields[field], _ = cmd.Flags().GetString(flag)
+			} else if edit.Action == "unset" && cmd.Flags().Changed(flag) {
+				if selected, _ := cmd.Flags().GetBool(flag); !selected {
+					return fmt.Errorf("--%s must be enabled to remove that field", flag)
+				}
+				edit.Fields[field] = ""
+			}
+		}
+	}
+	opts, targets, warnings := aiModelInputs(cmd)
+	p := printerFrom(cmd)
+	for _, warning := range warnings {
+		p.Warn("%s. Check the agent config file and retry", modelCell(warning.Error()))
+	}
+	report, err := aimodels.Inspect(cmd.Context(), targets, opts)
+	if err != nil {
+		return err
+	}
+	result, err := aimodels.ManageLabels(cmd.Context(), opts, report.Agents, edit)
+	if err != nil {
+		return fmt.Errorf("%s", modelCell(err.Error()))
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	if edit.Action == "list" {
+		table := tabwriter.NewWriter(p.Out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(table, "KEY\tLOCATION\tNAME\tPROVIDER NAME\tAGENTS")
+		for _, row := range result.Rows {
+			agents := strings.Join(row.Agents, ", ")
+			if row.Unused {
+				agents = "unused"
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", modelCell(row.Key), modelCell(row.Location),
+				modelCell(row.Name), modelCell(row.ProviderName), modelCell(agents))
+		}
+		if err := table.Flush(); err != nil {
+			return err
+		}
+		p.Line("Unlabelled agents: %d", result.Unlabelled)
+	}
+	for _, change := range result.Changes {
+		if change.Key == "" {
+			p.Line("%s: skipped (%s)", modelCell(change.Agent), change.Status)
+		} else {
+			p.Line("%s: %s %s", modelCell(change.Agent), change.Status, modelCell(change.Key))
+		}
+	}
 	return nil
 }
 

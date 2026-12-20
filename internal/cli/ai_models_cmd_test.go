@@ -256,3 +256,57 @@ func TestAIModelsDiscoveryToProbe(t *testing.T) {
 		t.Fatal("probe wrote outside its state file")
 	}
 }
+
+func TestAIModelLabelsCommands(t *testing.T) {
+	selected, caller, xdg := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", caller)
+	t.Setenv("DOTFILES_HOME", selected)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(500)
+	}))
+	defer server.Close()
+	writeCLITestFile(t, filepath.Join(selected, ".config", "opencode", "opencode.json"),
+		fmt.Sprintf(`{"model":"proxy/choice","provider":{"proxy":{"options":{"baseURL":%q,"apiKey":"synthetic-secret-663"},"models":{"choice":{"id":"coding"}}}}}`, server.URL+"/v1"))
+	xdgMap := filepath.Join(xdg, "dotfiles", "ai-locations.yaml")
+	writeCLITestFile(t, xdgMap, "locations: {sentinel: From caller}\n")
+	run := func(args ...string) string {
+		t.Helper()
+		out, diag, err := runDotForTest(append([]string{"ai", "models", "labels"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v (%s)", args, err, diag)
+		}
+		if strings.Contains(out+diag, "synthetic-secret-663") {
+			t.Fatal("credential reached CLI output")
+		}
+		return out
+	}
+	if out := run("list"); !strings.Contains(out, "Unlabelled agents: 1") || strings.Contains(out, "sentinel") {
+		t.Fatalf("initial list: %s", out)
+	}
+	if out := run("set", server.URL, "--location", "Test lab"); !strings.Contains(out, "opencode: started") {
+		t.Fatalf("set receipt: %s", out)
+	}
+	run("set", "unused-key", "--name", "Later")
+	out := run("list", "--json")
+	for _, fragment := range []string{`"schema":"dot.ai.models.labels/v1"`, `"agents":["opencode"]`, `"unused":true`, `"unlabelled":0`} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("list missing %s: %s", fragment, out)
+		}
+	}
+	before := treeOf(t, selected)
+	if out := run("adopt", "--dry-run"); !strings.Contains(out, "no observation") {
+		t.Fatalf("adopt receipt: %s", out)
+	}
+	if !reflect.DeepEqual(before, treeOf(t, selected)) || calls.Load() != 0 {
+		t.Fatal("label command contacted server or dry-run changed files")
+	}
+	if out := run("unset", server.URL); !strings.Contains(out, "opencode: stopped") {
+		t.Fatalf("unset receipt: %s", out)
+	}
+	if data, err := os.ReadFile(xdgMap); err != nil || string(data) != "locations: {sentinel: From caller}\n" {
+		t.Fatalf("ambient map changed: %v", err)
+	}
+}

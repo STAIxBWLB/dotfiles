@@ -1,0 +1,1 @@
+{"schema":"dot.ai.models.labels/v1","rows":[{"key":"https://gateway.invalid","location":"Shared lab","name":"","provider_name":"","agents":["opencode"],"unused":false},{"key":"spare","location":"","name":"Spare model","provider_name":"","agents":[],"unused":true}],"unlabelled":0}
