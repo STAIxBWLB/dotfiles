@@ -16,6 +16,14 @@ var errForeignSuiteLink = errors.New("entry is not a symlink to the managed asui
 // errForeignAsuiteLink names the store launcher that the shared asuite entry also accepts.
 var errForeignAsuiteLink = fmt.Errorf("%w or to asuite's store launcher", errForeignSuiteLink)
 
+// errForeignAstLink names the store alias that the shared ast entry also accepts.
+func errForeignAstLink(alias string) error {
+	if alias == "" {
+		return errForeignSuiteLink
+	}
+	return fmt.Errorf("%w or to asuite's store alias %s", errForeignSuiteLink, alias)
+}
+
 // openSuitePATHDir returns a nil root when the directory is absent in read-only mode.
 func (e *Engine) openSuitePATHDir(create bool) (root *os.Root, dir string, err error) {
 	dir = filepath.Join(e.opts.HomeDir, suitePATHDir)
@@ -48,8 +56,8 @@ func (e *Engine) openSuitePATHDir(create bool) (root *os.Root, dir string, err e
 	return root, dir, err
 }
 
-// suiteStoreLauncher mirrors asuite's suite-home precedence and explicit-home isolation.
-func (e *Engine) suiteStoreLauncher() string {
+// suiteStoreRoot mirrors asuite's suite-home precedence and explicit-home isolation.
+func (e *Engine) suiteStoreRoot() string {
 	store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
 	if !e.opts.ExplicitHome {
 		if suite := strings.TrimSpace(os.Getenv("AGENT_SUITE_HOME")); suite != "" {
@@ -61,7 +69,23 @@ func (e *Engine) suiteStoreLauncher() string {
 	if !filepath.IsAbs(store) {
 		return ""
 	}
-	return filepath.Join(store, "bin", "asuite")
+	return store
+}
+
+// suiteStoreLauncher is the store entry a shared asuite link may point at.
+func (e *Engine) suiteStoreLauncher() string {
+	if store := e.suiteStoreRoot(); store != "" {
+		return filepath.Join(store, "bin", "asuite")
+	}
+	return ""
+}
+
+// suiteStoreAlias is the store entry a shared ast link may point at.
+func (e *Engine) suiteStoreAlias() string {
+	if store := e.suiteStoreRoot(); store != "" {
+		return filepath.Join(store, "bin", "ast")
+	}
+	return ""
 }
 
 // suiteLinkTarget normalizes directory aliases while keeping the binary name
@@ -85,8 +109,11 @@ func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err e
 		return false, err
 	}
 	foreign := errForeignSuiteLink
-	if name == "asuite" {
+	switch name {
+	case "asuite":
 		foreign = errForeignAsuiteLink
+	case "ast":
+		foreign = errForeignAstLink(e.suiteStoreAlias())
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
 		return false, foreign
@@ -102,10 +129,15 @@ func (e *Engine) suiteLinkState(root *os.Root, name string) (missing bool, err e
 	if target == suiteLinkTarget(filepath.Join(e.opts.HomeDir, suiteBinaryRel)) {
 		return false, nil
 	}
-	if name == "asuite" {
-		if launcher := e.suiteStoreLauncher(); launcher != "" && target == suiteLinkTarget(launcher) {
-			return false, nil
-		}
+	shared := ""
+	switch name {
+	case "asuite":
+		shared = e.suiteStoreLauncher()
+	case "ast":
+		shared = e.suiteStoreAlias()
+	}
+	if shared != "" && target == suiteLinkTarget(shared) {
+		return false, nil
 	}
 	return false, foreign
 }

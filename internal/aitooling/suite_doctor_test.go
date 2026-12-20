@@ -507,11 +507,13 @@ func TestSuiteDoctorRemediationStaysInExplicitHome(t *testing.T) {
 func TestSuiteDoctorWarnsAboutMissingAndForeignPATHLinks(t *testing.T) {
 	e := testEngine(t)
 	writeDoctorSuite(t, e, DefaultSuiteMinimum)
+	storeAlias := filepath.Join(e.opts.HomeDir, ".agenthub", "suite", "bin", "ast")
 	foreign := filepath.Join(e.opts.HomeDir, suitePATHDir, "ast")
 	writeDoctorFile(t, foreign, "unmanaged", 0o700)
 	findings := e.suitePATHFindings()
 	if len(findings) != 2 || findings[0].State != SuiteFindingWarn || findings[1].State != SuiteFindingWarn ||
 		!strings.Contains(findings[0].Detail, "missing") || findings[1].Path != foreign ||
+		!strings.Contains(findings[1].Detail, "store alias "+storeAlias) ||
 		!strings.Contains(findings[1].Next, "remove or rename") ||
 		!strings.Contains(findings[0].Next, "dot ai suite install --home") {
 		t.Fatalf("findings = %+v", findings)
