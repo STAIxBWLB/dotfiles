@@ -27,6 +27,7 @@ type locationMap struct {
 	doc, entries *yaml.Node
 	source       []byte
 	values       map[string]locationValue
+	aliasTargets map[*yaml.Node]bool
 }
 
 func readLocations(file string) (*locationMap, string) {
@@ -105,6 +106,8 @@ func (m *locationMap) prepareEdit() bool {
 		for i := 0; i < len(root); i += 2 {
 			if scalarLabel(root[i]) == "locations" && labelNode(root[i+1]).Kind == yaml.MappingNode {
 				m.doc, m.entries = &doc, labelNode(root[i+1])
+				m.aliasTargets = map[*yaml.Node]bool{}
+				collectLabelAliases(&doc, m.aliasTargets)
 				return true
 			}
 		}
@@ -228,14 +231,15 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 	if edit.Action == "list" {
 		return m.list(agents), nil
 	}
-	if !m.prepareEdit() {
-		return result, fmt.Errorf("cannot find an explicit locations mapping in %s. Define locations directly before editing, then retry", file)
-	}
 	before := m.matches(agents)
 	var changed bool
 	switch edit.Action {
 	case "set", "unset":
-		changed = m.edit(edit.Key, edit.Fields, edit.Action == "unset")
+		var err error
+		changed, err = m.edit(edit.Key, edit.Fields, edit.Action == "unset")
+		if err != nil {
+			return result, err
+		}
 		for i, row := range m.matches(agents) {
 			old := before[i]
 			if row == "" && old != "" {
@@ -271,7 +275,9 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 				change.Status = "provider already labeled"
 			default:
 				change.Key, change.Status = last.Provider, "adopted"
-				m.edit(last.Provider, map[string]string{fieldLocation: m.values[last.Endpoint][fieldLocation]}, false)
+				if _, err := m.edit(last.Provider, map[string]string{fieldLocation: m.values[last.Endpoint][fieldLocation]}, false); err != nil {
+					return Labels{}, err
+				}
 				changed = true
 			}
 			result.Changes = append(result.Changes, change)
@@ -323,126 +329,149 @@ func stringNode(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
 
-func (m *locationMap) edit(key string, fields map[string]string, unset bool) bool {
-	for i := 0; i < len(m.entries.Content); i += 2 {
-		if scalarLabel(m.entries.Content[i]) != key {
-			continue
+func (m *locationMap) edit(key string, fields map[string]string, unset bool) (bool, error) {
+	current, exists := m.values[key]
+	changes := make(map[string]string, len(fields))
+	for field, value := range fields {
+		if unset && current[field] != "" || !unset && current[field] != value {
+			changes[field] = value
 		}
-		if unset && len(fields) == 0 {
-			m.removeKey(i, key)
-			return true
+	}
+	remove := unset && exists && (len(fields) == 0 || len(changes) > 0 && len(changes) == len(current))
+	if !remove && len(changes) == 0 {
+		return false, nil
+	}
+	if !m.prepareEdit() || m.aliasTargets[m.entries] {
+		return false, sharedLabelEditError(key)
+	}
+	i := explicitLabelIndex(m.entries, key)
+	if i < 0 {
+		if exists {
+			return false, sharedLabelEditError(key)
 		}
-		original := m.entries.Content[i+1]
-		value := detachedLabelValue(original)
-		if !editLabelValue(value, m.values[key], fields, unset) {
-			return false
+		value := &yaml.Node{}
+		m.values[key] = locationValue{}
+		editLabelValue(value, m.values[key], changes, false)
+		m.entries.Content = append(m.entries.Content, stringNode(key), value)
+		return true, nil
+	}
+
+	entryKey, value := m.entries.Content[i], m.entries.Content[i+1]
+	if value.Kind == yaml.AliasNode || m.aliasTargets[value] ||
+		remove && (m.aliasTargets[entryKey] || m.containsAliasTarget(value) || mergeSuppliesLabel(m.entries, key)) {
+		return false, sharedLabelEditError(key)
+	}
+	if value.Kind == yaml.MappingNode {
+		check := changes
+		if remove {
+			check = current
 		}
-		if len(m.values[key]) == 0 {
-			m.removeKey(i, key)
-		} else {
-			if original.Kind == yaml.AliasNode && value.Kind == yaml.MappingNode && value.Style&yaml.FlowStyle == 0 && value.LineComment != "" {
-				// Keep the alias's inline comment with the entry key when
-				// expanding it into a block mapping.
-				keyNode := m.entries.Content[i]
-				keyNode.HeadComment = strings.TrimSpace(keyNode.HeadComment + "\n" + value.LineComment)
-				value.LineComment = ""
+		for field := range check {
+			j := explicitLabelIndex(value, field)
+			if j < 0 {
+				if current[field] != "" {
+					return false, sharedLabelEditError(key)
+				}
+				continue
 			}
-			m.entries.Content[i+1] = value
+			fieldKey, fieldValue := value.Content[j], value.Content[j+1]
+			if fieldValue.Kind == yaml.AliasNode || m.aliasTargets[fieldValue] ||
+				unset && (m.aliasTargets[fieldKey] || !remove && mergeSuppliesLabel(value, field)) {
+				return false, sharedLabelEditError(key)
+			}
 		}
+	}
+	if remove {
+		delete(m.values, key)
+		m.entries.Content = slices.Delete(m.entries.Content, i, i+2)
+	} else {
+		editLabelValue(value, current, changes, unset)
+	}
+	return true, nil
+}
+
+func sharedLabelEditError(key string) error {
+	return fmt.Errorf("label map entry %q is shared through a YAML alias or merge key. Please expand that entry by hand and retry", key)
+}
+
+func explicitLabelIndex(mapping *yaml.Node, key string) int {
+	for i := 0; i < len(mapping.Content); i += 2 {
+		n := mapping.Content[i]
+		if n.ShortTag() != "!!merge" && scalarLabel(n) == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// Check whether deleting an explicit entry would expose a fallback from a
+// merge. Use yaml.v3's decoding for the merge's aliases and precedence.
+func mergeSuppliesLabel(mapping *yaml.Node, key string) bool {
+	for i := 0; i < len(mapping.Content); i += 2 {
+		if mapping.Content[i].ShortTag() == "!!merge" {
+			merge := yaml.Node{Kind: yaml.MappingNode, Content: mapping.Content[i : i+2]}
+			var inherited map[string]yaml.Node
+			err := merge.Decode(&inherited)
+			_, exists := inherited[key]
+			return err != nil || exists
+		}
+	}
+	return false
+}
+
+func collectLabelAliases(node *yaml.Node, targets map[*yaml.Node]bool) {
+	if node.Kind == yaml.AliasNode {
+		targets[node.Alias] = true
+	}
+	for _, child := range node.Content {
+		collectLabelAliases(child, targets)
+	}
+}
+
+func (m *locationMap) containsAliasTarget(node *yaml.Node) bool {
+	if m.aliasTargets[node] {
 		return true
 	}
+	return slices.ContainsFunc(node.Content, m.containsAliasTarget)
+}
+
+func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bool) {
 	if unset {
-		return false
-	}
-	value := &yaml.Node{}
-	m.values[key] = map[string]string{}
-	editLabelValue(value, m.values[key], fields, false)
-	m.entries.Content = append(m.entries.Content, stringNode(key), value)
-	return true
-}
-
-func (m *locationMap) removeKey(i int, key string) {
-	delete(m.values, key)
-	m.entries.Content = slices.Delete(m.entries.Content, i, i+2)
-}
-
-// Editing an alias copies its value into the edited entry. Preserve the
-// original anchors and keep the alias site's comments on the replacement.
-func detachedLabelValue(node *yaml.Node) *yaml.Node {
-	if node.Kind != yaml.AliasNode {
-		return node
-	}
-	value := *labelNode(node)
-	value.Anchor = ""
-	value.HeadComment, value.LineComment, value.FootComment = node.HeadComment, node.LineComment, node.FootComment
-	value.Content = slices.Clone(value.Content)
-	for i, child := range value.Content {
-		copy := *child
-		copy.Anchor = ""
-		value.Content[i] = &copy
-	}
-	return &value
-}
-
-func editLabelValue(node *yaml.Node, current, fields map[string]string, unset bool) bool {
-	if unset {
-		if node.Kind != yaml.MappingNode {
-			if _, ok := fields[fieldLocation]; ok {
-				delete(current, fieldLocation)
-				return true
-			}
-			return false
-		}
-		changed := false
 		for i := len(node.Content) - 2; i >= 0; i -= 2 {
 			field := scalarLabel(node.Content[i])
 			if _, ok := fields[field]; ok {
 				node.Content = slices.Delete(node.Content, i, i+2)
 				delete(current, field)
-				changed = true
 			}
 		}
-		return changed
+		return
 	}
 	if location := fields[fieldLocation]; node.Kind != yaml.MappingNode && len(fields) == 1 && location != "" {
-		if current[fieldLocation] == location {
-			return false
-		}
 		node.Kind, node.Tag, node.Value = yaml.ScalarNode, "!!str", location
 		current[fieldLocation] = location
-		return true
+		return
 	}
 	if node.Kind != yaml.MappingNode {
 		var content []*yaml.Node
-		if node.Kind == yaml.ScalarNode {
+		if node.Kind == yaml.ScalarNode && current[fieldLocation] != "" {
 			old := *node
 			content = []*yaml.Node{stringNode(fieldLocation), &old}
 		}
 		*node = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: content}
 	}
-	changed := false
 	for _, field := range labelFields {
 		value, ok := fields[field]
-		if !ok || current[field] == value {
+		if !ok {
 			continue
 		}
-		found := false
-		for i := 0; i < len(node.Content); i += 2 {
-			if scalarLabel(node.Content[i]) == field {
-				child := detachedLabelValue(node.Content[i+1])
-				child.Kind, child.Tag, child.Value = yaml.ScalarNode, "!!str", value
-				node.Content[i+1] = child
-				found = true
-				break
-			}
-		}
-		if !found {
+		if i := explicitLabelIndex(node, field); i >= 0 {
+			child := node.Content[i+1]
+			child.Kind, child.Tag, child.Value = yaml.ScalarNode, "!!str", value
+		} else {
 			node.Content = append(node.Content, stringNode(field), stringNode(value))
 		}
 		current[field] = value
-		changed = true
 	}
-	return changed
 }
 
 // Resolve existing paths normally. On a missing leaf, follow the link

@@ -583,53 +583,161 @@ func TestStringLocationMapKeepsLegacyScalarAndAliasValues(t *testing.T) {
 			t.Errorf("%q: got (%q, %q), legacy label %q", key, got, matched, want)
 		}
 	}
-	opts := Options{Home: home, LocationFile: file}
-	if _, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: "set", Key: "reused", Fields: map[string]string{fieldLocation: "Other"}}); err != nil {
-		t.Fatal(err)
+}
+
+func TestLabelsRefuseSharedAndMergedEdits(t *testing.T) {
+	const fixture = `locations:
+  anchor: &lab "Lab"
+  reused: *lab
+  mapping: &fields {name: Model}
+  merged-fields: {<<: *fields, location: Rack}
+  overridden: {<<: *fields, name: Local, location: Rack}
+  <<: {merged-key: "Inherited"}
+  ordinary: Local
+`
+	for _, tc := range []struct {
+		name, action, key, field, value string
+	}{
+		{"anchor", "set", "anchor", fieldLocation, "Changed"},
+		{"alias", "set", "reused", fieldLocation, "Changed"},
+		{"remove alias", "unset", "reused", "", ""},
+		{"anchored mapping", "set", "mapping", fieldLocation, "Changed"},
+		{"merged key", "set", "merged-key", fieldLocation, "Changed"},
+		{"remove merged key", "unset", "merged-key", "", ""},
+		{"merged field", "set", "merged-fields", fieldName, "Changed"},
+		{"remove merged field", "unset", "merged-fields", fieldName, ""},
+		{"remove mapping with merged field", "unset", "merged-fields", "", ""},
+		{"expose merged field", "unset", "overridden", fieldName, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			file := filepath.Join(home, "labels.yaml")
+			modelFile(t, file, fixture)
+			fields := map[string]string{}
+			if tc.field != "" {
+				fields[tc.field] = tc.value
+			}
+			for _, dry := range []bool{false, true} {
+				opts := Options{Home: home, LocationFile: file}
+				_, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: tc.action, Key: tc.key, Fields: fields, DryRun: dry})
+				if err == nil || !strings.Contains(err.Error(), tc.key) || !strings.Contains(err.Error(), "expand that entry by hand and retry") {
+					t.Errorf("expected actionable refusal for %s, dry-run=%t: %v", tc.key, dry, err)
+				}
+				if got := labelFile(t, file); got != fixture {
+					t.Fatalf("refused edit changed file: %s", got)
+				}
+			}
+		})
 	}
-	if got := labelFile(t, file); !strings.Contains(got, `primary: &room "Lab"`) || !strings.Contains(got, `reused: "Other"`) {
-		t.Fatalf("edit changed the anchor or did not detach the alias: %s", got)
+	home := t.TempDir()
+	file := filepath.Join(home, "labels.yaml")
+	modelFile(t, file, fixture)
+	opts := Options{Home: home, LocationFile: file}
+	for _, edit := range []LabelEdit{
+		{Action: "set", Key: "reused", Fields: map[string]string{fieldLocation: "Lab"}},
+		{Action: "set", Key: "ordinary", Fields: map[string]string{fieldLocation: "Changed"}},
+		{Action: "set", Key: "merged-fields", Fields: map[string]string{fieldLocation: "Studio"}},
+		{Action: "set", Key: "appended", Fields: map[string]string{fieldLocation: "Lab"}},
+	} {
+		if _, err := ManageLabels(t.Context(), opts, nil, edit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := labelFile(t, file)
+	for _, line := range []string{`anchor: &lab "Lab"`, "reused: *lab", "mapping: &fields {name: Model}", "ordinary: Changed", "appended: Lab"} {
+		if !strings.Contains(got, line) {
+			t.Errorf("independent edits lost %q: %s", line, got)
+		}
+	}
+	m, warning := readLocations(file)
+	if warning != "" || m.values["merged-fields"][fieldLocation] != "Studio" || m.values["merged-fields"][fieldName] != "Model" {
+		t.Fatalf("an explicit field edit changed the inherited field: %s", got)
 	}
 }
 
-func TestLabelsEditAliasesInMappingValuesAndKeys(t *testing.T) {
+func TestLabelsKeepAliasedKeysAndNestedAnchors(t *testing.T) {
 	home := t.TempDir()
 	file := filepath.Join(home, "labels.yaml")
 	const fixture = `locations:
-  key-source: &selected alternate
-  &field name: &room Lab
-  template: &labels
-    location: *room
-    *field : Model
-  *selected : *labels # alternate route
+  source: &key alternate
+  *key : Lab
+  model:
+    location: &room Rack
+    name: Old
+  other: *room
 `
 	modelFile(t, file, fixture)
 	opts := Options{Home: home, LocationFile: file}
 	for _, edit := range []LabelEdit{
-		{Action: "set", Key: "alternate", Fields: map[string]string{fieldName: "New model"}},
-		{Action: "unset", Key: "alternate", Fields: map[string]string{fieldLocation: ""}},
+		{Action: "unset", Key: "model"},
+		{Action: "set", Key: "model", Fields: map[string]string{fieldLocation: "Studio"}},
+	} {
+		if _, err := ManageLabels(t.Context(), opts, nil, edit); err == nil || !strings.Contains(err.Error(), "expand that entry") {
+			t.Fatalf("edit of referenced field was not refused: %v", err)
+		}
+	}
+	if got := labelFile(t, file); got != fixture {
+		t.Fatalf("refused edits changed the file: %s", got)
+	}
+	for _, edit := range []LabelEdit{
+		{Action: "set", Key: "alternate", Fields: map[string]string{fieldLocation: "Studio"}},
+		{Action: "set", Key: "model", Fields: map[string]string{fieldName: "New"}},
 	} {
 		if _, err := ManageLabels(t.Context(), opts, nil, edit); err != nil {
 			t.Fatal(err)
 		}
 	}
 	m, warning := readLocations(file)
-	if warning != "" || m == nil {
+	if warning != "" || m.values["alternate"][fieldLocation] != "Studio" ||
+		m.values["model"][fieldName] != "New" || m.values["other"][fieldLocation] != "Rack" {
+		t.Fatalf("unshared edits changed the alias or anchor: %s", labelFile(t, file))
+	}
+}
+
+func TestLabelAdoptRefusesEntireBatchOnSharedTarget(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "labels.yaml")
+	const fixture = `locations:
+  "https://server.invalid": Lab
+  protected: &data {name: Existing name}
+  other: *data
+`
+	modelFile(t, file, fixture)
+	opts := Options{Home: home, LocationFile: file}
+	last := func(provider string) map[string]record {
+		return map[string]record{"model": {Observation: Observation{Provider: provider, ObservedAt: time.Now()}, Endpoint: "https://server.invalid"}}
+	}
+	if err := saveState(modelStateFile(home), state{
+		Version: 1, Last: map[string]string{"jcode": "model", "pi": "model"},
+		Records: map[string]map[string]record{"jcode": last("new"), "pi": last("protected")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{false, true} {
+		result, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: "adopt", DryRun: dry})
+		if err == nil || !strings.Contains(err.Error(), "protected") || !strings.Contains(err.Error(), "expand that entry") ||
+			len(result.Changes) != 0 || labelFile(t, file) != fixture {
+			t.Fatalf("adopt did not refuse the whole batch, dry-run=%t: %+v, %v", dry, result, err)
+		}
+	}
+}
+
+func TestLabelSaveRejectsInvalidReplacement(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "labels.yaml")
+	const fixture = "locations: {route: Lab}\n"
+	modelFile(t, file, fixture)
+	m, warning := readLocations(file)
+	if warning != "" || m == nil || !m.prepareEdit() {
 		t.Fatal(warning)
 	}
-	if m.values["template"][fieldLocation] != "Lab" || m.values["template"][fieldName] != "Model" ||
-		m.values["alternate"][fieldLocation] != "" || m.values["alternate"][fieldName] != "New model" {
-		t.Fatalf("editing an alias changed a shared value or lost a field: %#v", m.values)
+	// Simulate a broken transformation to exercise the final validation
+	// independently of the edit guard.
+	m.entries.Content[1] = stringNode("")
+	if err := m.save(file, file); err == nil || !strings.Contains(err.Error(), "invalid location map") {
+		t.Fatalf("invalid replacement was not refused: %v", err)
 	}
-	before := labelFile(t, file)
-	if !strings.Contains(before, "# alternate route") {
-		t.Fatalf("detaching the alias lost its comment: %s", before)
-	}
-	if _, err := ManageLabels(t.Context(), opts, nil, LabelEdit{Action: "unset", Key: "name"}); err == nil ||
-		!strings.Contains(err.Error(), "Check the YAML anchors and aliases") {
-		t.Fatalf("removal would leave dangling YAML aliases: %v", err)
-	}
-	if after := labelFile(t, file); after != before {
-		t.Fatalf("refused edit replaced the map: %s", after)
+	if got := labelFile(t, file); got != fixture {
+		t.Fatalf("invalid replacement changed the file: %s", got)
 	}
 }

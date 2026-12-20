@@ -389,8 +389,10 @@ removes the fields you supply or the entire key when called without field
 flags. `adopt` copies a server's location into an unlabelled provider ID
 from the last observation for each agent. Its dry run prints the same plan
 without writing. When the map is a symlink, create the target directory
-before editing. All four subcommands read local files and make no network
-requests.
+before editing. Maps with YAML anchors, aliases or merges still work for
+reading. When an edit would change a shared or inherited value, expand that
+entry by hand and retry. Other entries remain editable. All four subcommands
+read local files and make no network requests.
 
 The report flags a `label-mismatch` when the final part of the resolved
 model ID is missing from a nonempty label, ignoring case. It reports
