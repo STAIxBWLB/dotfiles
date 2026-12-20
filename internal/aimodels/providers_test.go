@@ -51,7 +51,8 @@ func TestRenameOpenCodeProvider(t *testing.T) {
 	for path, data := range plugins {
 		writeFixture(t, path, data)
 	}
-	if err := os.Symlink(filepath.Join(dir, "catalog.jsonc"), filepath.Join(dir, "plugins", "linked.js")); err != nil {
+	linkedPlugin := filepath.Join(dir, "plugins", "linked.js")
+	if err := os.Symlink(target, linkedPlugin); err != nil {
 		t.Fatal(err)
 	}
 
@@ -75,8 +76,9 @@ func TestRenameOpenCodeProvider(t *testing.T) {
 	if row.ID != "old" || row.Server != "https://lab.invalid" || row.Location != "Shared lab" ||
 		row.LocationKey != "old" || !slices.Equal(row.Files, []string{paths[2]}) ||
 		len(row.Models) != 2 || row.Models[0].ID != "vendor/custom" || row.Models[0].Name != "Custom" ||
-		len(row.References) != 6 || len(row.Plugins) != 2 || !slices.Equal(row.Plugins[0].Lines, []int{2}) ||
-		!slices.Equal(row.Plugins[1].Lines, []int{1, 3}) {
+		len(row.References) != 6 || len(row.Plugins) != 3 || !slices.Equal(row.Plugins[0].Lines, []int{2}) ||
+		row.Plugins[1].File != linkedPlugin || !row.Plugins[1].UnscannedSymlink || len(row.Plugins[1].Lines) != 0 ||
+		!slices.Equal(row.Plugins[2].Lines, []int{1, 3}) {
 		t.Fatalf("unexpected provider details: %+v", row)
 	}
 
@@ -95,7 +97,8 @@ func TestRenameOpenCodeProvider(t *testing.T) {
 	}
 	edit.DryRun = false
 	result, err := RenameOpenCodeProvider(t.Context(), opts, fixtureNameEnv, edit)
-	if err != nil || len(result.Files) != 3 || !reflect.DeepEqual(dry.Changes, result.Changes) {
+	if err != nil || len(result.Files) != 3 || !reflect.DeepEqual(dry.Changes, result.Changes) ||
+		!reflect.DeepEqual(dry.Plugins, result.Plugins) {
 		t.Fatalf("applied plan: %+v %v", result, err)
 	}
 	for _, file := range result.Files {

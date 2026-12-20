@@ -240,7 +240,7 @@ func runAIModelProvidersShow(cmd *cobra.Command, args []string) error {
 		if row.LocationKey != "" {
 			p.Line("  Location: %s  %s", modelCell(row.LocationKey), modelCell(row.Location))
 		}
-		printProviderPlugins(p, "Matching plugins", row.Plugins)
+		printProviderPlugins(p, "Plugins", row.Plugins)
 	}
 	return nil
 }
@@ -284,6 +284,10 @@ func printProviderPlugins(p *Printer, title string, matches []aimodels.ProviderP
 	}
 	p.Section(title)
 	for _, match := range matches {
+		if match.UnscannedSymlink {
+			p.Line("  %s: symlink, not scanned. Check it by hand.", modelCell(match.File))
+			continue
+		}
 		lines := make([]string, len(match.Lines))
 		for i, line := range match.Lines {
 			lines[i] = strconv.Itoa(line)

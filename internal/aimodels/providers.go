@@ -23,8 +23,9 @@ type ProviderReference struct {
 }
 
 type ProviderPluginMatch struct {
-	File  string `json:"file"`
-	Lines []int  `json:"lines"`
+	File             string `json:"file"`
+	Lines            []int  `json:"lines"`
+	UnscannedSymlink bool   `json:"unscanned_symlink,omitempty"`
 }
 
 type ProviderModel struct {
@@ -219,6 +220,12 @@ func scanOpenCodePlugins(dir string, ids []string) (map[string][]ProviderPluginM
 			if walkErr != nil {
 				if !errors.Is(walkErr, os.ErrNotExist) {
 					warn(path)
+				}
+				return nil
+			}
+			if entry.Type()&fs.ModeSymlink != 0 {
+				for _, id := range ids {
+					matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: []int{}, UnscannedSymlink: true})
 				}
 				return nil
 			}

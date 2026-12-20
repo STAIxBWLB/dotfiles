@@ -499,7 +499,8 @@ matching references. Supply `--name` to change the provider's display name
 in the same run. The command checks every
 target before writing and creates one owner-only backup beside each replaced
 file. The plugin report lists matching paths and line numbers for manual
-updates. Restart OpenCode to use the new ID. The next probe uses the same
+updates. It also lists symlinked plugin paths for manual inspection.
+Restart OpenCode to use the new ID. The next probe uses the same
 configured model and server. LOCATION still follows the gateway provider,
 the resolved model and the server through the existing location map.
 

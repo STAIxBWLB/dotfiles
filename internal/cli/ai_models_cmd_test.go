@@ -364,6 +364,14 @@ func TestAIModelProvidersCLI(t *testing.T) {
 	const secret, header, pluginContents = "fixture-credential", "fixture-header", "fixture-plugin-source"
 	writeCLITestFile(t, path, fmt.Sprintf(`{"provider":{"old":{"options":{"baseURL":"https://lab.invalid/v1","apiKey":%q,"headers":{"X-Test":%q}}}},"model":"old/item"}`, secret, header))
 	writeCLITestFile(t, filepath.Join(dir, "plugins", "match.ts"), "export const literal = 'old'; // "+pluginContents)
+	linkTarget := filepath.Join(t.TempDir(), "external.ts")
+	writeCLITestFile(t, linkTarget, "old // "+pluginContents)
+	linkRoot := filepath.Join(dir, "plugin")
+	if err := os.Symlink(filepath.Dir(linkTarget), linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	const linkNotice = "plugin: symlink, not scanned. Check it by hand."
+
 	run := func(code int, args ...string) string {
 		t.Helper()
 		out, diag, err := runDotForTest(append([]string{"ai", "models", "providers"}, args...)...)
@@ -380,10 +388,12 @@ func TestAIModelProvidersCLI(t *testing.T) {
 		}
 		return out + diag
 	}
-	if out := run(0, "show", "opencode", "old", "--json"); !json.Valid([]byte(out)) || !strings.Contains(out, `"lines":[1]`) {
+	if out := run(0, "show", "opencode", "old", "--json"); !json.Valid([]byte(out)) || !strings.Contains(out, `"lines":[1]`) ||
+		!strings.Contains(out, `"unscanned_symlink":true`) || strings.Contains(out, "external.ts") {
 		t.Fatalf("provider JSON: %s", out)
 	}
-	if out := run(0, "show", "opencode"); !strings.Contains(out, "old/item") || !strings.Contains(out, "match.ts") {
+	if out := run(0, "show", "opencode"); !strings.Contains(out, "old/item") || !strings.Contains(out, "match.ts") ||
+		!strings.Contains(out, linkNotice) {
 		t.Fatalf("provider table: %s", out)
 	}
 	if out := run(2, "show", "pi"); !strings.Contains(out, "OpenCode only") {
@@ -396,7 +406,8 @@ func TestAIModelProvidersCLI(t *testing.T) {
 		t.Fatalf("preview: %s", out)
 	}
 	if out := run(0, "rename", "opencode", "old", "new", "--name", "New"); !strings.Contains(out, "next launch") ||
-		!strings.Contains(out, "lines 1") || !strings.Contains(out, ".bak-") {
+		!strings.Contains(out, "lines 1") || !strings.Contains(out, ".bak-") ||
+		!strings.Contains(out, "Update by hand") || !strings.Contains(out, linkNotice) {
 		t.Fatalf("rename receipt: %s", out)
 	}
 	if out := run(0, "rename", "opencode", "old", "new"); !strings.Contains(out, "absent") {
