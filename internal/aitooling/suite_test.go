@@ -261,26 +261,32 @@ func TestInstallSuitePreservesForeignAlias(t *testing.T) {
 	}
 }
 
+// suiteStoreForMode arranges one store-precedence mode and returns its suite store root.
+func suiteStoreForMode(t *testing.T, e *Engine, mode string) string {
+	t.Helper()
+	suiteHome, hubHome := filepath.Join(t.TempDir(), "suite-home"), t.TempDir()
+	if err := os.Symlink(t.TempDir(), suiteHome); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_SUITE_HOME", " "+suiteHome+" ")
+	t.Setenv("AGENTHUB_HOME", hubHome)
+	e.opts.ExplicitHome = mode == "explicit-home"
+	switch mode {
+	case "suite-home":
+		return suiteHome
+	case "hub-home":
+		t.Setenv("AGENT_SUITE_HOME", "")
+		return filepath.Join(hubHome, "suite")
+	}
+	return filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
+}
+
 func TestInstallSuiteAcceptsStoreLauncher(t *testing.T) {
 	for _, mode := range []string{"explicit-home", "suite-home", "hub-home"} {
 		t.Run(mode, func(t *testing.T) {
 			e := testEngine(t)
 			writeDoctorSuite(t, e, DefaultSuiteMinimum)
-			suiteHome, hubHome := filepath.Join(t.TempDir(), "suite-home"), t.TempDir()
-			if err := os.Symlink(t.TempDir(), suiteHome); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("AGENT_SUITE_HOME", " "+suiteHome+" ")
-			t.Setenv("AGENTHUB_HOME", hubHome)
-			store := filepath.Join(e.opts.HomeDir, ".agenthub", "suite")
-			e.opts.ExplicitHome = mode == "explicit-home"
-			switch mode {
-			case "suite-home":
-				store = suiteHome
-			case "hub-home":
-				t.Setenv("AGENT_SUITE_HOME", "")
-				store = filepath.Join(hubHome, "suite")
-			}
+			store := suiteStoreForMode(t, e, mode)
 			launcher := filepath.Join(store, "bin", "asuite")
 			writeDoctorFile(t, launcher, "", 0o700)
 			alias := filepath.Join(e.opts.HomeDir, suitePATHDir, "asuite")
@@ -309,6 +315,65 @@ func TestInstallSuiteAcceptsStoreLauncher(t *testing.T) {
 			}
 			if findings := e.suitePATHFindings(); len(findings) != 1 || findings[0].Path != ast || findings[0].State != SuiteFindingWarn {
 				t.Fatalf("doctor findings for ast = %+v", findings)
+			}
+		})
+	}
+}
+
+func TestInstallSuiteAcceptsStoreAlias(t *testing.T) {
+	for _, mode := range []string{"explicit-home", "suite-home", "hub-home"} {
+		t.Run(mode, func(t *testing.T) {
+			e := testEngine(t)
+			writeDoctorSuite(t, e, DefaultSuiteMinimum)
+			store := suiteStoreForMode(t, e, mode)
+			storeAlias := filepath.Join(store, "bin", "ast")
+			writeDoctorFile(t, storeAlias, "", 0o700)
+			ast := filepath.Join(e.opts.HomeDir, suitePATHDir, "ast")
+			if err := os.MkdirAll(filepath.Dir(ast), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(storeAlias, ast); err != nil {
+				t.Fatal(err)
+			}
+			result, err := e.InstallSuite(context.Background(), "", "", false)
+			if err != nil || len(result.Warnings) != 0 {
+				t.Fatalf("install = %+v, %v", result, err)
+			}
+			if got, err := os.Readlink(ast); err != nil || got != storeAlias {
+				t.Fatalf("store alias link = %q, %v", got, err)
+			}
+			before, err := os.Lstat(ast)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err = e.InstallSuite(context.Background(), "", "", false)
+			after, statErr := os.Lstat(ast)
+			if err != nil || statErr != nil || len(result.Warnings) != 0 || result.Path != "" || !os.SameFile(before, after) {
+				t.Fatalf("repeat install changed the store alias: %+v, %v, %v", result, err, statErr)
+			}
+			if findings := e.suitePATHFindings(); len(findings) != 0 {
+				t.Fatalf("doctor findings = %+v", findings)
+			}
+			foreign := filepath.Join(e.opts.HomeDir, "elsewhere", "ast")
+			writeDoctorFile(t, foreign, "", 0o700)
+			if err := os.Remove(ast); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(foreign, ast); err != nil {
+				t.Fatal(err)
+			}
+			result, err = e.InstallSuite(context.Background(), "", "", false)
+			if err != nil || len(result.Warnings) != 1 ||
+				!strings.Contains(result.Warnings[0], "store alias "+storeAlias) ||
+				!strings.Contains(result.Warnings[0], "remove or rename") {
+				t.Fatalf("install with a foreign ast = %+v, %v", result, err)
+			}
+			if got, err := os.Readlink(ast); err != nil || got != foreign {
+				t.Fatalf("install repointed a foreign ast: %q, %v", got, err)
+			}
+			if findings := e.suitePATHFindings(); len(findings) != 1 || findings[0].Path != ast ||
+				!strings.Contains(findings[0].Detail, "store alias "+storeAlias) {
+				t.Fatalf("doctor findings for a foreign ast = %+v", findings)
 			}
 		})
 	}
