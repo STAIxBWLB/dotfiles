@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### New
 
-- `dot ai models --probe` now sends the provider headers set in your OpenCode config, so a provider behind an access proxy can be probed. When several config files set the same header, the later file wins, whatever the capitalization. A header value can be a literal, an environment reference or a `{file:path}` reference. dot still sends its own `Authorization` and `Content-Type`. If a value cannot be resolved, or the config sets `Content-Length`, `Transfer-Encoding` or `Trailer`, that row stops before any request. In the text report, the hint names the header and the config file. Header values never appear in the report or in stored history. (#652)
+- `dot ai models --probe` now sends the provider headers set in your OpenCode config, so a provider behind an access proxy can be probed. When several config files set the same header, the later file wins, whatever the capitalization. A header value can be a literal, an environment reference or a `{file:path}` reference. dot still sends its own `Authorization` and `Content-Type`. When the provider's key is found but a header value cannot be resolved or the config sets `Content-Length`, `Transfer-Encoding` or `Trailer`, that row stops before any request. In the text report, the hint names the header and the config file. Header values never appear in the report or in stored history. (#652)
 
 ### Improved
 
@@ -21,7 +21,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Action needed
 
-- `dot ai family` and its subcommands are retired. It now exits with an error and prints the `asuite` command to use instead. Install, update and roll back family tools through the maintenance admission wrapper, naming the tools: `dot admit --class maintenance -- asuite install <tool>...` (or `--all`), `dot admit --class maintenance -- asuite update <tool>...` (without tool names it updates every active tool), and `dot admit --class maintenance -- asuite rollback <tool>` for one tool. Check them with `asuite status`. If you used `dot ai family` with `--home` or `--dry-run`, run the retired command once: it prints the replacement with your home and preview options kept. `dot ai suite` is unchanged. Upgrade with `dot update` or `brew upgrade dotfiles`, then update scripts or aliases that call `dot ai family`. (#653)
+- `dot ai family` and its subcommands are retired. It now exits with an error and prints the `asuite` command to use instead. Install, update and roll back family tools through the maintenance admission wrapper, naming the tools: `dot admit --class maintenance -- asuite install <tool>...` (or `--all`), `dot admit --class maintenance -- asuite update <tool>...` (without tool names it updates every active tool), and `dot admit --class maintenance -- asuite rollback <tool>` for one tool. To check them without writing anything, as `dot ai family status` did, use `asuite list --json`, or `asuite status --read-only` on asuite 0.1.26 or later. If you used `dot ai family` with `--home` or `--dry-run`, run the retired command once: it prints the replacement with your home and preview options kept. `dot ai suite` is unchanged. Upgrade with `dot update` or `brew upgrade dotfiles`, then update scripts or aliases that call `dot ai family`. (#653)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.98.0...v2.99.0
 
