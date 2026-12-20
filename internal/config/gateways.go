@@ -1,0 +1,87 @@
+package config
+
+import (
+	"errors"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// GatewaySettings is the portable top-level ai block. Service enrollment
+// belongs to host state and cannot be supplied by this YAML.
+type GatewaySettings struct {
+	Gateways GatewaysConfig `yaml:"gateways,omitempty"`
+}
+
+type GatewaysConfig struct {
+	Default string                   `yaml:"default,omitempty"`
+	Entries map[string]GatewayConfig `yaml:",inline"`
+}
+
+type GatewayConfig struct {
+	URL     string `yaml:"url"`
+	Context string `yaml:"context,omitempty"`
+	Version string `yaml:"version"`
+	DataDir string `yaml:"data_dir,omitempty"`
+}
+
+var gatewayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+var gatewayVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// Resolve selects an entry and validates the fields used by gateway commands.
+// Its errors identify fields without echoing config values.
+func (g GatewaysConfig) Resolve(name string) (string, GatewayConfig, error) {
+	if name == "" {
+		name = g.Default
+	}
+	if name == "default" || !gatewayID.MatchString(name) {
+		return "", GatewayConfig{}, errors.New("gateway selection is missing or invalid. Set ai.gateways.default or pass --gateway with a configured name")
+	}
+	entry, ok := g.Entries[name]
+	if !ok {
+		return "", GatewayConfig{}, errors.New("gateway is not configured. Add the entry to ai.gateways or select another with --gateway")
+	}
+	base, err := url.Parse(entry.URL)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.Contains(entry.URL, "#") {
+		return "", GatewayConfig{}, errors.New("invalid gateway url. Set an absolute HTTP(S) base URL without credentials, query, or fragment")
+	}
+	if base.Port() != "" {
+		port, err := strconv.ParseUint(base.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return "", GatewayConfig{}, errors.New("invalid gateway url port. Set a port from 1 to 65535")
+		}
+	}
+	if !gatewayVersion.MatchString(entry.Version) {
+		return "", GatewayConfig{}, errors.New("invalid gateway version. Pin a stable X.Y.Z release in ai.gateways")
+	}
+	if entry.Context != "" && (strings.TrimSpace(entry.Context) != entry.Context || strings.ContainsFunc(entry.Context, unicode.IsControl)) {
+		return "", GatewayConfig{}, errors.New("invalid gateway context. Use the name of an OmniRoute context")
+	}
+	if entry.DataDir != "" && (!filepath.IsAbs(entry.DataDir) ||
+		strings.TrimSpace(entry.DataDir) != entry.DataDir || strings.ContainsFunc(entry.DataDir, unicode.IsControl)) {
+		return "", GatewayConfig{}, errors.New("invalid gateway data_dir. Use an absolute directory or remove the setting")
+	}
+	return name, entry, nil
+}
+
+// Validate checks an entire block before dot saves portable user state.
+func (g GatewaysConfig) Validate() error {
+	if g.Default != "" {
+		if _, _, err := g.Resolve(g.Default); err != nil {
+			return err
+		}
+	}
+	for name := range g.Entries {
+		if name == "" {
+			return errors.New("empty gateway name. Give every entry in ai.gateways a name")
+		}
+		if _, _, err := g.Resolve(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}

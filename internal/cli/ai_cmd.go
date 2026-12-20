@@ -32,6 +32,7 @@ they are machine state pi rebuilds itself.`,
 	cmd.AddCommand(newAIToolsCmd())
 	cmd.AddCommand(newAIPolicyCmd())
 	cmd.AddCommand(newAIModelsCmd())
+	cmd.AddCommand(newAIGatewayCmd())
 	cmd.AddCommand(newAISessionCmd())
 	cmd.AddCommand(newAIBackupCmd())
 	cmd.AddCommand(newAIRestoreCmd())

@@ -117,19 +117,24 @@ func fakeBinary(t *testing.T, e *Engine, name string) string {
 	return p
 }
 func TestCatalogAndSelectionAllowlist(t *testing.T) {
-	var agents, tools []string
+	var agents, gateways []string
 	for _, e := range Catalog() {
-		if e.Kind == "agent" {
+		switch e.Kind {
+		case "agent":
 			agents = append(agents, e.ID)
-		} else {
-			tools = append(tools, e.ID)
+		case "gateway":
+			gateways = append(gateways, e.ID)
+		default:
+			t.Fatalf("dot manages no automatic add-ons (dotfiles#588): %+v", e)
 		}
 	}
 	if !reflect.DeepEqual(agents, []string{"claude", "codex", "kimi", "qwen", "grok", "opencode", "gencode", "pi", "antigravity"}) {
 		t.Fatal(agents)
 	}
-	if len(tools) != 0 {
-		t.Fatalf("dot manages no add-ons (dotfiles#588): %v", tools)
+	if !slices.Equal(gateways, []string{"omniroute"}) ||
+		ValidateSelection(config.AIToolingConfig{Agents: gateways}) == nil ||
+		ValidateSelection(config.AIToolingConfig{Tools: gateways}) == nil {
+		t.Fatalf("gateway catalog must require explicit gateway commands: %v", gateways)
 	}
 	for _, bad := range []string{"skills", "firecrawl", "cursor", "agent-hub"} {
 		if ValidateSelection(config.AIToolingConfig{Tools: []string{bad}}) == nil {
@@ -371,7 +376,7 @@ func TestExplicitHomeClearsNativeRootAndCredentialOverrides(t *testing.T) {
 // names one is refused with the reason; config strips a saved one on load so apply keeps working.
 func TestRetiredAddonsAreNoLongerInTheCatalog(t *testing.T) {
 	for _, entry := range Catalog() {
-		if entry.Kind != "agent" {
+		if entry.Kind == "tool" {
 			t.Fatalf("%s must not be an automatic add-on", entry.ID)
 		}
 	}

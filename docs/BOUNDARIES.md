@@ -238,6 +238,18 @@ Dot-owned state trees:
   the command text and its output never reach the report, its JSON, the
   state or a log. The command never edits agent configs, or writes or
   backs up the map, env files or OpenCode key file.
+- `~/Library/LaunchAgents/io.dotfiles.omniroute.plist` and
+  `~/.config/systemd/user/dot-omniroute.service` are the OmniRoute service
+  files installed by `dot ai gateway setup` on macOS and Linux, respectively.
+  Linux setup reads systemd lingering status and leaves enabling it to
+  the operator. Dot does not write OmniRoute's autostart files.
+- `~/.local/share/dotfiles/ai/gateway/state.json` records host enrollment,
+  the service bind and the latest lifecycle events. It stays outside the
+  synced configuration. The LaunchAgent writes OmniRoute output to
+  `~/.local/log/dotfiles/omniroute.out.log` and `omniroute.err.log`.
+  The Linux service sends its output to the journal. `dot ai gateway logs`
+  prints lifecycle events and raw log locations. Gateway upgrades delegate
+  recovery backups to OmniRoute, which owns those backup files.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local
   installation receipts: adopted provider/path/version/status/check time.
   Native provider files remain native-installer owned.

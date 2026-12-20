@@ -29,18 +29,117 @@ type binarySpec struct {
 
 func binarySpecs() map[string]binarySpec {
 	return map[string]binarySpec{
-		"claude":   {npm: "@anthropic-ai/claude-code", metadata: "https://registry.npmjs.org/@anthropic-ai/claude-code/latest", installer: "https://claude.ai/install.sh", relpath: ".local/bin/claude", brew: "claude-code"},
-		"codex":    {npm: "@openai/codex", metadata: "https://registry.npmjs.org/@openai/codex/latest", brew: "codex"},
-		"qwen":     {npm: "@qwen-code/qwen-code", metadata: "https://registry.npmjs.org/@qwen-code/qwen-code/latest"},
-		"kimi":     {metadata: "https://code.kimi.com/kimi-code/latest", installer: "https://code.kimi.com/kimi-code/install.sh", relpath: ".kimi-code/bin/kimi"},
-		"grok":     {metadata: "https://x.ai/cli/stable", installer: "https://x.ai/cli/install.sh", relpath: ".grok/bin/grok"},
-		"opencode": {npm: "opencode-ai", metadata: "https://api.github.com/repos/anomalyco/opencode/releases/latest", installer: "https://opencode.ai/install", relpath: ".opencode/bin/opencode", brew: "opencode"},
-		"gencode":  {npm: "@genspark/gencode", metadata: "https://registry.npmjs.org/@genspark/gencode/latest", allowSuffix: true},
-		"pi":       {npm: "@earendil-works/pi-coding-agent", metadata: "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest"},
+		"claude":    {npm: "@anthropic-ai/claude-code", metadata: "https://registry.npmjs.org/@anthropic-ai/claude-code/latest", installer: "https://claude.ai/install.sh", relpath: ".local/bin/claude", brew: "claude-code"},
+		"codex":     {npm: "@openai/codex", metadata: "https://registry.npmjs.org/@openai/codex/latest", brew: "codex"},
+		"qwen":      {npm: "@qwen-code/qwen-code", metadata: "https://registry.npmjs.org/@qwen-code/qwen-code/latest"},
+		"kimi":      {metadata: "https://code.kimi.com/kimi-code/latest", installer: "https://code.kimi.com/kimi-code/install.sh", relpath: ".kimi-code/bin/kimi"},
+		"grok":      {metadata: "https://x.ai/cli/stable", installer: "https://x.ai/cli/install.sh", relpath: ".grok/bin/grok"},
+		"opencode":  {npm: "opencode-ai", metadata: "https://api.github.com/repos/anomalyco/opencode/releases/latest", installer: "https://opencode.ai/install", relpath: ".opencode/bin/opencode", brew: "opencode"},
+		"gencode":   {npm: "@genspark/gencode", metadata: "https://registry.npmjs.org/@genspark/gencode/latest", allowSuffix: true},
+		"omniroute": {npm: "omniroute", metadata: "https://registry.npmjs.org/omniroute/latest"},
+		"pi":        {npm: "@earendil-works/pi-coding-agent", metadata: "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest"},
 		// pi.dev/install.sh is interactive; the npm provider is the managed route.
 		"antigravity": {metadata: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/%s.json", installer: "https://antigravity.google/cli/install.sh", relpath: ".local/bin/agy", platformManifest: true, selfUpdating: true},
 	}
 }
+
+// OmniRouteBinary is the installation selected from the managed tooling PATH.
+type OmniRouteBinary struct {
+	Path    string
+	Version string
+	Managed bool
+}
+
+func (e *Engine) InspectOmniRoute(ctx context.Context) (OmniRouteBinary, error) {
+	path := e.find("omniroute")
+	if path == "" {
+		return OmniRouteBinary{}, nil
+	}
+	if err := e.loadReceipts(); err != nil {
+		return OmniRouteBinary{}, errors.New("cannot read tooling receipts. Repair tooling-state.json and retry")
+	}
+	version, err := e.omniRouteVersion(ctx, path)
+	if err != nil {
+		return OmniRouteBinary{}, err
+	}
+	prior := e.receipts["omniroute"]
+	return OmniRouteBinary{Path: path, Version: version, Managed: prior.Path == path && prior.Version == version && prior.Provider == "npm"}, nil
+}
+
+func (e *Engine) omniRouteVersion(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", errors.New("OmniRoute executable path is relative. Fix PATH and retry")
+	}
+	env := []string{"PATH=" + e.pathEnv(), "HOME=" + e.opts.HomeDir}
+	out, err := e.exec(ctx, command{Path: path, Args: []string{"--version"}, Env: env, Dir: e.opts.HomeDir, Timeout: 15 * time.Second})
+	version := versionInOutput.FindString(out)
+	if err != nil || !StableVersion(version) {
+		return "", errors.New("cannot verify the installed OmniRoute version. Check omniroute --version and retry")
+	}
+	return version, nil
+}
+
+// InstallOmniRoute uses the pinned npm installer. Gateway commands own
+// maintenance admission and the backup/restart sequence around this call.
+func (e *Engine) InstallOmniRoute(ctx context.Context, version string) (ItemResult, error) {
+	result := ItemResult{ID: "omniroute", Kind: "gateway"}
+	if !StableVersion(version) {
+		return result, errors.New("invalid OmniRoute version. Supply a stable X.Y.Z pin")
+	}
+	version = strings.TrimPrefix(version, "v")
+	binary, err := e.InspectOmniRoute(ctx)
+	if err != nil {
+		return result, err
+	}
+	if err := e.loadReceipts(); err != nil {
+		return result, errors.New("cannot read tooling receipts. Repair tooling-state.json and retry")
+	}
+	spec := binarySpecs()[result.ID]
+	provider, prefix := e.provenance(result.ID, binary.Path, spec)
+	if provider != "npm" || prefix == "" || !filepath.IsAbs(prefix) {
+		return result, errors.New("OmniRoute installation is outside a recognized npm prefix. Select an npm-installed executable on PATH and retry")
+	}
+	if e.opts.ExplicitHome && !insideInstallHome(e.opts.HomeDir, prefix) {
+		return result, errors.New("OmniRoute npm prefix is outside the selected home. Select a prefix inside that home and retry")
+	}
+	path := binary.Path
+	result.Status = "pinned"
+	if binary.Version != version {
+		if err := e.installBinary(ctx, result.ID, version, binary.Path, provider, prefix, spec); err != nil {
+			return result, errors.New("OmniRoute npm installation failed. Check npm and the pinned release, then retry")
+		}
+		path = filepath.Join(prefix, "bin", result.ID)
+		got, err := e.omniRouteVersion(ctx, path)
+		if err != nil || got != version {
+			return result, errors.New("npm did not install the requested OmniRoute version. Verify the target prefix before retrying")
+		}
+		result.Status = "installed"
+		if binary.Path != "" {
+			result.Status = "updated"
+		}
+	}
+	result.Installed = version
+	e.record(result.ID, provider, path, version, result.Status)
+	if err := e.saveReceipts(); err != nil {
+		return result, errors.New("cannot save the OmniRoute receipt. Check tooling-state.json permissions and retry")
+	}
+	return result, nil
+}
+
+func insideInstallHome(home, prefix string) bool {
+	// Resolve the prefix or its closest existing ancestor. A missing .local
+	// may be created, but an existing symlink may not redirect an install.
+	for dir := prefix; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(dir); err == nil {
+			got, err := filepath.EvalSymlinks(dir)
+			actual, homeErr := filepath.EvalSymlinks(home)
+			return err == nil && homeErr == nil && (got == actual || strings.HasPrefix(got, actual+string(os.PathSeparator)))
+		} else if !os.IsNotExist(err) || dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
 func (e *Engine) binary(ctx context.Context, en Entry, pin string, op Operation) ItemResult {
 	r := ItemResult{ID: en.ID, Kind: en.Kind}
 	spec := binarySpecs()[en.ID]
@@ -292,7 +391,20 @@ func (e *Engine) installBinary(ctx context.Context, id, version, path, provider,
 		if prefix == "" {
 			return fmt.Errorf("npm prefix unknown; refusing cross-prefix install")
 		}
-		_, err := e.run(ctx, npm, "install", "--global", "--prefix", prefix, "--registry=https://registry.npmjs.org", s.npm+"@"+version)
+		args := []string{"install", "--global", "--prefix", prefix, "--registry=https://registry.npmjs.org", s.npm + "@" + version}
+		if id == "omniroute" {
+			// The package postinstall may look for a previous database when
+			// building its bundled defaults. Give it an isolated data home.
+			home, err := os.MkdirTemp("", "dot-omniroute-npm-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(home)
+			env := []string{"HOME=" + home, "PATH=" + e.pathEnv(), "DATA_DIR=" + filepath.Join(home, "data"), "CI=1"}
+			_, err = e.exec(ctx, command{Path: npm, Args: args, Env: env, Dir: home})
+			return err
+		}
+		_, err := e.run(ctx, npm, args...)
 		return err
 	case "native":
 		if s.installer == "" {

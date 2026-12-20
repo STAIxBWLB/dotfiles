@@ -1,0 +1,482 @@
+// Package aigateway manages an explicitly enrolled OmniRoute user service.
+package aigateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	osExec "os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aitooling"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
+)
+
+const (
+	stateDir    = ".local/share/dotfiles/ai/gateway"
+	stateFile   = stateDir + "/state.json"
+	defaultPort = "20128"
+)
+
+type hostState struct {
+	Gateway  string  `json:"gateway"`
+	RunsHere bool    `json:"runs_here"`
+	Listen   string  `json:"listen"`
+	Port     string  `json:"port"`
+	Events   []Event `json:"events,omitempty"`
+	DataDir  string  `json:"data_dir,omitempty"`
+}
+
+type Report struct {
+	Schema        string `json:"schema"`
+	Gateway       string `json:"gateway"`
+	RunsHere      bool   `json:"runs_here"`
+	Pin           string `json:"pin"`
+	Version       string `json:"version,omitempty"`
+	VersionStatus string `json:"version_status"`
+	Managed       bool   `json:"managed"`
+	Service       string `json:"service"`
+	Listen        string `json:"listen,omitempty"`
+	BindLoopback  *bool  `json:"bind_loopback,omitempty"`
+	Health        string `json:"health"`
+}
+
+type Manager struct {
+	home, platform string
+	tooling        *aitooling.Engine
+	files          *exec.Runner
+	run            func(context.Context, []string, string, ...string) (string, error)
+	acquire        func(context.Context, resourceguard.Options) (func(), error)
+	waitTimeout    time.Duration
+	waitInterval   time.Duration
+	serviceHome    func() (string, error)
+}
+
+func New(home, platform string, explicitHome bool) *Manager {
+	return &Manager{
+		home: home, platform: platform,
+		tooling: aitooling.New(aitooling.Options{HomeDir: home, ExplicitHome: explicitHome}),
+		files:   exec.NewRunner(false, slog.New(slog.NewTextHandler(io.Discard, nil))),
+		run:     command, acquire: resourceguard.Acquire,
+		waitTimeout: 60 * time.Second, waitInterval: time.Second,
+		serviceHome: currentServiceHome,
+	}
+}
+
+func currentServiceHome() (string, error) {
+	account, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return account.HomeDir, nil
+}
+
+func (m *Manager) checkServiceHome() error {
+	home, err := m.serviceHome()
+	actual, homeErr := filepath.EvalSymlinks(home)
+	selected, selectedErr := filepath.EvalSymlinks(m.home)
+	if err != nil || homeErr != nil || selectedErr != nil || !filepath.IsAbs(m.home) || actual != selected {
+		return errors.New("service control requires the current user's home. Remove --home or DOTFILES_HOME and retry as that user")
+	}
+	return nil
+}
+
+func command(ctx context.Context, env []string, bin string, args ...string) (string, error) {
+	timeout := 15 * time.Second
+	if bin == "systemctl" || len(args) > 0 && args[0] == "backup" {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := osExec.CommandContext(ctx, bin, args...)
+	cmd.Env = env
+	cmd.WaitDelay = time.Second
+	var out strings.Builder
+	cmd.Stdout = &boundedOutput{&out}
+	err := cmd.Run()
+	return out.String(), err
+}
+
+type boundedOutput struct{ out *strings.Builder }
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	if limit := 64<<10 - b.out.Len(); limit > 0 {
+		b.out.Write(p[:min(len(p), limit)])
+	}
+	return len(p), nil
+}
+
+func (m *Manager) readState() (hostState, error) {
+	var state hostState
+	root, err := os.OpenRoot(m.home)
+	if err != nil {
+		return state, err
+	}
+	defer root.Close()
+	data, err := fileutil.ReadHomeFile(root, filepath.Join(m.home, stateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return state, errors.New("cannot read the local gateway state.json. Check its permissions and retry")
+	}
+	if json.Unmarshal(data, &state) != nil || !state.RunsHere || state.Gateway == "" {
+		return hostState{}, errors.New("invalid local gateway state.json. Restore it or move it aside and rerun setup")
+	}
+	if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
+		return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
+	}
+	return state, nil
+}
+
+func validPort(port string) bool {
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n != 0
+}
+
+func (m *Manager) writeState(state hostState) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return m.writeFile(filepath.Join(m.home, stateFile), append(data, '\n'), nil)
+}
+
+func (m *Manager) writeFile(path string, data []byte, owns func([]byte, []byte) bool) error {
+	root, err := os.OpenRoot(m.home)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := fileutil.HomeDirName(root, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if err := root.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("cannot create the parent of %s. Check permissions and retry", path)
+	}
+	change, err := fileutil.EnsureHomeFile(m.files, root, path, data, 0600, owns)
+	if err != nil {
+		return fmt.Errorf("cannot write %s. Check that the file and its parent are writable and inside the selected home", path)
+	}
+	if change.Left {
+		return fmt.Errorf("%s is not managed by dot. Move it aside or restore the dot-managed service file, then retry", path)
+	}
+	return nil
+}
+
+func (m *Manager) acquireChange(ctx context.Context) (func(), error) {
+	if m.platform != "darwin" && m.platform != "linux" {
+		return nil, errors.New("gateway service changes support macOS and Linux. Select a supported host")
+	}
+	return m.acquire(ctx, resourceguard.Options{HomeDir: m.home, ScopeKey: "tooling", Purpose: "OmniRoute gateway", Unbounded: true})
+}
+
+// Setup records the local choice and starts the service using the selected pin.
+func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayConfig, listen string, allowDowngrade bool) (string, error) {
+	if err := m.checkServiceHome(); err != nil {
+		return "", err
+	}
+	release, err := m.acquireChange(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	prior, err := m.readState()
+	if err != nil {
+		return "", err
+	}
+	if prior.RunsHere && prior.Gateway != name {
+		return "", errors.New("another gateway is enrolled on this host. Select the enrolled gateway with --gateway")
+	}
+	if listen == "" {
+		if m.platform == "darwin" {
+			listen = "127.0.0.1"
+		} else if prior.RunsHere {
+			listen = prior.Listen
+		}
+	}
+	ip, err := netip.ParseAddr(listen)
+	if err != nil || ip.Zone() != "" {
+		return "", errors.New("gateway bind address is missing or invalid. Pass --listen with an IPv4 or IPv6 address")
+	}
+	base, err := url.Parse(entry.URL)
+	if err != nil {
+		return "", errors.New("invalid gateway url. Check ai.gateways and retry")
+	}
+	port := base.Port()
+	if port == "" {
+		port = defaultPort
+	}
+	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, DataDir: entry.DataDir, Events: prior.Events}
+	if err := m.checkServiceFile(); err != nil {
+		return "", err
+	}
+	if err := m.checkLogPaths(); err != nil {
+		return "", err
+	}
+	backupState := prior
+	if !backupState.RunsHere {
+		backupState = next
+	}
+	installed, err := m.install(ctx, entry.Version, backupState, allowDowngrade)
+	if err != nil {
+		return installed.Detail, err
+	}
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := m.renderService(binary.Path, next); err != nil {
+		return installed.Detail, err
+	}
+	// Record enrollment before activation so a failed first launch is still
+	// manageable and a later start cannot bypass the selected bind.
+	if err := m.writeState(next); err != nil {
+		return installed.Detail, err
+	}
+	err = m.activate(ctx)
+	if err == nil {
+		err = m.waitHealthy(ctx, binary.Path, entry, next)
+	}
+	if err := m.recordEvent(ctx, next, "setup", err); err != nil {
+		return installed.Detail, err
+	}
+	return strings.TrimSpace(installed.Detail + "\n" + m.lingerHint(ctx)), nil
+}
+
+// Install explicitly installs a pin. A host without enrollment has no
+// service to restart, so it can install a missing binary but cannot upgrade
+// an existing one until the service has been adopted through setup.
+func (m *Manager) Install(ctx context.Context, name string, entry config.GatewayConfig, version string, allowDowngrade bool) (aitooling.ItemResult, error) {
+	release, err := m.acquireChange(ctx)
+	if err != nil {
+		return aitooling.ItemResult{}, err
+	}
+	defer release()
+	state, err := m.readState()
+	if err != nil {
+		return aitooling.ItemResult{}, err
+	}
+	if state.RunsHere && state.Gateway != name {
+		return aitooling.ItemResult{}, errors.New("another gateway is enrolled on this host. Select it before installing a different version")
+	}
+	if version == "" {
+		version = entry.Version
+	}
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return aitooling.ItemResult{}, err
+	}
+	if binary.Version != strings.TrimPrefix(version, "v") {
+		if binary.Path != "" && !state.RunsHere {
+			return aitooling.ItemResult{}, errors.New("existing OmniRoute is not enrolled. Run dot ai gateway setup before changing its version")
+		}
+		if state.RunsHere {
+			if err := m.checkServiceHome(); err != nil {
+				return aitooling.ItemResult{}, err
+			}
+			if err := m.requireServiceFile(); err != nil {
+				return aitooling.ItemResult{}, err
+			}
+		}
+	}
+	result, err := m.install(ctx, version, state, allowDowngrade)
+	if err != nil || !state.RunsHere || result.Status == "pinned" {
+		return result, err
+	}
+	err = m.changeService(ctx, "restart")
+	if err == nil {
+		binary, err = m.tooling.InspectOmniRoute(ctx)
+	}
+	if err == nil {
+		err = m.waitHealthy(ctx, binary.Path, entry, state)
+	}
+	return result, m.recordEvent(ctx, state, "install", err)
+}
+
+func (m *Manager) install(ctx context.Context, version string, state hostState, allowDowngrade bool) (aitooling.ItemResult, error) {
+	if !aitooling.StableVersion(version) {
+		return aitooling.ItemResult{}, errors.New("invalid version. Supply a stable X.Y.Z pin")
+	}
+	version = strings.TrimPrefix(version, "v")
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return aitooling.ItemResult{}, err
+	}
+	backupDone := false
+	if binary.Version != "" && binary.Version != version {
+		if compareVersion(binary.Version, version) > 0 && !allowDowngrade {
+			return aitooling.ItemResult{}, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
+		}
+		if _, err := m.run(ctx, m.gatewayEnv(state, ""), binary.Path, "backup", "create"); err != nil {
+			return aitooling.ItemResult{}, errors.New("OmniRoute backup failed. Check the gateway backup destination and retry before changing versions")
+		}
+		backupDone = true
+	}
+	result, err := m.tooling.InstallOmniRoute(ctx, version)
+	if backupDone {
+		data := state.DataDir
+		if data == "" {
+			data = filepath.Join(m.home, ".omniroute")
+		}
+		result.Detail = "OmniRoute backup completed in " + filepath.Join(data, "backups")
+	}
+	return result, err
+}
+
+func compareVersion(a, b string) int {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range x {
+		x[i], y[i] = strings.TrimLeft(x[i], "0"), strings.TrimLeft(y[i], "0")
+		if len(x[i]) != len(y[i]) {
+			return len(x[i]) - len(y[i])
+		}
+		if n := strings.Compare(x[i], y[i]); n != 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayConfig) (Report, error) {
+	report := Report{Schema: "dot.ai.gateway.status/v1", Gateway: name, Pin: entry.Version, Service: "not-enrolled", Health: "unknown"}
+	state, err := m.readState()
+	if err != nil {
+		return report, err
+	}
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return report, err
+	}
+	report.Managed, report.Version = binary.Managed, binary.Version
+	switch binary.Version {
+	case "":
+		report.VersionStatus = "missing"
+	case entry.Version:
+		report.VersionStatus = "pinned"
+	default:
+		report.VersionStatus = "mismatch"
+	}
+	if state.RunsHere && state.Gateway == name {
+		report.RunsHere, report.Listen = true, state.Listen
+		listen, _ := netip.ParseAddr(state.Listen)
+		loopback := listen.IsLoopback()
+		report.BindLoopback = &loopback
+		if err := m.checkServiceHome(); err != nil {
+			report.Service = "unavailable"
+		} else if err := m.requireServiceFile(); err != nil {
+			report.Service = "unavailable"
+		} else {
+			report.Service = m.serviceStatus(ctx)
+		}
+		if report.Service != "running" {
+			return report, nil
+		}
+	} else {
+		state = hostState{}
+	}
+	if binary.Path != "" && (state.RunsHere || entry.Context != "") {
+		report.Health = "unhealthy"
+		if m.healthy(ctx, binary.Path, entry, state) {
+			report.Health = "healthy"
+		}
+	}
+	return report, nil
+}
+
+func (m *Manager) Control(ctx context.Context, name, action string) error {
+	if err := m.checkServiceHome(); err != nil {
+		return err
+	}
+	release, err := m.acquireChange(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	state, err := m.readState()
+	if err != nil {
+		return err
+	}
+	if !state.RunsHere || state.Gateway != name {
+		return errors.New("gateway is not enrolled on this host. Run dot ai gateway setup first")
+	}
+	if err := m.requireServiceFile(); err != nil {
+		return err
+	}
+	return m.recordEvent(ctx, state, action, m.changeService(ctx, action))
+}
+
+func (m *Manager) healthy(ctx context.Context, bin string, entry config.GatewayConfig, state hostState) bool {
+	base := strings.TrimSuffix(strings.TrimSuffix(entry.URL, "/"), "/v1")
+	if state.RunsHere {
+		host := state.Listen
+		if addr, err := netip.ParseAddr(host); err == nil && addr.IsUnspecified() {
+			host = "127.0.0.1"
+			if addr.Is6() {
+				host = "::1"
+			}
+		}
+		base = "http://" + net.JoinHostPort(host, state.Port)
+	}
+	env := m.gatewayEnv(state, base)
+	if !state.RunsHere {
+		if entry.Context == "" {
+			return false
+		}
+		// Let the context choose both the endpoint and its token, so a
+		// portable URL cannot redirect a stored context's credentials.
+		env = append(m.gatewayEnv(state, ""), "OMNIROUTE_CONTEXT="+entry.Context, "OMNIROUTE_API_KEY=", "OMNIROUTE_CLI_SKIP_DEFAULT_DATA_ENV=1", "OMNIROUTE_CLI_SKIP_REPO_ENV=1")
+	}
+	_, err := m.run(ctx, env, bin, "health")
+	return err == nil
+}
+
+func (m *Manager) waitHealthy(ctx context.Context, bin string, entry config.GatewayConfig, state hostState) error {
+	ctx, cancel := context.WithTimeout(ctx, m.waitTimeout)
+	defer cancel()
+	ticker := time.NewTicker(m.waitInterval)
+	defer ticker.Stop()
+	for {
+		if m.serviceStatus(ctx) == "running" && m.healthy(ctx, bin, entry, state) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("OmniRoute did not become healthy. Inspect dot ai gateway status and logs before retrying")
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Manager) gatewayEnv(state hostState, url string) []string {
+	env := []string{"HOME=" + m.home, "PATH=" + os.Getenv("PATH"), "OMNIROUTE_NO_UPDATE_NOTIFIER=1"}
+	if state.RunsHere {
+		for _, key := range []string{"OMNIROUTE_CLI_TOKEN", "OMNIROUTE_API_KEY"} {
+			if value, ok := os.LookupEnv(key); ok {
+				env = append(env, key+"="+value)
+			}
+		}
+	}
+	if url != "" {
+		env = append(env, "OMNIROUTE_BASE_URL="+url)
+	}
+	if state.DataDir != "" {
+		env = append(env, "DATA_DIR="+state.DataDir, "OMNIROUTE_CLI_SKIP_DEFAULT_DATA_ENV=1")
+	}
+	return env
+}
