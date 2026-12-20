@@ -6,6 +6,12 @@ Stop the enrolled gateway service
 dot ai gateway stop [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway stop
+```
+
 ### Options
 
 ```

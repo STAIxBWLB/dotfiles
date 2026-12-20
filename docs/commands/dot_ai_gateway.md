@@ -6,6 +6,12 @@ Manage an OmniRoute gateway
 dot ai gateway [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway status
+```
+
 ### Options
 
 ```

@@ -6,6 +6,12 @@ Install or upgrade the selected OmniRoute release
 dot ai gateway install [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway install --version 3.8.53
+```
+
 ### Options
 
 ```

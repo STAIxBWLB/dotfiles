@@ -6,6 +6,12 @@ Show the version pin, service bind and health
 dot ai gateway status [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway status --json
+```
+
 ### Options
 
 ```

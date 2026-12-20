@@ -6,6 +6,12 @@ Restart the enrolled gateway service
 dot ai gateway restart [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway restart
+```
+
 ### Options
 
 ```

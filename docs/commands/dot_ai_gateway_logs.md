@@ -6,6 +6,12 @@ Show gateway lifecycle events and raw log locations
 dot ai gateway logs [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway logs
+```
+
 ### Options
 
 ```

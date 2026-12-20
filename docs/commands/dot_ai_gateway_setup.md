@@ -6,12 +6,18 @@ Enroll this host and start OmniRoute
 dot ai gateway setup [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway setup --listen 127.0.0.1
+```
+
 ### Options
 
 ```
       --allow-downgrade[=true|false]   allow installation of an older release
   -h, --help[=true|false]              help for setup
-      --listen string                  IP address for the service bind
+      --listen string                  address for the service bind (IPv4 or IPv6)
 ```
 
 ### Options inherited from parent commands

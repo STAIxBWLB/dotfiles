@@ -15,15 +15,15 @@ import (
 )
 
 func newAIGatewayCmd() *cobra.Command {
-	group := &cobra.Command{Use: "gateway", Short: "Manage an OmniRoute gateway", RunE: runAIGroupHelp}
+	group := &cobra.Command{Use: "gateway", Short: "Manage an OmniRoute gateway", Example: "dot ai gateway status", RunE: runAIGroupHelp}
 	group.PersistentFlags().String("gateway", "", "configured gateway name (defaults to ai.gateways.default)")
-	setup := &cobra.Command{Use: "setup", Short: "Enroll this host and start OmniRoute", Args: cobra.NoArgs, RunE: runAIGateway}
-	setup.Flags().String("listen", "", "IP address for the service bind")
+	setup := &cobra.Command{Use: "setup", Short: "Enroll this host and start OmniRoute", Example: "dot ai gateway setup --listen 127.0.0.1", Args: cobra.NoArgs, RunE: runAIGateway}
+	setup.Flags().String("listen", "", "address for the service bind (IPv4 or IPv6)")
 	setup.Flags().Bool("allow-downgrade", false, "allow installation of an older release")
-	install := &cobra.Command{Use: "install", Short: "Install or upgrade the selected OmniRoute release", Args: cobra.NoArgs, RunE: runAIGateway}
+	install := &cobra.Command{Use: "install", Short: "Install or upgrade the selected OmniRoute release", Example: "dot ai gateway install --version 3.8.53", Args: cobra.NoArgs, RunE: runAIGateway}
 	install.Flags().String("version", "", "install this stable X.Y.Z release")
 	install.Flags().Bool("allow-downgrade", false, "allow installation of an older release")
-	status := &cobra.Command{Use: "status", Short: "Show the version pin, service bind and health", Args: cobra.NoArgs, RunE: runAIGateway}
+	status := &cobra.Command{Use: "status", Short: "Show the version pin, service bind and health", Example: "dot ai gateway status --json", Args: cobra.NoArgs, RunE: runAIGateway}
 	status.Flags().Bool("json", false, "emit a dot.ai.gateway.status/v1 report")
 	group.AddCommand(setup, install, status)
 	for _, item := range []struct{ action, help string }{
@@ -32,7 +32,7 @@ func newAIGatewayCmd() *cobra.Command {
 		{"restart", "Restart the enrolled gateway service"},
 		{"logs", "Show gateway lifecycle events and raw log locations"},
 	} {
-		group.AddCommand(&cobra.Command{Use: item.action, Short: item.help, Args: cobra.NoArgs, RunE: runAIGateway})
+		group.AddCommand(&cobra.Command{Use: item.action, Short: item.help, Example: "dot ai gateway " + item.action, Args: cobra.NoArgs, RunE: runAIGateway})
 	}
 	return group
 }

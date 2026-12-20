@@ -6,6 +6,12 @@ Start the enrolled gateway service
 dot ai gateway start [flags]
 ```
 
+### Examples
+
+```
+dot ai gateway start
+```
+
 ### Options
 
 ```

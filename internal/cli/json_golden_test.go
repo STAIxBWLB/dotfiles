@@ -122,6 +122,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai policy apply", args: []string{"ai", "policy", "apply", "--json", "--dry-run"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai policy rollback", args: []string{"ai", "policy", "rollback", "--json", "--dry-run"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai handoff show", args: []string{"ai", "handoff", "show", "--json"}, fixture: goldenAIHandoffFixture},
+		{surface: "ai gateway status", args: []string{"ai", "gateway", "status", "--json"}, fixture: goldenAIGatewayFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", variant: "ast-store-alias", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenSuiteAstFixture("ast")},
@@ -288,6 +289,19 @@ func goldenSuiteAstFixture(entry string) func(t *testing.T) (home, root string) 
 		}
 		return home, root
 	}
+}
+
+func goldenAIGatewayFixture(t *testing.T) (home, root string) {
+	home, root = goldenAIFixture(t)
+	p := filepath.Join(home, ".config", "dotfiles", "config.yaml")
+	writeCLITestFile(t, p, `ai:
+  gateways:
+    default: lab
+    lab:
+      url: http://127.0.0.1:20128/v1
+      version: 3.8.53
+`)
+	return home, root
 }
 
 func goldenAIModelsFixture(t *testing.T) (home, root string) {
