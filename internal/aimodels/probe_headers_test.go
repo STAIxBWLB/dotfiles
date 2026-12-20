@@ -264,3 +264,34 @@ func TestOpencodeHeaderCaseOverride650(t *testing.T) {
 		t.Fatalf("later layer did not win: %+v", report.Agents[0])
 	}
 }
+
+func TestKeyCommandEdges650(t *testing.T) {
+	// The shell closes stdout but keeps running past the deadline.
+	started := time.Now()
+	if _, ok := runKeyCommand(t.Context(), "exec >&-; sleep 5", 200*time.Millisecond); ok || time.Since(started) > time.Second {
+		t.Fatal("a shell that outlives the deadline must fail within it")
+	}
+	saved := keyCommandShell
+	keyCommandShell = filepath.Join(t.TempDir(), "missing-shell")
+	defer func() { keyCommandShell = saved }()
+	if _, ok := runKeyCommand(t.Context(), "printf key", time.Second); ok {
+		t.Fatal("a shell that cannot start must fail")
+	}
+}
+
+func TestOpencodeHostAndMalformedFile650(t *testing.T) {
+	var host string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host = r.Host
+		fmt.Fprint(w, `{"model":"org/answer"}`)
+	}))
+	defer srv.Close()
+	target := Target{Agent: "opencode", BaseURL: srv.URL, Model: "chat", Key: KeySource{Literal: testKey},
+		headers: []providerHeader{{Name: "Host", Value: KeySource{Literal: " vhost.example "}}}}
+	if res := newProbeCache().run(t.Context(), target, time.Second); res.failure != nil || host != "vhost.example" {
+		t.Fatalf("Host override not used: %q", host)
+	}
+	if _, ok := opencodeValue("{file:}", "/cfg/opencode.json", "/home"); ok {
+		t.Fatal("an empty file reference must not resolve")
+	}
+}

@@ -84,27 +84,29 @@ func (h providerHeader) hint() string {
 // maxKeyCommandOutput bounds a pi key command's stdout.
 const maxKeyCommandOutput = 64 << 10
 
+// keyCommandShell runs a pi key command, as pi does.
+var keyCommandShell = "/bin/sh"
+
 // runKeyCommand runs a pi `!command` key the way pi does: through /bin/sh -c
 // with stdin closed and stderr discarded, using trimmed stdout as the key.
 // The command text and output never leave this function except as the key.
 func runKeyCommand(ctx context.Context, command string, timeout time.Duration) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	cmd := exec.Command(keyCommandShell, "-c", command)
+	cmd.Stdin = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	reader, writer, err := os.Pipe()
+	if err == nil {
+		defer reader.Close()
+		cmd.Stdout = writer
+		err = cmd.Start()
+		_ = writer.Close()
+	}
 	if err != nil {
 		return "", false
 	}
-	defer reader.Close()
-	cmd := exec.Command("/bin/sh", "-c", command)
-	cmd.Stdin = nil
-	cmd.Stderr = nil
-	cmd.Stdout = writer
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		writer.Close()
-		return "", false
-	}
-	writer.Close()
 	// The deadline covers the whole capture, not just the shell: a helper
 	// may fork a child that keeps stdout open after the shell exits.
 	kill := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
