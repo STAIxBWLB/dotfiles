@@ -202,7 +202,9 @@ func (p *qwenProviders) UnmarshalJSON(data []byte) error {
 		if p.raw == nil {
 			p.raw = make(map[string]json.RawMessage)
 		}
-		p.families = append(p.families, family)
+		if _, seen := p.raw[family]; !seen {
+			p.families = append(p.families, family)
+		}
 		p.raw[family] = raw
 	}
 	return nil

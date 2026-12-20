@@ -125,12 +125,8 @@ func namesInventory(home string, getenv func(string) string) ([]nameEntry, []err
 			warnings = append(warnings, err)
 		}
 	}
-	found, err := opencodeNameEntries(home, getenv)
-	entries = append(entries, found...)
-	if err != nil {
-		warnings = append(warnings, err)
-	}
-	return entries, warnings
+	found, layerWarnings := opencodeNameEntries(home, getenv)
+	return append(entries, found...), append(warnings, layerWarnings...)
 }
 
 func readNameJSON(file *nameConfigFile, out any) error {
@@ -223,10 +219,10 @@ func jcodeNameEntries(file *nameConfigFile) ([]nameEntry, error) {
 	return out, nil
 }
 
-func opencodeNameEntries(home string, getenv func(string) string) ([]nameEntry, error) {
+func opencodeNameEntries(home string, getenv func(string) string) ([]nameEntry, []error) {
 	dir, err := opencodeConfigDir(home, getenv)
 	if err != nil {
-		return nil, err
+		return nil, []error{err}
 	}
 	entries := map[string]nameEntry{}
 	named := map[string]bool{}
@@ -242,17 +238,20 @@ func opencodeNameEntries(home string, getenv func(string) string) ([]nameEntry, 
 			named[key] = name != nil
 		}
 	}
+	var warnings []error
 	for _, name := range opencodeConfigFiles {
 		file, err := openNameConfig(filepath.Join(dir, name), openCodeJSONC)
 		if err != nil {
-			return nil, err
+			warnings = append(warnings, err)
+			continue
 		}
 		if file == nil {
 			continue
 		}
 		var layer opencodeSettings
 		if err := readNameJSON(file, &layer); err != nil {
-			return nil, err
+			warnings = append(warnings, err)
+			continue
 		}
 		for id, provider := range layer.Provider {
 			if provider.Options.BaseURL != "" {
@@ -279,7 +278,7 @@ func opencodeNameEntries(home string, getenv func(string) string) ([]nameEntry, 
 		}
 		out = append(out, entry)
 	}
-	return out, nil
+	return out, warnings
 }
 
 func planNames(opts Options, getenv func(string) string) ([]nameEntry, []error, error) {

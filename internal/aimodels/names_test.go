@@ -365,3 +365,52 @@ func TestNameConfigWriteChecks(t *testing.T) {
 	}
 	requireConfigBytes(t, long, "{}")
 }
+
+func TestApplyNamesContinuesAcrossInvalidOpenCodeLayers(t *testing.T) {
+	opts := fixtureNameOptions(t, "locations: {early: {name: Early}, late: {name: Late}}")
+	dir := filepath.Join(opts.Home, ".config", "opencode")
+	lower := filepath.Join(dir, "config.json")
+	broken := filepath.Join(dir, "opencode.json")
+	upper := filepath.Join(dir, "opencode.jsonc")
+	const lowerData = `{"provider":{"p":{"models":{"early":{"name":"old early"}}}}}`
+	const brokenData = `{"fixture-secret":`
+	const upperData = `{"provider":{"p":{"models":{"late":{"name":"old late"}}}}}`
+	writeFixture(t, lower, lowerData)
+	writeFixture(t, broken, brokenData)
+	writeFixture(t, upper, upperData)
+
+	result, err := ApplyNames(t.Context(), opts, fixtureNameEnv, false)
+	if err != nil || len(result.Refusals) != 1 || len(result.Files) != 2 {
+		t.Fatalf("expected two updated layers and one refused layer: %+v %v", result, err)
+	}
+	msg := result.Refusals[0].Error()
+	if !strings.Contains(msg, broken) || !strings.Contains(msg, "did not parse") || strings.Contains(msg, "fixture-secret") {
+		t.Fatalf("invalid diagnostic: %s", msg)
+	}
+	requireConfigBytes(t, lower, strings.Replace(lowerData, "old early", "Early", 1))
+	requireConfigBytes(t, broken, brokenData)
+	requireConfigBytes(t, upper, strings.Replace(upperData, "old late", "Late", 1))
+	if backups, _ := filepath.Glob(broken + ".bak-*"); len(backups) != 0 {
+		t.Fatal("refused layer got a backup")
+	}
+}
+
+func TestQwenNamesUsesLastFamilyValueAtFirstPosition(t *testing.T) {
+	opts := fixtureNameOptions(t, "locations: {effective: {name: Wanted}}")
+	path := filepath.Join(opts.Home, ".qwen", "settings.json")
+	const data = `{"modelProviders":{
+		"openai":[{"id":"ignored","name":"Old"}],
+		"other":[{"id":"other","name":"Other"}],
+		"openai":[{"id":"effective","name":"Current"}]
+	}}`
+	writeFixture(t, path, data)
+	report, err := ModelNames(opts, fixtureNameEnv)
+	if err != nil || len(report.Rows) != 2 || report.Rows[0].Configured != "effective" || report.Rows[1].Configured != "other" {
+		t.Fatalf("expected each family once in first-appearance order: %+v %v", report, err)
+	}
+	result, err := ApplyNames(t.Context(), opts, fixtureNameEnv, false)
+	if err != nil || len(result.Refusals) != 0 || len(result.Files) != 1 || len(result.Files[0].Rows) != 1 {
+		t.Fatalf("expected exactly one edit: %+v %v", result, err)
+	}
+	requireConfigBytes(t, path, strings.Replace(data, "Current", "Wanted", 1))
+}
