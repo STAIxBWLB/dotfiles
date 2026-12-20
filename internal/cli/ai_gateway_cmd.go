@@ -110,6 +110,9 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		}
 		settings, _ := gatewaySettingsForCmd(cmd)
 		report.Checks = m.Checks(ctx, aigateway.Target{Name: name, Entry: entry}, gatewayDoctorInput(cmd, settings))
+		if report.Checks == nil {
+			report.Checks = []aigateway.Finding{}
+		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 		}
@@ -264,6 +267,9 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 		result, err = m.ComboSet(ctx, target, args[0], args[1:], dry)
 	case "add":
 		window, _ := cmd.Flags().GetInt("context")
+		if cmd.Flags().Changed("context") && window <= 0 {
+			return errors.New("invalid --context. Pass a positive token count or omit the flag")
+		}
 		result, err = m.ModelAdd(ctx, target, args[0], args[1], window, dry)
 	}
 	if err != nil {

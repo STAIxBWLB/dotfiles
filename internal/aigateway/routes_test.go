@@ -130,7 +130,11 @@ func fakeOmniRoute(dir string, args []string) int {
 	case strings.HasPrefix(cmd, "models add "):
 		list, _ := read("manual.json").([]any)
 		if !frozen() {
-			list = append(list, map[string]any{"id": args[3], "apiKey": routeSecret})
+			row := map[string]any{"id": args[3], "apiKey": routeSecret}
+			if len(args) > 5 && args[4] == "--context-window" {
+				row["contextWindow"] = json.Number(args[5])
+			}
+			list = append(list, row)
 		}
 		write("manual.json", list)
 		emit(map[string]any{"ok": true})

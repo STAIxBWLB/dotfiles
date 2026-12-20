@@ -291,7 +291,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	if err := validID("model", model); err != nil {
 		return res, err
 	}
-	if contextWindow < 0 {
+	if contextWindow < 0 || contextWindow > 1<<53-1 {
 		return res, errors.New("invalid --context. Pass a positive token count")
 	}
 	before, err := m.manualModels(ctx, t, node)
@@ -321,7 +321,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 		if str(row, "id", "modelId", "model") == model {
 			found = true
 			if contextWindow > 0 {
-				if n, _ := row["contextWindow"].(float64); n != 0 && int(n) != contextWindow {
+				if n, _ := row["contextWindow"].(float64); int(n) != contextWindow {
 					found = false
 				}
 			}
