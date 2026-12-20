@@ -3,11 +3,9 @@
 package aimodels
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,7 +14,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"gopkg.in/yaml.v3"
 )
 
 const DefaultTimeout = 20 * time.Second
@@ -48,6 +45,7 @@ type Agent struct {
 	ObservedEndpoint string `json:"observed_endpoint"`
 	AgeSeconds       int64  `json:"age_seconds"`
 	Location         string `json:"location"`
+	LocationKey      string `json:"location_key"`
 	Status           string `json:"status"`
 	LabelMismatch    bool   `json:"label_mismatch"`
 	HTTPStatus       int    `json:"http_status,omitempty"`
@@ -71,35 +69,15 @@ type Report struct {
 	MissingLocationFile string   `json:"-"`
 }
 
-func readLocations(file string) (map[string]string, string) {
-	data, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
-		return nil, ""
-	}
-	if err != nil {
-		return nil, fmt.Sprintf("cannot read %s. Check read permissions to show locations", file)
-	}
-	var doc struct {
-		Locations map[string]string `yaml:"locations"`
-	}
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	if decoder.Decode(&doc) != nil || doc.Locations == nil || decoder.Decode(new(any)) != io.EOF {
-		return nil, fmt.Sprintf("invalid location map %s. Set locations to a mapping of provider IDs, model IDs or servers to labels", file)
-	}
-	return doc.Locations, ""
-}
-
-func (a Agent) location(locations map[string]string) string {
+func (a Agent) location(locations *locationMap) (string, string) {
 	if locations == nil {
-		return ""
+		return "", ""
 	}
-	for _, id := range []string{a.Provider, a.ResolvedModel, a.Endpoint} {
-		if label := locations[id]; id != "" && label != "" {
-			return label
-		}
+	value, key := locations.match(a, fieldLocation)
+	if key == "" {
+		return "unmapped", ""
 	}
-	return "unmapped"
+	return value, key
 }
 
 // Only names of key sources may reach a report. Never include a literal,
@@ -123,13 +101,17 @@ func (k KeySource) missingHint(cause error) string {
 // file's inode, while the directory is stable across all writers. Closing
 // this descriptor releases the lock, including on process exit.
 func lockModelState(ctx context.Context, file string) (func(), error) {
+	return lockModelDirectory(ctx, file, "model state")
+}
+
+func lockModelDirectory(ctx context.Context, file, label string) (func(), error) {
 	dir := filepath.Dir(file)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("create model state directory %s: %w. Check parent directory permissions", dir, err)
+		return nil, fmt.Errorf("create %s directory %s: %w. Check parent directory permissions", label, dir, err)
 	}
 	f, err := os.Open(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open model state directory %s: %w. Check directory read permissions", dir, err)
+		return nil, fmt.Errorf("open %s directory %s: %w. Check directory read permissions", label, dir, err)
 	}
 	closeDir := func() { _ = f.Close() }
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -141,12 +123,12 @@ func lockModelState(ctx context.Context, file string) (func(), error) {
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
 			closeDir()
-			return nil, fmt.Errorf("lock model state in %s: %w. Check filesystem lock support and permissions", dir, err)
+			return nil, fmt.Errorf("lock %s in %s: %w. Check filesystem lock support and permissions", label, dir, err)
 		}
 		select {
 		case <-ctx.Done():
 			closeDir()
-			return nil, fmt.Errorf("waiting for the model state lock in %s: %w. Let the other probe finish and retry", dir, ctx.Err())
+			return nil, fmt.Errorf("waiting for the %s lock in %s: %w. Let the other command finish and retry", label, dir, ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -160,7 +142,7 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 	if opts.Timeout == 0 {
 		opts.Timeout = DefaultTimeout
 	}
-	stateFile := filepath.Join(opts.Home, ".local", "share", "dotfiles", "ai", "models.json")
+	stateFile := modelStateFile(opts.Home)
 	s, err := loadState(stateFile)
 	if err != nil {
 		return report, err
@@ -224,7 +206,7 @@ func Inspect(ctx context.Context, targets []Target, opts Options) (Report, error
 				fresh = true
 			}
 		}
-		row.Location = row.location(locations)
+		row.Location, row.LocationKey = row.location(locations)
 		if !row.ObservedAt.IsZero() {
 			row.AgeSeconds = max(0, int64(time.Since(row.ObservedAt).Seconds()))
 			row.LabelMismatch = row.ResolvedModel != "" && row.Label != "" &&

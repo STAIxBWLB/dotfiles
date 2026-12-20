@@ -194,6 +194,10 @@ Dot-owned state trees:
   invoking user's standalone executable intact. Guard hooks keep `current` unresolved (or use the
   owning Homebrew `opt/<formula>/bin/dot`), so no settings rewrite is needed
   during activation
+- `dot ai models labels set`, `unset` and `adopt` can write the
+  `dotfiles/ai-locations.yaml` map in the selected config directory.
+  They replace the map atomically at mode 0600 and follow a symlink to
+  its target. `labels list` and dry runs read local files only.
 - `~/.local/share/dotfiles/ai/models.json` is the only state file written
   by `dot ai models --probe`. It stores machine-local observations and
   the last 50 changes, outside the AI backup and sync sets. It contains

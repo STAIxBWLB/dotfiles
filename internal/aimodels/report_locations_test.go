@@ -26,6 +26,7 @@ func TestModels645Locations(t *testing.T) {
 		{"no map", "", "", ""},
 		{"empty map", "locations: {}", "unmapped", "unmapped"},
 		{"server", "locations:\n  https://llm.example:8443: Lab", "Lab", "Lab"},
+		{"mapping", "locations:\n  https://llm.example:8443:\n    location: Lab", "Lab", "Lab"},
 		{"model", "locations:\n  https://llm.example:8443: Lab\n  served: Studio", "Studio", "Lab"},
 		{"provider", "locations:\n  https://llm.example:8443: Lab\n  served: Studio\n  route: Rack", "Rack", "Lab"},
 	} {
@@ -41,10 +42,17 @@ func TestModels645Locations(t *testing.T) {
 			}
 			raw, err := json.Marshal(report)
 			var wire struct {
-				Agents []struct{ Location *string }
+				Agents []struct {
+					Location    *string
+					LocationKey *string `json:"location_key"`
+				}
 			}
 			if err != nil || json.Unmarshal(raw, &wire) != nil || len(wire.Agents) != 2 || wire.Agents[0].Location == nil || *wire.Agents[0].Location != tc.observed {
-				t.Error("location missing or wrong on the wire")
+				t.Fatal("location missing or wrong on the wire")
+			}
+			wantKey := map[string]string{"server": "https://llm.example:8443", "mapping": "https://llm.example:8443", "model": "served", "provider": "route"}[tc.name]
+			if wire.Agents[0].LocationKey == nil || *wire.Agents[0].LocationKey != wantKey {
+				t.Errorf("location_key missing or wrong: %s", raw)
 			}
 		})
 	}

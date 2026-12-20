@@ -56,4 +56,5 @@ dot ai models [flags]
 ### SEE ALSO
 
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
+* [dot ai models labels](dot_ai_models_labels.md)	 - Read or edit offline model labels
 
