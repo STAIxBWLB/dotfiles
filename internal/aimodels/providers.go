@@ -294,7 +294,8 @@ func walkOpenCodeProviderFiles(dir, kind string, subdirs []string, include func(
 		warnings = append(warnings, fmt.Errorf("cannot scan OpenCode %s path %s. Check its readability and search it by hand", kind, path))
 	}
 	for _, subdir := range subdirs {
-		_ = filepath.WalkDir(filepath.Join(dir, subdir), func(path string, entry fs.DirEntry, walkErr error) error {
+		root := filepath.Join(dir, subdir)
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				if !errors.Is(walkErr, os.ErrNotExist) {
 					warn(path)
@@ -302,9 +303,14 @@ func walkOpenCodeProviderFiles(dir, kind string, subdirs []string, include func(
 				return nil
 			}
 			symlink := entry.Type()&fs.ModeSymlink != 0
+			// A symlink at the scan root can hide the whole directory.
+			symlinkedRoot := symlink && path == root
+			if include != nil && !symlinkedRoot && !include(path) {
+				return nil
+			}
 			var data []byte
 			if !symlink {
-				if !entry.Type().IsRegular() || (include != nil && !include(path)) {
+				if !entry.Type().IsRegular() {
 					return nil
 				}
 				var err error
@@ -333,8 +339,8 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 	if !ok || !opening {
 		return "", nil
 	}
-	switch string(bytes.TrimSpace(tag)) {
-	case "", "yaml":
+	switch strings.ToLower(string(bytes.TrimSpace(tag))) {
+	case "", "yaml", "yml":
 	default:
 		return "", nil
 	}

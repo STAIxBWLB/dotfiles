@@ -204,23 +204,46 @@ func TestOpenCodeMarkdownLoadingRules(t *testing.T) {
 	dir, paths := providerTestPaths(opts)
 	writeFixture(t, paths[0], `{"provider":{"old":{}}}`)
 	files := map[string]string{
-		"agent/tagged.md":     "---yaml\nmodel: old/agent\n---\nAgent body.\n",
-		"command/tagged.md":   "--- yaml\r\nmodel: old/command\r\n---\r\nCommand body.\n",
-		"agent/uppercase.MD":  "---\nmodel: old/uppercase\n---\nAgent body.\n",
-		"command/not-yaml.md": "----yaml\nmodel: old/no-match\n---\n",
+		"agent/tagged.md":         "---yaml\nmodel: old/agent\n---\nAgent body.\n",
+		"agent/uppercase.MD":      "---\nmodel: old/uppercase\n---\nAgent body.\n",
+		"agent/yaml-uppercase.md": "---YAML\nmodel: old/yaml-uppercase\n---\n",
+		"command/not-yaml.md":     "----yaml\nmodel: old/no-match\n---\n",
+		"command/tagged.md":       "--- yaml\r\nmodel: old/command\r\n---\r\nCommand body.\n",
+		"command/yml.md":          "---yml\nmodel: old/yml\n---\n",
+		"command/yml-mixed.md":    "--- Yml\nmodel: old/yml-mixed\n---\n",
 	}
 	for rel, data := range files {
 		writeFixture(t, filepath.Join(dir, rel), data)
 	}
+	external := t.TempDir()
+	externalFile := filepath.Join(external, "target.md")
+	const externalData = "---\nmodel: old/symlink-target\n---\n"
+	writeFixture(t, externalFile, externalData)
+	if err := os.Mkdir(filepath.Join(dir, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{
+		"agents/ignored.txt": externalFile,
+		"agents/linked.md":   externalFile,
+		"agents/upper.MD":    externalFile,
+		"commands":           external,
+	}
+	for rel, target := range links {
+		if err := os.Symlink(target, filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	wantLowercase := []ProviderMarkdownMatch{
 		{File: filepath.Join(dir, "agent/tagged.md"), Field: "model"},
+		{File: filepath.Join(dir, "agent/yaml-uppercase.md"), Field: "model"},
+		{File: filepath.Join(dir, "agents/linked.md"), UnscannedSymlink: true},
 		{File: filepath.Join(dir, "command/tagged.md"), Field: "model"},
+		{File: filepath.Join(dir, "command/yml-mixed.md"), Field: "model"},
+		{File: filepath.Join(dir, "command/yml.md"), Field: "model"},
+		{File: filepath.Join(dir, "commands"), UnscannedSymlink: true},
 	}
-	wantFolded := []ProviderMarkdownMatch{
-		wantLowercase[0],
-		{File: filepath.Join(dir, "agent/uppercase.MD"), Field: "model"},
-		wantLowercase[1],
-	}
+	wantFolded := slices.Insert(slices.Clone(wantLowercase), 3, ProviderMarkdownMatch{File: filepath.Join(dir, "agents/upper.MD"), UnscannedSymlink: true})
+	wantFolded = slices.Insert(wantFolded, 1, ProviderMarkdownMatch{File: filepath.Join(dir, "agent/uppercase.MD"), Field: "model"})
 	for _, tc := range []struct {
 		platform string
 		want     []ProviderMarkdownMatch
@@ -256,6 +279,12 @@ func TestOpenCodeMarkdownLoadingRules(t *testing.T) {
 	}
 	for rel, data := range files {
 		requireConfigBytes(t, filepath.Join(dir, rel), data)
+	}
+	requireConfigBytes(t, externalFile, externalData)
+	for rel, wantTarget := range links {
+		if got, err := os.Readlink(filepath.Join(dir, rel)); err != nil || got != wantTarget {
+			t.Errorf("symlink %s = %q, %v; want %q", rel, got, err, wantTarget)
+		}
 	}
 }
 
