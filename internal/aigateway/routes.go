@@ -236,15 +236,6 @@ func gatewayOrigin(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
-// object requires a JSON object response.
-func object(v any, what string) (map[string]any, error) {
-	row, ok := v.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("gateway returned an unexpected %s response. Check the gateway version and retry", what)
-	}
-	return row, nil
-}
-
 // collection requires an array, or an object wrapping one under a known key.
 // A row that is not an object is refused, so a malformed inventory is never
 // read as a smaller one; an empty array stays valid.
@@ -591,16 +582,16 @@ func comboByID(combos []Combo, id string) (Combo, bool) {
 	return Combo{}, false
 }
 
-// nodeForTarget maps a combo target such as "prefix/model" to its node.
-func nodeForTarget(nodes []Node, target string) (Node, bool) {
-	prefix, _, ok := strings.Cut(target, "/")
-	if !ok {
-		return Node{}, false
-	}
-	for _, n := range nodes {
-		if n.Prefix == prefix || n.ID == prefix {
-			return n, true
+// comboByName resolves a stored combo reference, which names a unique combo.
+func comboByName(combos []Combo, name string) (Combo, bool) {
+	var found []Combo
+	for _, c := range combos {
+		if c.Name == name {
+			found = append(found, c)
 		}
 	}
-	return Node{}, false
+	if len(found) != 1 {
+		return Combo{}, false
+	}
+	return found[0], true
 }

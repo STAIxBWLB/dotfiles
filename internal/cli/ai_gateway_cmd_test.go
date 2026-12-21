@@ -113,7 +113,7 @@ func TestAIGatewayLifecycleUsesHostStateAfterConfigRemoval(t *testing.T) {
 	}
 }
 
-func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
+func TestAIGatewayRoutesUseManagementHTTP(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	t.Setenv("DOTFILES_HOME", home)
@@ -140,55 +140,14 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &routes) != nil || routes.Schema != "dot.ai.gateway.routes/v1" || len(routes.Combos) != 1 {
 		t.Fatalf("routes: %v %s", err, out)
 	}
-	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil {
-		t.Fatalf("clean doctor failed: %v %s %s", err, out, diag)
-	}
-	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":true,"modalityBridgeAudioEnabled":false}`)
-	out, diag, err := runDotForTest("ai", "gateway", "doctor")
-	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "vision") {
-		t.Fatalf("doctor must exit 1 on an enabled bridge: %v %s %s", err, out, diag)
-	}
-	if out, _, err := runDotForTest("ai", "gateway", "status", "--json"); err != nil || !strings.Contains(out, `"checks"`) {
-		t.Fatalf("status must report checks and exit 0: %v %s", err, out)
+	if out, _, err := runDotForTest("ai", "gateway", "status", "--json"); err != nil || !strings.Contains(out, `"health":"healthy"`) {
+		t.Fatalf("status must report health and exit 0: %v %s", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
 		t.Fatalf("read-only commands wrote state: %v", err)
 	}
-	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
-	writeCLITestFile(t, filepath.Join(bin, "unhealthy"), "")
-	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "ai.gateways.lab.url") || strings.Contains(out+diag, "dot ai gateway start") {
-		t.Fatalf("doctor must exit 1 on an unhealthy gateway: %v %s %s", err, out, diag)
-	}
-	if _, _, err := runDotForTest("ai", "gateway", "status"); err != nil {
-		t.Fatalf("status stays report-only: %v", err)
-	}
-	os.Remove(filepath.Join(bin, "unhealthy"))
-	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
-	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "coding") {
-		t.Fatalf("doctor must exit 1 with the combo finding on a stored failed test: %v %s %s", err, out, diag)
-	}
 	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
-		t.Fatalf("doctor and status must send no write to the gateway: %s", data)
-	}
-	os.Remove(filepath.Join(bin, "writes.log"))
-	if _, _, err := runDotForTest("ai", "gateway", "doctor", "--test", "--dry-run"); err == nil {
-		t.Fatal("doctor --test --dry-run must be refused")
-	}
-	if _, err := os.Stat(filepath.Join(bin, "writes.log")); err == nil {
-		t.Fatal("a refused doctor --test --dry-run sent a write")
-	}
-	writeCLITestFile(t, filepath.Join(bin, "scope-refused"), "")
-	os.Remove(filepath.Join(bin, "fail-test"))
-	if _, _, err := runDotForTest("ai", "gateway", "doctor", "--test"); ErrorExitCode(err) != 1 {
-		t.Fatalf("doctor --test must exit 1 on a refused scope check: %v", err)
-	}
-	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
-		t.Fatalf("a refused scope check must send no test: %s", data)
-	}
-	os.Remove(filepath.Join(bin, "scope-refused"))
-	runDotForTest("ai", "gateway", "doctor", "--test")
-	if data, _ := os.ReadFile(filepath.Join(bin, "writes.log")); !strings.Contains(string(data), "POST /api/providers/conn1/test") {
-		t.Fatalf("doctor --test must run the connection test: %s", data)
+		t.Fatalf("routes and status must send no write to the gateway: %s", data)
 	}
 }
 
