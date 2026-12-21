@@ -338,7 +338,11 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// when there is anything to lose and the running server (not the pin,
 	// which may be ahead of it) is not shown to be 3.8.55 or later.
 	if hasHeaders(before, connRows, id) {
-		running := m.runningVersion(ctx, t)
+		running, err := m.runningVersion(ctx, t)
+		var he *HTTPError
+		if errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
+			return res, fmt.Errorf("node %s or one of its connections has custom headers, and this token cannot read the running OmniRoute version (GET /api/system/version accepts only a dashboard session or a manage-scoped API key), so dot cannot confirm the headers survive. Change the URL in the OmniRoute dashboard", id)
+		}
 		if running == "" || compareVersion(running, "3.8.55") < 0 {
 			shown := running
 			if shown == "" {
@@ -610,6 +614,15 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		}
 		targets[i] = "combo:" + target
 	}
+	if _, ok := combo.raw["allowedProviders"]; ok {
+		nodes, err := m.nodes(ctx, t)
+		if err != nil {
+			return res, err
+		}
+		if w := allowlistWidened(combo.raw, existing, targets, nodes); w != "" {
+			return res, fmt.Errorf("combo %s limits providers with allowedProviders, and adding %s could widen that list. Add the provider to the combo's allowed providers in the OmniRoute dashboard first, or edit the combo there", key, w)
+		}
+	}
 	models := comboModels(combo.raw["models"], targets)
 	for _, step := range models {
 		if row, ok := step.(map[string]any); ok && str(row, "kind") == "provider-wildcard" {
@@ -872,11 +885,50 @@ func normalJSON(v any) any {
 // returns it as "current" from GET /api/system/version
 // (app/api/system/version/route.js). Any failure yields "", which callers
 // treat as unknown.
-func (m *Manager) runningVersion(ctx context.Context, t Target) string {
+// That handler uses the older isRequestAuthorized guard, so a scoped CLI
+// token gets 401 there; the error is returned so callers can say so.
+// A value that is not exactly MAJOR.MINOR.PATCH counts as unknown.
+func (m *Manager) runningVersion(ctx context.Context, t Target) (string, error) {
 	v, err := m.api(ctx, t, http.MethodGet, "/api/system/version", nil)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	row, _ := v.(map[string]any)
-	return strings.TrimPrefix(str(row, "current"), "v")
+	s := strings.TrimPrefix(str(row, "current"), "v")
+	if !semverCore.MatchString(s) {
+		return "", nil
+	}
+	return s, nil
+}
+
+var semverCore = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
+// allowlistWidened reports the first new target whose provider is not in
+// the combo's nonempty allowedProviders. OmniRoute 3.8.55
+// (app/api/combos/[id]/route.js, PATCH) can append the providers of the
+// submitted models to that list, so dot refuses such a change up front.
+func allowlistWidened(raw map[string]any, existing map[string]bool, targets []string, nodes []Node) string {
+	allowed := map[string]bool{}
+	for _, p := range anyList(raw["allowedProviders"]) {
+		if s, ok := p.(string); ok {
+			allowed[s] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return ""
+	}
+	for _, target := range targets {
+		if existing[target] || strings.HasPrefix(target, "combo:") {
+			continue
+		}
+		prefix, _, _ := strings.Cut(target, "/")
+		if allowed[prefix] {
+			continue
+		}
+		if n, ok := nodeForTarget(nodes, target); ok && (allowed[n.ID] || allowed[n.Prefix]) {
+			continue
+		}
+		return target
+	}
+	return ""
 }

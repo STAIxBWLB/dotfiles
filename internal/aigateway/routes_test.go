@@ -245,6 +245,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			if err != nil {
 				v = []byte("3.8.55")
 			}
+			if strings.TrimSpace(string(v)) == "denied" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			if strings.TrimSpace(string(v)) == "unknown" {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -1354,5 +1358,47 @@ func TestNodeSetURLRefusesSystemOneNode(t *testing.T) {
 	put(t, filepath.Join(f.dir, "nodes.json"), strings.Replace(nodes, `"id":"gpu1"`, `"id":"gpu1","type":"systemone-compatible"`, 1), 0600)
 	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "System One") || strings.Contains(f.requests(t), "PUT ") {
 		t.Fatalf("a System One node update leaves connection URLs stale, so it must be refused before the PUT: %v", err)
+	}
+}
+
+func TestNodeSetURLHeaderGuardVersionEvidence(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"customHeaders":{"X-Conn":"own"}}}]`, 0600)
+	for _, v := range []string{"3.8", "3.8.55.1", "3.8.55-rc"} {
+		put(t, filepath.Join(f.dir, "running-version"), v, 0600)
+		if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "custom headers") {
+			t.Fatalf("version %q is not evidence that headers survive: %v", v, err)
+		}
+	}
+}
+
+func TestComboSetRefusesAllowlistWidening(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	combos := load(t, filepath.Join(f.dir, "combos.json"))
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1"],`, 1), 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "g2/qwen", "openai/gpt-x"}, false); err == nil || !strings.Contains(err.Error(), "allowedProviders") || strings.Contains(f.requests(t), "PATCH ") {
+		t.Fatalf("a new provider outside the allowlist must be refused before the PATCH: %v", err)
+	}
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g2/qwen", "g1/qwen", "g1/small"}, true); err != nil {
+		t.Fatalf("existing steps and allowed providers keep the allowlist: %v", err)
+	}
+}
+
+func TestDoctorResolvesComboReferenceByName(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["combo:x2"]},{"id":"x2","name":"other","models":["g2/qwen"]},{"id":"c3","name":"x2","models":["g1/qwen"]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("combo:x2 names the combo called x2, whose first target failed: %+v", got)
+	}
+}
+
+func TestNodeSetURLNamesScopedTokenVersionLimit(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"customHeaders":{"X-Conn":"own"}}}]`, 0600)
+	put(t, filepath.Join(f.dir, "running-version"), "denied", 0600)
+	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true)
+	if err == nil || !strings.Contains(err.Error(), "cannot read the running OmniRoute version") || strings.Contains(err.Error(), "Upgrade") {
+		t.Fatalf("a 401 from the version route must name the token limit, not ask for an upgrade: %v", err)
 	}
 }

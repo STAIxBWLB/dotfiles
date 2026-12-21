@@ -522,11 +522,6 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	return r, nil
 }
 
-func findCombo(combos []Combo, key string) (Combo, bool) {
-	c, ok, _ := selectCombo(combos, key)
-	return c, ok
-}
-
 // selectCombo resolves a user selector: an exact ID first, else a name. It
 // reports ambiguity when the key is one combo's ID and another's name.
 func selectCombo(combos []Combo, key string) (Combo, bool, bool) {

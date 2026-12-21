@@ -372,7 +372,8 @@ func firstStep(combos []Combo, c Combo) (any, Combo, string, string) {
 		if !nested {
 			return step, c, target, ""
 		}
-		next, ok := findCombo(combos, name)
+		// A stored reference names its combo by name, never by ID.
+		next, ok := comboByName(combos, name)
 		if !ok {
 			return nil, c, "", "nested combo " + name + " is not on the gateway"
 		}
@@ -436,4 +437,18 @@ func stepConnections(step any, combo map[string]any) []string {
 		}
 	}
 	return nil
+}
+
+// comboByName resolves a stored combo reference, which names a unique combo.
+func comboByName(combos []Combo, name string) (Combo, bool) {
+	var found []Combo
+	for _, c := range combos {
+		if c.Name == name {
+			found = append(found, c)
+		}
+	}
+	if len(found) != 1 {
+		return Combo{}, false
+	}
+	return found[0], true
 }
