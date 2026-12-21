@@ -14,21 +14,24 @@ import (
 func newAIEvalCmd() *cobra.Command {
 	group := &cobra.Command{Use: "eval", Short: "Manage local AI evaluation records"}
 	importCmd := &cobra.Command{
-		Use: "import FILE...", Short: "Import dot.ai.eval/v1 JSON or CSV records",
-		Args: cobra.MinimumNArgs(1), RunE: runAIEvalImport,
+		Use: "import <file>...", Short: "Import dot.ai.eval/v1 JSON or CSV records",
+		Example: "dot ai eval import history.json --dry-run",
+		Args:    cobra.MinimumNArgs(1), RunE: runAIEvalImport,
 	}
 	importCmd.Flags().Bool("json", false, "emit a dot.ai.eval.import/v1 JSON report")
 
 	show := &cobra.Command{
-		Use: "show [RUN-ID]", Short: "List evaluation runs or show a run's public observations",
-		Args: cobra.MaximumNArgs(1), RunE: runAIEvalShow,
+		Use: "show [<run-id>]", Short: "List evaluation runs or show a run's public observations",
+		Example: "dot ai eval show lab-warm",
+		Args:    cobra.MaximumNArgs(1), RunE: runAIEvalShow,
 	}
 	show.Flags().Bool("json", false, "emit a dot.ai.eval.show/v1 JSON report")
 	show.Flags().Bool("quarantined", false, "select quarantined records instead of accepted records")
 
 	export := &cobra.Command{
-		Use: "export [RUN-ID...]", Short: "Export deterministic dot.ai.eval/v1 JSON",
-		RunE: runAIEvalExport,
+		Use: "export [<run-id>...]", Short: "Export deterministic dot.ai.eval/v1 JSON",
+		Example: "dot ai eval export --output history.json",
+		RunE:    runAIEvalExport,
 	}
 	export.Flags().Bool("quarantined", false, "select quarantined records instead of accepted records")
 	export.Flags().Bool("include-private", false, "include private prompts, outputs and patches")
