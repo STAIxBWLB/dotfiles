@@ -37,6 +37,7 @@ type VerifyOptions struct {
 	DryRun    bool
 	Home      string
 	Inputs    InputOptions
+	Timing    *Timings
 }
 
 // verifyAuthor names the throwaway commit --dirty writes, so it needs no git
@@ -482,6 +483,7 @@ func bareInitScript(h Host, bare string) string {
 // host, checks it out fresh in a container beside the base branch and runs CMD
 // there. The ref is deleted afterwards on every path that pushed it.
 func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error {
+	timing := opts.Timing
 	if !opts.Dirty && opts.Inputs.used() {
 		return fmt.Errorf("input budgeting and --artifact require verify --dirty; clean verify uses only HEAD")
 	}
@@ -514,13 +516,17 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	// busy path or a loaded host defers without touching git.
 	if opts.DryRun {
 		if opts.Inputs.used() {
+			stop := timing.begin(phaseListing)
 			_, artifacts, budget, err := d.prepareDirtyInputs(ctx, cfg, checkout, opts.Inputs)
+			stop()
 			if err != nil {
 				return err
 			}
 			artifacts.describe(d.out(), budget)
 		}
+		stop := timing.begin(phaseSnapshot)
 		bare, base, err := verifyTarget(ctx, checkout, project.Base)
+		stop()
 		if err != nil {
 			return err
 		}
@@ -537,17 +543,19 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 
 	leases, err := d.admit(ctx, h, admitOptions{
 		Scope: PathScope(checkout), Container: container, Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc,
-		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) },
+		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) }, Timing: timing,
 	})
 	if err != nil {
 		return err
 	}
-	defer leases.Release()
+	defer timing.release(leases)
 	var files dirtyInput
 	var artifacts artifactSet
 	if opts.Dirty {
 		var budget inputBudget
+		stop := timing.begin(phaseListing)
 		files, artifacts, budget, err = d.prepareDirtyInputs(ctx, cfg, checkout, opts.Inputs)
+		stop()
 		if err != nil {
 			return err
 		}
@@ -555,31 +563,41 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 			artifacts.describe(d.errOut(), budget)
 		}
 	}
+	stop := timing.begin(phaseSnapshot)
 	bare, base, err := verifyTarget(ctx, checkout, project.Base)
+	stop()
 	if err != nil {
 		return err
 	}
-	if err := d.prepareContainer(ctx, h, container, PathScope(checkout), true); err != nil {
+	stop = timing.begin(phaseReadiness)
+	err = d.prepareContainer(ctx, h, container, PathScope(checkout), true)
+	stop()
+	if err != nil {
 		return err
 	}
 
 	var sha string
+	stop = timing.begin(phaseSnapshot)
 	if opts.Dirty {
 		sha, err = files.commit(ctx, checkout)
 	} else {
 		sha, err = SnapshotCommit(ctx, checkout, false)
 	}
+	stop()
 	if err != nil {
 		return err
 	}
-	artifactMount, cleanupArtifacts, err := d.stageArtifacts(ctx, h, checkout, artifacts)
+	artifactMount, cleanupArtifacts, err := d.stageArtifacts(ctx, h, checkout, artifacts, timing)
 	if err != nil {
 		return err
 	}
 	defer cleanupArtifacts()
 	ref := VerifyRef(rel, sha, d.nonce())
 	remoteCommand := verifyCommand(h, container, bare, ref, base, command, d.containerOwner(PathScope(checkout)), artifactMount)
-	if _, err := d.capture(ctx, SSHArgv(h.SSH, bareInitScript(h, bare)), nil); err != nil {
+	stop = timing.begin(phaseReadiness)
+	_, err = d.capture(ctx, SSHArgv(h.SSH, bareInitScript(h, bare)), nil)
+	stop()
+	if err != nil {
 		return fmt.Errorf("creating the bare repo %s on %s: %w", path.Join(h.GitRoot, bare), h.Name, err)
 	}
 	refspecs := []string{"+" + sha + ":" + ref}
@@ -589,10 +607,13 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	push := append([]string{"env", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "git", "-C", checkout, "push", "-q", "--no-verify",
 		h.SSH + ":" + path.Join(h.GitRoot, bare)}, refspecs...)
 	// From here the ref may be on the host, so every path deletes it.
-	defer d.deleteVerifyRefs(ctx, h, bare, ref, base.Branch != "")
+	defer d.deleteVerifyRefs(ctx, h, bare, ref, base.Branch != "", timing)
 	var pushOut, pushErr bytes.Buffer
+	stop = timing.begin(phasePush)
 	exit, sig, err := d.ex()(ctx, push, nil, &pushOut, &pushErr)
+	stop()
 	if sig != 0 {
+		timing.markInterrupted()
 		return &ExitCode{Code: 128 + int(sig), Err: fmt.Errorf("pushing %s to %s interrupted by signal %d", shortSHA(sha), h.Name, sig)}
 	}
 	if err != nil {
@@ -610,7 +631,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	}
 	fmt.Fprintf(d.errOut(), "dot remote: verifying %s at %s%s in %s on %s\n", rel, shortSHA(sha), what, container, h.Name)
 	started := d.now()
-	runErr := d.runContainer(ctx, h, container, remoteCommand)
+	runErr := d.runTimedContainer(ctx, h, container, remoteCommand, timing)
 	fmt.Fprintf(d.errOut(), "dot remote: verify %s %s finished in %s\n", rel, shortSHA(sha), d.now().Sub(started).Round(time.Second))
 	return runErr
 }
@@ -666,24 +687,29 @@ func VerifyBaseRef(ref string) string { return ref + "-base" }
 // deleteVerifyRefs removes this run's target ref and, when one was pushed, its
 // base ref, reporting rather than hiding a failure. The context is detached: an
 // interrupted verify still cleans up.
-func (d Deps) deleteVerifyRefs(ctx context.Context, h Host, bare, ref string, withBase bool) {
+func (d Deps) deleteVerifyRefs(ctx context.Context, h Host, bare, ref string, withBase bool, timing *Timings) {
+	defer timing.begin(phaseCleanup)()
 	refs := []string{ref}
 	if withBase {
 		refs = append(refs, VerifyBaseRef(ref))
 	}
 	for _, r := range refs {
-		d.deleteVerifyRef(ctx, h, bare, r)
+		if !d.deleteVerifyRef(ctx, h, bare, r) {
+			timing.noteCleanup(1)
+		}
 	}
 }
 
 // deleteVerifyRef removes one pushed ref.
-func (d Deps) deleteVerifyRef(ctx context.Context, h Host, bare, ref string) {
+func (d Deps) deleteVerifyRef(ctx context.Context, h Host, bare, ref string) bool {
 	script := `cd "$HOME" && git -C ` + ShellQuote(path.Join(h.GitRoot, bare)) + ` update-ref -d ` + ShellQuote(ref)
 	if _, err := d.capture(context.WithoutCancel(ctx), SSHArgv(h.SSH, script), nil); err != nil {
 		ui.WriteWarning(d.errOut(), fmt.Sprintf("remote: could not delete %s in %s on %s (%v); delete it with `%s`",
 			ref, path.Join(h.GitRoot, bare), h.Name, err,
 			sshCommand(h, `git -C "$HOME"/`+quotedWord(path.Join(h.GitRoot, bare))+" update-ref -d "+quotedWord(ref))))
+		return false
 	}
+	return true
 }
 
 // nonce is this run's random ref suffix; Deps.Nonce fixes it in tests.

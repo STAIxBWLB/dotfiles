@@ -36,6 +36,7 @@ dot remote verify [<path>] [--dirty] [-- <command> [<arg>...]] [flags]
   -h, --help[=true|false]                help for verify
       --json[=true|false]                print the defer record as JSON
       --max-input-bytes int              limit estimated checkout and artifact bytes (0 means unlimited)
+      --timings[=true|false]             emit one JSON phase timing record to stderr
 ```
 
 ### Options inherited from parent commands

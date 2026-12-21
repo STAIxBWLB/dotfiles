@@ -47,21 +47,31 @@ type Leases struct {
 
 // Release gives both leases back and stops the heartbeat.
 func (l *Leases) Release() {
+	_ = l.release()
+}
+
+func (l *Leases) release() int {
 	if l == nil {
-		return
+		return 0
 	}
+	failures := 0
 	if l.stop != nil {
 		l.stop()
 		l.stop = nil
 	}
 	if l.Host != nil {
-		_ = l.Host.Release()
+		if err := l.Host.Release(); err != nil {
+			failures++
+		}
 		l.Host = nil
 	}
 	if l.Path != nil {
-		_ = l.Path.Release()
+		if err := l.Path.Release(); err != nil {
+			failures++
+		}
 		l.Path = nil
 	}
+	return failures
 }
 
 // AcquirePath takes the one-run-per-mirror-path lease. The whole sync and run

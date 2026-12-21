@@ -25,6 +25,7 @@ type admitOptions struct {
 	Wait      time.Duration
 	Ignore    admission.IgnoreSet
 	IgnoreSrc string
+	Timing    *Timings
 }
 
 // srcScope is the lease scope of one third-party clone on one host. It is not
@@ -59,25 +60,31 @@ func (d Deps) admit(ctx context.Context, h Host, opts admitOptions) (*Leases, er
 	if self.Session == "" {
 		self.Session = "dot remote"
 	}
+	stop := opts.Timing.begin(phasePathWait)
 	own, err := acquire(ctx, d.Store, opts.Scope, self, 1, opts.Wait, false, opts.Busy)
+	stop()
 	if err != nil {
 		return nil, err
 	}
 	leases := &Leases{Path: own}
 	self.Container = "" // The shared host slot has no container of its own.
+	stop = opts.Timing.begin(phaseHostWait)
 	hostSlot, err := AcquireHost(ctx, d.Store, self, h, opts.Wait, opts.Ignore.Slot)
+	stop()
 	if err != nil {
-		leases.Release()
+		opts.Timing.release(leases)
 		return nil, err
 	}
 	leases.Host = hostSlot
 	leases.stop = heartbeat(own, hostSlot)
 	admission.NoteOverflowSlot(d.errOut(), hostSlot.Lease(), h.MaxRuns, opts.IgnoreSrc)
 	if h.MaxLoadRatio > 0 {
+		stop := opts.Timing.begin(phaseLoad)
 		load := d.ProbeLoad(ctx, h)
+		stop()
 		if reason := h.LoadDefer(load, false); reason != "" {
 			if !opts.Ignore.RemoteLoad {
-				leases.Release()
+				opts.Timing.release(leases)
 				return nil, deferFor(HostScope(h.Name), reason, time.Minute)
 			}
 			source := opts.IgnoreSrc
@@ -241,18 +248,25 @@ func (seen containerPreflight) checkImage(h Host, verify bool) error {
 // end into dot's: the command's own status, 128+signal after removing the
 // container on an interrupt, and a removal after ssh's own 255.
 func (d Deps) runContainer(ctx context.Context, h Host, container, remoteCommand string) error {
+	return d.runTimedContainer(ctx, h, container, remoteCommand, nil)
+}
+
+func (d Deps) runTimedContainer(ctx context.Context, h Host, container, remoteCommand string, timing *Timings) error {
+	stop := timing.begin(phaseExecution)
 	exit, sig, err := d.ex()(ctx, SSHArgv(h.SSH, remoteCommand), d.in(), d.out(), d.errOut())
+	stop()
 	if err != nil {
 		return err
 	}
 	if sig != 0 {
-		if rerr := d.removeContainerStrict(ctx, h, container); rerr != nil {
+		timing.markInterrupted()
+		if rerr := d.removeTimedContainer(ctx, h, container, timing, phaseCleanup); rerr != nil {
 			return &ExitCode{Code: 128 + int(sig), Err: fmt.Errorf("interrupted by signal %d; %w", int(sig), rerr)}
 		}
 		return &ExitCode{Code: 128 + int(sig), Err: fmt.Errorf("interrupted by signal %d; removed %s on %s", int(sig), container, h.Name)}
 	}
 	if exit == sshFailureStatus {
-		if rerr := d.removeContainerStrict(ctx, h, container); rerr != nil {
+		if rerr := d.removeTimedContainer(ctx, h, container, timing, phaseCleanup); rerr != nil {
 			return &ExitCode{Code: exit, Err: fmt.Errorf("ssh or the command exited %d, so the job did not finish; %w", exit, rerr)}
 		}
 		return &ExitCode{Code: exit, Err: fmt.Errorf("ssh or the command exited %d, so the job did not finish; removed %s if it was left behind", exit, container)}
@@ -261,4 +275,13 @@ func (d Deps) runContainer(ctx context.Context, h Host, container, remoteCommand
 		return &ExitCode{Code: exit, Err: fmt.Errorf("remote command exited with status %d", exit)}
 	}
 	return nil
+}
+
+func (d Deps) removeTimedContainer(ctx context.Context, h Host, container string, timing *Timings, phase timingPhase) error {
+	defer timing.begin(phase)()
+	err := d.removeContainerStrict(ctx, h, container)
+	if err != nil && phase == phaseCleanup {
+		timing.noteCleanup(1)
+	}
+	return err
 }

@@ -44,6 +44,7 @@ dot remote run [<path>] -- <command> [<arg>...] [flags]
       --json[=true|false]                print the defer record as JSON
       --max-input-bytes int              limit estimated checkout and artifact bytes (0 means unlimited)
   -p, --port ints                        publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)
+      --timings[=true|false]             emit one JSON phase timing record to stderr
 ```
 
 ### Options inherited from parent commands
