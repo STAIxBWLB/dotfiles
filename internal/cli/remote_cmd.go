@@ -117,10 +117,16 @@ func remoteBase(cmd *cobra.Command) (remote.Config, remote.Deps, error) {
 }
 
 // remoteReuseAllowed reports whether cmd may write the ssh socket directory
-// and start a master: not status, and not under --dry-run or --plan.
+// and start a master: not status, job check or a prune listing (no --yes),
+// and not under --dry-run or --plan.
 func remoteReuseAllowed(cmd *cobra.Command) bool {
-	if cmd.Name() == "status" {
+	switch cmd.Name() {
+	case "status", "check":
 		return false
+	case "prune":
+		if f := cmd.Flags().Lookup("yes"); f == nil || f.Value.String() != "true" {
+			return false
+		}
 	}
 	for _, flag := range []string{"dry-run", "plan"} {
 		if f := cmd.Flags().Lookup(flag); f != nil && f.Value.String() == "true" {

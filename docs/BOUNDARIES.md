@@ -308,7 +308,8 @@ Dot-owned state trees:
 - `/tmp/dot-ssh-<uid>/` — the owner-only socket directory for
   `remote.ssh_reuse: true`: OpenSSH master sockets (`%C`) and one start lock
   file per effective destination. Written only by remote commands that change
-  the host; `dot remote status`, `--dry-run` and `--plan` never create it.
+  the host; `dot remote status`, `dot remote job check`, `dot remote prune`
+  without `--yes`, `--dry-run` and `--plan` never create it.
   Masters exit 60 seconds after their last session (ControlPersist).
 
 Third-party files dot edits (each entry states what dot writes there and

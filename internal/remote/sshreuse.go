@@ -364,18 +364,18 @@ func effectiveFromG(out string) string {
 	return got["user"] + "@" + got["hostname"] + ":" + got["port"] + " " + got["proxyjump"]
 }
 
-// changesTransport reports whether an RSYNC_RSH command carries ssh options
-// that change the connection: port, config file, identity, user, jump host,
-// control socket, bind address, cipher, address family or any -o. The master
-// is started for the plain destination, so joining it would silently drop
-// those options; such a transport is left unchanged.
+// changesTransport reports whether an RSYNC_RSH command carries any ssh
+// option other than -q or -v (output only). The master is started for the
+// plain destination, so joining it would silently drop a port, config file,
+// identity, user, jump host, compression or any -o; such a transport is left
+// unchanged.
 func changesTransport(shell string) bool {
 	fields := strings.Fields(shell)
 	for _, f := range fields[1:] {
 		if !strings.HasPrefix(f, "-") || strings.HasPrefix(f, "--") {
 			continue
 		}
-		if strings.ContainsAny(f[1:], "pFiloJSbcmBDRW46") {
+		if strings.Trim(f[1:], "qv") != "" {
 			return true
 		}
 	}

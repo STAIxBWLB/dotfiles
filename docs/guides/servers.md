@@ -397,7 +397,8 @@ processes on this machine, and two aliases for one host, share one master
 instead of starting two.
 
 Reuse applies only to commands that change the host: `dot remote status`,
-`--dry-run` (`run`, `verify`, `setup`) and `--plan` use ordinary ssh and
+`dot remote job check`, `dot remote prune` without `--yes`, `--dry-run`
+(`run`, `verify`, `setup`) and `--plan` use ordinary ssh and
 neither create the socket directory nor start or join a master.
 
 - `BatchMode`, host key checking and authentication stay exactly as your SSH
@@ -408,9 +409,9 @@ neither create the socket directory nor start or join a master.
 - When the socket directory cannot be made private to you (another owner,
   wider permissions, a link) or its socket paths would be too long, dot says
   so on stderr and uses ordinary ssh.
-- An `RSYNC_RSH` with options that change the connection (`-p`, `-F`, `-i`,
-  `-l`, `-J`, `-o` and similar) is left as it is: the master was opened for
-  the plain host, so rsync connects directly with your options.
+- An `RSYNC_RSH` with any ssh option other than `-q` or `-v` (`-p`, `-F`,
+  `-i`, `-C`, `-o` and so on) is left as it is: the master was opened for the
+  plain host, so rsync connects directly with your options.
 - A run with `--port` forwards opens its own connection: a forward opened
   through a master would outlive the run.
 - When a master cannot start or refuses another session (the server's

@@ -160,7 +160,17 @@ func TestSSHReuseNeverReplaysAfterDispatch(t *testing.T) {
 		return 255, 0, nil
 	}}
 	d.reuse = testReuse(t)
-	if _, err := d.capture(context.Background(), SSHArgv("lab", "touch x"), nil); err == nil || calls != 1 {
+	// lab is a configured host with a live master, so the argv really goes
+	// through reuse (ControlMaster=no is checked below).
+	d.reuse.hosts["lab"] = true
+	d.reuse.alive = func(context.Context, []string) bool { return true }
+	var seen []string
+	inner := d.Exec
+	d.Exec = func(ctx context.Context, argv []string, in io.Reader, out, errOut io.Writer) (int, syscall.Signal, error) {
+		seen = argv
+		return inner(ctx, argv, in, out, errOut)
+	}
+	if _, err := d.capture(context.Background(), SSHArgv("lab", "touch x"), nil); err == nil || calls != 1 || !slices.Contains(seen, "ControlMaster=no") {
 		t.Fatalf("an ambiguous failure is reported once, never retried: calls=%d err=%v", calls, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -168,6 +178,7 @@ func TestSSHReuseNeverReplaysAfterDispatch(t *testing.T) {
 	calls = 0
 	d.Exec = func(ctx context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
 		calls++
+		seen = nil
 		return 0, syscall.SIGINT, ctx.Err()
 	}
 	if _, err := d.capture(ctx, SSHArgv("lab", "true"), nil); err == nil || calls != 1 {
@@ -391,8 +402,12 @@ func TestSSHReuseLeavesConnectionChangingRsyncRSH(t *testing.T) {
 			t.Fatalf("RSYNC_RSH %q changes the connection; the master for lab would not match it: %v", rsh, got)
 		}
 	}
-	t.Setenv("RSYNC_RSH", "ssh -q -C")
-	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); len(got) < 3 || !strings.HasPrefix(got[2], "ssh -q -C ") {
+	t.Setenv("RSYNC_RSH", "ssh -C")
+	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); slices.Contains(got, "-e") {
+		t.Fatalf("-C is a connection setting the master would not carry: %v", got)
+	}
+	t.Setenv("RSYNC_RSH", "ssh -q -v")
+	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); len(got) < 3 || !strings.HasPrefix(got[2], "ssh -q -v ") {
 		t.Fatalf("options that keep the connection still reuse: %v", got)
 	}
 }
