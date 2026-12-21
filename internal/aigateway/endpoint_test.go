@@ -106,8 +106,8 @@ func TestGatewaySetupPublishesAndPreservesChoice(t *testing.T) {
 	if err != nil || record.Gateway != "remote" || !slices.Equal(record.URLs, []string{"https://remote.example/v1"}) {
 		t.Fatalf("setup publication: %+v, %v", record, err)
 	}
-	if _, err := m.EnrolledGateway(""); err == nil {
-		t.Fatal("remote gateway choice unexpectedly reached local lifecycle")
+	if name, err := m.EnrolledGateway(""); err != nil || name != "lab" {
+		t.Fatalf("remote gateway choice changed the local lifecycle selection: %s, %v", name, err)
 	}
 	if name, err := m.EnrolledGateway("lab"); err != nil || name != "lab" {
 		t.Fatalf("explicit local lifecycle selection: %s, %v", name, err)

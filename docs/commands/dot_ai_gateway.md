@@ -15,7 +15,7 @@ dot ai gateway status
 ### Options
 
 ```
-      --gateway string      gateway name (defaults to the host choice, then ai.gateways.default; lifecycle commands require local enrollment)
+      --gateway string      gateway name (service commands prefer local enrollment; other commands prefer the host choice)
   -h, --help[=true|false]   help for gateway
 ```
 

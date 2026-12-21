@@ -25,7 +25,7 @@ dot ai gateway logs
       --color string           color output: auto, always or never (default "auto")
       --config string          path to custom config YAML
       --dry-run[=true|false]   show what would be done without executing
-      --gateway string         gateway name (defaults to the host choice, then ai.gateways.default; lifecycle commands require local enrollment)
+      --gateway string         gateway name (service commands prefer local enrollment; other commands prefer the host choice)
       --home string            override home directory (for admin setup of other users)
       --verbose[=true|false]   show library and debug logs on stderr
       --yes[=true|false]       unattended mode (skip all prompts)

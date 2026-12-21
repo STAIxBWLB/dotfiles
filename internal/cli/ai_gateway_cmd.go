@@ -17,7 +17,7 @@ import (
 
 func newAIGatewayCmd() *cobra.Command {
 	group := &cobra.Command{Use: "gateway", Short: "Manage an OmniRoute gateway", Example: "dot ai gateway status", RunE: runAIGroupHelp}
-	group.PersistentFlags().String("gateway", "", "gateway name (defaults to the host choice, then ai.gateways.default; lifecycle commands require local enrollment)")
+	group.PersistentFlags().String("gateway", "", "gateway name (service commands prefer local enrollment; other commands prefer the host choice)")
 	setup := &cobra.Command{Use: "setup", Short: "Enroll this host and start OmniRoute", Example: "dot ai gateway setup --listen 127.0.0.1", Args: cobra.NoArgs, RunE: runAIGateway}
 	setup.Flags().String("listen", "", "address for the service bind (IPv4 or IPv6)")
 	setup.Flags().Bool("allow-downgrade", false, "allow installation of an older release")
@@ -76,8 +76,12 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 	default:
 		settings, err = gatewaySettingsForCmd(cmd)
 		if err == nil {
+			resolve := m.ResolveGateway
+			if action == "setup" || action == "install" {
+				resolve = m.ResolveServiceGateway
+			}
 			var target aigateway.Target
-			target, err = m.ResolveGateway(settings, requested)
+			target, err = resolve(settings, requested)
 			name, entry = target.Name, target.Entry
 		}
 	}

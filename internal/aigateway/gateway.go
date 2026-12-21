@@ -514,14 +514,25 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 	return report, nil
 }
 
+// ResolveServiceGateway uses enrollment for setup and install when the caller
+// does not specify a gateway. A fresh host uses the synced default.
+func (m *Manager) ResolveServiceGateway(settings config.GatewaysConfig, name string) (Target, error) {
+	if name == "" {
+		state, err := m.readState()
+		if err != nil {
+			return Target{}, err
+		}
+		name = state.Gateway
+	}
+	name, entry, err := settings.Resolve(name)
+	return Target{Name: name, Entry: entry}, err
+}
+
 // EnrolledGateway selects the local service without relying on synced definitions.
 func (m *Manager) EnrolledGateway(name string) (string, error) {
 	state, err := m.readState()
 	if err != nil {
 		return "", err
-	}
-	if name == "" {
-		name = state.Use
 	}
 	if !state.RunsHere || name != "" && state.Gateway != name {
 		return "", errors.New("gateway is not enrolled on this host. Select the enrolled gateway or run dot ai gateway setup")

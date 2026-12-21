@@ -3,7 +3,6 @@ package aigateway
 import (
 	"context"
 	"errors"
-	"os"
 	"reflect"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
@@ -118,9 +117,15 @@ func (m *Manager) ApplyUse(ctx context.Context, plan UsePlan) (UseResult, error)
 			result.Backups = append(result.Backups, file.Backup)
 		}
 	}
-	if applyErr == nil || len(result.Backups) != 0 {
-		result.Record, err = m.recordChange(plan.target.Name, "use", result.Backups, applyErr == nil)
+	if applyErr != nil && len(result.Backups) == 0 {
+		return result, applyErr
 	}
+	record := gatewayChangeRecord{Gateway: plan.target.Name, Action: "use", Backups: result.Backups, IncompleteStep: "agent_configs"}
+	if applyErr == nil {
+		record.IncompleteStep = "host_state"
+	}
+	name := changeRecordName(record.Action)
+	result.Record, err = m.writeChangeRecord(name, record)
 	if err := errors.Join(applyErr, err); err != nil {
 		return result, err
 	}
@@ -129,20 +134,12 @@ func (m *Manager) ApplyUse(ctx context.Context, plan UsePlan) (UseResult, error)
 	if err := m.writeState(next); err != nil {
 		return result, err
 	}
-	if _, err := m.writeEndpoint(plan.endpoint); err != nil {
-		return result, errors.Join(err, m.restoreChoice(state))
+	_, endpointErr := m.writeEndpoint(plan.endpoint)
+	record.Completed = endpointErr == nil
+	record.IncompleteStep = ""
+	if endpointErr != nil {
+		record.IncompleteStep = "endpoint"
 	}
-	return result, nil
-}
-
-func (m *Manager) restoreChoice(state hostState) error {
-	if state.Use != "" || state.RunsHere {
-		return m.writeState(state)
-	}
-	root, err := os.OpenRoot(m.home)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	return root.Remove(stateFile)
+	_, recordErr := m.writeChangeRecord(name, record)
+	return result, errors.Join(endpointErr, recordErr)
 }

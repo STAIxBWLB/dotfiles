@@ -182,24 +182,33 @@ func (m *Manager) ApplyReplacement(ctx context.Context, plan ReplacementPlan) (R
 // RecordReplacement stores only operation names and recovery paths, never
 // the agent config bytes or HTTP payloads.
 func (m *Manager) RecordReplacement(plan ReplacementPlan, backups []string, completed bool) (string, error) {
-	return m.recordChange(plan.target.Name, plan.request.Action, backups, completed)
+	return m.writeChangeRecord(changeRecordName(plan.request.Action), gatewayChangeRecord{
+		Gateway: plan.target.Name, Action: plan.request.Action, Backups: backups, Completed: completed,
+	})
 }
 
-func (m *Manager) recordChange(gateway, action string, backups []string, completed bool) (string, error) {
-	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + action + ".json"
-	path := filepath.Join(m.home, stateDir, "changes", name)
-	data, err := json.MarshalIndent(struct {
-		Schema    string   `json:"schema"`
-		Gateway   string   `json:"gateway"`
-		Action    string   `json:"action"`
-		Backups   []string `json:"backups"`
-		Completed bool     `json:"completed"`
-	}{"dot.ai.gateway.change/v1", gateway, action, backups, completed}, "", "  ")
+type gatewayChangeRecord struct {
+	Schema         string   `json:"schema"`
+	Gateway        string   `json:"gateway"`
+	Action         string   `json:"action"`
+	Backups        []string `json:"backups"`
+	Completed      bool     `json:"completed"`
+	IncompleteStep string   `json:"incomplete_step,omitempty"`
+}
+
+func changeRecordName(action string) string {
+	return time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + action + ".json"
+}
+
+func (m *Manager) writeChangeRecord(name string, change gatewayChangeRecord) (string, error) {
+	path := filepath.Join(stateDir, "changes", name)
+	change.Schema = "dot.ai.gateway.change/v1"
+	data, err := json.MarshalIndent(change, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	if err := m.writeFile(path, append(data, '\n'), nil); err != nil {
-		return "", err
+	if err := m.replaceGatewayRecord(path, append(data, '\n')); err != nil {
+		return "", fmt.Errorf("cannot write gateway change record. Check the changes directory and retry: %w", err)
 	}
-	return path, nil
+	return filepath.Join(m.home, path), nil
 }

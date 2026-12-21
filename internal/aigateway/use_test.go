@@ -1,6 +1,7 @@
 package aigateway
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,23 +52,46 @@ func TestGatewayUseRefusalAndFileDriftPreserveSelection(t *testing.T) {
 	}
 }
 
-func TestGatewayUseRollsBackChoiceIfEndpointFails(t *testing.T) {
+func TestGatewayUseKeepsChoiceIfEndpointFails(t *testing.T) {
 	m, entry, _ := fixture(t, "linux")
-	settings := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": entry}}
+	const nextURL = "https://next.example/v1"
+	settings := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{
+		"lab": entry, "next": {URL: nextURL, Version: entry.Version},
+	}}
+	if err := m.writeState(hostState{Use: "lab"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.home, ".qwen/settings.json")
+	put(t, path, `{"model":{"name":"coding","baseUrl":"`+entry.URL+`"}}`, 0600)
 	opts := aimodels.Options{Home: m.home}
 	env := func(string) string { return "" }
-	plan, err := m.PlanUse(t.Context(), settings, "lab", opts, env, true)
+	plan, err := m.PlanUse(t.Context(), settings, "next", opts, env, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(m.home, endpointFile), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.ApplyUse(t.Context(), plan); err == nil || !strings.Contains(err.Error(), "endpoint.json") {
+	result, err := m.ApplyUse(t.Context(), plan)
+	if err == nil || !strings.Contains(err.Error(), "dot ai gateway endpoint --write") {
 		t.Fatalf("expected endpoint write failure: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(m.home, stateFile)); !os.IsNotExist(err) {
-		t.Fatalf("endpoint failure left a machine choice: %v", err)
+	state, err := m.readState()
+	if err != nil || state.Use != "next" || !strings.Contains(load(t, path), nextURL) {
+		t.Errorf("endpoint failure left configs and host choice inconsistent: %+v, %v", state, err)
+	}
+	var change struct {
+		Completed      bool   `json:"completed"`
+		IncompleteStep string `json:"incomplete_step"`
+	}
+	if err := json.Unmarshal([]byte(load(t, result.Record)), &change); err != nil || change.Completed || change.IncompleteStep != "endpoint" {
+		t.Errorf("wrong change record for failed endpoint publication: %+v, %v", change, err)
+	}
+	if err := os.Remove(filepath.Join(m.home, endpointFile)); err != nil {
+		t.Fatal(err)
+	}
+	if record, err := m.RefreshEndpoint(t.Context(), settings); err != nil || record.Gateway != "next" || len(record.URLs) != 1 || record.URLs[0] != nextURL {
+		t.Errorf("endpoint --write did not republish the chosen gateway: %+v, %v", record, err)
 	}
 }
 

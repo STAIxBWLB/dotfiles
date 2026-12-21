@@ -166,28 +166,28 @@ func (m *Manager) writeEndpoint(record EndpointRecord) (EndpointRecord, error) {
 	if err != nil {
 		return EndpointRecord{}, err
 	}
-	if err := m.replaceEndpoint(append(data, '\n')); err != nil {
+	if err := m.replaceGatewayRecord(endpointFile, append(data, '\n')); err != nil {
 		return EndpointRecord{}, fmt.Errorf("cannot write gateway endpoint.json. Check the gateway state directory and rerun dot ai gateway endpoint --write: %w", err)
 	}
 	return record, nil
 }
 
-// Keep the publication private and use a sibling temporary file. In
-// particular, never back up an untrusted pre-existing endpoint file.
-func (m *Manager) replaceEndpoint(data []byte) error {
+// Publish dot-owned records from a private sibling temporary file.
+func (m *Manager) replaceGatewayRecord(path string, data []byte) error {
 	root, err := os.OpenRoot(m.home)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if err := root.MkdirAll(stateDir, 0700); err != nil {
+	parent := filepath.Dir(path)
+	if err := root.MkdirAll(parent, 0700); err != nil {
 		return err
 	}
-	info, err := root.Lstat(stateDir)
+	info, err := root.Lstat(parent)
 	if err != nil || !info.IsDir() {
 		return errors.New("gateway state directory is not a regular directory")
 	}
-	dir, err := root.OpenRoot(stateDir)
+	dir, err := root.OpenRoot(parent)
 	if err != nil {
 		return err
 	}
@@ -195,12 +195,12 @@ func (m *Manager) replaceEndpoint(data []byte) error {
 	if err := dir.Chmod(".", 0700); err != nil {
 		return err
 	}
-	const name = "endpoint.json"
+	name := filepath.Base(path)
 	target, err := dir.Lstat(name)
 	if err == nil && !target.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
-		return errors.New("gateway endpoint is not a regular file")
+		return errors.New("gateway record is not a regular file")
 	}
-	temp := ".endpoint-" + rand.Text()
+	temp := ".record-" + rand.Text()
 	file, err := dir.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
