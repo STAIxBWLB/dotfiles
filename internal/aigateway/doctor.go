@@ -141,13 +141,13 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			if full, isAlias := routes.aliases[target]; isAlias {
 				node, ok = nodeForTarget(routes.Nodes, full)
 				if !ok {
-					node, ok = builtinNode(conns, full)
+					node, ok = builtinNode(conns, routes.providers, full)
 				}
 			}
 		}
 		if !ok {
 			// A built-in provider has connections but no provider node.
-			node, ok = builtinNode(conns, target)
+			node, ok = builtinNode(conns, routes.providers, target)
 		}
 		if !ok {
 			continue
@@ -324,10 +324,17 @@ func storedResult(conns []connection, node string, allowed []string) (string, st
 
 // builtinNode stands in for a built-in provider (no provider node) that
 // serves target through its connections.
-func builtinNode(conns []connection, target string) (Node, bool) {
+//
+// The target prefix can be a provider alias (3.8.55 lists friendli for the
+// friendliai connections, chunks/34386.js), so the catalog's provider ID for
+// the listed model is used when it differs.
+func builtinNode(conns []connection, providers map[string]string, target string) (Node, bool) {
 	provider, _, ok := strings.Cut(target, "/")
 	if !ok || provider == "" {
 		return Node{}, false
+	}
+	if canonical := providers[target]; canonical != "" {
+		provider = canonical
 	}
 	n := Node{ID: provider}
 	found := false

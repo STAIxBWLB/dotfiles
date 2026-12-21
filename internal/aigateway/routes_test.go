@@ -1283,3 +1283,22 @@ func TestNodeSetURLRefusesPortOutOfRange(t *testing.T) {
 		t.Fatal("a port above 65535 must be refused in the preview too")
 	}
 }
+
+func TestDoctorResolvesBuiltinProviderAlias(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"friendliai","model":"m","fullModel":"friendli/m"}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"fr1","provider":"friendliai","isActive":true,"testStatus":"error"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["friendli/m"]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("a provider alias prefix must resolve to its connections: %+v", got)
+	}
+}
+
+func TestNodeSetURLRefusesBareQueryOrFragment(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	for _, raw := range []string{"http://10.0.0.9:8000/v1?", "http://10.0.0.9:8000/v1#"} {
+		if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", raw, true); err == nil {
+			t.Fatalf("%q must be refused", raw)
+		}
+	}
+}
