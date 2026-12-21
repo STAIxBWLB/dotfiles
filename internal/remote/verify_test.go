@@ -121,6 +121,33 @@ func TestDirtySnapshotKeepsOnlyNewSpellingOfCaseRename(t *testing.T) {
 	}
 }
 
+// A rename that changes only the Unicode normalization of a name, with
+// core.precomposeunicode=false, left the old spelling in the snapshot on a
+// filesystem that treats both spellings as one file (#683).
+func TestDirtySnapshotKeepsOnlyNewSpellingOfNormalizationRename(t *testing.T) {
+	const nfc, nfd = "caf\u00e9", "cafe\u0301"
+	probe := t.TempDir()
+	write(t, filepath.Join(probe, nfc), "x")
+	if _, err := os.Stat(filepath.Join(probe, nfd)); err != nil {
+		t.Skip("filesystem keeps NFC and NFD spellings apart; the rename cannot alias")
+	}
+	repo := newRepo(t, t.TempDir(), "r")
+	gitRun(t, repo, "config", "core.precomposeunicode", "false")
+	write(t, filepath.Join(repo, nfc, "tracked"), "renamed")
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-qm", "add source for rename")
+	gitRun(t, repo, "mv", nfc, "intermediate")
+	gitRun(t, repo, "mv", "intermediate", nfd)
+	sha, err := SnapshotCommit(t.Context(), repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := gitRun(t, repo, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", sha)
+	if strings.Count(got, "/tracked") != 1 || !strings.Contains(got, nfd+"/tracked") {
+		t.Fatalf("normalization rename snapshot = %q, want only %q", got, nfd+"/tracked")
+	}
+}
+
 func TestSparseDirtyInputBudgetCountsRetainedHEADBlobs(t *testing.T) {
 	repo := newRepo(t, t.TempDir(), "r")
 	write(t, filepath.Join(repo, "hidden dir", "payload"), strings.Repeat("p", 128))
