@@ -3,6 +3,7 @@ package aimodels
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -277,7 +278,7 @@ func scanOpenCodeMarkdownForPlatform(dir string, ids []string, platform string) 
 		}
 		model, err := openCodeMarkdownModel(data)
 		if err != nil {
-			return fmt.Errorf("cannot parse OpenCode frontmatter in %s. Check its YAML and model field by hand", path)
+			return fmt.Errorf("cannot parse OpenCode frontmatter in %s. Check its frontmatter syntax and model field by hand", path)
 		}
 		provider, name, ok := strings.Cut(model, "/")
 		if ok && provider != "" && name != "" && slices.Contains(ids, provider) {
@@ -329,7 +330,7 @@ func walkOpenCodeProviderFiles(dir, kind string, subdirs []string, include func(
 	return warnings
 }
 
-// Parse only the leading YAML block. An indented delimiter inside a YAML
+// Parse only the leading frontmatter block. An indented delimiter inside a YAML
 // scalar belongs to that scalar, and delimiters in the body are irrelevant.
 func openCodeMarkdownModel(data []byte) (string, error) {
 	newline := []byte{'\n'}
@@ -339,14 +340,25 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 	if !ok || !opening {
 		return "", nil
 	}
-	switch strings.ToLower(string(bytes.TrimSpace(tag))) {
-	case "", "yaml", "yml":
-	default:
+	language := string(bytes.TrimSpace(tag))
+	if language != "" && language != "json" && !strings.EqualFold(language, "yaml") && !strings.EqualFold(language, "yml") {
 		return "", nil
 	}
 	offset := 0
 	for line := range bytes.SplitSeq(header, newline) {
 		if bytes.Equal(bytes.TrimRight(line, " \t\r"), delimiter) {
+			if language == "json" {
+				// JSON object keys are case-sensitive and only a string model counts.
+				var document map[string]json.RawMessage
+				if err := json.Unmarshal(header[:offset], &document); err != nil {
+					return "", err
+				}
+				var model string
+				if err := json.Unmarshal(document["model"], &model); err != nil {
+					return "", nil
+				}
+				return model, nil
+			}
 			var document struct {
 				Model any `yaml:"model"`
 			}
@@ -358,7 +370,7 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 		}
 		offset += len(line) + 1
 	}
-	return "", errors.New("unclosed YAML frontmatter")
+	return "", errors.New("unclosed frontmatter")
 }
 
 type providerConfigEdit struct {

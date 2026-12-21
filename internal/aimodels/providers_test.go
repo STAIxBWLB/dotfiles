@@ -288,6 +288,53 @@ func TestOpenCodeMarkdownLoadingRules(t *testing.T) {
 	}
 }
 
+func TestOpenCodeJSONFrontmatter(t *testing.T) {
+	opts := Options{Home: t.TempDir()}
+	dir, paths := providerTestPaths(opts)
+	writeFixture(t, paths[0], `{"provider":{"old":{}}}`)
+	files := map[string]string{
+		"agent/json.md":          "---json\n{\"model\":\"old/agent\"}\n---\nAgent body.\n",
+		"agent/wrong-tag.md":     "---JSON\n{\"model\":\"old/wrong-tag\"}\n---\n",
+		"agent/wrong-key.md":     "---json\n{\"Model\":\"old/wrong-key\"}\n---\n",
+		"commands/wrong-type.md": "---json\n{\"model\":{\"id\":\"old/wrong-type\"}}\n---\n",
+		"commands/invalid.md":    "---json\n{\"model\":\"old/fixture-secret\",}\n---\n",
+		"commands/trailing.md":   "---json\n{\"model\":\"old/fixture-secret\"} {}\n---\n",
+	}
+	for rel, data := range files {
+		writeFixture(t, filepath.Join(dir, rel), data)
+	}
+	check := func(matches []ProviderMarkdownMatch, warnings []error) {
+		t.Helper()
+		want := []ProviderMarkdownMatch{{File: filepath.Join(dir, "agent/json.md"), Field: "model"}}
+		if !slices.Equal(matches, want) {
+			t.Errorf("Markdown matches = %+v, want %+v", matches, want)
+		}
+		if len(warnings) != 2 {
+			t.Fatalf("Markdown warnings = %v, want two sanitized warnings", warnings)
+		}
+		for i, rel := range []string{"commands/invalid.md", "commands/trailing.md"} {
+			message := warnings[i].Error()
+			if !strings.Contains(message, filepath.Join(dir, rel)) || !strings.Contains(message, "Check its frontmatter") ||
+				strings.Contains(message, "fixture-secret") || strings.Contains(message, "invalid character") {
+				t.Errorf("unsanitized or incomplete warning for %s: %s", rel, message)
+			}
+		}
+	}
+	show, err := ShowOpenCodeProviders(opts, fixtureNameEnv, "old")
+	if err != nil || len(show.Providers) != 1 {
+		t.Fatalf("show: %+v, %v", show, err)
+	}
+	check(show.Providers[0].Markdown, show.Warnings)
+	result, err := RenameOpenCodeProvider(t.Context(), opts, fixtureNameEnv, ProviderRename{Old: "old", New: "new"})
+	if err != nil || len(result.Files) != 1 {
+		t.Fatalf("rename: %+v, %v", result, err)
+	}
+	check(result.Markdown, result.Warnings)
+	for rel, data := range files {
+		requireConfigBytes(t, filepath.Join(dir, rel), data)
+	}
+}
+
 func TestOpenCodeMarkdownWarningsDoNotExposeFrontmatter(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "agent", "invalid.md")
