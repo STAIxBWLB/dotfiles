@@ -301,7 +301,7 @@ func TestOpenCodeJSONFrontmatter(t *testing.T) {
 		"agent/wrong-tag.md":     "---JSON\n{\"model\":\"old/wrong-tag\"}\n---\n",
 		"agent/wrong-key.md":     "---json\n{\"Model\":\"old/wrong-key\"}\n---\n",
 		"commands/wrong-type.md": "---json\n{\"model\":{\"id\":\"old/wrong-type\"}}\n---\n",
-		"commands/invalid.md":    "---json\n{\"model\":\"old/fixture-secret\",}\n---\n",
+		"commands/invalid.md":    "---json\n{\"model\":\"old/fixture-secret\",}",
 		"commands/trailing.md":   "---json\n{\"model\":\"old/fixture-secret\"} {}\n---\n",
 	}
 	for rel, data := range files {
@@ -336,6 +336,48 @@ func TestOpenCodeJSONFrontmatter(t *testing.T) {
 	check(result.Markdown, result.Warnings)
 	for rel, data := range files {
 		requireConfigBytes(t, filepath.Join(dir, rel), data)
+	}
+}
+
+func TestOpenCodeMarkdownClosingDelimiters(t *testing.T) {
+	opts := Options{Home: t.TempDir()}
+	dir, paths := providerTestPaths(opts)
+	writeFixture(t, paths[0], `{"provider":{"old":{}}}`)
+	fixtures := []struct {
+		file, data string
+		match      bool
+	}{
+		{"agent/empty.md", "---json\n----\nBody without a model.\n", false},
+		{"agent/eof.md", "---\nmodel: old/yaml-eof", true},
+		{"agents/eof-newline.md", "---\nmodel: old/yaml-line\n", true},
+		{"agents/indented.md", "---\nnotes: |\n  ---json\n  ----\nmodel: old/indented\n----\n[invalid YAML body\n", true},
+		{"agents/prefix.md", "---\nmodel: old/yaml-prefix\n---json\n[invalid YAML body\n", true},
+		{"command/dashes.md", "---json\n{\"model\":\"old/json-dashes\"}\n----\nInvalid JSON body.\n", true},
+		{"command/eof.md", "---json\n{\"model\":\"old/json-eof\"}", true},
+		{"commands/eof-newline.md", "---json\n{\"model\":\"old/json-line\"}\n", true},
+		{"commands/prefix.md", "---json\r\n{\"model\":\"old/json-prefix\"}\r\n---json\r\nInvalid JSON body.\r\n", true},
+	}
+	var want []ProviderMarkdownMatch
+	for _, fixture := range fixtures {
+		path := filepath.Join(dir, fixture.file)
+		writeFixture(t, path, fixture.data)
+		if fixture.match {
+			want = append(want, ProviderMarkdownMatch{File: path, Field: "model"})
+		}
+	}
+	show, err := ShowOpenCodeProviders(opts, fixtureNameEnv, "old")
+	if err != nil || len(show.Providers) != 1 {
+		t.Fatalf("show: %+v, %v", show, err)
+	}
+	if len(show.Warnings) != 0 || !slices.Equal(show.Providers[0].Markdown, want) {
+		t.Errorf("show Markdown matches = %+v, warnings = %v; want %+v", show.Providers[0].Markdown, show.Warnings, want)
+	}
+	rename, err := RenameOpenCodeProvider(t.Context(), opts, fixtureNameEnv, ProviderRename{Old: "old", New: "new"})
+	if err != nil || len(rename.Files) != 1 || len(rename.Warnings) != 0 || !slices.Equal(rename.Markdown, want) {
+		t.Errorf("rename: %+v, %v; want Markdown matches %+v", rename, err, want)
+	}
+	for _, fixture := range fixtures {
+		requireConfigBytes(t, filepath.Join(dir, fixture.file), fixture.data)
 	}
 }
 
