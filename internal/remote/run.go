@@ -181,11 +181,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	mirror, container := h.MirrorDir(rel), h.ContainerName(rel)
 
 	if plan.PlanID == "" && attempt != nil {
-		plan, err = resolvePlan(h, candidate.image)
-		if err != nil {
-			return err
-		}
-		attempt.resolved(plan)
+		plan = attempt.resolveBestEffort(resolvePlan(h, candidate.image))
 	}
 	if plan.PlanID != "" {
 		h.Ref = plan.imageRef()

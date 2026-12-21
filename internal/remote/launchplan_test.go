@@ -227,11 +227,18 @@ func TestRemoteLaunchPlanBindsExecution(t *testing.T) {
 			image := "sha256:" + strings.Repeat("a", 64)
 			inspectCalls, submissions := 0, 0
 			planOnly, noMutation, legacy := true, true, false
+			const probeFailure = "private registry failure"
+			probeFails := false
+			var submitted string
 			execute := d.Exec
 			d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
 				script := argv[len(argv)-1]
 				if strings.Contains(script, "image inspect --format") {
 					inspectCalls++
+					if probeFails {
+						_, _ = fmt.Fprintln(stderr, probeFailure)
+						return 1, 0, nil
+					}
 					_, _ = fmt.Fprintln(stdout, image, "linux/amd64")
 					return 0, 0, nil
 				}
@@ -240,6 +247,7 @@ func TestRemoteLaunchPlanBindsExecution(t *testing.T) {
 				}
 				if strings.Contains(script, " run --rm ") && strings.Contains(script, "fixture-command") {
 					submissions++
+					submitted = script
 					if !legacy && (!strings.Contains(script, image) || !strings.Contains(script, "--pull=never") ||
 						strings.Contains(script, f.host.Image())) {
 						t.Errorf("submitted command does not bind the inspected image: %s", script)
@@ -355,6 +363,28 @@ func TestRemoteLaunchPlanBindsExecution(t *testing.T) {
 			f.errOut.Reset()
 			if err := invoke(LaunchOptions{}); !errors.As(err, &status) || status.Code != 78 {
 				t.Fatalf("expected legacy workload status 78, got %v", err)
+			}
+			probeFails = true
+			f.exec.exit = 0
+			f.out.Reset()
+			f.errOut.Reset()
+			submitted = ""
+			before := inspectCalls
+			if err := invoke(LaunchOptions{Receipt: true}); err != nil {
+				t.Fatalf("plain JSON execution failed after the image probe: %v", err)
+			}
+			if inspectCalls != before+1 || !strings.Contains(submitted, f.host.Image()) ||
+				strings.Contains(submitted, "--pull") || strings.Contains(submitted, "--platform") {
+				t.Fatalf("expected a probe and legacy image launch, got %d probes and %q", inspectCalls-before, submitted)
+			}
+			receiptLines = strings.Split(strings.TrimSpace(f.errOut.String()), "\n")
+			last = receiptLines[len(receiptLines)-1]
+			receipt = LaunchReceipt{}
+			if err := json.Unmarshal([]byte(last), &receipt); err != nil ||
+				receipt.State != "passed" || receipt.Exit == nil || *receipt.Exit != 0 ||
+				receipt.PlanID != nil || receipt.Image != nil || receipt.Reason != "launch-plan-unavailable" ||
+				strings.Contains(f.errOut.String(), probeFailure) || f.out.String() != f.exec.output {
+				t.Fatalf("unexpected fallback output, stdout %q, stderr %q", f.out.String(), f.errOut.String())
 			}
 		})
 	}

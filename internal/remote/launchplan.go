@@ -292,6 +292,7 @@ type LaunchReceipt struct {
 	Host      string     `json:"host"`
 	PlanID    *string    `json:"plan_id"`
 	Image     *string    `json:"image_digest"`
+	Reason    string     `json:"reason,omitempty"`
 	Exit      *int       `json:"exit_status"`
 	Started   *time.Time `json:"started_at"`
 	Ended     time.Time  `json:"ended_at"`
@@ -323,6 +324,15 @@ func (a *launchAttempt) resolved(plan LaunchPlan) {
 	}
 }
 
+func (a *launchAttempt) resolveBestEffort(plan LaunchPlan, err error) LaunchPlan {
+	if err != nil {
+		a.receipt.Reason = "launch-plan-unavailable"
+		return LaunchPlan{}
+	}
+	a.resolved(plan)
+	return plan
+}
+
 func (a *launchAttempt) startExecution(d Deps) {
 	if a != nil {
 		now := d.now().UTC()
@@ -341,7 +351,9 @@ func (a *launchAttempt) observe(d Deps, image string, exit int, sig syscall.Sign
 	// a container exit. Even with a known image ID, no receipt can prove use.
 	if !a.interrupted && !a.lost && (exit < 125 || exit > 127) {
 		a.receipt.Exit = &exit
-		a.receipt.Image = &image
+		if image != "" {
+			a.receipt.Image = &image
+		}
 	}
 }
 

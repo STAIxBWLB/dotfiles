@@ -646,11 +646,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 			return err
 		}
 		if attempt != nil {
-			plan, err = resolvePlan(h, candidate.image)
-			if err != nil {
-				return err
-			}
-			attempt.resolved(plan)
+			plan = attempt.resolveBestEffort(resolvePlan(h, candidate.image))
 		}
 	}
 	if plan.PlanID != "" {

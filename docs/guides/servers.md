@@ -327,6 +327,10 @@ The states are `passed`, `failed`,
 `cancelled`, `lost` and `deferred`. Only an acknowledged clean container exit
 can produce `passed`. An unresolved plan, unconfirmed used image, or unknown
 container exit status is represented as null in its respective field.
+Without `--expect-plan`, dot attempts to resolve and pin the image for the
+receipt. If plan resolution fails, dot uses the configured image and the
+runtime's default pull and platform behavior. The receipt records
+`reason: "launch-plan-unavailable"`, with null `plan_id` and `image_digest`.
 Admission deferrals still exit **75**. Other execution exits retain their
 existing meanings. An opt-in `--timings` record has its own schema on stderr.
 
