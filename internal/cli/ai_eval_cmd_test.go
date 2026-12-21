@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func goldenEvalInputFixture(t *testing.T) (home, input string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	input = filepath.Join(t.TempDir(), "fixture.json")
+	writeCLITestFile(t, input, `{
+  "schema":"dot.ai.eval/v1",
+  "runs":[{"id":"fixture-run","cache_state":"cold",
+    "provenance":{"source_name":"fixture.json","imported_at":"2026-01-01T00:00:00Z"},
+    "config":{"requested_model":"lab/fixture"},
+    "cases":[{"id":"fixture-case","kind":"service","status":"missing"}]
+  }]
+}`)
+	return home, input
+}
+
+func goldenEvalStoreFixture(t *testing.T) (home, input string) {
+	t.Helper()
+	home, input = goldenEvalInputFixture(t)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	return home, input
+}
+
 func TestAIEvalCommands(t *testing.T) {
 	home := t.TempDir()
 	inputs := t.TempDir()
