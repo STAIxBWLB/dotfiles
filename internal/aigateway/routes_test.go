@@ -1485,3 +1485,18 @@ func TestNodeSetURLKeepsInheritedHeadersOn3853(t *testing.T) {
 		t.Fatalf("a node with headers and no connections can be updated on 3.8.53: %v", err)
 	}
 }
+
+func TestTestNodeKeepsFailureWithMalformedRowInEitherOrder(t *testing.T) {
+	for _, rows := range []string{
+		`[{"id":"a","provider":"gpu1","isActive":true},{"id":"bad","provider":"gpu1","isActive":"yes"}]`,
+		`[{"id":"bad","provider":"gpu1","isActive":"yes"},{"id":"a","provider":"gpu1","isActive":true}]`,
+	} {
+		f := newRouteFixture(t, "linux")
+		put(t, filepath.Join(f.dir, "connections.json"), rows, 0600)
+		put(t, filepath.Join(f.dir, "fail-a"), "", 0600)
+		got, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil)
+		if got != "failed" || err == nil || !strings.Contains(err.Error(), "bad") {
+			t.Fatalf("%s: a definitive failure wins and the malformed row is reported: %q %v", rows, got, err)
+		}
+	}
+}

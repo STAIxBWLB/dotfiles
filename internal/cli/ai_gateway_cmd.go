@@ -317,13 +317,6 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 
 func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aigateway.DoctorInput {
 	in := aigateway.DoctorInput{Gateways: settings}
-	// Suggested commands keep the files this invocation inspected.
-	if c, _ := cmd.Flags().GetString("config"); c != "" {
-		in.SelectFlags += " --config " + aigateway.ShellQuote(c)
-	}
-	if h := homeOverrideFrom(cmd); h != "" {
-		in.SelectFlags += " --home " + aigateway.ShellQuote(h)
-	}
 	opts, targets, warnings := aiModelInputs(cmd)
 	for _, warning := range warnings {
 		in.InputErrors = append(in.InputErrors, warning.Error())
@@ -392,11 +385,7 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	// A gateway that is not serving fails doctor; status stays report-only.
 	if status.Health != "healthy" {
 		// start and logs act on the enrollment under the inspected home.
-		homeFlag := ""
-		if h := homeOverrideFrom(cmd); h != "" {
-			homeFlag = " --home " + h
-		}
-		next := "Start it with dot ai gateway start" + homeFlag + " or check dot ai gateway logs" + homeFlag + ", as the account that owns that home"
+		next := "Start it with dot ai gateway start or check dot ai gateway logs, with the same --home as this command, as the account that owns that home"
 		if !status.RunsHere {
 			// start and logs act on the service enrolled here, not this gateway.
 			next = "Check ai.gateways." + target.Name + ".url and the OmniRoute service on the host that runs it"

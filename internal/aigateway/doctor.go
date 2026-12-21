@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -34,9 +35,6 @@ type DoctorInput struct {
 	// NamedLabels marks unused keys that also set name or provider_name:
 	// only their location field may be removed.
 	NamedLabels map[string]bool
-	// SelectFlags are the --config and --home flags of this invocation,
-	// kept in every suggested command so it acts on the inspected files.
-	SelectFlags string
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
 	// RunTests (doctor --test) first runs POST /api/providers/{id}/test on
@@ -163,7 +161,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					fresh[c.ID] = "error"
 					// The gateway may have stored a result before the response
 					// was lost, so the outcome is unknown, not a failed run.
-					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Check its stored status with dot ai gateway status --gateway "+t.Name+" (keep any --config or --home flags) before testing again", true)
+					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Check its stored status by rerunning this command as dot ai gateway status before testing again", true)
 					continue
 				}
 				v, _ := raw.(map[string]any)
@@ -176,7 +174,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					if msg, _ := v["error"].(string); strings.Contains(strings.ToLower(msg), "not supported") {
 						add("tests", c.ID, "OmniRoute has no connection test for "+c.Provider+", so connection "+c.ID+" was not tested. Check it with a request through the gateway", false)
 					} else {
-						add("tests", c.ID, "OmniRoute skipped the test of connection "+c.ID+" (an exclusive session may hold it). Run "+rerunTest(t, in)+" again later", false)
+						add("tests", c.ID, "OmniRoute skipped the test of connection "+c.ID+" (an exclusive session may hold it). Rerun this command with --test later", false)
 					}
 				}
 				if skipped, _ := v["skipped"].(bool); fresh[c.ID] == "unavailable" && !skipped {
@@ -240,7 +238,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				continue
 			}
 			if testsRan {
-				add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") became active after the tests started, so it has no fresh result. Run "+rerunTest(t, in), true)
+				add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") became active after the tests started, so it has no fresh result. Rerun this command with --test", true)
 				continue
 			}
 		}
@@ -256,7 +254,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		case !c.Active:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+"). Reactivate it in OmniRoute or remove it", true)
 		case failingStatus(c.Test):
-			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then run "+rerunTest(t, in), true)
+			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then rerun this command with --test", true)
 		default:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+")", false)
 		}
@@ -382,18 +380,19 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if len(unchecked) > 0 {
 			add("labels", shown, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
 		} else {
-			switch {
-			case in.NamedLabels[key] && shown != key:
-				// The key holds credentials, so no command can name it safely.
-				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name: remove only the location field from this entry in the inspected location map", true)
-			case in.NamedLabels[key]:
-				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name, so remove only its location with dot ai models labels unset"+in.SelectFlags+" --location -- "+shellQuote(key), true)
-			case shown != key:
-				// The key holds credentials, so no command can name it safely.
-				add("labels", shown, "location map key matches no node, model or gateway. Remove this entry from the inspected location map", true)
-			default:
-				add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset"+in.SelectFlags+" -- "+shellQuote(key), true)
+			// Spec #665 "Next steps": name the command and flags, show the
+			// key on its own (the finding subject), never build a command
+			// line from it.
+			detail := "location map key matches no node, model or gateway. "
+			if in.NamedLabels[key] {
+				detail += "It also sets a display name, so remove only its location: run dot ai models labels unset --location with this key, and the same --config and --home as this command"
+			} else {
+				detail += "Remove it: run dot ai models labels unset with this key, and the same --config and --home as this command"
 			}
+			if note := alteredNote(key, shown); note != "" {
+				detail += ". " + note
+			}
+			add("labels", shown, detail, true)
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Finding) int { return strings.Compare(a.Check, b.Check) })
@@ -420,22 +419,6 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 	// enables both bridges by default (chunks 33170 and 11072), so an absent
 	// flag counts as enabled.
 	return true
-}
-
-// labelShown hides userinfo, query and fragment of a URL-shaped label key.
-// rerunTest names the doctor --test command for the gateway just checked, so
-// the test does not run on the default gateway instead.
-func rerunTest(t Target, in DoctorInput) string {
-	return "dot ai gateway doctor --gateway " + shellQuote(t.Name) + in.SelectFlags + " --test"
-}
-
-// shellQuote makes s one literal shell word: plain words pass unchanged,
-// anything else is single-quoted, so a copied command never expands it.
-func shellQuote(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@%+=-") == "" && !strings.HasPrefix(s, "-") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // labelKnown matches a location key exactly, as locationMap.match does;
@@ -488,5 +471,14 @@ func failingStatus(status string) bool {
 	return false
 }
 
-// ShellQuote is shellQuote for callers that build suggested commands.
-func ShellQuote(s string) string { return shellQuote(s) }
+// alteredNote says when the key as displayed differs from the stored key:
+// credentials are redacted, and tabs or line breaks are shown as spaces.
+func alteredNote(key, shown string) string {
+	switch {
+	case shown != key:
+		return "The key is shown with its credentials removed; find the entry in the location map by its host"
+	case strings.ContainsFunc(key, unicode.IsControl):
+		return "The key is shown altered: it contains tabs or line breaks, shown as spaces"
+	}
+	return ""
+}

@@ -187,14 +187,6 @@ func TestDoctorListsCombosDespiteCatalogError(t *testing.T) {
 	}
 }
 
-func TestStoredFailureAdviceNamesGateway(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
-	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFailing(got, "connection", "conn1", "--gateway "+f.t.Name+" --test") {
-		t.Fatalf("the --test advice must name the checked gateway: %+v", got)
-	}
-}
-
 func TestLabelShownRedactsNetworkPathKeys(t *testing.T) {
 	if got := labelShown("//user:secret@host:1/v1?k=v"); strings.Contains(got, "secret") || strings.Contains(got, "k=v") {
 		t.Fatalf("a network-path key must be redacted: %q", got)
@@ -248,7 +240,7 @@ func TestDoctorLostTestResponseIsUnknown(t *testing.T) {
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
 	put(t, filepath.Join(f.dir, "test-status-500"), "", 0600)
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
-	if !hasFailing(got, "tests", "conn1", "unknown outcome") || !hasFailing(got, "tests", "conn1", "dot ai gateway status --gateway") {
+	if !hasFailing(got, "tests", "conn1", "unknown outcome") || !hasFailing(got, "tests", "conn1", "rerunning this command as dot ai gateway status") {
 		t.Fatalf("a lost test response is an unknown outcome with a status re-check: %+v", got)
 	}
 }
@@ -270,25 +262,8 @@ func TestDoctorAcceptsAlternateGatewayURL(t *testing.T) {
 func TestDoctorChecksNamedUnusedLocation(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"vendor/model-b"}, NamedLabels: map[string]bool{"vendor/model-b": true}})
-	if !hasFailing(got, "labels", "vendor/model-b", "labels unset --location -- vendor/model-b") {
+	if !hasFailing(got, "labels", "vendor/model-b", "labels unset --location with this key") {
 		t.Fatalf("a named key with an unused location fails and keeps its name: %+v", got)
-	}
-}
-
-func TestLabelAdviceKeepsInspectedHome(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	in := DoctorInput{UnusedLabels: []string{"vendor/m", "stale"}, NamedLabels: map[string]bool{"vendor/m": true}, SelectFlags: " --home /h2"}
-	got := f.m.Checks(context.Background(), f.t, in)
-	if !hasFailing(got, "labels", "vendor/m", "labels unset --home /h2 --location -- vendor/m") || !hasFailing(got, "labels", "stale", "labels unset --home /h2 -- stale") {
-		t.Fatalf("label advice must keep the inspected --home: %+v", got)
-	}
-}
-
-func TestLabelAdviceQuotesKeys(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"$USER", "it's"}, NamedLabels: map[string]bool{"$USER": true}, SelectFlags: " --home '/a b'"})
-	if !hasFailing(got, "labels", "$USER", "--location -- '$USER'") || !hasFailing(got, "labels", "it's", `-- 'it'\''s'`) {
-		t.Fatalf("suggested commands must quote keys: %+v", got)
 	}
 }
 
@@ -296,5 +271,26 @@ func TestLabelMatchIsExactForNonURLKeys(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	if got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"g1/qwen/"}}); !hasFinding(got, "labels", "g1/qwen/") {
 		t.Fatalf("a model key is matched exactly: %+v", got)
+	}
+}
+
+func TestNextStepsNeverEmbedConfiguredValues(t *testing.T) {
+	// Spec #665 "Next steps": values with spaces, quotes and a tab appear
+	// only as subjects, never inside a command line.
+	f := newRouteFixture(t, "linux")
+	f.t.Name = "lab 'x'\tgw"
+	key := "it's a\tkey"
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{key}})
+	for _, x := range got {
+		if strings.Contains(x.Detail, f.t.Name) || strings.Contains(x.Detail, key) || strings.Contains(x.Detail, "it's") {
+			t.Fatalf("a configured value is built into a next step: %+v", x)
+		}
+	}
+	if !hasFailing(got, "labels", key, "dot ai models labels unset") || !hasFailing(got, "labels", key, "shown altered") {
+		t.Fatalf("the label step names the command and says the key is shown altered: %+v", got)
+	}
+	if !hasFailing(got, "connection", "conn1", "rerun this command with --test") {
+		t.Fatalf("the --test step is text, not a rebuilt command: %+v", got)
 	}
 }
