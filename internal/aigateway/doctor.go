@@ -331,7 +331,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 	}
 	var unchecked []string
-	pending := slices.DeleteFunc(slices.Clone(in.UnusedLabels), func(k string) bool { return known[k] || known[normalURL(k)] })
+	pending := slices.DeleteFunc(slices.Clone(in.UnusedLabels), func(k string) bool { return labelKnown(known, k) })
 	if len(pending) > 0 {
 		names := make([]string, 0, len(in.Gateways.Entries))
 		for name := range in.Gateways.Entries {
@@ -367,14 +367,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				known[c.Name] = true
 			}
 			// Stop once every label is placed.
-			pending = slices.DeleteFunc(pending, func(k string) bool { return known[k] || known[normalURL(k)] })
+			pending = slices.DeleteFunc(pending, func(k string) bool { return labelKnown(known, k) })
 			if len(pending) == 0 {
 				break
 			}
 		}
 	}
 	for _, key := range in.UnusedLabels {
-		if known[key] || known[normalURL(key)] {
+		if labelKnown(known, key) {
 			continue
 		}
 		// Compare with the raw key, but print a URL key without credentials.
@@ -387,9 +387,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				// The key holds credentials, so no command can name it safely.
 				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name: remove only the location field from this entry in the inspected location map", true)
 			case in.NamedLabels[key]:
-				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name, so remove only its location with dot ai models labels unset "+key+in.SelectFlags+" --location", true)
+				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name, so remove only its location with dot ai models labels unset"+in.SelectFlags+" --location -- "+shellQuote(key), true)
+			case shown != key:
+				// The key holds credentials, so no command can name it safely.
+				add("labels", shown, "location map key matches no node, model or gateway. Remove this entry from the inspected location map", true)
 			default:
-				add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset"+in.SelectFlags, true)
+				add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset"+in.SelectFlags+" -- "+shellQuote(key), true)
 			}
 		}
 	}
@@ -423,7 +426,25 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 // rerunTest names the doctor --test command for the gateway just checked, so
 // the test does not run on the default gateway instead.
 func rerunTest(t Target, in DoctorInput) string {
-	return "dot ai gateway doctor --gateway " + t.Name + in.SelectFlags + " --test"
+	return "dot ai gateway doctor --gateway " + shellQuote(t.Name) + in.SelectFlags + " --test"
+}
+
+// shellQuote makes s one literal shell word: plain words pass unchanged,
+// anything else is single-quoted, so a copied command never expands it.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@%+=-") == "" && !strings.HasPrefix(s, "-") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// labelKnown matches a location key exactly, as locationMap.match does;
+// only an endpoint key (a URL) is also matched normalized.
+func labelKnown(known map[string]bool, key string) bool {
+	if known[key] {
+		return true
+	}
+	return strings.Contains(key, "://") && known[normalURL(key)]
 }
 
 func labelShown(key string) string {
@@ -466,3 +487,6 @@ func failingStatus(status string) bool {
 	}
 	return false
 }
+
+// ShellQuote is shellQuote for callers that build suggested commands.
+func ShellQuote(s string) string { return shellQuote(s) }

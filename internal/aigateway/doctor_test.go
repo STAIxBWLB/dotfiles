@@ -270,7 +270,7 @@ func TestDoctorAcceptsAlternateGatewayURL(t *testing.T) {
 func TestDoctorChecksNamedUnusedLocation(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"vendor/model-b"}, NamedLabels: map[string]bool{"vendor/model-b": true}})
-	if !hasFailing(got, "labels", "vendor/model-b", "labels unset vendor/model-b --location") {
+	if !hasFailing(got, "labels", "vendor/model-b", "labels unset --location -- vendor/model-b") {
 		t.Fatalf("a named key with an unused location fails and keeps its name: %+v", got)
 	}
 }
@@ -279,7 +279,22 @@ func TestLabelAdviceKeepsInspectedHome(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	in := DoctorInput{UnusedLabels: []string{"vendor/m", "stale"}, NamedLabels: map[string]bool{"vendor/m": true}, SelectFlags: " --home /h2"}
 	got := f.m.Checks(context.Background(), f.t, in)
-	if !hasFailing(got, "labels", "vendor/m", "labels unset vendor/m --home /h2 --location") || !hasFailing(got, "labels", "stale", "labels unset --home /h2") {
+	if !hasFailing(got, "labels", "vendor/m", "labels unset --home /h2 --location -- vendor/m") || !hasFailing(got, "labels", "stale", "labels unset --home /h2 -- stale") {
 		t.Fatalf("label advice must keep the inspected --home: %+v", got)
+	}
+}
+
+func TestLabelAdviceQuotesKeys(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"$USER", "it's"}, NamedLabels: map[string]bool{"$USER": true}, SelectFlags: " --home '/a b'"})
+	if !hasFailing(got, "labels", "$USER", "--location -- '$USER'") || !hasFailing(got, "labels", "it's", `-- 'it'\''s'`) {
+		t.Fatalf("suggested commands must quote keys: %+v", got)
+	}
+}
+
+func TestLabelMatchIsExactForNonURLKeys(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"g1/qwen/"}}); !hasFinding(got, "labels", "g1/qwen/") {
+		t.Fatalf("a model key is matched exactly: %+v", got)
 	}
 }

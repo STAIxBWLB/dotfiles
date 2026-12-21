@@ -319,10 +319,10 @@ func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aiga
 	in := aigateway.DoctorInput{Gateways: settings}
 	// Suggested commands keep the files this invocation inspected.
 	if c, _ := cmd.Flags().GetString("config"); c != "" {
-		in.SelectFlags += " --config " + c
+		in.SelectFlags += " --config " + aigateway.ShellQuote(c)
 	}
 	if h := homeOverrideFrom(cmd); h != "" {
-		in.SelectFlags += " --home " + h
+		in.SelectFlags += " --home " + aigateway.ShellQuote(h)
 	}
 	opts, targets, warnings := aiModelInputs(cmd)
 	for _, warning := range warnings {
