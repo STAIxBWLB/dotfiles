@@ -280,6 +280,53 @@ eligibility needs missing telemetry. Invalid configuration and incompatible
 images are reported separately. Once remote work starts, a lost connection or
 a command failure never triggers a submission to another host.
 
+### Launch plans and completion receipts
+
+Use `--plan --json` to inspect the environment for a future run or verify. Dot
+uses the configured host or the best eligible pool candidate and reports its
+local image metadata. Verify also resolves the checkout's base branch. The
+plan claims no slot, starts no container and sends no source.
+
+```sh
+dot remote verify --plan --json > plan.json
+dot remote verify --json --expect-plan ./plan.json -- make test
+```
+
+The `dot.remote.launch-plan/v1` document on stdout contains a `plan_id`,
+the operation, the configured host alias, a local `image_digest` (the
+content-addressed image ID), `platform` (OS/architecture), `runtime`,
+`base_ref`, `base_commit`, `dot_version` and `settings`. Base fields are empty
+for run or verify in a checkout with no resolved base. Settings record lease
+wait and probe timeouts in nanoseconds, CPU and memory limits, admission
+limits and overrides, the input byte budget, environment variable names and
+launch options such as `--dirty`, `--port` and `--cgroup`. Unset job hang and run
+timeouts are represented as null. The same resolved fields produce the same
+plan ID.
+
+`--expect-plan` accepts either the saved file or its `plan_id`. Dot resolves the
+current plan before taking an admission lease. A mismatch exits **78**. A
+saved plan lets dot show each differing field's expected and current values.
+With only the ID, dot prints the current plan and explains how to get the
+field diff. Dot keeps no saved plan state. It uses the resolved local image ID
+for execution and sends the resolved base commit for verify. If the pool host
+that matched the plan loses eligibility during admission, dot defers instead
+of submitting to another host.
+
+For a real run or verify, `--json` emits one `dot.remote.receipt/v1` JSON line
+on stderr after cleanup. The command's stdout and the existing admission
+deferral output stay available to callers. The receipt gives the operation,
+host alias, `plan_id`, used `image_digest`, `exit_status`, UTC `started_at` and
+`ended_at`, and terminal `state`. The states are `passed`, `failed`,
+`cancelled`, `lost` and `deferred`. Only an acknowledged clean container exit
+can produce `passed`. An unresolved plan, unconfirmed used image, or unknown
+container exit status is represented as null in its respective field.
+Admission deferrals still exit **75**. Other execution exits retain their
+existing meanings. An opt-in `--timings` record has its own schema on stderr.
+
+Plans and receipts omit command arguments, SSH destinations and environment
+values. Callers comparing workloads still need to compare the source,
+command and other inputs separately.
+
 ### Compare remote phase timings
 
 Add `--timings` to `dot remote run` or `dot remote verify` to get one

@@ -343,15 +343,15 @@ func TestPoolRechecksCandidateBeforeUsingIt(t *testing.T) {
 	})
 	host, leases, err := d.admitPool(t.Context(), f.cfg, hosts, f.checkout, "repo", true, admitOptions{})
 	defer leases.Release()
-	if err != nil || host.Name != "beta" || alphaCalls != 2 {
-		t.Fatalf("host = %s, err = %v, alpha probes = %d", host.Name, err, alphaCalls)
+	if err != nil || host.Host != "beta" || alphaCalls != 2 {
+		t.Fatalf("host = %s, err = %v, alpha probes = %d", host.Host, err, alphaCalls)
 	}
 	pathRecorded := false
 	for _, held := range f.leases() {
 		if held.Host != "beta" {
 			t.Fatalf("failed candidate left a lease: %+v", held)
 		}
-		if held.Scope == PathScope(f.checkout) && held.Container == host.VerifyContainer("repo") {
+		if held.Scope == PathScope(f.checkout) && held.Container == host.host.VerifyContainer("repo") {
 			pathRecorded = true
 		}
 	}

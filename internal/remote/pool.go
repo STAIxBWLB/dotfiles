@@ -227,6 +227,16 @@ func (d Deps) poolReports(ctx context.Context, cfg Config, hosts []Host, rel str
 	return reports, nil
 }
 
+// An expectation already matched the read-only preview. Losing eligibility
+// during admission is transient and cannot select a different launch plan.
+func (p *poolProbe) requirePlannedImage(image poolImage) {
+	if p.State == "eligible" && p.image != image {
+		p.State, p.Reason = "busy", "planned image changed during admission; regenerate the launch plan"
+	} else if p.State == "ineligible" {
+		p.State = "busy"
+	}
+}
+
 func poolRank(reports []poolCandidate, verify bool) []poolCandidate {
 	var eligible []poolCandidate
 	for _, report := range reports {
@@ -264,17 +274,17 @@ func poolRefusal(checkout string, reports []poolCandidate) error {
 	return fmt.Errorf("%s; check `dot remote status` and the pool configuration", reason)
 }
 
-func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings) (Host, error) {
+func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings) (poolCandidate, error) {
 	defer timing.begin(phaseLoad)()
 	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
 	if err != nil {
-		return Host{}, err
+		return poolCandidate{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Host{}, err
+		return poolCandidate{}, err
 	}
 	if ranked := poolRank(reports, verify); len(ranked) > 0 {
-		return ranked[0].host, nil
+		return ranked[0], nil
 	}
-	return Host{}, poolRefusal(checkout, reports)
+	return poolCandidate{}, poolRefusal(checkout, reports)
 }

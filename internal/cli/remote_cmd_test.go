@@ -493,3 +493,47 @@ func TestRemoteHoldGPUMinFreeNeedsGPUs(t *testing.T) {
 		t.Fatalf("hold --gpu-min-free-mb without --gpus = %T %v", err, err)
 	}
 }
+
+func TestRemoteLaunchPlanCLI(t *testing.T) {
+	f := newRemoteCLIFixture(t)
+	f.writeConfig(t, "remote:\n"+
+		"  local_root: "+filepath.Join(f.home, "workspace")+"\n"+
+		"  default: buildbox\n"+
+		"  hosts:\n"+
+		"    buildbox:\n"+
+		"      ssh: fixture-destination\n"+
+		"      image:\n"+
+		"        ref: example.invalid/dev:1\n")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	ssh := "#!/bin/sh\ncase \"$*\" in\n" +
+		"  *'image inspect --format'*) echo '" + digest + " linux/amd64' ;;\n" +
+		"  *) echo 'unexpected ssh' >&2; exit 99 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(f.home, "bin", "ssh"), []byte(ssh), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, operation := range []string{"run", "verify"} {
+		t.Run(operation, func(t *testing.T) {
+			out, stderr, err := runDotForTest("remote", operation, "--plan", "--json", f.checkout)
+			if err != nil || stderr != "" {
+				t.Fatalf("plan: %v, stdout %q, stderr %q", err, out, stderr)
+			}
+			var plan remote.LaunchPlan
+			if err := json.Unmarshal([]byte(out), &plan); err != nil {
+				t.Fatalf("stdout is not a single launch plan: %v, %s", err, out)
+			}
+			if plan.Image != digest || plan.Operation != operation || plan.Host != "buildbox" ||
+				plan.Platform != "linux/amd64" || plan.PlanID == "" || plan.Version == "" ||
+				strings.Contains(out, "fixture-destination") {
+				t.Fatalf("unexpected plan: %s", out)
+			}
+			for _, flags := range [][]string{{"--plan"}, {"--plan", "--json", "--dry-run"}, {"--dry-run", "--expect-plan", plan.PlanID}} {
+				args := append([]string{"remote", operation}, flags...)
+				if _, _, err := runDotForTest(append(args, f.checkout)...); ErrorExitCode(err) != 2 {
+					t.Fatalf("flags %v: expected usage error, got %v", flags, err)
+				}
+			}
+		})
+	}
+}

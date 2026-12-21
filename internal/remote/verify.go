@@ -38,6 +38,7 @@ type VerifyOptions struct {
 	Home      string
 	Inputs    InputOptions
 	Timing    *Timings
+	Launch    LaunchOptions
 }
 
 // verifyAuthor names the throwaway commit --dirty writes, so it needs no git
@@ -448,10 +449,10 @@ func verifyInner(ref string, base baseRef, command []string) string {
 // VerifyCommand is the remote shell command a verify sends: the host user's
 // ids, then the container with the bare repo mounted read-only.
 func VerifyCommand(h Host, container, bare, ref string, base baseRef, command []string) string {
-	return verifyCommand(h, container, bare, ref, base, command, "", artifactMountSpec{})
+	return verifyCommand(h, container, bare, ref, base, command, "", artifactMountSpec{}, "")
 }
 
-func verifyCommand(h Host, container, bare, ref string, base baseRef, command []string, owner string, artifacts artifactMountSpec) string {
+func verifyCommand(h Host, container, bare, ref string, base baseRef, command []string, owner string, artifacts artifactMountSpec, platform string) string {
 	argv := []string{"--init", "--user", "0", "-i", "--name", container}
 	if owner != "" {
 		argv = append(argv, "--label", "net.staix.dot.remote-owner="+owner)
@@ -459,6 +460,7 @@ func verifyCommand(h Host, container, bare, ref string, base baseRef, command []
 	if h.CPUs > 0 {
 		argv = append(argv, "--cpus", fmt.Sprint(h.CPUs))
 	}
+	argv = appendLaunchPlatform(argv, platform)
 	argv = append(argv, "--memory", h.Memory)
 	for _, cache := range h.Caches {
 		argv = append(argv, "-v", h.Volume(cache.Name)+":"+cache.Target)
@@ -482,8 +484,10 @@ func bareInitScript(h Host, bare string) string {
 // Verify pushes the checkout's exact commit to an owner-only bare repo on the
 // host, checks it out fresh in a container beside the base branch and runs CMD
 // there. The ref is deleted afterwards on every path that pushed it.
-func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error {
+func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (result error) {
 	timing := opts.Timing
+	attempt := d.startLaunch("verify", opts.Launch)
+	defer func() { attempt.finish(ctx, d, result) }()
 	if !opts.Dirty && opts.Inputs.used() {
 		return fmt.Errorf("input budgeting and --artifact require verify --dirty; clean verify uses only HEAD")
 	}
@@ -507,6 +511,46 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		return err
 	}
 	project, _ := cfg.Match(checkout)
+	expect, err := readPlanExpectation(opts.Launch.Expect)
+	if err != nil {
+		return err
+	}
+	var candidate poolCandidate
+	var bare string
+	var base baseRef
+	var plan LaunchPlan
+	resolvePlan := func() (LaunchPlan, error) {
+		settings := effectiveLaunchSettings(h, opts.Wait, opts.Ignore, opts.Inputs)
+		settings.Dirty = opts.Dirty
+		return d.resolveVerifyLaunch(ctx, h, candidate.image, checkout, base, opts.Launch.Version, settings)
+	}
+	if opts.Launch.Plan || expect.id != "" {
+		if len(pool) > 0 {
+			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
+			if err != nil {
+				return err
+			}
+			h = candidate.host
+		}
+		attempt.host(h)
+		stop := timing.begin(phaseSnapshot)
+		bare, base, err = verifyTarget(ctx, checkout, project.Base)
+		stop()
+		if err != nil {
+			return err
+		}
+		plan, err = resolvePlan()
+		if err != nil {
+			return err
+		}
+		if opts.Launch.Plan {
+			return plan.write(d.out())
+		}
+		attempt.resolved(plan)
+		if err := expect.compare(plan); err != nil {
+			return err
+		}
+	}
 	command := opts.Command
 	if len(command) == 0 {
 		if project.Verify == "" {
@@ -514,15 +558,15 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		}
 		command = []string{project.Verify}
 	}
-	// The repository is read before the leases only for a dry run: a real job
-	// takes its leases and reads the host's load first, as a run does, so a
-	// busy path or a loaded host defers without touching git.
+	// A dry run previews without taking any leases. A plain execution
+	// still takes its leases before resolving the Git base.
 	if opts.DryRun {
 		if len(pool) > 0 {
-			h, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
+			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
 			if err != nil {
 				return err
 			}
+			h = candidate.host
 		}
 		container := h.VerifyContainer(rel)
 		if opts.Inputs.used() {
@@ -555,9 +599,15 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc,
 		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) }, Timing: timing,
 	}
+	attempt.host(h)
 	var leases *Leases
 	if len(pool) > 0 {
-		h, leases, err = d.admitPool(ctx, cfg, pool, checkout, rel, true, admissionOptions)
+		if expect.id != "" {
+			planned := candidate
+			admissionOptions.PlannedHost = &planned
+		}
+		candidate, leases, err = d.admitPool(ctx, cfg, pool, checkout, rel, true, admissionOptions)
+		h = candidate.host
 	} else {
 		admissionOptions.Container = h.VerifyContainer(rel)
 		leases, err = d.admit(ctx, h, admissionOptions)
@@ -566,6 +616,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		return err
 	}
 	defer timing.release(leases)
+	attempt.host(h)
 	container := h.VerifyContainer(rel)
 	var files dirtyInput
 	var artifacts artifactSet
@@ -581,13 +632,25 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 			artifacts.describe(d.errOut(), budget)
 		}
 	}
-	stop := timing.begin(phaseSnapshot)
-	bare, base, err := verifyTarget(ctx, checkout, project.Base)
-	stop()
-	if err != nil {
-		return err
+	if plan.PlanID == "" {
+		stop := timing.begin(phaseSnapshot)
+		bare, base, err = verifyTarget(ctx, checkout, project.Base)
+		stop()
+		if err != nil {
+			return err
+		}
+		if attempt != nil {
+			plan, err = resolvePlan()
+			if err != nil {
+				return err
+			}
+			attempt.resolved(plan)
+		}
 	}
-	stop = timing.begin(phaseReadiness)
+	if plan.PlanID != "" {
+		h.Ref = plan.imageRef()
+	}
+	stop := timing.begin(phaseReadiness)
 	err = d.prepareContainer(ctx, h, container, PathScope(checkout), true)
 	stop()
 	if err != nil {
@@ -611,7 +674,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	}
 	defer cleanupArtifacts()
 	ref := VerifyRef(rel, sha, d.nonce())
-	remoteCommand := verifyCommand(h, container, bare, ref, base, command, d.containerOwner(PathScope(checkout)), artifactMount)
+	remoteCommand := verifyCommand(h, container, bare, ref, base, command, d.containerOwner(PathScope(checkout)), artifactMount, plan.Platform)
 	stop = timing.begin(phaseReadiness)
 	_, err = d.capture(ctx, SSHArgv(h.SSH, bareInitScript(h, bare)), nil)
 	stop()
@@ -620,7 +683,11 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	}
 	refspecs := []string{"+" + sha + ":" + ref}
 	if base.Branch != "" {
-		refspecs = append(refspecs, "+"+base.Local+":"+VerifyBaseRef(ref))
+		source := base.Local
+		if plan.BaseCommit != "" {
+			source = plan.BaseCommit
+		}
+		refspecs = append(refspecs, "+"+source+":"+VerifyBaseRef(ref))
 	}
 	push := append([]string{"env", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "git", "-C", checkout, "push", "-q", "--no-verify",
 		h.SSH + ":" + path.Join(h.GitRoot, bare)}, refspecs...)
@@ -649,7 +716,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	}
 	fmt.Fprintf(d.errOut(), "dot remote: verifying %s at %s%s in %s on %s\n", rel, shortSHA(sha), what, container, h.Name)
 	started := d.now()
-	runErr := d.runTimedContainer(ctx, h, container, remoteCommand, timing)
+	runErr := d.runTimedContainer(ctx, h, container, remoteCommand, timing, attempt, plan.Image)
 	fmt.Fprintf(d.errOut(), "dot remote: verify %s %s finished in %s\n", rel, shortSHA(sha), d.now().Sub(started).Round(time.Second))
 	return runErr
 }

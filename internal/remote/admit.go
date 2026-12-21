@@ -20,12 +20,13 @@ type admitOptions struct {
 	Scope     string
 	Container string
 	// Busy explains a held Scope lease.
-	Busy      func(*admission.Lease) string
-	Cwd       string
-	Wait      time.Duration
-	Ignore    admission.IgnoreSet
-	IgnoreSrc string
-	Timing    *Timings
+	Busy        func(*admission.Lease) string
+	Cwd         string
+	Wait        time.Duration
+	Ignore      admission.IgnoreSet
+	IgnoreSrc   string
+	Timing      *Timings
+	PlannedHost *poolCandidate // Set only after the expectation matched before admission.
 }
 
 // srcScope is the lease scope of one third-party clone on one host. It is not
@@ -113,12 +114,12 @@ func (d Deps) admitFixedRun(ctx context.Context, h Host, checkout string, opts R
 
 // admitPool holds one checkout lease across candidates. Attempts that lose a
 // host slot race or the read-only recheck are discarded before remote mutation.
-func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, opts admitOptions) (Host, *Leases, error) {
+func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, opts admitOptions) (poolCandidate, *Leases, error) {
 	if d.Store == nil {
-		return Host{}, nil, fmt.Errorf("remote pool needs the local admission store; check `dot admit status`")
+		return poolCandidate{}, nil, fmt.Errorf("remote pool needs the local admission store; check `dot admit status`")
 	}
 	if opts.Ignore.Slot || opts.Ignore.RemoteLoad {
-		return Host{}, nil, fmt.Errorf("the remote pool requires slot and load checks; drop the ignore rules or select an explicit --host")
+		return poolCandidate{}, nil, fmt.Errorf("the remote pool requires slot and load checks; drop the ignore rules or select an explicit --host")
 	}
 	runner := d.Runner
 	if runner == nil {
@@ -126,14 +127,14 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 	}
 	self, err := admission.SelfLease(ctx, runner, checkout)
 	if err != nil {
-		return Host{}, nil, err
+		return poolCandidate{}, nil, err
 	}
 	deadline := time.Now().Add(opts.Wait)
 	stop := opts.Timing.begin(phasePathWait)
 	pathSlot, err := AcquirePath(ctx, d.Store, self, Host{}, checkout, opts.Wait)
 	stop()
 	if err != nil {
-		return Host{}, nil, err
+		return poolCandidate{}, nil, err
 	}
 	leases := &Leases{Path: pathSlot}
 	defer func() {
@@ -149,52 +150,68 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 	}
 
 	for {
-		host, reports, err := d.tryPoolHosts(budget, cfg, hosts, rel, verify, self, leases, opts.Timing)
+		chosen, reports, err := d.tryPoolHosts(budget, cfg, hosts, rel, verify, self, leases, opts)
 		if ctx.Err() != nil {
-			return Host{}, nil, ctx.Err()
+			return poolCandidate{}, nil, ctx.Err()
 		}
 		if budget.Err() != nil {
-			return Host{}, nil, deferFor(PathScope(checkout), "remote pool wait budget expired before a host could be admitted; check `dot remote status`", 2*time.Second)
+			return poolCandidate{}, nil, deferFor(PathScope(checkout), "remote pool wait budget expired before a host could be admitted; check `dot remote status`", 2*time.Second)
 		}
 		if err != nil {
-			return Host{}, nil, err
+			return poolCandidate{}, nil, err
 		}
 		if leases.Host != nil {
 			container := ""
 			if verify {
-				container = host.VerifyContainer(rel)
+				container = chosen.host.VerifyContainer(rel)
 			}
-			if err := pathSlot.SetRemoteTarget(host.Name, container); err != nil {
-				return Host{}, nil, err
+			if err := pathSlot.SetRemoteTarget(chosen.Host, container); err != nil {
+				return poolCandidate{}, nil, err
 			}
 			leases.stop = heartbeat(pathSlot, leases.Host)
-			return host, leases, nil
+			return chosen, leases, nil
 		}
 		refusal := poolRefusal(checkout, reports)
 		var deferred *Deferred
 		if !errors.As(refusal, &deferred) || time.Until(deadline) <= 0 {
-			return Host{}, nil, refusal
+			return poolCandidate{}, nil, refusal
 		}
 		delay := min(2*time.Second, time.Until(deadline))
 		select {
 		case <-ctx.Done():
-			return Host{}, nil, ctx.Err()
+			return poolCandidate{}, nil, ctx.Err()
 		case <-budget.Done():
-			return Host{}, nil, refusal
+			return poolCandidate{}, nil, refusal
 		case <-time.After(delay):
 			if budget.Err() != nil {
-				return Host{}, nil, refusal
+				return poolCandidate{}, nil, refusal
 			}
 		}
 	}
 }
 
-func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool, self admission.Lease, leases *Leases, timing *Timings) (Host, []poolCandidate, error) {
+func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool, self admission.Lease, leases *Leases, opts admitOptions) (poolCandidate, []poolCandidate, error) {
+	timing := opts.Timing
 	stop := timing.begin(phaseLoad)
 	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
 	stop()
 	if err != nil {
-		return Host{}, nil, err
+		return poolCandidate{}, nil, err
+	}
+	reference := reports[0].image
+	if planned := opts.PlannedHost; planned != nil {
+		var selected []poolCandidate
+		for _, report := range reports {
+			if report.Host == planned.Host {
+				report.requirePlannedImage(planned.image)
+				selected = []poolCandidate{report}
+				break
+			}
+		}
+		if len(selected) == 0 {
+			return poolCandidate{}, nil, fmt.Errorf("the planned host is no longer configured in the pool; regenerate the launch plan")
+		}
+		reports = selected
 	}
 	for _, candidate := range poolRank(reports, verify) {
 		if ctx.Err() != nil {
@@ -206,7 +223,7 @@ func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel st
 		if err != nil {
 			var deferred *Deferred
 			if !errors.As(err, &deferred) {
-				return Host{}, reports, err
+				return poolCandidate{}, reports, err
 			}
 			candidate.State, candidate.Reason = "busy", "the host slot was taken during admission"
 		} else {
@@ -215,16 +232,19 @@ func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel st
 			probe := d.probePoolHost(ctx, candidate.host, rel, verify)
 			stop()
 			probe.LiveSlots, probe.StaleSlots = candidate.LiveSlots, candidate.StaleSlots
-			probe.assess(candidate.host, *cfg.Pool, reports[0].image)
+			probe.assess(candidate.host, *cfg.Pool, reference)
+			if planned := opts.PlannedHost; planned != nil {
+				probe.requirePlannedImage(planned.image)
+			}
 			if probe.State == "eligible" {
-				return candidate.host, reports, nil
+				return poolCandidate{candidate.host, probe}, reports, nil
 			}
 			stop = timing.begin(phaseCleanup)
 			err := slot.Release()
 			stop()
 			if err != nil {
 				timing.noteCleanup(1)
-				return Host{}, reports, err
+				return poolCandidate{}, reports, err
 			}
 			leases.Host = nil
 			candidate.poolProbe = probe
@@ -236,7 +256,7 @@ func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel st
 			}
 		}
 	}
-	return Host{}, reports, nil
+	return poolCandidate{}, reports, nil
 }
 
 // preflightTemplate asks the host, read-only, about one container name and the
@@ -301,7 +321,11 @@ fi`
 func (d Deps) prepareContainer(ctx context.Context, h Host, container, scope string, verify bool) error {
 	script := fmt.Sprintf(preflightTemplate, ShellQuote(container), ShellQuote(h.Runtime), ShellQuote(h.Image()))
 	if verify {
-		script += "\n" + fmt.Sprintf(verifyIdentityTemplate, ShellQuote(h.Runtime), ShellQuote(h.Image()))
+		imageArg := ShellQuote(h.Image())
+		if digestPattern.MatchString(h.Image()) || h.Runtime == "podman" && planIDPattern.MatchString(h.Image()) {
+			imageArg = "--pull=never " + imageArg
+		}
+		script += "\n" + fmt.Sprintf(verifyIdentityTemplate, ShellQuote(h.Runtime), imageArg)
 	}
 	out, err := d.capture(ctx, SSHArgv(h.SSH, script), nil)
 	if err != nil {
@@ -390,13 +414,14 @@ func (seen containerPreflight) checkImage(h Host, verify bool) error {
 // end into dot's: the command's own status, 128+signal after removing the
 // container on an interrupt, and a removal after ssh's own 255.
 func (d Deps) runContainer(ctx context.Context, h Host, container, remoteCommand string) error {
-	return d.runTimedContainer(ctx, h, container, remoteCommand, nil)
+	return d.runTimedContainer(ctx, h, container, remoteCommand, nil, nil, "")
 }
 
-func (d Deps) runTimedContainer(ctx context.Context, h Host, container, remoteCommand string, timing *Timings) error {
+func (d Deps) runTimedContainer(ctx context.Context, h Host, container, remoteCommand string, timing *Timings, attempt *launchAttempt, image string) error {
 	stop := timing.begin(phaseExecution)
 	exit, sig, err := d.ex()(ctx, SSHArgv(h.SSH, remoteCommand), d.in(), d.out(), d.errOut())
 	stop()
+	attempt.observe(image, exit, sig, err)
 	if err != nil {
 		return err
 	}
