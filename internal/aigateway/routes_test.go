@@ -227,7 +227,29 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			write("connections.json", conns)
 		case r.Method == "GET" && path == "/api/combos":
-			emit(map[string]any{"combos": read("combos.json")})
+			combos := read("combos.json")
+			// 3.8.55 recomputes hiddenMembers on every GET
+			// (chunks/92185.js); "derive-hidden" mimics that.
+			if _, err := os.Stat(filepath.Join(dir, "derive-hidden")); err == nil {
+				list, _ := combos.([]any)
+				for _, c := range list {
+					m := c.(map[string]any)
+					m["hiddenMembers"] = []any{fmt.Sprint(len(anyList(m["models"])))}
+				}
+			}
+			emit(map[string]any{"combos": combos})
+		case r.Method == "GET" && path == "/api/system/version":
+			// The fixture runs 3.8.55 unless "running-version" says
+			// otherwise; "unknown" answers 404 as a server without it.
+			v, err := os.ReadFile(filepath.Join(dir, "running-version"))
+			if err != nil {
+				v = []byte("3.8.55")
+			}
+			if strings.TrimSpace(string(v)) == "unknown" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			emit(map[string]any{"current": strings.TrimSpace(string(v))})
 		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/") && func() bool {
 			_, err := os.Stat(filepath.Join(dir, "patch-status"))
 			return err == nil
@@ -1270,11 +1292,14 @@ func TestPreflightGuardsPlainHTTPWithOrWithoutToken(t *testing.T) {
 func TestNodeSetURLRefusesHeaderLossBefore3855(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"X-Conn":"own"}}}]`, 0600)
-	f.t.Entry.Version = "3.8.53"
-	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err == nil || !strings.Contains(err.Error(), "custom headers") || strings.Contains(f.requests(t), "PUT ") {
-		t.Fatalf("3.8.53 would erase headers, so the write must stop before the PUT: %v", err)
-	}
 	f.t.Entry.Version = "3.8.55"
+	for _, running := range []string{"unknown", "3.8.53"} {
+		put(t, filepath.Join(f.dir, "running-version"), running, 0600)
+		if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err == nil || !strings.Contains(err.Error(), "custom headers") || strings.Contains(f.requests(t), "PUT ") {
+			t.Fatalf("running %q with pin 3.8.55 would or might erase headers, so the write must stop before the PUT: %v", running, err)
+		}
+	}
+	put(t, filepath.Join(f.dir, "running-version"), "3.8.55", 0600)
 	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err != nil {
 		t.Fatalf("3.8.55 keeps headers when they are omitted: %v", err)
 	}
@@ -1312,5 +1337,22 @@ func TestNodeSetURLRefusesBareQueryOrFragment(t *testing.T) {
 		if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", raw, true); err == nil {
 			t.Fatalf("%q must be refused", raw)
 		}
+	}
+}
+
+func TestComboSetIgnoresDerivedHiddenMembers(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "derive-hidden"), "", 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g2/qwen"}, false); err != nil {
+		t.Fatalf("hiddenMembers is recomputed on every GET, so a changed value is not a read-back mismatch: %v", err)
+	}
+}
+
+func TestNodeSetURLRefusesSystemOneNode(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	nodes := load(t, filepath.Join(f.dir, "nodes.json"))
+	put(t, filepath.Join(f.dir, "nodes.json"), strings.Replace(nodes, `"id":"gpu1"`, `"id":"gpu1","type":"systemone-compatible"`, 1), 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "System One") || strings.Contains(f.requests(t), "PUT ") {
+		t.Fatalf("a System One node update leaves connection URLs stale, so it must be refused before the PUT: %v", err)
 	}
 }

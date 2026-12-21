@@ -316,6 +316,12 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		return res, err
 	}
 	res.Before = nodeFrom(before, conns)
+	// OmniRoute 3.8.55 (app/api/provider-nodes/[id]/route.js, PUT) sends a
+	// systemone-compatible node to a node-only update, so attached
+	// connections would keep the old base URL.
+	if str(before, "type") == "systemone-compatible" {
+		return res, fmt.Errorf("node %s is a System One node, whose URL update leaves its connections on the old URL. Change the URL in the OmniRoute dashboard", id)
+	}
 	// The server stores an Anthropic-compatible URL without a trailing
 	// /messages; compare and report the URL it will store.
 	stored := normalizeNodeURL(str(before, "type"), id, baseURL)
@@ -329,9 +335,17 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// Omitting customHeaders preserves headers only from 3.8.55 on. Earlier
 	// releases (3.8.53 checked) store an omitted header set as null and copy
 	// it over every attached connection's headers, so refuse before the PUT
-	// when there is anything to lose.
-	if compareVersion(t.Entry.Version, "3.8.55") < 0 && hasHeaders(before, connRows, id) {
-		return res, fmt.Errorf("node %s or one of its connections has custom headers, which OmniRoute %s would erase on this update. Upgrade the gateway to 3.8.55 or later, or change the URL in the OmniRoute dashboard", id, t.Entry.Version)
+	// when there is anything to lose and the running server (not the pin,
+	// which may be ahead of it) is not shown to be 3.8.55 or later.
+	if hasHeaders(before, connRows, id) {
+		running := m.runningVersion(ctx, t)
+		if running == "" || compareVersion(running, "3.8.55") < 0 {
+			shown := running
+			if shown == "" {
+				shown = "of unknown version"
+			}
+			return res, fmt.Errorf("node %s or one of its connections has custom headers, which the running OmniRoute (%s) may erase on this update. Upgrade the gateway to 3.8.55 or later and restart it, or change the URL in the OmniRoute dashboard", id, shown)
+		}
 	}
 	if str(body, "name") == "" || str(body, "prefix") == "" {
 		return res, fmt.Errorf("node %s has no name or prefix to keep. Check it in the OmniRoute dashboard", id)
@@ -636,7 +650,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	}
 	res.After = got.Targets
 	if !slices.Equal(got.Targets, targets) || !stepsKept(models, anyList(got.raw["models"])) ||
-		!sameExcept(combo.raw, got.raw, "models", "routes", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") ||
+		!sameExcept(combo.raw, got.raw, "models", "routes", "updatedAt", "updated_at", "computed_context_length", "computedContextLength", "hiddenMembers") ||
 		!routesKept(combo.raw["routes"], got.raw["routes"], models) {
 		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
@@ -852,4 +866,17 @@ func normalJSON(v any) any {
 	var out any
 	_ = json.Unmarshal(data, &out)
 	return out
+}
+
+// runningVersion asks the server which release it runs. OmniRoute 3.8.55
+// returns it as "current" from GET /api/system/version
+// (app/api/system/version/route.js). Any failure yields "", which callers
+// treat as unknown.
+func (m *Manager) runningVersion(ctx context.Context, t Target) string {
+	v, err := m.api(ctx, t, http.MethodGet, "/api/system/version", nil)
+	if err != nil {
+		return ""
+	}
+	row, _ := v.(map[string]any)
+	return strings.TrimPrefix(str(row, "current"), "v")
 }

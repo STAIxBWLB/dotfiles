@@ -26,7 +26,7 @@ dot ai gateway routes --json
       --color string           color output: auto, always or never (default "auto")
       --config string          path to custom config YAML
       --dry-run[=true|false]   show what would be done without executing
-      --gateway string         gateway name (defaults to ai.gateways.default; service commands also fall back to the enrolled service)
+      --gateway string         gateway name (defaults to ai.gateways.default; start, stop, restart and logs use the gateway enrolled on this machine)
       --home string            override home directory (for admin setup of other users)
       --verbose[=true|false]   show library and debug logs on stderr
       --yes[=true|false]       unattended mode (skip all prompts)
