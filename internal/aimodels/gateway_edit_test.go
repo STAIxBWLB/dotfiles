@@ -2,8 +2,12 @@ package aimodels
 
 import (
 	"context"
+	"errors"
+
 	"os"
 	"path/filepath"
+	"slices"
+
 	"strings"
 	"testing"
 )
@@ -118,5 +122,340 @@ func TestGatewayMoveOnlyChangesExactURL(t *testing.T) {
 	}
 	if got := readGatewayFixture(t, loc); got != "locations:\n  "+next+": Gateway\n  https://new.example: Lab\n" {
 		t.Fatalf("unexpected location map edit: %s", got)
+	}
+}
+
+func TestGatewayMoveEditsAgentURLsAndListsCredentialFields(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range []string{"QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(key, "")
+	}
+	const old, next = "https://old.example", "https://new.example/v1"
+	qwen := writeGatewayFixture(t, home, ".qwen/settings.json", `{
+ "model":{"baseUrl":"https://old.example"},
+ "security":{"auth":{"apiKey":"fixture-qwen-auth"}},
+ "modelProviders":{"openai":[{"baseUrl":"https://old.example","envKey":"FIXTURE_QWEN"}]}
+}`)
+	pi := writeGatewayFixture(t, home, ".pi/agent/models.json", `{
+ "providers":{"gateway":{"models":[{"id":"a","baseUrl":"https://old.example"}]}}
+}`)
+	jcode := writeGatewayFixture(t, home, ".jcode/config.toml", "[providers.g]\nbase_url = 'https://old.example'\nenv_file = '.env'\n")
+	openCode := writeGatewayFixture(t, home, ".config/opencode/opencode.jsonc", `{
+ "provider":{
+  "gateway":{"options":{"baseURL":"https://old.example","apiKey":"fixture-opencode","headers":{"X-Test":"fixture-header"}}},
+  "external":{"options":{"baseURL":"https://old.example/other"}}
+ }
+}`)
+	writeGatewayFixture(t, home, ".config/opencode/config.json", `{"model":"external/example"}`)
+	cfg := writeGatewayFixture(t, home, ".config/dotfiles/config.yaml", "ai:\n  gateways:\n    lab:\n      url: "+old+"\n")
+	loc := writeGatewayFixture(t, home, ".config/dotfiles/ai-locations.yaml", "locations:\n  "+old+": Lab\n")
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: loc}, nil, GatewayEditRequest{
+		Action: "move", Old: old, New: next, Gateway: "lab", GatewayFile: cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, field := range plan.Fields {
+		if field.KeyReference {
+			keys[field.Field] = true
+		}
+	}
+	for _, key := range []string{"/security/auth/apiKey", "/modelProviders/openai/0/envKey", "/providers/g/env_file", "/provider/gateway/options/apiKey", "/provider/gateway/options/headers"} {
+		if !keys[key] {
+			t.Errorf("missing key reference %s", key)
+		}
+	}
+	if _, err := ApplyGatewayEdits(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{qwen, pi, jcode, openCode} {
+		if got := readGatewayFixture(t, file); !strings.Contains(got, next) {
+			t.Errorf("%s has no moved URL: %s", file, got)
+		}
+	}
+	if got := readGatewayFixture(t, openCode); !strings.Contains(got, "fixture-opencode") ||
+		!strings.Contains(got, "fixture-header") || !strings.Contains(got, old+"/other") {
+		t.Fatal("Move changed a credential or a URL with a shared prefix")
+	}
+	if got := readGatewayFixture(t, loc); got != "locations:\n  https://new.example: Lab\n" {
+		t.Fatalf("moved server key should use the report origin: %s", got)
+	}
+}
+
+func TestGatewayEditPlanRefusesUnsafeInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, content, want  string
+		action, location, nameFlag string
+		override                   bool
+		directory                  bool
+		readOnly                   bool
+	}{
+		{name: "relative agent home", override: true, want: "QWEN_HOME is relative"},
+		{name: "agent config directory", file: ".qwen/settings.json", directory: true, want: "regular file"},
+		{name: "unreadable JSON", file: ".qwen/settings.json", content: "{", want: "config did not parse"},
+		{name: "unreadable TOML", file: ".jcode/config.toml", content: "[missing", want: "config did not parse"},
+		{name: "inline TOML change unsupported", file: ".jcode/config.toml", content: "provider = { default_model = 'old' }", want: "missing or ambiguous"},
+		{name: "read-only agent", file: ".qwen/settings.json", content: `{"model":{"name":"old"}}`, readOnly: true, want: "writable regular file"},
+		{name: "OpenCode outside V1", file: ".config/opencode/opencode.json", content: `{"agents":{}}`, want: "agents"},
+		{name: "read-only OpenCode", file: ".config/opencode/opencode.json", content: `{"model":"agent/old"}`, readOnly: true, want: "writable regular file"},
+		{name: "invalid location map", file: ".config/dotfiles/ai-locations.yaml", content: "locations: x", want: "invalid location map"},
+		{name: "duplicate location key", file: ".config/dotfiles/ai-locations.yaml", content: "locations: {old: Lab, new: Rack}", want: "already contains"},
+		{name: "aliased location key", file: ".config/dotfiles/ai-locations.yaml", content: "locations:\n  &old old: Lab\n  fallback: *old\n", want: "shared through"},
+		{name: "shared location entries", file: ".config/dotfiles/ai-locations.yaml", content: "locations: {<<: {old: Lab}}", want: "old"},
+		{name: "shared new name", file: ".config/dotfiles/ai-locations.yaml", content: "locations: {source: &shared Lab, new: *shared}", nameFlag: "new name", want: "new"},
+		{name: "shared server label", file: ".config/dotfiles/ai-locations.yaml", content: "locations: {source: &shared Lab, old: *shared}", action: "replace-server", location: "Rack", want: "old"},
+		{name: "missing gateway file", action: "move", want: "config did not parse"},
+		{name: "gateway file directory", action: "move", file: ".config/dotfiles/config.yaml", directory: true, want: "regular file"},
+		{name: "bad gateway YAML", action: "move", file: ".config/dotfiles/config.yaml", content: "ai: [", want: "config did not parse"},
+		{name: "inherited gateway", action: "move", file: ".config/dotfiles/config.yaml", content: "ai: {gateways: {<<: {lab: {url: old}}}}", want: "missing or ambiguous"},
+		{name: "absent gateway", action: "move", file: ".config/dotfiles/config.yaml", content: "ai: {gateways: {test: {url: old}}}", want: "missing or ambiguous"},
+		{name: "different gateway URL", action: "move", file: ".config/dotfiles/config.yaml", content: "ai: {gateways: {lab: {url: different}}}", want: "missing or ambiguous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			opts := Options{Home: home, LocationFile: filepath.Join(home, ".config/dotfiles/ai-locations.yaml")}
+			if tc.directory {
+				if err := os.MkdirAll(filepath.Join(home, tc.file), 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.file != "" {
+				file := writeGatewayFixture(t, home, tc.file, tc.content)
+				if tc.readOnly {
+					if err := os.Chmod(file, 0400); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			env := func(key string) string {
+				if tc.override && key == "QWEN_HOME" {
+					return "relative"
+				}
+				return ""
+			}
+			action := tc.action
+			if action == "" {
+				action = "replace-model"
+			}
+			_, err := PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{
+				Action: action, Old: "old", New: "new", Name: tc.nameFlag, Location: tc.location, LocationKeys: []string{"old"},
+				Gateway: "lab", GatewayFile: filepath.Join(home, ".config/dotfiles/config.yaml"),
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			if tc.file != "" && !tc.directory && readGatewayFixture(t, filepath.Join(home, tc.file)) != tc.content {
+				t.Fatal("plan changed the fixture")
+			}
+		})
+	}
+}
+
+func TestGatewayLocationPlansCreateAndRelabel(t *testing.T) {
+	home := t.TempDir()
+	opts := Options{Home: home, LocationFile: filepath.Join(home, ".config/dotfiles/ai-locations.yaml")}
+	env := func(string) string { return "" }
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := PlanGatewayEdits(canceled, opts, env, GatewayEditRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled plan: %v", err)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{Action: "replace-server"})
+	if err != nil || len(plan.Fields) != 0 {
+		t.Fatalf("server replacement without labels: %v, %v", plan.Fields, err)
+	}
+	plan, err = PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{
+		Action: "replace-model", Old: "old", New: "new", Name: "New",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changes, err := ApplyGatewayEdits(t.Context(), plan); err != nil || len(changes) != 1 || changes[0].Backup != "" {
+		t.Fatalf("new label map has no original to back up: %v, %v", changes, err)
+	}
+	if _, err := ApplyGatewayEdits(t.Context(), plan); err == nil || !strings.Contains(err.Error(), "changed since discovery") {
+		t.Fatalf("replaying a creation should refuse the existing map: %v", err)
+	}
+	plan, err = PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{
+		Action: "replace-server", Location: "Rack", LocationKeys: []string{"new", "missing"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyGatewayEdits(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGatewayFixture(t, opts.LocationFile); !strings.Contains(got, "location: Rack") || strings.Contains(got, "missing:") {
+		t.Fatalf("unexpected relabeling: %s", got)
+	}
+}
+
+func TestGatewayApplyChecksOriginalBytesAndPaths(t *testing.T) {
+	for _, change := range []string{"bytes", "symlink"} {
+		t.Run(change, func(t *testing.T) {
+			home := t.TempDir()
+			original := `{"model":{"name":"old"}}`
+			target := writeGatewayFixture(t, home, "config-data/qwen.json", original)
+			path := filepath.Join(home, ".qwen/settings.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: filepath.Join(home, "missing.yaml")}, func(string) string { return "" }, GatewayEditRequest{
+				Action: "replace-model", Old: "old", New: "new",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "bytes" {
+				writeGatewayFixture(t, home, "config-data/qwen.json", original+"\n")
+			} else {
+				other := writeGatewayFixture(t, home, "config-data/other.json", original)
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(other, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if results, err := ApplyGatewayEdits(t.Context(), plan); err == nil || len(results) != 0 {
+				t.Fatalf("apply did not refuse drift: %v, %v", results, err)
+			}
+			if backups, err := filepath.Glob(target + ".bak-*"); err != nil || len(backups) != 0 {
+				t.Fatalf("a drift refusal created backups: %v, %v", backups, err)
+			}
+		})
+	}
+}
+
+func TestGatewayApplyRefusesLockedTarget(t *testing.T) {
+	home := t.TempDir()
+	path := writeGatewayFixture(t, home, ".qwen/settings.json", `{"model":{"name":"old"}}`)
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: filepath.Join(home, "missing.yaml")}, func(string) string { return "" }, GatewayEditRequest{
+		Action: "replace-model", Old: "old", New: "new",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockModelDirectory(t.Context(), path, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if changes, err := ApplyGatewayEdits(ctx, plan); !errors.Is(err, context.Canceled) || len(changes) != 0 {
+		t.Fatalf("a canceled lock wait should refuse without writes: %v, %v", changes, err)
+	}
+}
+
+func TestGatewayLabelCreationChecksItsTargetAgain(t *testing.T) {
+	home := t.TempDir()
+	loc := filepath.Join(home, "labels.yaml")
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: loc}, func(string) string { return "" }, GatewayEditRequest{
+		Action: "replace-model", Old: "old", New: "new", Name: "New",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := writeGatewayFixture(t, home, "new-target.yaml", "locations: {new: Lab}")
+	if err := os.Symlink(target, loc); err != nil {
+		t.Fatal(err)
+	}
+	if changes, err := ApplyGatewayEdits(t.Context(), plan); err == nil || !strings.Contains(err.Error(), "changed since discovery") || len(changes) != 0 {
+		t.Fatalf("new symlink target should refuse without writes: %v, %v", changes, err)
+	}
+	if err := os.Chmod(target, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if changes, err := ApplyGatewayEdits(t.Context(), plan); err == nil || !strings.Contains(err.Error(), "writable regular file") || len(changes) != 0 {
+		t.Fatalf("read-only symlink target should refuse without writes: %v, %v", changes, err)
+	}
+}
+
+func TestGatewayReplacementLeavesUnrelatedLabelsAndReferencesAlone(t *testing.T) {
+	home := t.TempDir()
+	locations := writeGatewayFixture(t, home, "locations.yaml", "locations: {unrelated: Lab}")
+	opencode := writeGatewayFixture(t, home, ".config/opencode/config.json", `{
+ "model":"gateway/unrelated",
+ "enabled_providers":["gateway"],
+ "command":{"check":{"model":"gateway/old"}}
+}`)
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: locations}, func(string) string { return "" }, GatewayEditRequest{
+		Action: "replace-model", Old: "old", New: "new",
+	})
+	if err != nil || len(plan.Fields) != 0 {
+		t.Fatalf("unrelated fields entered the plan: %v, %v", plan.Fields, err)
+	}
+	if got := readGatewayFixture(t, opencode); !strings.Contains(got, "gateway/old") {
+		t.Fatal("command references are outside replacement scope")
+	}
+}
+
+func TestGatewayLabelCreationRefusesBadParentOrLock(t *testing.T) {
+	home := t.TempDir()
+	loc := filepath.Join(home, "locations.yaml")
+	env := func(string) string { return "" }
+	opts := Options{Home: home, LocationFile: loc}
+	request := GatewayEditRequest{Action: "replace-model", Old: "old", New: "new", Name: "New"}
+	if err := os.Symlink(filepath.Join(home, "missing-directory", "locations.yaml"), loc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PlanGatewayEdits(t.Context(), opts, env, request); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("the location map symlink cannot create an absent target directory: %v", err)
+	}
+	if err := os.Remove(loc); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), opts, env, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockModelDirectory(t.Context(), loc, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ApplyGatewayEdits(ctx, plan); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the location map cannot be created while its directory is locked: %v", err)
+	}
+}
+
+func TestGatewayReplacementLeavesOpenCodeMarkdownDiagnosticsIntact(t *testing.T) {
+	home := t.TempDir()
+	opts := Options{Home: home, LocationFile: filepath.Join(home, "locations.yaml")}
+	env := func(string) string { return "" }
+	writeGatewayFixture(t, home, ".config/opencode/opencode.json", `{
+ "model":"gateway/old",
+ "provider":{"gateway":{"options":{"baseURL":"https://gateway.example"},"models":{"old":{},"new":{}}}}
+}`)
+	const markdown = "---yaml\nmodel: gateway/old\n"
+	agent := writeGatewayFixture(t, home, ".config/opencode/agents/broken.md", markdown)
+	loop := filepath.Join(filepath.Dir(agent), "directory-link")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{Action: "replace-model", Old: "old", New: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyGatewayEdits(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGatewayFixture(t, agent); got != markdown {
+		t.Fatal("replacement changed the Markdown file")
+	}
+	report, err := ShowOpenCodeProviders(opts, env, "gateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{agent, loop} {
+		if !slices.ContainsFunc(report.Warnings, func(warning error) bool { return strings.Contains(warning.Error(), file) }) {
+			t.Errorf("OpenCode should still report the invalid Markdown scan at %s", file)
+		}
 	}
 }

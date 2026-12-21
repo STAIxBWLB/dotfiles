@@ -128,8 +128,9 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 		} else if r.match(main, []string{"model"}, "baseUrl") {
 			r.key(gatewayObject(gatewayObject(root["security"])["auth"]), []string{"security", "auth"}, "apiKey", "envKey")
 		}
-		for family, entries := range mapsByKey(gatewayObject(root["modelProviders"])) {
-			for i, entry := range gatewayArray(entries) {
+		providers := gatewayObject(root["modelProviders"])
+		for _, family := range slices.Sorted(maps.Keys(providers)) {
+			for i, entry := range gatewayArray(providers[family]) {
 				row := gatewayObject(entry)
 				path := []string{"modelProviders", family, strconv.Itoa(i)}
 				if model {
@@ -143,8 +144,9 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 		if filepath.Base(r.path) == "settings.json" {
 			r.match(root, nil, "defaultModel")
 		} else {
-			for provider, value := range mapsByKey(gatewayObject(root["providers"])) {
-				entry := gatewayObject(value)
+			providers := gatewayObject(root["providers"])
+			for _, provider := range slices.Sorted(maps.Keys(providers)) {
+				entry := gatewayObject(providers[provider])
 				path := []string{"providers", provider}
 				changed := !model && r.match(entry, path, "baseUrl")
 				for i, row := range gatewayArray(entry["models"]) {
@@ -163,8 +165,9 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 		if model {
 			r.match(gatewayObject(root["provider"]), []string{"provider"}, "default_model")
 		}
-		for provider, value := range mapsByKey(gatewayObject(root["providers"])) {
-			entry := gatewayObject(value)
+		providers := gatewayObject(root["providers"])
+		for _, provider := range slices.Sorted(maps.Keys(providers)) {
+			entry := gatewayObject(providers[provider])
 			path := []string{"providers", provider}
 			if model {
 				r.match(entry, path, "default_model")
@@ -176,6 +179,10 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 			}
 		}
 	}
+	return r.apply(plan)
+}
+
+func (r *gatewayConfigReader) apply(plan *GatewayEditPlan) error {
 	if len(r.edits) == 0 {
 		return nil
 	}
@@ -190,17 +197,6 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 	return plan.add(r.path, r.data, next)
 }
 
-// mapsByKey iterates config sections in stable order for a reproducible plan.
-func mapsByKey(values map[string]any) func(func(string, any) bool) {
-	return func(yield func(string, any) bool) {
-		for _, key := range slices.Sorted(maps.Keys(values)) {
-			if !yield(key, values[key]) {
-				return
-			}
-		}
-	}
-}
-
 func gatewayObject(value any) map[string]any {
 	obj, _ := value.(map[string]any)
 	return obj
@@ -208,11 +204,6 @@ func gatewayObject(value any) map[string]any {
 
 func gatewayArray(value any) []any {
 	arr, _ := value.([]any)
-	if tables, ok := value.([]map[string]any); ok {
-		for _, row := range tables {
-			arr = append(arr, row)
-		}
-	}
 	return arr
 }
 
@@ -251,7 +242,7 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 		return err
 	}
 	for _, layer := range layers {
-		var patches []configPatch
+		reader := gatewayConfigReader{path: layer.path, data: layer.data, dialect: openCodeJSONC, request: request}
 		if request.Action == "replace-model" {
 			for _, ref := range layer.references {
 				if !ref.model || (len(ref.path) > 1 && ref.path[0] != "agent") || !gatewayModelMatches(ref.value, request.Old) {
@@ -262,8 +253,8 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 					provider, _, _ := strings.Cut(ref.value, "/")
 					newID = provider + "/" + newID
 				}
-				patches = append(patches, configPatch{ref.node.configSpan, jsonConfigString(newID)})
-				p.field(layer.path, ref.path)
+				field := len(ref.path) - 1
+				reader.edits = append(reader.edits, configValueEdit{ref.path[:field], ref.path[field], newID})
 			}
 		} else {
 			for _, id := range slices.Sorted(maps.Keys(layer.providers)) {
@@ -273,26 +264,15 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 				}
 				path := []string{"provider", id, "options"}
 				entry := layer.tree.children["provider"].children[id].children["options"]
-				patches = append(patches, jsonFieldPatch(entry, "baseURL", request.New))
-				p.field(layer.path, append(slices.Clone(path), "baseURL"))
+				reader.edits = append(reader.edits, configValueEdit{path, "baseURL", request.New})
 				for _, key := range []string{"apiKey", "headers"} {
 					if entry.children[key] != nil {
-						p.Fields = append(p.Fields, GatewayField{layer.path, configPointer(append(slices.Clone(path), key)), true})
+						reader.keys = append(reader.keys, GatewayField{layer.path, configPointer(append(slices.Clone(path), key)), true})
 					}
 				}
 			}
 		}
-		if len(patches) == 0 {
-			continue
-		}
-		next, err := applyConfigPatches(layer.data, patches)
-		if err != nil {
-			return configNameError(layer.path, err)
-		}
-		if _, err := readOpenCodeLayer(layer.path, next); err != nil {
-			return err
-		}
-		if err := p.add(layer.path, layer.data, next); err != nil {
+		if err := reader.apply(p); err != nil {
 			return err
 		}
 	}
