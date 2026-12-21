@@ -84,7 +84,7 @@ const sshFailureStatus = 255
 // nothing but the command's own output comes back.
 func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result error) {
 	timing := opts.Timing
-	attempt := d.startLaunch("run", opts.Launch)
+	attempt := startLaunch("run", opts.Launch)
 	defer func() { attempt.finish(ctx, d, result) }()
 	path, err := d.checkoutPath(ctx, opts.Path)
 	if err != nil {
@@ -324,10 +324,12 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	extra := opts.Extras()
 	extra.artifacts = artifactMount
 	extra.platform = plan.Platform
+	argv := RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, extra))
 	stop = timing.begin(phaseExecution)
-	exit, sig, runErr := d.ex()(ctx, RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, extra)), d.in(), d.out(), d.errOut())
+	attempt.startExecution(d)
+	exit, sig, runErr := d.ex()(ctx, argv, d.in(), d.out(), d.errOut())
 	stop()
-	attempt.observe(plan.Image, exit, sig, runErr)
+	attempt.observe(d, plan.Image, exit, sig, runErr)
 	if runErr != nil {
 		return runErr
 	}
@@ -356,7 +358,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 			exit, container)}
 	}
 	if exit != 0 {
-		return &ExitCode{Code: exit, Err: fmt.Errorf("remote command exited with status %d", exit)}
+		return remoteCommandFailed(exit, expect.id != "")
 	}
 	return nil
 }

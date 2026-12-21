@@ -23,6 +23,7 @@ const (
 	launchCancelledState = "cancelled" //nolint:misspell // #681 specifies this JSON value.
 	launchProbeTimeout   = 30 * time.Second
 	maxPlanFileSize      = 64 << 10
+	planMismatchExit     = 78
 )
 
 // LaunchOptions controls plan output, a stateless expectation, and the optional
@@ -226,7 +227,16 @@ type PlanMismatch struct {
 }
 
 func (e *PlanMismatch) Error() string { return e.message }
-func (e *PlanMismatch) ExitCode() int { return 78 }
+func (e *PlanMismatch) ExitCode() int { return planMismatchExit }
+
+// With an expectation, 78 is reserved for a refusal before admission. The
+// receipt still records the original status from the container.
+func remoteCommandFailed(exit int, expecting bool) *ExitCode {
+	if expecting && exit == planMismatchExit {
+		return &ExitCode{Code: 1, Err: fmt.Errorf("remote command exited with status %d (reserved for plan mismatch; returning status 1)", exit)}
+	}
+	return &ExitCode{Code: exit, Err: fmt.Errorf("remote command exited with status %d", exit)}
+}
 
 func (e planExpectation) compare(current LaunchPlan) error {
 	if e.id == "" || current.PlanID == e.id {
@@ -277,29 +287,28 @@ func planFields(plan LaunchPlan) map[string]string {
 
 // LaunchReceipt records only information the launch itself could observe.
 type LaunchReceipt struct {
-	Schema    string    `json:"schema"`
-	Operation string    `json:"operation"`
-	Host      string    `json:"host"`
-	PlanID    *string   `json:"plan_id"`
-	Image     *string   `json:"image_digest"`
-	Exit      *int      `json:"exit_status"`
-	Started   time.Time `json:"started_at"`
-	Ended     time.Time `json:"ended_at"`
-	State     string    `json:"state"`
+	Schema    string     `json:"schema"`
+	Operation string     `json:"operation"`
+	Host      string     `json:"host"`
+	PlanID    *string    `json:"plan_id"`
+	Image     *string    `json:"image_digest"`
+	Exit      *int       `json:"exit_status"`
+	Started   *time.Time `json:"started_at"`
+	Ended     time.Time  `json:"ended_at"`
+	State     string     `json:"state"`
 }
 
 type launchAttempt struct {
 	receipt     LaunchReceipt
-	submitted   bool
 	lost        bool
 	interrupted bool
 }
 
-func (d Deps) startLaunch(operation string, options LaunchOptions) *launchAttempt {
+func startLaunch(operation string, options LaunchOptions) *launchAttempt {
 	if !options.Receipt || options.Plan {
 		return nil
 	}
-	return &launchAttempt{receipt: LaunchReceipt{Schema: launchReceiptSchema, Operation: operation, Started: d.now().UTC()}}
+	return &launchAttempt{receipt: LaunchReceipt{Schema: launchReceiptSchema, Operation: operation}}
 }
 
 func (a *launchAttempt) host(h Host) {
@@ -314,11 +323,18 @@ func (a *launchAttempt) resolved(plan LaunchPlan) {
 	}
 }
 
-func (a *launchAttempt) observe(image string, exit int, sig syscall.Signal, err error) {
+func (a *launchAttempt) startExecution(d Deps) {
+	if a != nil {
+		now := d.now().UTC()
+		a.receipt.Started = &now
+	}
+}
+
+func (a *launchAttempt) observe(d Deps, image string, exit int, sig syscall.Signal, err error) {
 	if a == nil {
 		return
 	}
-	a.submitted = true
+	a.receipt.Ended = d.now().UTC()
 	a.interrupted = sig != 0
 	a.lost = err != nil || exit == sshFailureStatus
 	// The runtime's 125-127 codes can report a startup failure rather than
@@ -341,12 +357,14 @@ func (a *launchAttempt) finish(ctx context.Context, d Deps, err error) {
 		a.receipt.State = launchCancelledState
 	case a.lost:
 		a.receipt.State = "lost"
-	case a.submitted && a.receipt.Exit != nil && *a.receipt.Exit == 0 && err == nil:
+	case a.receipt.Started != nil && a.receipt.Exit != nil && *a.receipt.Exit == 0 && err == nil:
 		a.receipt.State = "passed"
 	default:
 		a.receipt.State = "failed"
 	}
-	a.receipt.Ended = d.now().UTC()
+	if a.receipt.Ended.IsZero() {
+		a.receipt.Ended = d.now().UTC()
+	}
 	data, err := json.Marshal(a.receipt)
 	if err == nil {
 		_, _ = d.errOut().Write(append(append([]byte{'\n'}, data...), '\n'))

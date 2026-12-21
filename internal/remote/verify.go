@@ -486,7 +486,7 @@ func bareInitScript(h Host, bare string) string {
 // there. The ref is deleted afterwards on every path that pushed it.
 func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (result error) {
 	timing := opts.Timing
-	attempt := d.startLaunch("verify", opts.Launch)
+	attempt := startLaunch("verify", opts.Launch)
 	defer func() { attempt.finish(ctx, d, result) }()
 	if !opts.Dirty && opts.Inputs.used() {
 		return fmt.Errorf("input budgeting and --artifact require verify --dirty; clean verify uses only HEAD")
@@ -716,7 +716,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	}
 	fmt.Fprintf(d.errOut(), "dot remote: verifying %s at %s%s in %s on %s\n", rel, shortSHA(sha), what, container, h.Name)
 	started := d.now()
-	runErr := d.runTimedContainer(ctx, h, container, remoteCommand, timing, attempt, plan.Image)
+	runErr := d.runTimedContainer(ctx, h, container, remoteCommand, timing, attempt, plan.Image, expect.id != "")
 	fmt.Fprintf(d.errOut(), "dot remote: verify %s %s finished in %s\n", rel, shortSHA(sha), d.now().Sub(started).Round(time.Second))
 	return runErr
 }

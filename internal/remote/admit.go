@@ -414,14 +414,16 @@ func (seen containerPreflight) checkImage(h Host, verify bool) error {
 // end into dot's: the command's own status, 128+signal after removing the
 // container on an interrupt, and a removal after ssh's own 255.
 func (d Deps) runContainer(ctx context.Context, h Host, container, remoteCommand string) error {
-	return d.runTimedContainer(ctx, h, container, remoteCommand, nil, nil, "")
+	return d.runTimedContainer(ctx, h, container, remoteCommand, nil, nil, "", false)
 }
 
-func (d Deps) runTimedContainer(ctx context.Context, h Host, container, remoteCommand string, timing *Timings, attempt *launchAttempt, image string) error {
+func (d Deps) runTimedContainer(ctx context.Context, h Host, container, remoteCommand string, timing *Timings, attempt *launchAttempt, image string, expecting bool) error {
+	argv := SSHArgv(h.SSH, remoteCommand)
 	stop := timing.begin(phaseExecution)
-	exit, sig, err := d.ex()(ctx, SSHArgv(h.SSH, remoteCommand), d.in(), d.out(), d.errOut())
+	attempt.startExecution(d)
+	exit, sig, err := d.ex()(ctx, argv, d.in(), d.out(), d.errOut())
 	stop()
-	attempt.observe(image, exit, sig, err)
+	attempt.observe(d, image, exit, sig, err)
 	if err != nil {
 		return err
 	}
@@ -439,7 +441,7 @@ func (d Deps) runTimedContainer(ctx context.Context, h Host, container, remoteCo
 		return &ExitCode{Code: exit, Err: fmt.Errorf("ssh or the command exited %d, so the job did not finish; removed %s if it was left behind", exit, container)}
 	}
 	if exit != 0 {
-		return &ExitCode{Code: exit, Err: fmt.Errorf("remote command exited with status %d", exit)}
+		return remoteCommandFailed(exit, expecting)
 	}
 	return nil
 }

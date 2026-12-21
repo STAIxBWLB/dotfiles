@@ -172,19 +172,27 @@ func TestLaunchReceiptStates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
 			d := Deps{Now: func() time.Time { return now }, Err: &stderr}
-			attempt := d.startLaunch("run", LaunchOptions{Receipt: true})
+			attempt := startLaunch("run", LaunchOptions{Receipt: true})
 			attempt.host(Host{Name: "fixture"})
 			attempt.resolved(LaunchPlan{PlanID: strings.Repeat("a", 64), Image: image})
+			now = now.Add(time.Minute) // Simulate admission and transfer time before execution.
+			start := now
 			if tc.submitted {
-				attempt.observe(image, tc.exit, tc.sig, tc.execErr)
+				attempt.startExecution(d)
+				now = now.Add(time.Second)
+				attempt.observe(d, image, tc.exit, tc.sig, tc.execErr)
 			}
-			now = now.Add(time.Second)
+			end := now
+			if tc.submitted {
+				now = now.Add(time.Second) // Cleanup does not extend execution timestamps.
+			}
 			attempt.finish(context.Background(), d, tc.finalErr)
 			var receipt LaunchReceipt
 			if err := json.Unmarshal(stderr.Bytes(), &receipt); err != nil {
 				t.Fatal(err)
 			}
-			if receipt.State != tc.state || receipt.PlanID == nil || !receipt.Ended.After(receipt.Started) ||
+			if receipt.State != tc.state || receipt.PlanID == nil || !receipt.Ended.Equal(end) ||
+				(receipt.Started != nil) != tc.submitted || (tc.submitted && !receipt.Started.Equal(start)) ||
 				(receipt.Exit != nil) != tc.known || (receipt.Image != nil) != tc.known {
 				t.Fatalf("unexpected receipt: %s", stderr.Bytes())
 			}
@@ -218,7 +226,7 @@ func TestRemoteLaunchPlanBindsExecution(t *testing.T) {
 			}
 			image := "sha256:" + strings.Repeat("a", 64)
 			inspectCalls, submissions := 0, 0
-			planOnly, noMutation := true, true
+			planOnly, noMutation, legacy := true, true, false
 			execute := d.Exec
 			d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
 				script := argv[len(argv)-1]
@@ -232,8 +240,8 @@ func TestRemoteLaunchPlanBindsExecution(t *testing.T) {
 				}
 				if strings.Contains(script, " run --rm ") && strings.Contains(script, "fixture-command") {
 					submissions++
-					if !strings.Contains(script, image) || !strings.Contains(script, "--pull=never") ||
-						strings.Contains(script, f.host.Image()) {
+					if !legacy && (!strings.Contains(script, image) || !strings.Contains(script, "--pull=never") ||
+						strings.Contains(script, f.host.Image())) {
 						t.Errorf("submitted command does not bind the inspected image: %s", script)
 					}
 				}
@@ -329,6 +337,24 @@ func TestRemoteLaunchPlanBindsExecution(t *testing.T) {
 			}
 			if got := f.leases(); len(got) != 0 {
 				t.Fatalf("completion leaked leases: %v", got)
+			}
+
+			f.exec.exit = 78
+			f.errOut.Reset()
+			var status *ExitCode
+			if err := invoke(LaunchOptions{Expect: planFile, Receipt: true}); !errors.As(err, &status) ||
+				status.Code != 1 || !strings.Contains(err.Error(), "remote command exited with status 78") {
+				t.Fatalf("expected a mapped workload status, got %v", err)
+			}
+			receiptLines = strings.Split(strings.TrimSpace(f.errOut.String()), "\n")
+			if err := json.Unmarshal([]byte(receiptLines[len(receiptLines)-1]), &receipt); err != nil ||
+				receipt.Exit == nil || *receipt.Exit != 78 || receipt.State != "failed" {
+				t.Fatalf("receipt lost the original workload status: %s", f.errOut.String())
+			}
+			legacy = true
+			f.errOut.Reset()
+			if err := invoke(LaunchOptions{}); !errors.As(err, &status) || status.Code != 78 {
+				t.Fatalf("expected legacy workload status 78, got %v", err)
 			}
 		})
 	}

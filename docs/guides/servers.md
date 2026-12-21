@@ -310,13 +310,20 @@ With only the ID, dot prints the current plan and explains how to get the
 field diff. Dot keeps no saved plan state. It uses the resolved local image ID
 for execution and sends the resolved base commit for verify. If the pool host
 that matched the plan loses eligibility during admission, dot defers instead
-of submitting to another host.
+of submitting to another host. With `--expect-plan`, exit 78 is reserved for
+the mismatch. A container that exits 78 produces dot exit 1 and still records
+78 as the container status in its JSON receipt. Without an expectation, dot
+passes through the container's exit 78.
 
 For a real run or verify, `--json` emits one `dot.remote.receipt/v1` JSON line
 on stderr after cleanup. The command's stdout and the existing admission
 deferral output stay available to callers. The receipt gives the operation,
 host alias, `plan_id`, used `image_digest`, `exit_status`, UTC `started_at` and
-`ended_at`, and terminal `state`. The states are `passed`, `failed`,
+`ended_at`, and terminal `state`. The start is recorded when dot launches the
+container command over SSH, after admission and transfers. The end is recorded
+when that command returns, or when a request that never started finishes.
+There is no start timestamp for a request that never reached execution.
+The states are `passed`, `failed`,
 `cancelled`, `lost` and `deferred`. Only an acknowledged clean container exit
 can produce `passed`. An unresolved plan, unconfirmed used image, or unknown
 container exit status is represented as null in its respective field.
