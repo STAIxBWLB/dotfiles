@@ -415,6 +415,10 @@ func (d Deps) syncInput(ctx context.Context, h Host, mirror, rel, path string, i
 // backslash) is asked on its own: with one name in the list, any output at all
 // is its answer, so the printed form is never read as another file's name.
 func (d Deps) rsyncKeeps(ctx context.Context, rsyncPath, src string, excludes []string, names []byte) (map[string]bool, error) {
+	return d.rsyncKeepsWithFilters(ctx, rsyncPath, src, ExcludeArgs(excludes), names)
+}
+
+func (d Deps) rsyncKeepsWithFilters(ctx context.Context, rsyncPath, src string, filters []string, names []byte) (map[string]bool, error) {
 	kept := map[string]bool{}
 	if len(names) == 0 {
 		return kept, nil
@@ -427,7 +431,7 @@ func (d Deps) rsyncKeeps(ctx context.Context, rsyncPath, src string, excludes []
 	// --no-implied-dirs: every name is judged as itself. With implied
 	// directories rsync prints a directory that another listed path sits under
 	// even when a rule excludes it, which would hide exactly the answer wanted.
-	argv := append([]string{rsyncPath, "-a", "-n", "--no-implied-dirs", "--out-format=%n"}, ExcludeArgs(excludes)...)
+	argv := append([]string{rsyncPath, "-a", "-n", "--no-implied-dirs", "--out-format=%n"}, filters...)
 	argv = append(argv, "--files-from=-", "--from0", "--ignore-missing-args", src+"/", empty+"/")
 	out, err := d.capture(ctx, argv, names)
 	if err != nil {
@@ -442,7 +446,7 @@ func (d Deps) rsyncKeeps(ctx context.Context, rsyncPath, src string, excludes []
 			continue
 		}
 		if !plainName(name) {
-			one, err := d.rsyncKeepsOne(ctx, rsyncPath, src, excludes, name)
+			one, err := d.rsyncKeepsOne(ctx, rsyncPath, src, filters, name)
 			if err != nil {
 				return nil, err
 			}
@@ -460,13 +464,13 @@ func (d Deps) rsyncKeeps(ctx context.Context, rsyncPath, src string, excludes []
 
 // rsyncKeepsOne judges one name rsync cannot print as itself: a dry run of that
 // single name, where any output at all means its filter rules let it through.
-func (d Deps) rsyncKeepsOne(ctx context.Context, rsyncPath, src string, excludes []string, name string) (bool, error) {
+func (d Deps) rsyncKeepsOne(ctx context.Context, rsyncPath, src string, filters []string, name string) (bool, error) {
 	empty, err := os.MkdirTemp("", "dot-remote-dry-")
 	if err != nil {
 		return false, err
 	}
 	defer os.RemoveAll(empty)
-	argv := append([]string{rsyncPath, "-a", "-n", "--no-implied-dirs", "--out-format=%n"}, ExcludeArgs(excludes)...)
+	argv := append([]string{rsyncPath, "-a", "-n", "--no-implied-dirs", "--out-format=%n"}, filters...)
 	argv = append(argv, "--files-from=-", "--from0", "--ignore-missing-args", src+"/", empty+"/")
 	out, err := d.capture(ctx, argv, []byte(name+"\x00"))
 	if err != nil {
@@ -883,6 +887,9 @@ func (d Deps) runInputs(ctx context.Context, cfg Config, checkout, rsync string,
 	}
 	files, err := policy.artifacts(&budget)
 	if err != nil {
+		return nil, nil, nil, budget, err
+	}
+	if err := d.checkExtraArtifactExcludes(ctx, cfg, rsync, checkout, files); err != nil {
 		return nil, nil, nil, budget, err
 	}
 	listing = files.omitFrom(listing)

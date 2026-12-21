@@ -79,7 +79,7 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 	if err != nil {
 		return result, err
 	}
-	tracked, err := gitInInput(ctx, checkout, nil, nil, "ls-files", "--cached", "-z")
+	index, err := gitInInput(ctx, checkout, nil, nil, "ls-files", "-t", "--cached", "-z")
 	if err != nil {
 		return result, err
 	}
@@ -97,6 +97,19 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 			gitlinks[rel] = strings.HasPrefix(meta, "160000 ")
 		}
 	}
+	var tracked []byte
+	skipWorktree := make(map[string]bool)
+	for entry := range strings.SplitSeq(string(index), "\x00") {
+		if len(entry) < 3 {
+			continue
+		}
+		rel := entry[2:]
+		tracked = append(tracked, rel...)
+		tracked = append(tracked, 0)
+		if entry[0] == 'S' {
+			skipWorktree[rel] = true
+		}
+	}
 	result.policy = newInputPolicy(checkout, nulUnion(tracked, headPaths))
 	for rel := range strings.SplitSeq(string(nulUnion(listing, headPaths)), "\x00") {
 		if rel == "" {
@@ -110,6 +123,9 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 			info, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(rel)))
 			switch {
 			case os.IsNotExist(err):
+				if skipWorktree[rel] {
+					continue // The checkout omitted it, so leave the HEAD entry in the temporary index.
+				}
 				remove = true
 			case err != nil:
 				return result, fmt.Errorf("cannot inspect dirty input %q; check the checkout permissions", rel)
@@ -373,7 +389,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	// busy path or a loaded host defers without touching git.
 	if opts.DryRun {
 		if opts.Inputs.used() {
-			_, artifacts, budget, err := prepareDirtyInputs(ctx, checkout, opts.Inputs)
+			_, artifacts, budget, err := d.prepareDirtyInputs(ctx, cfg, checkout, opts.Inputs)
 			if err != nil {
 				return err
 			}
@@ -406,7 +422,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	var artifacts artifactSet
 	if opts.Dirty {
 		var budget inputBudget
-		files, artifacts, budget, err = prepareDirtyInputs(ctx, checkout, opts.Inputs)
+		files, artifacts, budget, err = d.prepareDirtyInputs(ctx, cfg, checkout, opts.Inputs)
 		if err != nil {
 			return err
 		}
@@ -474,7 +490,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	return runErr
 }
 
-func prepareDirtyInputs(ctx context.Context, checkout string, options InputOptions) (dirtyInput, artifactSet, inputBudget, error) {
+func (d Deps) prepareDirtyInputs(ctx context.Context, cfg Config, checkout string, options InputOptions) (dirtyInput, artifactSet, inputBudget, error) {
 	budget := inputBudget{options: options}
 	head, err := gitIn(ctx, checkout, nil, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
@@ -489,6 +505,9 @@ func prepareDirtyInputs(ctx context.Context, checkout string, options InputOptio
 	}
 	artifacts, err := files.policy.artifacts(&budget)
 	if err != nil {
+		return files, nil, budget, err
+	}
+	if err := d.checkExtraArtifactExcludes(ctx, cfg, "", checkout, artifacts); err != nil {
 		return files, nil, budget, err
 	}
 	files.files = artifacts.omitFrom(files.files)

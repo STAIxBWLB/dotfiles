@@ -97,6 +97,51 @@ func (p *inputPolicy) artifacts(b *inputBudget) (artifactSet, error) {
 	return files, nil
 }
 
+// Use the same rsync matching as the normal transfer for operator exclusions.
+// Check every ancestor explicitly because rsync can admit an explicitly listed
+// file even when a directory-only rule would have pruned its parent.
+func (d Deps) checkExtraArtifactExcludes(ctx context.Context, cfg Config, rsync, root string, files artifactSet) error {
+	patterns := cfg.extraExcludes()
+	if len(files) == 0 || len(patterns) == 0 {
+		return nil
+	}
+	if rsync == "" {
+		var err error
+		rsync, err = d.localRsync(ctx)
+		if err != nil {
+			return fmt.Errorf("checking remote.exclude_extra for --artifact: %w", err)
+		}
+	}
+	filters := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		filters = append(filters, "--exclude="+pattern)
+	}
+	var names []byte
+	seen := make(map[string]bool)
+	for _, item := range files {
+		for name := item.name; name != "."; name = path.Dir(name) {
+			if seen[name] {
+				break
+			}
+			names = append(names, name...)
+			names = append(names, 0)
+			seen[name] = true
+		}
+	}
+	kept, err := d.rsyncKeepsWithFilters(ctx, rsync, root, filters, names)
+	if err != nil {
+		return fmt.Errorf("could not check --artifact against remote.exclude_extra. Check local rsync and the checkout before retrying: %w", err)
+	}
+	for _, item := range files {
+		for name := item.name; name != "."; name = path.Dir(name) {
+			if !kept[name] {
+				return fmt.Errorf("--artifact %q is excluded by remote.exclude_extra. Select a different build output", item.name)
+			}
+		}
+	}
+	return nil
+}
+
 func artifactExcludedPath(rel string) bool {
 	for _, parent := range builtinExcludes {
 		if !strings.Contains(parent, "/") {

@@ -63,7 +63,11 @@ func BuiltinExcludes() []string { return append([]string(nil), builtinExcludes..
 // Excludes is the built-in list plus the operator's extra entries. The extras
 // only add: no configured entry can remove a built-in one.
 func (c Config) Excludes() []string {
-	out := BuiltinExcludes()
+	return append(BuiltinExcludes(), c.extraExcludes()...)
+}
+
+func (c Config) extraExcludes() []string {
+	var out []string
 	for _, extra := range c.ExcludeExtra {
 		extra = strings.TrimSpace(extra)
 		if extra != "" {

@@ -85,6 +85,35 @@ func TestDirtySnapshotSkipsTaggedCacheBeforeCreatingObjects(t *testing.T) {
 	}
 }
 
+func TestDirtySnapshotPreservesSparseTrackedFiles(t *testing.T) {
+	repo := newRepo(t, t.TempDir(), "r")
+	write(t, filepath.Join(repo, "visible", "remove"), "delete")
+	write(t, filepath.Join(repo, "hidden tree", "keep file"), "preserve")
+	write(t, filepath.Join(repo, "hidden tree", ".env"), "excluded")
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-qm", "add sparse paths")
+	gitRun(t, repo, "sparse-checkout", "set", "--cone", "visible")
+	if _, err := os.Stat(filepath.Join(repo, "hidden tree")); !os.IsNotExist(err) {
+		t.Fatalf("fixture path is not sparse: %v", err)
+	}
+	if err := os.Remove(filepath.Join(repo, "visible", "remove")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(repo, "visible", "new"), "dirty")
+	sha, err := SnapshotCommit(t.Context(), repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := gitRun(t, repo, "ls-tree", "-r", "--name-only", sha)
+	want := ".gitignore\na.txt\nhidden tree/keep file\nvisible/new"
+	if got != want {
+		t.Fatalf("sparse snapshot paths = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "hidden tree")); !os.IsNotExist(err) {
+		t.Fatalf("snapshot materialized the sparse path: %v", err)
+	}
+}
+
 // --dirty sends the working tree as it is - a modified tracked file, a new
 // untracked one, a deletion - but leaves the index, HEAD and every ref alone,
 // and never includes an ignored file.

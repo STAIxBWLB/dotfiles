@@ -219,7 +219,9 @@ your index, branches and refs are not touched. The snapshot tree excludes the
 same built-in secret, build and runtime paths as `run` (with `.env.example`
 allowed), even when tracked. Existing history still travels with the commit,
 so this does not scrub secrets already committed. Ignored files are never
-added during `--dirty` unless already tracked.
+added during `--dirty` unless already tracked. In a sparse checkout, absent
+tracked paths outside the sparse selection retain their HEAD contents in the
+snapshot, subject to the built-in exclusions.
 
 The container starts as root only to make the checkout and hand it to your host
 UID and GID, then drops to that user with no capabilities before the command
@@ -249,8 +251,9 @@ transfers. Use `--allow-large-input` for an explicit one-off override.
 
 Pass `--artifact FILE` to send one regular, untracked checkout-relative file
 from a build or tagged cache directory, including a Git-ignored output.
-Repeat it for multiple files. Dry-run lists each path and size. The selected paths are
-verified and exposed under `DOT_ARTIFACT_DIR` in a private read-only mount,
+Repeat it for multiple files. Artifacts still honor `remote.exclude_extra`,
+including rules that match a parent directory. Dry-run lists each selected
+path and size. Verified files appear under `DOT_ARTIFACT_DIR` in a private read-only mount,
 with `DOT_ARTIFACT` pointing to the file for a single selection. The host
 needs `tar` and `sha256sum`. The mount is removed after the invocation, and its
 files stay outside the checkout, Git snapshot and persistent caches.

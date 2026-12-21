@@ -60,6 +60,58 @@ func TestInputBudgetRefusesBeforeRemoteMutation(t *testing.T) {
 	}
 }
 
+func TestArtifactSelectionHonorsExtraExcludes(t *testing.T) {
+	rsync := newSyncFixture(t).rsync
+	f, repo := verifyFixture(t)
+	d := f.verifyDeps()
+	d.LocalRsync = rsync
+	f.cfg.Default = f.host.Name
+	f.cfg.ExcludeExtra = []string{"/target/private/", "target/**/*.secret", "/target/.env.example"}
+	fake := d.Exec
+	d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
+		if argv[0] == rsync {
+			return (Deps{}).ex()(ctx, argv, stdin, stdout, stderr)
+		}
+		return fake(ctx, argv, stdin, stdout, stderr)
+	}
+	for _, rel := range []string{"target/private/fixture", "target/deep/report.secret", "target/.env.example", "target/public/fixture"} {
+		write(t, filepath.Join(repo, filepath.FromSlash(rel)), "fixture")
+	}
+	before := gitRun(t, repo, "count-objects", "-v")
+	for _, verify := range []bool{false, true} {
+		for _, dryRun := range []bool{true, false} {
+			for _, rel := range []string{"target/private/fixture", "target/deep/report.secret", "target/.env.example", "target/public/fixture"} {
+				allowed := strings.HasPrefix(rel, "target/public/")
+				if allowed && !dryRun {
+					continue
+				}
+				options := InputOptions{Artifacts: []string{rel}, AllowLarge: true}
+				var err error
+				if verify {
+					err = d.Verify(t.Context(), f.cfg, VerifyOptions{Path: repo, Dirty: true, DryRun: dryRun, Inputs: options})
+				} else {
+					err = d.Run(t.Context(), f.cfg, RunOptions{Path: repo, DryRun: dryRun, Inputs: options})
+				}
+				if allowed {
+					if err != nil {
+						t.Errorf("verify=%t: public artifact refused: %v", verify, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "remote.exclude_extra") {
+					t.Errorf("verify=%t dry-run=%t: excluded artifact %q returned %v", verify, dryRun, rel, err)
+				}
+			}
+		}
+	}
+	if after := gitRun(t, repo, "count-objects", "-v"); after != before {
+		t.Fatalf("refusing an artifact created Git objects: before %q, after %q", before, after)
+	}
+	for _, argv := range f.exec.calls {
+		if !strings.Contains(argv[len(argv)-1], "loadavg") {
+			t.Fatalf("refusing an artifact reached a remote command: %v", argv)
+		}
+	}
+}
+
 func TestArtifactSelectionIsExplicitAndRejectsUnsafePaths(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "target", "app"), "binary")
