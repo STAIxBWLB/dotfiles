@@ -323,12 +323,7 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	input := gatewayDoctorInput(cmd, settings)
-	// A connection test stores its result on the gateway, so a dry run reads
-	// the stored results instead.
-	dry, _ := cmd.Flags().GetBool("dry-run")
-	input.RunTests = !dry
-	findings := m.Checks(cmd.Context(), target, input)
+	findings := m.Checks(cmd.Context(), target, gatewayDoctorInput(cmd, settings))
 	if findings == nil {
 		findings = []aigateway.Finding{}
 	}

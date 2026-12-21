@@ -154,6 +154,13 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
 		t.Fatalf("read-only commands wrote state: %v", err)
 	}
+	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
+	if _, _, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 {
+		t.Fatalf("doctor must exit 1 on a stored failed test: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
+		t.Fatalf("doctor and status must send no write to the gateway: %s", data)
+	}
 }
 
 // installFakeGateway serves the management routes from an httptest server
@@ -169,6 +176,11 @@ func installFakeGateway(t *testing.T, bin string) string {
 	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false}`)
 	node := `{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			f, _ := os.OpenFile(filepath.Join(bin, "writes.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			fmt.Fprintf(f, "%s %s\n", r.Method, r.URL.Path)
+			f.Close()
+		}
 		if r.Header.Get("Authorization") != "Bearer fixture-route-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -177,7 +189,12 @@ func installFakeGateway(t *testing.T, bin string) string {
 		case "/api/provider-nodes":
 			fmt.Fprintf(w, `{"nodes":[%s],"total":1}`, node)
 		case "/api/providers":
-			fmt.Fprint(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]}`)
+			// fail-test stores a failed last test result, as OmniRoute does.
+			status := "active"
+			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
+				status = "error"
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, status)
 		case "/api/providers/conn1/test":
 			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
 				fmt.Fprint(w, `{"valid":false,"error":"connection refused"}`)

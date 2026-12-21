@@ -31,10 +31,11 @@ type DoctorInput struct {
 	UnusedLabels []string // location map keys no agent matched (#663 unused)
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
-	// RunTests runs connection tests (doctor). Status leaves it false: a test
-	// writes its result to the connection record, so status reads stored results.
-	RunTests bool
 }
+
+// Doctor and status never run a connection test: OmniRoute stores every test
+// result on the connection, and read-only commands must not write state. They
+// read the last result from GET /api/providers (#665 Reads).
 
 // Checks reports the route-level doctor findings for one gateway.
 func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Finding {
@@ -96,23 +97,15 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if len(allowed) > 0 {
 			active = slices.ContainsFunc(conns, func(x connection) bool { return slices.Contains(allowed, x.ID) && x.Provider == node.ID && x.Active })
 		}
-		result := "unavailable"
-		var testErr error
+		result, when := storedResult(conns, node.ID, allowed)
 		switch {
 		case !active:
-		case in.RunTests:
-			result, testErr = m.TestNode(ctx, t, node.ID, allowed)
-		default:
-			result = storedResult(conns, node.ID, allowed)
-		}
-		if !active {
 			add("combo", c.label(), fmt.Sprintf("first target %s is on an inactive node or connection (%s). Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
-		} else if result == "failed" {
-			// A definitive failure wins over a refused request on another connection.
-			add("combo", c.label(), fmt.Sprintf("first target %s fails its node test on %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
-		} else if testErr != nil {
-			// The spec fails doctor on a failed test, not on one that could not run.
-			add("combo", c.label(), "the test of first target "+c.Targets[0]+" could not run: "+testErr.Error(), false)
+		case result == "failed":
+			add("combo", c.label(), fmt.Sprintf("first target %s failed its last stored test on %s%s. Reorder it with dot ai gateway combo set, or retest it in the OmniRoute dashboard", c.Targets[0], node.ID, recorded(when)), true)
+		case result == "unavailable":
+			// No stored result means the test could not run, not a failure.
+			add("combo", c.label(), fmt.Sprintf("first target %s has no stored test result on %s, so its test could not run. Test the connection in the OmniRoute dashboard", c.Targets[0], node.ID), false)
 		}
 	}
 	served := map[string]bool{}
@@ -216,20 +209,29 @@ func normalURL(raw string) string {
 }
 
 // storedResult reads the last stored test status without running a test.
-func storedResult(conns []connection, node string, allowed []string) string {
-	result := "unavailable"
+// storedResult reads the last stored test result of a node's eligible
+// connections and when it was recorded.
+func storedResult(conns []connection, node string, allowed []string) (string, string) {
+	result, when := "unavailable", ""
 	for _, c := range conns {
 		if c.Provider != node || !c.Active || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
 			continue
 		}
 		switch strings.ToLower(c.Test) {
 		case "error", "failed", "expired", "unavailable", "invalid":
-			return "failed"
+			return "failed", c.Tested
 		case "active", "ok", "success", "valid":
-			result = "ok"
+			result, when = "ok", c.Tested
 		}
 	}
-	return result
+	return result, when
+}
+
+func recorded(when string) string {
+	if when == "" {
+		return " (recorded at an unknown time)"
+	}
+	return " (recorded " + when + ")"
 }
 
 // stepConnections names the connections a combo step may route through: the

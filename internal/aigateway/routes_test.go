@@ -392,13 +392,13 @@ func TestDoctorFindings(t *testing.T) {
 		t.Fatalf("clean gateway reported %+v", clean)
 	}
 	put(t, filepath.Join(f.dir, "settings.json"), `{"visionBridgeEnabled":true,"modalityBridgeVisionMode":"auto","modalityBridgeAudioEnabled":true}`, 0600)
-	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"},{"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c3","name":"slow","models":["g2/qwen","g1/qwen"]}]`, 0600)
 	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"0.0.0.0","port":"20128"}`, 0600)
 	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{
 		{"qwen", f.t.Entry.URL, "gone-model"},
 		{"pi", "http://elsewhere:1/v1", "x"},
-	}, UnusedLabels: []string{"g1", "stale-key"}, RunTests: true})
+	}, UnusedLabels: []string{"g1", "stale-key"}})
 	for _, want := range [][2]string{{"bridges", "vision"}, {"bridges", "audio"}, {"bind", "0.0.0.0"}, {"combo", "coding"}, {"combo", "slow"}, {"agent", "qwen"}, {"agent", "pi"}, {"labels", "stale-key"}} {
 		if !hasFinding(got, want[0], want[1]) {
 			t.Errorf("missing finding %v in %+v", want, got)
@@ -502,15 +502,36 @@ func TestStatusChecksRunNoConnectionTest(t *testing.T) {
 	}
 }
 
-func TestDoctorTestsPinnedConnection(t *testing.T) {
+func TestDoctorReadsPinnedConnectionResult(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "connections.json"), `[
- {"id":"good","provider":"gpu1","isActive":true},{"id":"bad","provider":"gpu1","isActive":true}]`, 0600)
+ {"id":"good","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"bad","provider":"gpu1","isActive":true,"testStatus":"error"}]`, 0600)
 	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[{"model":"g1/qwen","connectionId":"bad"}]}]`, 0600)
-	put(t, filepath.Join(f.dir, "fail-bad"), "", 0600)
-	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
-	if !hasFinding(got, "combo", "coding") || strings.Contains(f.requests(t), "/api/providers/good/test") {
-		t.Fatalf("doctor must test only the pinned connection: %+v", got)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("doctor must read the pinned connection's stored result: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[{"model":"g1/qwen","connectionId":"good"}]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); hasFinding(got, "combo", "coding") {
+		t.Fatalf("another connection's failure must not count: %+v", got)
+	}
+}
+
+func TestDoctorSendsNoWriteAndReportsStoredTime(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFinding(got, "combo", "coding") || !slices.ContainsFunc(got, func(x Finding) bool { return strings.Contains(x.Detail, "recorded 2026-12-20T10:00:00Z") }) {
+		t.Fatalf("doctor must fail on the stored result and say when it was recorded: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if hasFinding(got, "combo", "coding") || !slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "combo" && !x.Fails }) {
+		t.Fatalf("no stored result must be a non-failing could-not-run finding: %+v", got)
+	}
+	for _, line := range strings.Split(f.requests(t), "\n") {
+		if line != "" && !strings.HasPrefix(line, "GET ") {
+			t.Fatalf("doctor sent a non-GET request: %s", line)
+		}
 	}
 }
 
@@ -700,9 +721,6 @@ func TestFailedTestSurvivesLaterRefusal(t *testing.T) {
 	got, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil)
 	if got != "failed" || err == nil {
 		t.Fatalf("want failed plus the refusal, got %q %v", got, err)
-	}
-	if fs := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(fs, "combo", "coding") {
-		t.Fatalf("doctor must fail on the definitive failure: %+v", fs)
 	}
 }
 

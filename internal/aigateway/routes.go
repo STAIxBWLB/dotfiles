@@ -334,14 +334,17 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 	out := make([]connection, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
-			Active: boolField(row, true, "isActive", "is_active"), Test: str(row, "testStatus", "test_status")})
+			Active: boolField(row, true, "isActive", "is_active"), Test: str(row, "testStatus", "test_status"),
+			Tested: str(row, "lastTested", "lastTestedAt", "last_tested", "lastHealthCheckAt")})
 	}
 	return out, nil
 }
 
 type connection struct {
 	ID, Provider, Test string
-	Active             bool
+	// Tested is when the stored test result was recorded (lastTested).
+	Tested string
+	Active bool
 }
 
 func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
