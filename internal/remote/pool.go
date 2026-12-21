@@ -1,0 +1,280 @@
+package remote
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/admission"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+)
+
+const (
+	poolProbeTimeout = 3 * time.Second
+	poolRoundTimeout = 8 * time.Second
+)
+
+// PoolHostStatus is the read-only evidence used to include or exclude a host.
+type PoolHostStatus struct {
+	Host         string `json:"host"`
+	State        string `json:"state"`
+	Reason       string `json:"reason,omitempty"`
+	LiveSlots    int    `json:"live_slots"`
+	StaleSlots   int    `json:"stale_slots"`
+	MaxRuns      int    `json:"max_runs"`
+	Running      *int   `json:"running_containers,omitempty"`
+	MemoryMiB    *int64 `json:"available_memory_mib,omitempty"`
+	WorkspaceMiB *int64 `json:"workspace_free_mib,omitempty"`
+	RuntimeMiB   *int64 `json:"runtime_free_mib,omitempty"`
+	WarmMirror   bool   `json:"warm_mirror,omitempty"`
+}
+
+type poolImage struct {
+	id, platform, user string
+}
+
+type poolProbe struct {
+	load  HostLoad
+	image poolImage
+	PoolHostStatus
+}
+
+type poolCandidate struct {
+	host Host
+	poolProbe
+}
+
+// The probe neither writes a directory nor starts a container. When the
+// workspace root does not exist yet, df measures its nearest existing parent.
+const poolProbeScript = `# dot-remote pool probe
+export LC_ALL=C
+runtime=%s
+workspace="$HOME"/%s
+mirror=%s
+if load=$(cat /proc/loadavg 2>/dev/null) && cpus=$(nproc 2>/dev/null); then
+  printf 'load\t%%s\t%%s\n' "$load" "$cpus"
+fi
+if memory=$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo 2>/dev/null); then
+  printf 'memory\t%%s\n' "$memory"
+fi
+disk_free() {
+  df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 {print $4}'
+}
+while [ ! -d "$workspace" ] && [ "$workspace" != "$HOME" ]; do
+  workspace=${workspace%%/*}
+done
+[ ! -d "$workspace" ] || printf 'workspace\t%%s\n' "$(disk_free "$workspace")"
+if root=$("$runtime" info --format %s 2>/dev/null) && [ -n "$root" ]; then
+  printf 'runtime\t%%s\n' "$(disk_free "$root")"
+fi
+if containers=$("$runtime" ps --format '{{.Names}}' 2>/dev/null); then
+  count=$(printf '%%s\n' "$containers" | awk -v prefix=%s 'index($0, prefix) == 1 {n++} END {print n+0}')
+  printf 'running\t%%s\n' "$count"
+fi
+if image=$("$runtime" image inspect -f '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' %s 2>/dev/null); then
+  printf 'image\t%%s\n' "$image"
+fi
+if [ -n "$mirror" ] && [ -d "$HOME/$mirror" ]; then
+  printf 'warm\tyes\n'
+fi`
+
+func (d Deps) probePoolHost(ctx context.Context, h Host, rel string, verify bool) poolProbe {
+	probe := poolProbe{PoolHostStatus: PoolHostStatus{Host: h.Name, MaxRuns: h.MaxRuns}, load: HostLoad{Err: "load unavailable"}}
+	if ctx.Err() != nil {
+		return probe
+	}
+	ctx, cancel := context.WithTimeout(ctx, poolProbeTimeout)
+	defer cancel()
+	workspace, mirror := h.Root, ""
+	if verify {
+		workspace = h.GitRoot
+	} else if rel != "" {
+		mirror = h.MirrorDir(rel)
+	}
+	rootFormat := "{{.DockerRootDir}}"
+	if h.Runtime == "podman" {
+		rootFormat = "{{.Store.GraphRoot}}"
+	}
+	script := fmt.Sprintf(poolProbeScript, ShellQuote(h.Runtime), ShellQuote(workspace), ShellQuote(mirror),
+		ShellQuote(rootFormat), ShellQuote(h.Prefix+"-"), ShellQuote(h.Image()))
+	out, err := d.capture(ctx, SSHArgv(h.SSH, script), nil)
+	if err == nil {
+		probe.parse(out)
+	}
+	return probe
+}
+
+func (p *poolProbe) parse(out string) {
+	for line := range strings.SplitSeq(out, "\n") {
+		key, value, _ := strings.Cut(line, "\t")
+		switch key {
+		case "load":
+			load, cpus, _ := strings.Cut(value, "\t")
+			if got, err := ParseLoad(load + "\n" + cpus); err == nil && got.Load1 >= 0 && !math.IsInf(got.Load1, 0) {
+				p.load = got
+			}
+		case "memory":
+			p.MemoryMiB = poolMiB(value)
+		case "workspace":
+			p.WorkspaceMiB = poolMiB(value)
+		case "runtime":
+			p.RuntimeMiB = poolMiB(value)
+		case "running":
+			if n, err := strconv.Atoi(value); err == nil && n >= 0 {
+				p.Running = &n
+			}
+		case "image":
+			fields := strings.Fields(value)
+			if len(fields) == 3 && strings.Contains(fields[1], "/") {
+				id, err := hex.DecodeString(strings.TrimPrefix(fields[0], "sha256:"))
+				if err == nil && len(id) == 32 {
+					p.image = poolImage{fields[0], fields[1], fields[2]}
+				}
+			}
+		case "warm":
+			p.WarmMirror = value == "yes"
+		}
+	}
+}
+
+func poolMiB(value string) *int64 {
+	if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
+		mib := n / 1024
+		return &mib
+	}
+	return nil
+}
+
+func poolSlotCounts(leases []admission.Lease, h Host) (live, stale int) {
+	for _, lease := range leases {
+		if lease.Class == admission.ClassRemote && lease.Scope == HostScope(h.Name) {
+			if lease.Stale {
+				stale++
+			} else {
+				live++
+			}
+		}
+	}
+	return live, stale
+}
+
+func (p *poolProbe) assess(h Host, pool config.UserRemotePool, reference poolImage) {
+	p.State = "ineligible"
+	switch {
+	case !p.load.Available() || p.load.CPUs <= 0 || p.MemoryMiB == nil || p.WorkspaceMiB == nil || p.RuntimeMiB == nil || p.Running == nil:
+		p.State, p.Reason = "unavailable", "load, memory, disk or runtime telemetry unavailable"
+	case p.image.id == "" || imageRunsAsRoot(p.image.user):
+		p.Reason = "image missing or not configured with an unprivileged user"
+	case reference.id == "":
+		p.State, p.Reason = "unavailable", "reference host image identity unavailable"
+	case p.image != reference:
+		p.Reason = "image content, platform or user differs from the reference host"
+	case max(p.LiveSlots, *p.Running) >= h.MaxRuns:
+		p.State, p.Reason = "busy", "no spare host slots"
+	case *p.MemoryMiB < pool.MinAvailableMemoryMiB:
+		p.State, p.Reason = "busy", "available memory below the pool floor"
+	case *p.WorkspaceMiB < pool.MinWorkspaceFreeMiB:
+		p.State, p.Reason = "busy", "workspace disk below the pool floor"
+	case *p.RuntimeMiB < pool.MinRuntimeFreeMiB:
+		p.State, p.Reason = "busy", "runtime disk below the pool floor"
+	default:
+		if reason := h.LoadDefer(p.load, false); reason != "" {
+			p.State, p.Reason = "busy", reason
+		} else {
+			p.State, p.Reason = "eligible", ""
+		}
+	}
+}
+
+func (d Deps) poolReports(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool) ([]poolCandidate, error) {
+	if d.Store == nil {
+		return nil, fmt.Errorf("remote pool needs the local admission store; check `dot admit status`")
+	}
+	ctx, cancel := context.WithTimeout(ctx, poolRoundTimeout)
+	defer cancel()
+	leases, err := d.Store.ObserveLeases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reports := make([]poolCandidate, len(hosts))
+	indices := make(chan int, len(hosts))
+	for i := range hosts {
+		indices <- i
+	}
+	close(indices)
+	var wg sync.WaitGroup
+	for range min(4, len(hosts)) {
+		wg.Go(func() {
+			for i := range indices {
+				host := hosts[i]
+				probe := d.probePoolHost(ctx, host, rel, verify)
+				probe.LiveSlots, probe.StaleSlots = poolSlotCounts(leases, host)
+				reports[i] = poolCandidate{host, probe}
+			}
+		})
+	}
+	wg.Wait()
+	reference := reports[0].image
+	for i := range reports {
+		reports[i].assess(reports[i].host, *cfg.Pool, reference)
+	}
+	return reports, nil
+}
+
+func poolRank(reports []poolCandidate, verify bool) []poolCandidate {
+	var eligible []poolCandidate
+	for _, report := range reports {
+		if report.State == "eligible" {
+			eligible = append(eligible, report)
+		}
+	}
+	slices.SortFunc(eligible, func(a, b poolCandidate) int {
+		if !verify && a.WarmMirror != b.WarmMirror {
+			if a.WarmMirror {
+				return -1
+			}
+			return 1
+		}
+		spare := func(p poolCandidate) int { return p.MaxRuns - max(p.LiveSlots, *p.Running) }
+		if diff := spare(b) - spare(a); diff != 0 {
+			return diff
+		}
+		return strings.Compare(a.Host, b.Host)
+	})
+	return eligible
+}
+
+func poolRefusal(checkout string, reports []poolCandidate) error {
+	reasons := make([]string, 0, len(reports))
+	busy := false
+	for _, report := range reports {
+		reasons = append(reasons, report.Host+": "+report.Reason)
+		busy = busy || report.State == "busy"
+	}
+	reason := "no eligible remote pool host (" + strings.Join(reasons, "; ") + ")"
+	if busy {
+		return deferFor(PathScope(checkout), reason, 2*time.Second)
+	}
+	return fmt.Errorf("%s; check `dot remote status` and the pool configuration", reason)
+}
+
+func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings) (Host, error) {
+	defer timing.begin(phaseLoad)()
+	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
+	if err != nil {
+		return Host{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Host{}, err
+	}
+	if ranked := poolRank(reports, verify); len(ranked) > 0 {
+		return ranked[0].host, nil
+	}
+	return Host{}, poolRefusal(checkout, reports)
+}

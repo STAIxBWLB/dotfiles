@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/admission"
-	"github.com/STAIxBWLB/dotfiles/internal/exec"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
 
@@ -88,9 +87,13 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	if err != nil {
 		return err
 	}
-	h, err := cfg.HostFor(opts.HostName, path)
-	if err != nil {
-		return err
+	pool := cfg.PoolHosts(opts.HostName, path)
+	var h Host
+	if len(pool) == 0 {
+		h, err = cfg.HostFor(opts.HostName, path)
+		if err != nil {
+			return err
+		}
 	}
 	if err := cfg.RefuseRoots(path, resolveExisting(opts.Home)); err != nil {
 		return err
@@ -99,13 +102,17 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	if err != nil {
 		return err
 	}
-	mirror := h.MirrorDir(rel)
-	container := h.ContainerName(rel)
 	rsyncPath, err := d.localRsync(ctx)
 	if err != nil {
 		return err
 	}
 	if opts.DryRun {
+		if len(pool) > 0 {
+			h, err = d.previewPool(ctx, cfg, pool, path, rel, false, timing)
+			if err != nil {
+				return err
+			}
+		}
 		if opts.Inputs.used() {
 			stop := timing.begin(phaseListing)
 			_, _, files, budget, err := d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
@@ -115,61 +122,20 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			}
 			files.describe(d.out(), budget)
 		}
-		d.describe(opts, h, path, rel, mirror, container)
+		d.describe(opts, h, path, rel, h.MirrorDir(rel), h.ContainerName(rel))
 		return nil
 	}
-	if d.Store == nil {
-		if d.StoreErr != nil {
-			return fmt.Errorf("the admission store is unavailable (%w), so a remote run cannot hold its leases: make sure the state directory is writable (`dot admit status` opens the same store and reports the same error)", d.StoreErr)
-		}
-		return errors.New("the admission store is unavailable, so a remote run cannot hold its leases: run `dot admit status` to open and check the store")
+	var leases *Leases
+	if len(pool) > 0 {
+		h, leases, err = d.admitPool(ctx, cfg, pool, path, rel, false, admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, Timing: timing})
+	} else {
+		leases, err = d.admitFixedRun(ctx, h, path, opts)
 	}
-	runner := d.Runner
-	if runner == nil {
-		runner = exec.NewProbeRunner()
-	}
-	self, err := admission.SelfLease(ctx, runner, path)
 	if err != nil {
 		return err
 	}
-	// No bypass here on purpose: `--ignore slot` relaxes the host's max_runs,
-	// not this, because a second run would delete files inside a mirror that is
-	// in use.
-	stop := timing.begin(phasePathWait)
-	pathSlot, err := AcquirePath(ctx, d.Store, self, h, path, opts.Wait)
-	stop()
-	if err != nil {
-		return err
-	}
-	leases := &Leases{Path: pathSlot}
 	defer timing.release(leases)
-	stop = timing.begin(phaseHostWait)
-	hostSlot, err := AcquireHost(ctx, d.Store, self, h, opts.Wait, opts.Ignore.Slot)
-	stop()
-	if err != nil {
-		return err
-	}
-	leases.Host = hostSlot
-	leases.stop = heartbeat(pathSlot, hostSlot)
-	admission.NoteOverflowSlot(d.errOut(), hostSlot.Lease(), h.MaxRuns, opts.IgnoreSrc)
-
-	// The host's own load, and only when the host sets a limit: a host with no
-	// max_load_ratio has no gate to read for.
-	if h.MaxLoadRatio > 0 {
-		stop := timing.begin(phaseLoad)
-		load := d.ProbeLoad(ctx, h)
-		stop()
-		if reason := h.LoadDefer(load, false); reason != "" {
-			if !opts.Ignore.RemoteLoad {
-				return deferFor(HostScope(h.Name), reason, time.Minute)
-			}
-			source := opts.IgnoreSrc
-			if source == "" {
-				source = "--ignore"
-			}
-			ui.WriteWarning(d.errOut(), fmt.Sprintf("admission: remote host load ignored (%s): %s", source, reason))
-		}
-	}
+	mirror, container := h.MirrorDir(rel), h.ContainerName(rel)
 
 	var listing []byte
 	var policy *inputPolicy
@@ -186,7 +152,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			files.describe(d.errOut(), budget)
 		}
 	}
-	stop = timing.begin(phaseReadiness)
+	stop := timing.begin(phaseReadiness)
 	seen, err := d.inspect(ctx, h, rel, path, container)
 	stop()
 	if err != nil {

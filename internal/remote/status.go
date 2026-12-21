@@ -25,6 +25,7 @@ type ActiveRun struct {
 	Program    string    `json:"program,omitempty"`
 	CommandPID int       `json:"command_pid,omitempty"`
 	GPUs       []string  `json:"gpus,omitempty"`
+	Stale      bool      `json:"stale,omitempty"`
 }
 
 // DirSize is one directory under a remote root.
@@ -36,19 +37,21 @@ type DirSize struct {
 // Status is the `dot remote status` view: the host's own load, what this
 // machine is running there, what the mirrors hold, and how old the image is.
 type Status struct {
-	Host         string      `json:"host"`
-	SSH          string      `json:"ssh"`
-	Runtime      string      `json:"runtime"`
-	Image        string      `json:"image"`
-	ImageCreated string      `json:"image_created,omitempty"`
-	ImageAge     string      `json:"image_age,omitempty"`
-	MaxRuns      int         `json:"max_runs"`
-	MaxLoadRatio float64     `json:"max_load_ratio,omitempty"`
-	Load         HostLoad    `json:"load"`
-	Verdict      string      `json:"verdict,omitempty"`
-	Mirrors      []DirSize   `json:"mirrors"`
-	BareRepos    []DirSize   `json:"bare_repos"`
-	Active       []ActiveRun `json:"active_runs"`
+	Host            string           `json:"host"`
+	SSH             string           `json:"ssh"`
+	Runtime         string           `json:"runtime"`
+	Image           string           `json:"image"`
+	ImageCreated    string           `json:"image_created,omitempty"`
+	ImageAge        string           `json:"image_age,omitempty"`
+	MaxRuns         int              `json:"max_runs"`
+	MaxLoadRatio    float64          `json:"max_load_ratio,omitempty"`
+	Load            HostLoad         `json:"load"`
+	Verdict         string           `json:"verdict,omitempty"`
+	Mirrors         []DirSize        `json:"mirrors"`
+	BareRepos       []DirSize        `json:"bare_repos"`
+	Active          []ActiveRun      `json:"active_runs"`
+	Pool            []PoolHostStatus `json:"pool,omitempty"`
+	PoolUnavailable string           `json:"pool_unavailable,omitempty"`
 	// SizesUnavailable is set when the host could not report its mirrors, so an
 	// empty list is never read as "nothing there".
 	SizesUnavailable string `json:"sizes_unavailable,omitempty"`
@@ -122,7 +125,7 @@ func (d Deps) Status(ctx context.Context, cfg Config, h Host) (Status, error) {
 		Active:       []ActiveRun{},
 	}
 	if d.Store != nil {
-		leases, err := d.Store.ListLeases()
+		leases, err := d.Store.ObserveLeases(ctx)
 		if err != nil {
 			return status, err
 		}
@@ -130,6 +133,16 @@ func (d Deps) Status(ctx context.Context, cfg Config, h Host) (Status, error) {
 	}
 	status.Load = d.ProbeLoad(ctx, h)
 	status.Verdict = h.LoadDefer(status.Load, false)
+	if hosts := cfg.configuredPoolHosts(); len(hosts) > 0 {
+		reports, err := d.poolReports(ctx, cfg, hosts, "", false)
+		if err != nil {
+			status.PoolUnavailable = err.Error()
+		} else {
+			for _, report := range reports {
+				status.Pool = append(status.Pool, report.PoolHostStatus)
+			}
+		}
+	}
 
 	script := fmt.Sprintf(statusScriptTemplate,
 		ShellQuote(h.Root), ShellQuote(h.Root), ShellQuote(h.Root),
@@ -201,6 +214,7 @@ func activeRuns(cfg Config, h Host, leases []admission.Lease, now time.Time) []A
 			Since:     lease.AcquiredAt,
 			Session:   lease.Session,
 			Container: leaseContainer(cfg, h, lease),
+			Stale:     lease.Stale,
 		}
 		if strings.HasPrefix(lease.Scope, "remote-host:") {
 			run.Kind = "host"

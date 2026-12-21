@@ -97,6 +97,148 @@ func (d Deps) admit(ctx context.Context, h Host, opts admitOptions) (*Leases, er
 	return leases, nil
 }
 
+func (d Deps) admitFixedRun(ctx context.Context, h Host, checkout string, opts RunOptions) (*Leases, error) {
+	if d.Store == nil {
+		if d.StoreErr != nil {
+			return nil, fmt.Errorf("the admission store is unavailable (%w), so a remote run cannot hold its leases: make sure the state directory is writable (`dot admit status` opens the same store and reports the same error)", d.StoreErr)
+		}
+		return nil, errors.New("the admission store is unavailable, so a remote run cannot hold its leases: run `dot admit status` to open and check the store")
+	}
+	return d.admit(ctx, h, admitOptions{
+		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore,
+		IgnoreSrc: opts.IgnoreSrc, Timing: opts.Timing,
+		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) },
+	})
+}
+
+// admitPool holds one checkout lease across candidates. Attempts that lose a
+// host slot race or the read-only recheck are discarded before remote mutation.
+func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, opts admitOptions) (Host, *Leases, error) {
+	if d.Store == nil {
+		return Host{}, nil, fmt.Errorf("remote pool needs the local admission store; check `dot admit status`")
+	}
+	if opts.Ignore.Slot || opts.Ignore.RemoteLoad {
+		return Host{}, nil, fmt.Errorf("the remote pool requires slot and load checks; drop the ignore rules or select an explicit --host")
+	}
+	runner := d.Runner
+	if runner == nil {
+		runner = exec.NewProbeRunner()
+	}
+	self, err := admission.SelfLease(ctx, runner, checkout)
+	if err != nil {
+		return Host{}, nil, err
+	}
+	deadline := time.Now().Add(opts.Wait)
+	stop := opts.Timing.begin(phasePathWait)
+	pathSlot, err := AcquirePath(ctx, d.Store, self, Host{}, checkout, opts.Wait)
+	stop()
+	if err != nil {
+		return Host{}, nil, err
+	}
+	leases := &Leases{Path: pathSlot}
+	defer func() {
+		if leases.stop == nil {
+			opts.Timing.release(leases)
+		}
+	}()
+	budget := ctx
+	if opts.Wait > 0 {
+		var cancel context.CancelFunc
+		budget, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+
+	for {
+		host, reports, err := d.tryPoolHosts(budget, cfg, hosts, rel, verify, self, leases, opts.Timing)
+		if ctx.Err() != nil {
+			return Host{}, nil, ctx.Err()
+		}
+		if budget.Err() != nil {
+			return Host{}, nil, deferFor(PathScope(checkout), "remote pool wait budget expired before a host could be admitted; check `dot remote status`", 2*time.Second)
+		}
+		if err != nil {
+			return Host{}, nil, err
+		}
+		if leases.Host != nil {
+			container := ""
+			if verify {
+				container = host.VerifyContainer(rel)
+			}
+			if err := pathSlot.SetRemoteTarget(host.Name, container); err != nil {
+				return Host{}, nil, err
+			}
+			leases.stop = heartbeat(pathSlot, leases.Host)
+			return host, leases, nil
+		}
+		refusal := poolRefusal(checkout, reports)
+		var deferred *Deferred
+		if !errors.As(refusal, &deferred) || time.Until(deadline) <= 0 {
+			return Host{}, nil, refusal
+		}
+		delay := min(2*time.Second, time.Until(deadline))
+		select {
+		case <-ctx.Done():
+			return Host{}, nil, ctx.Err()
+		case <-budget.Done():
+			return Host{}, nil, refusal
+		case <-time.After(delay):
+			if budget.Err() != nil {
+				return Host{}, nil, refusal
+			}
+		}
+	}
+}
+
+func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool, self admission.Lease, leases *Leases, timing *Timings) (Host, []poolCandidate, error) {
+	stop := timing.begin(phaseLoad)
+	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
+	stop()
+	if err != nil {
+		return Host{}, nil, err
+	}
+	for _, candidate := range poolRank(reports, verify) {
+		if ctx.Err() != nil {
+			break
+		}
+		stop := timing.begin(phaseHostWait)
+		slot, err := AcquireHost(ctx, d.Store, self, candidate.host, 0, false)
+		stop()
+		if err != nil {
+			var deferred *Deferred
+			if !errors.As(err, &deferred) {
+				return Host{}, reports, err
+			}
+			candidate.State, candidate.Reason = "busy", "the host slot was taken during admission"
+		} else {
+			leases.Host = slot
+			stop := timing.begin(phaseLoad)
+			probe := d.probePoolHost(ctx, candidate.host, rel, verify)
+			stop()
+			probe.LiveSlots, probe.StaleSlots = candidate.LiveSlots, candidate.StaleSlots
+			probe.assess(candidate.host, *cfg.Pool, reports[0].image)
+			if probe.State == "eligible" {
+				return candidate.host, reports, nil
+			}
+			stop = timing.begin(phaseCleanup)
+			err := slot.Release()
+			stop()
+			if err != nil {
+				timing.noteCleanup(1)
+				return Host{}, reports, err
+			}
+			leases.Host = nil
+			candidate.poolProbe = probe
+		}
+		for i := range reports {
+			if reports[i].Host == candidate.Host {
+				reports[i] = candidate
+				break
+			}
+		}
+	}
+	return Host{}, reports, nil
+}
+
 // preflightTemplate asks the host, read-only, about one container name and the
 // image: whether the name is taken (running or stopped) and which user the image
 // runs as. Every runtime query is checked, as a run's inspection is.

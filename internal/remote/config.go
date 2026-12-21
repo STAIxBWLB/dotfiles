@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -59,6 +60,7 @@ type Config struct {
 	LocalRoot    string
 	ExcludeExtra []string
 	Projects     []Project
+	Pool         *config.UserRemotePool
 }
 
 // Host is one resolved host entry.
@@ -149,6 +151,14 @@ func Load(state config.UserRemoteState, home string) (Config, error) {
 			return Config{}, fmt.Errorf("remote.default: unknown host %q (configured: %s)", cfg.Default, strings.Join(sortedKeys(cfg.Hosts), ", "))
 		}
 	}
+	if state.Pool != nil {
+		if err := cfg.validatePool(*state.Pool); err != nil {
+			return Config{}, err
+		}
+		pool := *state.Pool
+		pool.Hosts = slices.Clone(pool.Hosts)
+		cfg.Pool = &pool
+	}
 	for _, key := range sortedKeys(state.Projects) {
 		project, perr := resolveProject(key, state.Projects[key], home, cfg.Hosts)
 		if perr != nil {
@@ -213,6 +223,57 @@ func (c Config) HostFor(flagName, path string) (Host, error) {
 		}
 	}
 	return c.Host("")
+}
+
+// PoolHosts returns candidates only for an unpinned run or verify.
+func (c Config) PoolHosts(flagName, checkout string) []Host {
+	if c.Pool == nil || flagName != "" || (c.Default != "" && !slices.Contains(c.Pool.Hosts, c.Default)) {
+		return nil
+	}
+	if project, ok := c.Match(checkout); ok && project.Host != "" {
+		return nil
+	}
+	return c.configuredPoolHosts()
+}
+
+func (c Config) configuredPoolHosts() []Host {
+	if c.Pool == nil {
+		return nil
+	}
+	hosts := make([]Host, 0, len(c.Pool.Hosts))
+	if slices.Contains(c.Pool.Hosts, c.Default) {
+		hosts = append(hosts, c.Hosts[c.Default])
+	}
+	for _, name := range c.Pool.Hosts {
+		if name != c.Default {
+			hosts = append(hosts, c.Hosts[name])
+		}
+	}
+	return hosts
+}
+
+func (c Config) validatePool(pool config.UserRemotePool) error {
+	if len(pool.Hosts) == 0 || pool.MinAvailableMemoryMiB <= 0 || pool.MinWorkspaceFreeMiB <= 0 || pool.MinRuntimeFreeMiB <= 0 {
+		return fmt.Errorf("remote.pool: set hosts and positive memory, workspace disk and runtime disk floors in MiB")
+	}
+	first := c.Hosts[pool.Hosts[0]]
+	seen := make(map[string]bool, len(pool.Hosts))
+	for _, name := range pool.Hosts {
+		host, ok := c.Hosts[name]
+		if !ok {
+			return fmt.Errorf("remote.pool.hosts: unknown host %q; use names from remote.hosts", name)
+		}
+		if seen[host.SSH] {
+			return fmt.Errorf("remote.pool.hosts: %q repeats an SSH destination; list each host once", name)
+		}
+		seen[host.SSH] = true
+		if host.Runtime != first.Runtime || host.Ref != first.Ref || host.Dockerfile != first.Dockerfile ||
+			host.CPUs != first.CPUs || host.Memory != first.Memory || !slices.Equal(host.Caches, first.Caches) ||
+			!slices.Equal(host.EnvPairs(), first.EnvPairs()) {
+			return fmt.Errorf("remote.pool.hosts: %q and %q must use the same runtime, image configuration, CPU/memory limits, caches and environment", first.Name, name)
+		}
+	}
+	return nil
 }
 
 // Rel returns path's location under LocalRoot as a slash path, which is what

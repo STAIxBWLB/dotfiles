@@ -434,6 +434,53 @@ func TestRemoteTimingsAreOptInOnStderr(t *testing.T) {
 	}
 }
 
+func TestRemotePoolStatusAndDryRun(t *testing.T) {
+	f := newRemoteCLIFixture(t)
+	f.writeConfig(t, "remote:\n"+
+		"  local_root: "+filepath.Join(f.home, "workspace")+"\n"+
+		"  pool:\n"+
+		"    hosts: [alpha, beta]\n"+
+		"    min_available_memory_mib: 8\n"+
+		"    min_workspace_free_mib: 16\n"+
+		"    min_runtime_free_mib: 32\n"+
+		"  hosts:\n"+
+		"    alpha: {max_runs: 1, image: {ref: 'example.invalid/dev:1'}}\n"+
+		"    beta: {max_runs: 1, image: {ref: 'example.invalid/dev:1'}}\n")
+	stub := `#!/bin/sh
+case "$*" in
+  *'# dot-remote pool probe'*)
+    running=0
+    if [ "$3" = alpha ] || [ "$POOL_FIXTURE_SATURATED" = yes ]; then running=1; fi
+    printf 'load\t0.5 0 0\t4\nmemory\t65536\nworkspace\t65536\nruntime\t65536\nrunning\t%s\nimage\tsha256:%s linux/amd64 dev\n' "$running" 'DIGEST' ;;
+  *'/proc/loadavg'*) printf '0.50 0 0\n4\n' ;;
+  *'records='*) : ;;
+  *) exit 90 ;;
+esac
+`
+	stub = strings.Replace(stub, "DIGEST", strings.Repeat("a", 64), 1)
+	if err := os.WriteFile(filepath.Join(f.home, "bin", "ssh"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runDotForTest("remote", "status", "--json")
+	var status struct{ Pool []remote.PoolHostStatus }
+	if decode := json.Unmarshal([]byte(stdout), &status); err != nil || decode != nil || len(status.Pool) != 2 ||
+		status.Pool[0].State != "busy" || status.Pool[1].State != "eligible" {
+		t.Fatalf("pool status = %s, err = %v, decode = %v", stdout, err, decode)
+	}
+	stdout, _, err = runDotForTest("remote", "run", "--dry-run", f.checkout, "--", "fixture-command")
+	if err != nil || !strings.Contains(stdout, "beta") {
+		t.Fatalf("pool dry run = %q, %v", stdout, err)
+	}
+	t.Setenv("POOL_FIXTURE_SATURATED", "yes")
+	stdout, _, err = runDotForTest("remote", "verify", "--json", f.checkout, "--", "fixture-command")
+	var exit *ExitCodeError
+	var deferred admission.DeferOutcome
+	if decode := json.Unmarshal([]byte(stdout), &deferred); !errors.As(err, &exit) || exit.Code != 75 || decode != nil ||
+		!strings.Contains(deferred.Reason, "alpha: no spare host slots") || !strings.Contains(deferred.Reason, "beta: no spare host slots") {
+		t.Fatalf("saturated verify = %q, err = %v, decode = %v", stdout, err, decode)
+	}
+}
+
 func TestRemoteHoldGPUMinFreeNeedsGPUs(t *testing.T) {
 	root := NewRootCmd("dev", "test")
 	var out, stderr bytes.Buffer

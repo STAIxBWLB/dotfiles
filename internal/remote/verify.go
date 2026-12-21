@@ -491,9 +491,13 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	if err != nil {
 		return err
 	}
-	h, err := cfg.HostFor(opts.HostName, checkout)
-	if err != nil {
-		return err
+	pool := cfg.PoolHosts(opts.HostName, checkout)
+	var h Host
+	if len(pool) == 0 {
+		h, err = cfg.HostFor(opts.HostName, checkout)
+		if err != nil {
+			return err
+		}
 	}
 	if err := cfg.RefuseRoots(checkout, resolveExisting(opts.Home)); err != nil {
 		return err
@@ -510,11 +514,17 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		}
 		command = []string{project.Verify}
 	}
-	container := h.VerifyContainer(rel)
 	// The repository is read before the leases only for a dry run: a real job
 	// takes its leases and reads the host's load first, as a run does, so a
 	// busy path or a loaded host defers without touching git.
 	if opts.DryRun {
+		if len(pool) > 0 {
+			h, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
+			if err != nil {
+				return err
+			}
+		}
+		container := h.VerifyContainer(rel)
 		if opts.Inputs.used() {
 			stop := timing.begin(phaseListing)
 			_, artifacts, budget, err := d.prepareDirtyInputs(ctx, cfg, checkout, opts.Inputs)
@@ -541,14 +551,22 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		return nil
 	}
 
-	leases, err := d.admit(ctx, h, admitOptions{
-		Scope: PathScope(checkout), Container: container, Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc,
+	admissionOptions := admitOptions{
+		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc,
 		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) }, Timing: timing,
-	})
+	}
+	var leases *Leases
+	if len(pool) > 0 {
+		h, leases, err = d.admitPool(ctx, cfg, pool, checkout, rel, true, admissionOptions)
+	} else {
+		admissionOptions.Container = h.VerifyContainer(rel)
+		leases, err = d.admit(ctx, h, admissionOptions)
+	}
 	if err != nil {
 		return err
 	}
 	defer timing.release(leases)
+	container := h.VerifyContainer(rel)
 	var files dirtyInput
 	var artifacts artifactSet
 	if opts.Dirty {
