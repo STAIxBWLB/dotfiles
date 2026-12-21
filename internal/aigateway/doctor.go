@@ -156,7 +156,13 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			if name == t.Name {
 				continue
 			}
-			other, err := m.Routes(ctx, Target{Name: name, Entry: in.Gateways.Entries[name]})
+			// Validate the entry as --gateway would before sending a request.
+			_, entry, err := in.Gateways.Resolve(name)
+			if err != nil {
+				unchecked = append(unchecked, name)
+				continue
+			}
+			other, err := m.Routes(ctx, Target{Name: name, Entry: entry})
 			if err != nil {
 				unchecked = append(unchecked, name)
 				continue
@@ -227,15 +233,14 @@ func storedResult(conns []connection, node string, allowed []string) string {
 }
 
 // stepConnections names the connections a combo step may route through: the
-// step's pinned connectionId, else its allowedConnectionIds, else the combo's.
+// step's explicit allowedConnectionIds, else its pinned connectionId, else the
+// combo's. OmniRoute 3.8.55 implicitPinAllowlist (src/lib/combos/steps.ts)
+// keeps a nonempty explicit allowlist ahead of the pin for fallback.
 func stepConnections(step any, combo map[string]any) []string {
 	for _, source := range []any{step, combo} {
 		row, ok := source.(map[string]any)
 		if !ok {
 			continue
-		}
-		if id := str(row, "connectionId", "connection_id"); id != "" {
-			return []string{id}
 		}
 		var ids []string
 		for _, v := range anyList(row["allowedConnectionIds"]) {
@@ -245,6 +250,9 @@ func stepConnections(step any, combo map[string]any) []string {
 		}
 		if len(ids) > 0 {
 			return ids
+		}
+		if id := str(row, "connectionId", "connection_id"); id != "" {
+			return []string{id}
 		}
 	}
 	return nil

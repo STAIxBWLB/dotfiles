@@ -321,12 +321,14 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		!sameExcept(before, after, "baseUrl", "updatedAt", "updated_at") {
 		return res, &ReadBackError{res.Snapshot, "node " + id, nil}
 	}
+	seen := map[string]bool{}
 	for _, row := range afterConns {
 		cid := str(row, "id")
 		old, ok := attached[cid]
-		if !ok {
+		if !ok || str(row, "provider") != id {
 			continue
 		}
+		seen[cid] = true
 		psd, _ := row["providerSpecificData"].(map[string]any)
 		if strings.TrimRight(str(psd, "baseUrl"), "/") != strings.TrimRight(stored, "/") {
 			return res, &ReadBackError{res.Snapshot, "connection " + cid + " providerSpecificData.baseUrl", nil}
@@ -335,11 +337,17 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 			res.Notes = append(res.Notes, fmt.Sprintf("connection %s: providerSpecificData keys also changed: %s", cid, strings.Join(changed, ", ")))
 		}
 	}
+	// Every snapshotted connection must still be attached after the PUT.
+	for _, cid := range res.Connections {
+		if !seen[cid] {
+			return res, &ReadBackError{res.Snapshot, "connection " + cid + " (missing from the gateway after the write)", nil}
+		}
+	}
+	// A failed test stays in res.Test; a refused test request still fails
+	// the command so automation sees a nonzero exit.
 	res.Test, err = m.TestNode(ctx, t, id, nil)
-	if err != nil && res.Test == "failed" {
-		res.Notes = append(res.Notes, "a connection test request also failed: "+err.Error())
-	} else if err != nil {
-		return res, fmt.Errorf("node %s was updated, but its connection test could not run: %w", id, err)
+	if err != nil {
+		return res, fmt.Errorf("node %s was updated (test result: %s), but a connection test could not run: %w. Snapshot %s holds the prior state", id, res.Test, err, res.Snapshot)
 	}
 	return res, nil
 }
@@ -450,10 +458,32 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
 	res.After = got.Targets
-	if !slices.Equal(got.Targets, targets) || !stepsKept(models, anyList(got.raw["models"])) || !sameExcept(combo.raw, got.raw, "models", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") {
+	if !slices.Equal(got.Targets, targets) || !stepsKept(models, anyList(got.raw["models"])) ||
+		!sameExcept(combo.raw, got.raw, "models", "routes", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") ||
+		!routesKept(combo.raw["routes"], got.raw["routes"], models) {
 		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
 	return res, nil
+}
+
+// routesKept checks the routes object after a models PATCH. OmniRoute 3.8.55
+// (dist/.build/next/server/app/api/combos/[id]/route.js) mirrors the models
+// into an existing routes.chat object; every other route field must stay.
+func routesKept(before, after any, models []any) bool {
+	b, bok := before.(map[string]any)
+	a, aok := after.(map[string]any)
+	if !bok || !aok {
+		return reflect.DeepEqual(normalJSON(before), normalJSON(after))
+	}
+	bchat, bChatOK := b["chat"].(map[string]any)
+	achat, aChatOK := a["chat"].(map[string]any)
+	if !bChatOK {
+		return reflect.DeepEqual(normalJSON(b), normalJSON(a))
+	}
+	if !aChatOK || !stepsKept(models, anyList(achat["models"])) || !sameExcept(bchat, achat, "models") {
+		return false
+	}
+	return sameExcept(b, a, "chat")
 }
 
 // validName admits the combo names and targets OmniRoute accepts, including

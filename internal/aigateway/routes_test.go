@@ -131,6 +131,9 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 					psd["nodeName"] = row["name"]
 					crow["providerSpecificData"] = psd
 				}
+				if _, err := os.Stat(filepath.Join(dir, "drop-conns-on-put")); err == nil {
+					conns = []any{}
+				}
 				write("connections.json", conns)
 			}
 			write("nodes.json", nodes)
@@ -159,6 +162,12 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				if row["id"] == strings.TrimPrefix(path, "/api/combos/") && !frozen() {
 					for k, v := range body {
 						row[k] = v
+					}
+					// 3.8.55 mirrors the models into an existing routes.chat.
+					if routes, ok := row["routes"].(map[string]any); ok {
+						if chat, ok := routes["chat"].(map[string]any); ok && body["models"] != nil {
+							chat["models"] = body["models"]
+						}
 					}
 				}
 			}
@@ -704,5 +713,46 @@ func TestReadBackHTTPFailureNamesRequest(t *testing.T) {
 	var rb *ReadBackError
 	if !errors.As(err, &rb) || !strings.Contains(err.Error(), "GET /api/combos returned HTTP 503") {
 		t.Fatalf("read-back failure must name method, path and status: %v", err)
+	}
+}
+
+func TestComboSetAcceptsChatRouteMirror(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","g2/qwen"],"routes":{"chat":{"models":["g1/qwen","g2/qwen"],"strategy":"priority"},"vision":{"models":["g1/qwen"]}}}]`, 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g2/qwen", "g1/qwen"}, false); err != nil {
+		t.Fatalf("the server's chat mirror must pass read-back: %v", err)
+	}
+}
+
+func TestNodeWriteFailsWhenConnectionDisappears(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "drop-conns-on-put"), "", 0600)
+	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	var rb *ReadBackError
+	if !errors.As(err, &rb) || !strings.Contains(err.Error(), "conn1") {
+		t.Fatalf("a missing connection must fail read-back: %v", err)
+	}
+}
+
+func TestNodeWriteRefusedTestExitsNonzero(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"bad","provider":"gpu1","isActive":true},{"id":"gone","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "fail-bad"), "", 0600)
+	put(t, filepath.Join(f.dir, "refuse-gone"), "", 0600)
+	res, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err == nil || res.Test != "failed" || !strings.Contains(err.Error(), res.Snapshot) {
+		t.Fatalf("want failed test plus an error naming the snapshot: %+v %v", res, err)
+	}
+}
+
+func TestStepAllowlistBeatsPinAndBadSecondaryIsUnchecked(t *testing.T) {
+	if got := stepConnections(map[string]any{"connectionId": "a", "allowedConnectionIds": []any{"b", "c"}}, nil); !slices.Equal(got, []string{"b", "c"}) {
+		t.Fatalf("explicit allowlist must win over the pin: %v", got)
+	}
+	f := newRouteFixture(t, "linux")
+	gateways := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "bad": {URL: "ftp://x", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.53"}}}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}})
+	if hasFinding(got, "labels", "stale") {
+		t.Fatalf("an invalid secondary gateway must leave labels unchecked: %+v", got)
 	}
 }
