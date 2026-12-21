@@ -142,5 +142,31 @@ func TestAIGatewayUsePublishesAndMoveRefreshesEndpoint(t *testing.T) {
 				t.Fatal("change record leaked a fixture credential")
 			}
 		}
+		var change struct {
+			Action  string   `json:"action"`
+			Backups []string `json:"backups"`
+		}
+		if err := json.Unmarshal(data, &change); err != nil {
+			t.Fatal(err)
+		}
+		for _, configPath := range []string{qwen, openCode} {
+			targetPath, err := filepath.EvalSymlinks(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(change.Backups, func(backup string) bool {
+				return strings.HasPrefix(backup, targetPath+".bak-")
+			})
+			if index < 0 {
+				t.Fatalf("%s did not record a recovery copy for %s", change.Action, configPath)
+			}
+			info, err := os.Lstat(change.Backups[index])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s recovery copy for %s has mode %v, want a regular 0600 file", change.Action, configPath, info.Mode())
+			}
+		}
 	}
 }
