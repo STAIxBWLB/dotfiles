@@ -19,7 +19,7 @@ func TestGatewaySettingsRoundTripLeavesEnrollmentOut(t *testing.T) {
     lab:
       url: http://127.0.0.1:20128/v1
       version: 3.8.53
-      context: lab
+      token_env: OMNIROUTE_LAB_TOKEN
       runs_here: true
 `
 	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
@@ -30,7 +30,7 @@ func TestGatewaySettingsRoundTripLeavesEnrollmentOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	name, entry, err := state.AI.Gateways.Resolve("")
-	if err != nil || name != "lab" || entry.Context != "lab" || entry.Version != "3.8.53" {
+	if err != nil || name != "lab" || entry.TokenEnv != "OMNIROUTE_LAB_TOKEN" || entry.Version != "3.8.53" {
 		t.Fatalf("gateway selection: %q %+v %v", name, entry, err)
 	}
 	if err := SaveStateForHome(home, state); err != nil {

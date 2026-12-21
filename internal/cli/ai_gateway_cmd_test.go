@@ -112,3 +112,115 @@ func TestAIGatewayLifecycleUsesHostStateAfterConfigRemoval(t *testing.T) {
 		t.Fatalf("stop preview did not use local enrollment: %v, %s, %s", err, out, diag)
 	}
 }
+
+func TestAIGatewayRoutesUseManagementHTTP(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	out, _, err := runDotForTest("ai", "gateway", "routes", "--json")
+	var routes struct {
+		Schema string `json:"schema"`
+		Combos []struct {
+			Targets []string `json:"targets"`
+		} `json:"combos"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &routes) != nil || routes.Schema != "dot.ai.gateway.routes/v1" || len(routes.Combos) != 1 {
+		t.Fatalf("routes: %v %s", err, out)
+	}
+	if out, _, err := runDotForTest("ai", "gateway", "status", "--json"); err != nil || !strings.Contains(out, `"health":"healthy"`) {
+		t.Fatalf("status must report health and exit 0: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("read-only commands wrote state: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
+		t.Fatalf("routes and status must send no write to the gateway: %s", data)
+	}
+}
+
+// installFakeGateway serves the management routes from an httptest server
+// and puts an omniroute in bin that fails when called, proving the route
+// commands never run the CLI. settings.json in bin holds the bridge flags.
+func installFakeGateway(t *testing.T, bin string) string {
+	t.Helper()
+	t.Setenv("OMNIROUTE_LAB_TOKEN", "oma_fixture-route-token")
+	writeCLITestFile(t, filepath.Join(bin, "omniroute"), "#!/bin/sh\n# status reads the version, an informational call that writes nothing\ntest \"$1\" = --version && { echo 3.8.53; exit 0; }\ntouch \"$(dirname \"$0\")/cli-called\"\nexit 99\n")
+	if err := os.Chmod(filepath.Join(bin, "omniroute"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
+	node := `{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/monitoring/health" {
+			if _, err := os.Stat(filepath.Join(bin, "unhealthy")); err == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"status":"healthy"}`)
+			return
+		}
+		if r.Method != http.MethodGet {
+			f, _ := os.OpenFile(filepath.Join(bin, "writes.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			fmt.Fprintf(f, "%s %s\n", r.Method, r.URL.Path)
+			f.Close()
+		}
+		if r.Header.Get("Authorization") != "Bearer oma_fixture-route-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/provider-nodes":
+			fmt.Fprintf(w, `{"nodes":[%s],"total":1}`, node)
+		case "/api/providers":
+			// fail-test stores a failed last test result, as OmniRoute does.
+			status := "active"
+			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
+				status = "error"
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, status)
+		case "/api/providers/conn1/test":
+			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
+				fmt.Fprint(w, `{"valid":false,"error":"connection refused"}`)
+			} else {
+				fmt.Fprint(w, `{"valid":true}`)
+			}
+		case "/api/combos":
+			fmt.Fprint(w, `{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}`)
+		case "/api/models":
+			fmt.Fprint(w, `{"models":[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true}]}`)
+		case "/api/provider-models":
+			fmt.Fprint(w, `{"models":[]}`)
+		case "/api/cli/tokens":
+			if _, err := os.Stat(filepath.Join(bin, "scope-refused")); err == nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"tokens":[]}`)
+		case "/api/settings":
+			data, _ := os.ReadFile(filepath.Join(bin, "settings.json"))
+			w.Write(data)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(func() {
+		server.Close()
+		if _, err := os.Stat(filepath.Join(bin, "cli-called")); err == nil {
+			t.Error("a gateway route command ran omniroute")
+		}
+	})
+	return server.URL
+}

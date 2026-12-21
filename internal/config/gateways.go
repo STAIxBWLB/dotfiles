@@ -22,13 +22,18 @@ type GatewaysConfig struct {
 }
 
 type GatewayConfig struct {
-	URL     string `yaml:"url"`
-	Context string `yaml:"context,omitempty"`
-	Version string `yaml:"version"`
-	DataDir string `yaml:"data_dir,omitempty"`
+	URL string `yaml:"url"`
+	// TokenEnv names the environment variable holding a scoped management token.
+	TokenEnv string `yaml:"token_env,omitempty"`
+	Version  string `yaml:"version"`
+	DataDir  string `yaml:"data_dir,omitempty"`
+	// AllowHTTP lets dot send the management token over plain HTTP to a
+	// non-loopback gateway. Loopback HTTP and HTTPS need no setting.
+	AllowHTTP bool `yaml:"allow_http,omitempty"`
 }
 
 var gatewayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 var gatewayVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // Resolve selects an entry and validates the fields used by gateway commands.
@@ -58,8 +63,8 @@ func (g GatewaysConfig) Resolve(name string) (string, GatewayConfig, error) {
 	if !gatewayVersion.MatchString(entry.Version) {
 		return "", GatewayConfig{}, errors.New("invalid gateway version. Pin a stable X.Y.Z release in ai.gateways")
 	}
-	if entry.Context != "" && (strings.TrimSpace(entry.Context) != entry.Context || strings.ContainsFunc(entry.Context, unicode.IsControl)) {
-		return "", GatewayConfig{}, errors.New("invalid gateway context. Use the name of an OmniRoute context")
+	if entry.TokenEnv != "" && !envName.MatchString(entry.TokenEnv) {
+		return "", GatewayConfig{}, errors.New("invalid gateway token_env. Name an environment variable such as OMNIROUTE_LAB_TOKEN")
 	}
 	if entry.DataDir != "" && (!filepath.IsAbs(entry.DataDir) ||
 		strings.TrimSpace(entry.DataDir) != entry.DataDir || strings.ContainsFunc(entry.DataDir, unicode.IsControl)) {

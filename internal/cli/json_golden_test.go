@@ -124,6 +124,10 @@ func goldenCases() []goldenCase {
 		{surface: "ai policy rollback", args: []string{"ai", "policy", "rollback", "--json", "--dry-run"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai handoff show", args: []string{"ai", "handoff", "show", "--json"}, fixture: goldenAIHandoffFixture},
 		{surface: "ai gateway status", args: []string{"ai", "gateway", "status", "--json"}, fixture: goldenAIGatewayFixture},
+		{surface: "ai gateway routes", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway model add", args: []string{"ai", "gateway", "model", "add", "gpu1", "qwen", "--context", "4096", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", variant: "ast-store-alias", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenSuiteAstFixture("ast")},
@@ -303,6 +307,29 @@ func goldenAIGatewayFixture(t *testing.T) (home, root string) {
       url: %s/v1
       version: 3.8.53
 `, server.URL))
+	return home, root
+}
+
+func goldenAIGatewayRoutesFixture(t *testing.T) (home, root string) {
+	home, root = goldenAIFixture(t)
+	// Agent discovery honors these; keep the caller's agent configs out.
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	url := installFakeGateway(t, bin)
+	// The first combo target's connection has a stored failed test result,
+	// so doctor has a real exit-1 finding on every host.
+	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
 	return home, root
 }
 

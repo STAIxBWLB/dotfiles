@@ -1,0 +1,1 @@
+{"change":"model-add-gpu1-qwen","dry_run":true,"plan":["POST /api/provider-models provider=gpu1 model=qwen context=4096"]}

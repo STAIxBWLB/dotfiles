@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,7 +17,7 @@ import (
 
 func newAIGatewayCmd() *cobra.Command {
 	group := &cobra.Command{Use: "gateway", Short: "Manage an OmniRoute gateway", Example: "dot ai gateway status", RunE: runAIGroupHelp}
-	group.PersistentFlags().String("gateway", "", "gateway name (defaults to ai.gateways.default or the enrolled service)")
+	group.PersistentFlags().String("gateway", "", "gateway name (defaults to ai.gateways.default; start, stop, restart and logs use the gateway enrolled on this machine)")
 	setup := &cobra.Command{Use: "setup", Short: "Enroll this host and start OmniRoute", Example: "dot ai gateway setup --listen 127.0.0.1", Args: cobra.NoArgs, RunE: runAIGateway}
 	setup.Flags().String("listen", "", "address for the service bind (IPv4 or IPv6)")
 	setup.Flags().Bool("allow-downgrade", false, "allow installation of an older release")
@@ -34,6 +35,7 @@ func newAIGatewayCmd() *cobra.Command {
 	} {
 		group.AddCommand(&cobra.Command{Use: item.action, Short: item.help, Example: "dot ai gateway " + item.action, Args: cobra.NoArgs, RunE: runAIGateway})
 	}
+	addAIGatewayRouteCmds(group)
 	return group
 }
 
@@ -108,19 +110,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 		}
-		p.KV("Gateway", report.Gateway)
-		p.KV("Pinned version", report.Pin)
-		p.KV("Installed version", report.Version)
-		p.KV("Version status", report.VersionStatus)
-		p.KV("Managed binary", fmt.Sprint(report.Managed))
-		p.KV("Service", report.Service)
-		if report.Listen != "" {
-			p.KV("Bind address", report.Listen)
-			if runtime.GOOS == "darwin" && report.BindLoopback != nil && !*report.BindLoopback {
-				p.Warn("The macOS gateway bind is outside loopback.")
-			}
-		}
-		p.KV("Health", report.Health)
+		printGatewayStatus(p, report)
 	case "setup":
 		downgrade, _ := cmd.Flags().GetBool("allow-downgrade")
 		note, err := m.Setup(ctx, name, entry, listen, downgrade)
@@ -165,4 +155,139 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		p.Line("Gateway %s service action %s completed.", name, action)
 	}
 	return nil
+}
+
+func addAIGatewayRouteCmds(group *cobra.Command) {
+	routes := &cobra.Command{Use: "routes", Short: "List gateway nodes, combos and listed models", Example: "dot ai gateway routes --json", Args: cobra.NoArgs, RunE: runAIGatewayRoutes}
+	routes.Flags().Bool("json", false, "emit a dot.ai.gateway.routes/v1 report")
+	node := &cobra.Command{Use: "node", Short: "Change a gateway provider node", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1 --dry-run", RunE: runAIGroupHelp}
+	setURL := &cobra.Command{Use: "set-url <node> <url>", Short: "Point a node at a new base URL", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
+	node.AddCommand(setURL)
+	combo := &cobra.Command{Use: "combo", Short: "Change a gateway combo", Example: "dot ai gateway combo set coding gpu1/qwen3 gpu2/qwen3", RunE: runAIGroupHelp}
+	comboSet := &cobra.Command{Use: "set <combo> <target>...", Short: "Replace a combo's ordered targets", Example: "dot ai gateway combo set coding gpu2/qwen3 gpu1/qwen3 --dry-run", Args: cobra.MinimumNArgs(2), RunE: runAIGatewayWrite}
+	combo.AddCommand(comboSet)
+	model := &cobra.Command{Use: "model", Short: "Change gateway models", Example: "dot ai gateway model add gpu1 qwen3-coder --context 131072", RunE: runAIGroupHelp}
+	modelAdd := &cobra.Command{Use: "add <node> <model-id>", Short: "Add a manual model to a node", Example: "dot ai gateway model add gpu1 qwen3-coder --context 131072", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
+	modelAdd.Flags().Int("context", 0, "context window in tokens")
+	model.AddCommand(modelAdd)
+	for _, c := range []*cobra.Command{setURL, comboSet, modelAdd} {
+		c.Flags().Bool("dry-run", false, "show the change without applying it")
+		c.Flags().Bool("json", false, "emit the write result as JSON")
+	}
+	group.AddCommand(routes, node, combo, model)
+}
+
+func gatewayTargetForCmd(cmd *cobra.Command) (*aigateway.Manager, aigateway.Target, config.GatewaysConfig, error) {
+	home := homeFromCmd(cmd)
+	if !filepath.IsAbs(home) {
+		return nil, aigateway.Target{}, config.GatewaysConfig{}, errors.New("gateway home must be absolute. Supply an absolute --home path")
+	}
+	settings, err := gatewaySettingsForCmd(cmd)
+	if err != nil {
+		return nil, aigateway.Target{}, settings, err
+	}
+	requested, _ := cmd.Flags().GetString("gateway")
+	name, entry, err := settings.Resolve(requested)
+	if err != nil {
+		return nil, aigateway.Target{}, settings, err
+	}
+	return aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != ""), aigateway.Target{Name: name, Entry: entry}, settings, nil
+}
+
+func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
+	m, target, _, err := gatewayTargetForCmd(cmd)
+	if err != nil {
+		return err
+	}
+	routes, err := m.Routes(cmd.Context(), target)
+	if err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(routes)
+	}
+	p := printerFrom(cmd)
+	p.Line("Gateway %s", routes.Gateway)
+	p.Line("Nodes:")
+	for _, n := range routes.Nodes {
+		active := "active"
+		if !n.Active {
+			active = "inactive"
+		}
+		p.Line("  %s  prefix %s  %s  %s  last test %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, n.LastTest)
+	}
+	p.Line("Combos:")
+	for _, c := range routes.Combos {
+		p.Line("  %s  %s", modelCell(c.Name), modelCell(strings.Join(c.Targets, " > ")))
+	}
+	p.Line("Listed models (configured catalog, not a live check):")
+	for _, id := range routes.Models {
+		p.Line("  %s", modelCell(id))
+	}
+	return nil
+}
+
+func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
+	m, target, _, err := gatewayTargetForCmd(cmd)
+	if err != nil {
+		return err
+	}
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	ctx := cmd.Context()
+	var result aigateway.WriteResult
+	switch cmd.Name() {
+	case "set-url":
+		result, err = m.NodeSetURL(ctx, target, args[0], args[1], dry)
+	case "set":
+		result, err = m.ComboSet(ctx, target, args[0], args[1:], dry)
+	case "add":
+		window, _ := cmd.Flags().GetInt("context")
+		if cmd.Flags().Changed("context") && window <= 0 {
+			return errors.New("invalid --context. Pass a positive token count or omit the flag")
+		}
+		result, err = m.ModelAdd(ctx, target, args[0], args[1], window, dry)
+	}
+	if err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	p := printerFrom(cmd)
+	if dry {
+		for _, step := range result.Plan {
+			p.Line("Dry run. Would run %s", modelCell(step))
+		}
+		if len(result.Plan) > 0 {
+			p.Line("Applying it follows last writer wins: a gateway edit made just before the write is overwritten.")
+		}
+		return nil
+	}
+	p.Line("Applied %s. Snapshot: %s", result.Change, result.Snapshot)
+	for _, note := range result.Notes {
+		p.Warn("%s", modelCell(note))
+	}
+	if result.Test != "" {
+		p.Line("Node test: %s", result.Test)
+		if result.Test == "failed" {
+			p.Warn("The node test failed. Check the server, or restore from %s", result.Snapshot)
+		}
+	}
+	return nil
+}
+
+func printGatewayStatus(p *Printer, report aigateway.Report) {
+	p.KV("Gateway", report.Gateway)
+	p.KV("Pinned version", report.Pin)
+	p.KV("Installed version", report.Version)
+	p.KV("Version status", report.VersionStatus)
+	p.KV("Managed binary", fmt.Sprint(report.Managed))
+	p.KV("Service", report.Service)
+	if report.Listen != "" {
+		p.KV("Bind address", report.Listen)
+		if runtime.GOOS == "darwin" && report.BindLoopback != nil && !*report.BindLoopback {
+			p.Warn("The macOS gateway bind is outside loopback.")
+		}
+	}
+	p.KV("Health", report.Health)
 }
