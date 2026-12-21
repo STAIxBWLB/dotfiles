@@ -387,7 +387,7 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 	if err != nil {
 		return nil, err
 	}
-	rows, err := collection(v, "served models", "models")
+	rows, err := collection(v, "listed models", "models")
 	if err != nil {
 		return nil, err
 	}
@@ -408,6 +408,23 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		provider, model := str(row, "provider"), str(row, "model")
 		if p := prefix[provider]; p != "" && model != "" {
 			ids = append(ids, p+"/"+model)
+		}
+	}
+	// /api/models omits manual provider models; read each node's list.
+	for _, n := range nodes {
+		manual, err := m.manualModels(ctx, t, n.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range manual {
+			id := str(row, "id")
+			if id == "" {
+				continue
+			}
+			ids = append(ids, n.ID+"/"+id)
+			if n.Prefix != "" {
+				ids = append(ids, n.Prefix+"/"+id)
+			}
 		}
 	}
 	slices.Sort(ids)

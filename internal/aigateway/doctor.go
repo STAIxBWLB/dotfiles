@@ -107,11 +107,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		if !active {
 			add("combo", c.label(), fmt.Sprintf("first target %s is on an inactive node or connection (%s). Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
+		} else if result == "failed" {
+			// A definitive failure wins over a refused request on another connection.
+			add("combo", c.label(), fmt.Sprintf("first target %s fails its node test on %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
 		} else if testErr != nil {
 			// The spec fails doctor on a failed test, not on one that could not run.
 			add("combo", c.label(), "the test of first target "+c.Targets[0]+" could not run: "+testErr.Error(), false)
-		} else if result == "failed" {
-			add("combo", c.label(), fmt.Sprintf("first target %s fails its node test on %s. Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
 		}
 	}
 	served := map[string]bool{}

@@ -41,7 +41,7 @@ dot ai gateway status
 * [dot ai gateway model](dot_ai_gateway_model.md)	 - Change gateway models
 * [dot ai gateway node](dot_ai_gateway_node.md)	 - Change a gateway provider node
 * [dot ai gateway restart](dot_ai_gateway_restart.md)	 - Restart the enrolled gateway service
-* [dot ai gateway routes](dot_ai_gateway_routes.md)	 - List gateway nodes, combos and served models
+* [dot ai gateway routes](dot_ai_gateway_routes.md)	 - List gateway nodes, combos and listed models
 * [dot ai gateway setup](dot_ai_gateway_setup.md)	 - Enroll this host and start OmniRoute
 * [dot ai gateway start](dot_ai_gateway_start.md)	 - Start the enrolled gateway service
 * [dot ai gateway status](dot_ai_gateway_status.md)	 - Show the version pin, service bind and health

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +59,24 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			fmt.Fprint(w, `"error body"`)
 			return
 		}
+		// A "mutate" file "<path> <n>" adds a row on the nth GET of path,
+		// as another writer would between dot's read and its re-check.
+		if spec, err := os.ReadFile(filepath.Join(dir, "mutate")); err == nil && r.Method == "GET" {
+			var mpath string
+			var n int
+			fmt.Sscanf(string(spec), "%s %d", &mpath, &n)
+			if mpath == r.URL.Path {
+				count, _ := os.ReadFile(filepath.Join(dir, "mutate-count"))
+				c, _ := strconv.Atoi(string(count))
+				c++
+				os.WriteFile(filepath.Join(dir, "mutate-count"), []byte(strconv.Itoa(c)), 0600)
+				if c == n {
+					file := map[string]string{"/api/providers": "connections.json", "/api/provider-models": "manual.json"}[mpath]
+					list, _ := read(file).([]any)
+					write(file, append(list, map[string]any{"id": "intruder", "provider": "gpu1"}))
+				}
+			}
+		}
 		emit := func(v any) { json.NewEncoder(w).Encode(v) }
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
@@ -86,8 +105,14 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				// 3.8.53 normalizes Anthropic URLs and copies the base URL
 				// into every attached connection's providerSpecificData.
 				stored, _ := body["baseUrl"].(string)
+				stored = strings.TrimSpace(stored)
 				if row["type"] == "anthropic-compatible" {
-					stored = strings.TrimSuffix(stored, "/messages")
+					stored = strings.TrimSuffix(stored, "/")
+					suffix := regexp.MustCompile(`(?i)/messages(\?[^#]*)?$`)
+					if strings.HasPrefix(row["id"].(string), "anthropic-compatible-cc-") {
+						suffix = regexp.MustCompile(`(?i)/(v\d+/)?messages(\?[^#]*)?$`)
+					}
+					stored = suffix.ReplaceAllString(stored, "")
 				}
 				row["baseUrl"] = stored
 				conns, _ := read("connections.json").([]any)
@@ -114,6 +139,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			emit(map[string]any{"connections": read("connections.json")})
 		case r.Method == "POST" && strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/test"):
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/providers/"), "/test")
+			if _, err := os.Stat(filepath.Join(dir, "refuse-"+id)); err == nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
 				emit(map[string]any{"valid": false, "error": "connection refused"})
 			} else {
@@ -134,21 +163,27 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 			write("combos.json", combos)
+			if code, err := os.ReadFile(filepath.Join(dir, "status-after-patch")); err == nil {
+				os.WriteFile(filepath.Join(dir, "status"), code, 0600)
+			}
 			emit(map[string]any{"ok": true})
 		case r.Method == "GET" && path == "/api/models":
 			emit(map[string]any{"models": read("models.json")})
 		case r.Method == "GET" && path == "/api/settings":
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":
-			list, _ := read("manual.json").([]any)
-			if list == nil {
-				list = []any{}
+			all, _ := read("manual.json").([]any)
+			list := []any{}
+			for _, row := range all {
+				if p, _ := row.(map[string]any)["provider"].(string); p == "" || p == r.URL.Query().Get("provider") {
+					list = append(list, row)
+				}
 			}
 			emit(map[string]any{"models": list})
 		case r.Method == "POST" && path == "/api/provider-models":
 			list, _ := read("manual.json").([]any)
 			if !frozen() {
-				row := map[string]any{"id": body["modelId"], "apiKey": routeSecret}
+				row := map[string]any{"id": body["modelId"], "provider": body["provider"], "apiKey": routeSecret}
 				if n, ok := body["max_input_tokens"]; ok {
 					row["inputTokenLimit"] = n
 				}
@@ -191,7 +226,7 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
  {"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"Authorization":"Bearer `+routeSecret+`"},"apiKey":"`+routeSecret+`"},
  {"id":"gpu2","name":"GPU 2","prefix":"g2","baseUrl":"http://10.0.0.2:8000/v1","enabled":false}]`, 0600)
 	put(t, filepath.Join(dir, "connections.json"), `[
- {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`","providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","nodeName":"old","apiKey":"`+routeSecret+`"}},
+ {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`","providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","nodeName":"old","apiKey":"`+routeSecret+`","extraApiKeys":["`+routeSecret+`-2",{"value":"`+routeSecret+`-3"}],"x-api-key":"`+routeSecret+`-4","oauth":{"refresh":"`+routeSecret+`-5"}}},
  {"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	put(t, filepath.Join(dir, "combos.json"), `[
  {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
@@ -552,8 +587,24 @@ func TestAnthropicMessagesNormalization(t *testing.T) {
 	if _, err := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.4/v1/messages", false); err != nil {
 		t.Fatalf("normalized URL must pass read-back: %v", err)
 	}
-	if normalizeNodeURL("openai-compatible", "http://x/v1/messages") != "http://x/v1/messages" {
-		t.Fatal("only Anthropic-compatible nodes are normalized")
+	if res, _ := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.5/v1/messages", true); res.After.(map[string]any)["baseUrl"] != "http://10.0.0.5/v1" {
+		t.Fatalf("dry run After must hold the stored URL: %+v", res.After)
+	}
+	for _, c := range []struct{ typ, id, in, want string }{
+		{"openai-compatible", "o", " http://x/v1/messages ", "http://x/v1/messages"},
+		{"anthropic-compatible", "a", "http://x/v1/messages/", "http://x/v1"},
+		{"anthropic-compatible", "a", "http://x/v1/Messages?beta=true", "http://x/v1"},
+		{"anthropic-compatible", "anthropic-compatible-cc-relay", "http://x/api/v1/messages", "http://x/api"},
+		{"anthropic-compatible", "anthropic-compatible-cc-relay", "http://x/api/v2/messages?x=1", "http://x/api"},
+		{"anthropic-compatible", "a", "http://x/api/v1/messages", "http://x/api/v1"},
+	} {
+		if got := normalizeNodeURL(c.typ, c.id, c.in); got != c.want {
+			t.Errorf("normalizeNodeURL(%s, %s, %q) = %q, want %q", c.typ, c.id, c.in, got, c.want)
+		}
+	}
+	put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"anthropic-compatible-cc-relay","type":"anthropic-compatible","name":"C","prefix":"cc","baseUrl":"http://10.0.0.3/api"}]`, 0600)
+	if _, err := f.m.NodeSetURL(ctx, f.t, "anthropic-compatible-cc-relay", "http://10.0.0.6/api/v1/messages", false); err != nil {
+		t.Fatalf("Claude Code URL must pass read-back: %v", err)
 	}
 }
 
@@ -574,5 +625,84 @@ func TestEveryAppliedWriteSaysLastWriterWins(t *testing.T) {
 func TestComboNamesWithSpacesAndBrackets(t *testing.T) {
 	if !validName("Coding [GPU] fast") || !validName("combo:my combo") || validName(" lead") || validName("a\nb") {
 		t.Fatal("combo name validation")
+	}
+}
+
+func TestSnapshotHoldsNoFixtureSecret(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	res, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := load(t, res.Snapshot)
+	for _, secret := range []string{routeSecret, routeSecret + "-2", routeSecret + "-3", routeSecret + "-4", routeSecret + "-5", "route-secret"} {
+		if strings.Contains(snap, secret) {
+			t.Fatalf("snapshot holds %s: %s", secret, snap)
+		}
+	}
+	if !strings.Contains(snap, `"nodeName": "old"`) {
+		t.Fatalf("snapshot lost non-secret fields: %s", snap)
+	}
+}
+
+func TestRoutesListManualModels(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "manual.json"), `[{"id":"hand","provider":"gpu1"}]`, 0600)
+	r, err := f.m.Routes(context.Background(), f.t)
+	if err != nil || !slices.Contains(r.Models, "g1/hand") || !slices.Contains(r.Models, "gpu1/hand") || slices.Contains(r.Models, "g2/hand") {
+		t.Fatalf("manual models must be listed: %v %v", r.Models, err)
+	}
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "g1/hand"}}}); hasFinding(got, "agent", "qwen") {
+		t.Fatalf("an agent on a manual model is routed: %+v", got)
+	}
+}
+
+func TestWritesRefuseDriftAfterSnapshot(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	// Node write: connections are read twice before the snapshot.
+	put(t, filepath.Join(f.dir, "mutate"), "/api/providers 3", 0600)
+	_, err := f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err == nil || !strings.Contains(err.Error(), "connections of node gpu1 changed") || strings.Contains(f.requests(t), "PUT ") {
+		t.Fatalf("connection drift must refuse before the PUT: %v", err)
+	}
+	os.Remove(filepath.Join(f.dir, "mutate-count"))
+	put(t, filepath.Join(f.dir, "mutate"), "/api/provider-models 2", 0600)
+	_, err = f.m.ModelAdd(ctx, f.t, "gpu1", "new", 0, false)
+	if err == nil || !strings.Contains(err.Error(), "models of node gpu1 changed") || strings.Contains(f.requests(t), "POST /api/provider-models") {
+		t.Fatalf("model list drift must refuse before the POST: %v", err)
+	}
+}
+
+func TestModelAddRejectsEmptyID(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if _, err := f.m.ModelAdd(context.Background(), f.t, "gpu1", "g1/", 0, true); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("an empty model ID after the prefix must be refused: %v", err)
+	}
+}
+
+func TestFailedTestSurvivesLaterRefusal(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"bad","provider":"gpu1","isActive":true},{"id":"gone","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "fail-bad"), "", 0600)
+	// The fake refuses the test request for "gone" with HTTP 403.
+	put(t, filepath.Join(f.dir, "refuse-gone"), "", 0600)
+	got, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil)
+	if got != "failed" || err == nil {
+		t.Fatalf("want failed plus the refusal, got %q %v", got, err)
+	}
+	if fs := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(fs, "combo", "coding") {
+		t.Fatalf("doctor must fail on the definitive failure: %+v", fs)
+	}
+}
+
+func TestReadBackHTTPFailureNamesRequest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "status-after-patch"), "503", 0600)
+	_, err := f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, false)
+	var rb *ReadBackError
+	if !errors.As(err, &rb) || !strings.Contains(err.Error(), "GET /api/combos returned HTTP 503") {
+		t.Fatalf("read-back failure must name method, path and status: %v", err)
 	}
 }

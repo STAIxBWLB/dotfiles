@@ -42,15 +42,43 @@ type WriteResult struct {
 const lastWriterWins = "last writer wins: an edit made on the gateway between dot's re-check and this write was overwritten; restore it from the snapshot"
 
 // ReadBackError reports a write whose read-back differs from the intent.
-type ReadBackError struct{ Snapshot, What string }
+// Cause, when set, is the read request that failed: a non-2xx read-back
+// names its method, path and status rather than a mismatch.
+type ReadBackError struct {
+	Snapshot, What string
+	Cause          error
+}
 
 func (e *ReadBackError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("read-back of %s failed: %v. The write may have applied; check it with dot ai gateway routes, and restore from snapshot %s if needed", e.What, e.Cause, e.Snapshot)
+	}
 	return fmt.Sprintf("read-back of %s does not match the requested change. Restore from snapshot %s and retry", e.What, e.Snapshot)
 }
 
-// secretKey matches field names that can hold a credential. Numeric limits
-// such as inputTokenLimit are kept.
-var secretKey = regexp.MustCompile(`(?i)(^|[_-]|[a-z])(api[_-]?key|key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|secret|password|passwd|headers?|authorization|auth|credentials?|cookies?)$`)
+func (e *ReadBackError) Unwrap() error { return e.Cause }
+
+// credentialKeys are the field names OmniRoute stores credentials under,
+// matched case-insensitively without _ and -. The whole value is dropped, so
+// an array or object under such a key (extraApiKeys, customHeaders) never
+// reaches a file.
+var credentialKeys = map[string]bool{
+	"apikey": true, "apikeys": true, "extraapikeys": true, "key": true, "keys": true,
+	"token": true, "tokens": true, "accesstoken": true, "refreshtoken": true, "idtoken": true,
+	"sessiontoken": true, "secret": true, "secrets": true, "clientsecret": true,
+	"password": true, "passwd": true, "header": true, "headers": true, "customheaders": true,
+	"authorization": true, "auth": true, "credential": true, "credentials": true,
+	"cookie": true, "cookies": true, "oauth": true, "privatekey": true,
+}
+
+// secretKey also catches other names ending in a credential word, singular
+// or plural. Numeric limits such as inputTokenLimit are kept.
+var secretKey = regexp.MustCompile(`(?i)(^|[_-]|[a-z])(api[_-]?keys?|keys?|tokens?|secrets?|passwords?|passwd|headers?|authorization|auth|credentials?|cookies?)$`)
+
+func isCredentialKey(k string) bool {
+	norm := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(k))
+	return credentialKeys[norm] || secretKey.MatchString(k)
+}
 
 // redact removes every field whose name can hold a credential, recursively.
 func redact(v any) any {
@@ -58,7 +86,7 @@ func redact(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			if secretKey.MatchString(k) {
+			if isCredentialKey(k) {
 				continue
 			}
 			out[k] = redact(val)
@@ -117,20 +145,25 @@ func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]
 // allowed when it is set, with POST /api/providers/{id}/test. The result is
 // ok when every tested connection passes, failed when one reports a failed
 // test, and unavailable when no test ran (no active connection, a skipped
-// test). A refused or failed test request is returned as an error.
+// test). A refused or failed test request is returned as an error, alongside
+// "failed" when another connection's test failed.
 func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []string) (string, error) {
 	conns, err := m.connections(ctx, t)
 	if err != nil {
 		return "unavailable", err
 	}
 	tested, failed := 0, false
+	var reqErr error
 	for _, c := range conns {
 		if c.Provider != id || !c.Active || c.ID == "" || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
 			continue
 		}
 		raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
 		if err != nil {
-			return "unavailable", err
+			// Keep testing: a refused request must not hide a definitive
+			// failure from another connection.
+			reqErr = errors.Join(reqErr, err)
+			continue
 		}
 		v, _ := raw.(map[string]any)
 		switch testOutcome(v) {
@@ -143,7 +176,9 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 	}
 	switch {
 	case failed:
-		return "failed", nil
+		return "failed", reqErr
+	case reqErr != nil:
+		return "unavailable", reqErr
 	case tested == 0:
 		return "unavailable", nil
 	}
@@ -203,7 +238,7 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	res.Before = nodeFrom(before, conns)
 	// The server stores an Anthropic-compatible URL without a trailing
 	// /messages; compare and report the URL it will store.
-	stored := normalizeNodeURL(str(before, "type"), baseURL)
+	stored := normalizeNodeURL(str(before, "type"), id, baseURL)
 	body := map[string]any{}
 	for _, field := range nodeUpdateFields {
 		if v, ok := before[field]; ok && v != nil {
@@ -233,6 +268,8 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		res.Plan = append(res.Plan, "also sets providerSpecificData.baseUrl on connections "+strings.Join(res.Connections, ", "))
 	}
 	if dryRun {
+		// The dry run shows the URL the server will store.
+		res.After = map[string]any{"id": id, "baseUrl": redactURL(stored)}
 		return res, nil
 	}
 	if res.Snapshot, err = m.snapshot(change, map[string]any{"node": before, "connections": snapConns}); err != nil {
@@ -247,26 +284,42 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if !reflect.DeepEqual(current, before) {
 		return res, fmt.Errorf("node %s changed while dot was preparing the update. Rerun the command to use its current settings", id)
 	}
+	// The PUT rewrites providerSpecificData on every attached connection, so
+	// refuse when one was added, removed or edited since it was read.
+	nowRows, err := m.connectionRows(ctx, t)
+	if err != nil {
+		return res, err
+	}
+	nowAttached := map[string]map[string]any{}
+	for _, row := range nowRows {
+		if str(row, "provider") == id && str(row, "id") != "" {
+			psd, _ := row["providerSpecificData"].(map[string]any)
+			nowAttached[str(row, "id")] = psd
+		}
+	}
+	if !reflect.DeepEqual(nowAttached, attached) {
+		return res, fmt.Errorf("connections of node %s changed while dot was preparing the update. Rerun the command to use their current settings", id)
+	}
 	if _, err := m.api(ctx, t, http.MethodPut, "/api/provider-nodes/"+url.PathEscape(id), body); err != nil {
 		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
 	res.Notes = append(res.Notes, lastWriterWins)
 	after, err := m.nodeRaw(ctx, t, id)
 	if err != nil {
-		return res, &ReadBackError{res.Snapshot, "node " + id}
+		return res, &ReadBackError{res.Snapshot, "node " + id, err}
 	}
 	afterConns, err := m.connectionRows(ctx, t)
 	if err != nil {
-		return res, &ReadBackError{res.Snapshot, "connections of node " + id}
+		return res, &ReadBackError{res.Snapshot, "connections of node " + id, err}
 	}
 	if conns, err = m.connections(ctx, t); err != nil {
-		return res, &ReadBackError{res.Snapshot, "connections of node " + id}
+		return res, &ReadBackError{res.Snapshot, "connections of node " + id, err}
 	}
 	node := nodeFrom(after, conns)
 	res.After = node
 	if !applied(node) || strings.TrimRight(str(after, "baseUrl"), "/") != strings.TrimRight(stored, "/") ||
 		!sameExcept(before, after, "baseUrl", "updatedAt", "updated_at") {
-		return res, &ReadBackError{res.Snapshot, "node " + id}
+		return res, &ReadBackError{res.Snapshot, "node " + id, nil}
 	}
 	for _, row := range afterConns {
 		cid := str(row, "id")
@@ -276,30 +329,44 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		}
 		psd, _ := row["providerSpecificData"].(map[string]any)
 		if strings.TrimRight(str(psd, "baseUrl"), "/") != strings.TrimRight(stored, "/") {
-			return res, &ReadBackError{res.Snapshot, "connection " + cid + " providerSpecificData.baseUrl"}
+			return res, &ReadBackError{res.Snapshot, "connection " + cid + " providerSpecificData.baseUrl", nil}
 		}
 		if changed := changedKeys(old, psd, "baseUrl"); len(changed) > 0 {
 			res.Notes = append(res.Notes, fmt.Sprintf("connection %s: providerSpecificData keys also changed: %s", cid, strings.Join(changed, ", ")))
 		}
 	}
 	res.Test, err = m.TestNode(ctx, t, id, nil)
-	if err != nil {
+	if err != nil && res.Test == "failed" {
+		res.Notes = append(res.Notes, "a connection test request also failed: "+err.Error())
+	} else if err != nil {
 		return res, fmt.Errorf("node %s was updated, but its connection test could not run: %w", id, err)
 	}
 	return res, nil
 }
 
-// normalizeNodeURL applies the server's base URL normalization: 3.8.53
-// strips a trailing /messages for Anthropic-compatible nodes.
-func normalizeNodeURL(nodeType, raw string) string {
+// Server rules for a stored node base URL, copied from the PUT handler of
+// the pinned omniroute 3.8.55 package,
+// dist/.build/next/server/app/api/provider-nodes/[id]/route.js (function t,
+// "let A=..."): every URL is trimmed; an anthropic-compatible URL also loses
+// one trailing "/" and then a trailing /messages with its query, and a
+// Claude Code node (ID prefix "anthropic-compatible-cc-") also loses a /v<n>
+// segment before it.
+var (
+	ccMessagesSuffix   = regexp.MustCompile(`(?i)/(?:v\d+/)?messages(?:\?[^#]*)?$`)
+	anthMessagesSuffix = regexp.MustCompile(`(?i)/messages(?:\?[^#]*)?$`)
+)
+
+// normalizeNodeURL returns the base URL the server stores for raw.
+func normalizeNodeURL(nodeType, id, raw string) string {
+	s := strings.TrimSpace(raw)
 	if nodeType != "anthropic-compatible" {
-		return raw
+		return s
 	}
-	trimmed := strings.TrimRight(raw, "/")
-	if strings.HasSuffix(strings.ToLower(trimmed), "/messages") {
-		return trimmed[:len(trimmed)-len("/messages")]
+	s = strings.TrimSuffix(s, "/")
+	if strings.HasPrefix(id, "anthropic-compatible-cc-") {
+		return ccMessagesSuffix.ReplaceAllString(s, "")
 	}
-	return raw
+	return anthMessagesSuffix.ReplaceAllString(s, "")
 }
 
 // changedKeys names keys whose values differ, skipping the given ones.
@@ -376,15 +443,15 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	res.Notes = append(res.Notes, lastWriterWins)
 	after, err := m.combos(ctx, t)
 	if err != nil {
-		return res, &ReadBackError{res.Snapshot, "combo " + key}
+		return res, &ReadBackError{res.Snapshot, "combo " + key, err}
 	}
 	got, ok := findCombo(after, combo.ID)
 	if !ok {
-		return res, &ReadBackError{res.Snapshot, "combo " + key}
+		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
 	res.After = got.Targets
 	if !slices.Equal(got.Targets, targets) || !stepsKept(models, anyList(got.raw["models"])) || !sameExcept(combo.raw, got.raw, "models", "updatedAt", "updated_at", "computed_context_length", "computedContextLength") {
-		return res, &ReadBackError{res.Snapshot, "combo " + key}
+		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
 	return res, nil
 }
@@ -463,6 +530,9 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 			for strings.HasPrefix(model, prefix+"/") {
 				model = strings.TrimPrefix(model, prefix+"/")
 			}
+			if model == "" {
+				return res, fmt.Errorf("model ID is empty after the node prefix %s/. Pass the model name, e.g. %s/<model>", prefix, prefix)
+			}
 		}
 	} else {
 		return res, err
@@ -488,13 +558,22 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	if res.Snapshot, err = m.snapshot(res.Change, map[string]any{"node": node, "manual_models": before}); err != nil {
 		return res, err
 	}
+	// Refuse when the model list changed since it was read: a model added
+	// meanwhile could conflict with this one.
+	fresh, err := m.manualModels(ctx, t, node)
+	if err != nil {
+		return res, err
+	}
+	if !reflect.DeepEqual(fresh, before) {
+		return res, fmt.Errorf("models of node %s changed while dot was preparing the update. Rerun the command to check the current list", node)
+	}
 	if _, err := m.api(ctx, t, http.MethodPost, "/api/provider-models", body); err != nil {
 		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
 	}
 	res.Notes = append(res.Notes, lastWriterWins)
 	after, err := m.manualModels(ctx, t, node)
 	if err != nil {
-		return res, &ReadBackError{res.Snapshot, "model " + model}
+		return res, &ReadBackError{res.Snapshot, "model " + model, err}
 	}
 	found := false
 	for _, row := range after {
@@ -508,7 +587,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 		}
 	}
 	if !found {
-		return res, &ReadBackError{res.Snapshot, "model " + model}
+		return res, &ReadBackError{res.Snapshot, "model " + model, nil}
 	}
 	res.After = model
 	return res, nil

@@ -1,6 +1,6 @@
 ## dot ai gateway routes
 
-List gateway nodes, combos and served models
+List gateway nodes, combos and listed models
 
 ```
 dot ai gateway routes [flags]

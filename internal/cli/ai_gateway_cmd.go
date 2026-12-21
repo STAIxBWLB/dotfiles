@@ -164,7 +164,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 }
 
 func addAIGatewayRouteCmds(group *cobra.Command) {
-	routes := &cobra.Command{Use: "routes", Short: "List gateway nodes, combos and served models", Example: "dot ai gateway routes --json", Args: cobra.NoArgs, RunE: runAIGatewayRoutes}
+	routes := &cobra.Command{Use: "routes", Short: "List gateway nodes, combos and listed models", Example: "dot ai gateway routes --json", Args: cobra.NoArgs, RunE: runAIGatewayRoutes}
 	routes.Flags().Bool("json", false, "emit a dot.ai.gateway.routes/v1 report")
 	node := &cobra.Command{Use: "node", Short: "Change a gateway provider node", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1 --dry-run", RunE: runAIGroupHelp}
 	setURL := &cobra.Command{Use: "set-url <node> <url>", Short: "Point a node at a new base URL", Example: "dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1", Args: cobra.ExactArgs(2), RunE: runAIGatewayWrite}
