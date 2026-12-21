@@ -317,6 +317,13 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 
 func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aigateway.DoctorInput {
 	in := aigateway.DoctorInput{Gateways: settings}
+	// Suggested commands keep the files this invocation inspected.
+	if c, _ := cmd.Flags().GetString("config"); c != "" {
+		in.SelectFlags += " --config " + c
+	}
+	if h := homeOverrideFrom(cmd); h != "" {
+		in.SelectFlags += " --home " + h
+	}
 	opts, targets, warnings := aiModelInputs(cmd)
 	for _, warning := range warnings {
 		in.InputErrors = append(in.InputErrors, warning.Error())

@@ -34,6 +34,9 @@ type DoctorInput struct {
 	// NamedLabels marks unused keys that also set name or provider_name:
 	// only their location field may be removed.
 	NamedLabels map[string]bool
+	// SelectFlags are the --config and --home flags of this invocation,
+	// kept in every suggested command so it acts on the inspected files.
+	SelectFlags string
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
 	// RunTests (doctor --test) first runs POST /api/providers/{id}/test on
@@ -173,7 +176,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					if msg, _ := v["error"].(string); strings.Contains(strings.ToLower(msg), "not supported") {
 						add("tests", c.ID, "OmniRoute has no connection test for "+c.Provider+", so connection "+c.ID+" was not tested. Check it with a request through the gateway", false)
 					} else {
-						add("tests", c.ID, "OmniRoute skipped the test of connection "+c.ID+" (an exclusive session may hold it). Run "+rerunTest(t)+" again later", false)
+						add("tests", c.ID, "OmniRoute skipped the test of connection "+c.ID+" (an exclusive session may hold it). Run "+rerunTest(t, in)+" again later", false)
 					}
 				}
 				if skipped, _ := v["skipped"].(bool); fresh[c.ID] == "unavailable" && !skipped {
@@ -213,8 +216,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			// Only a row the test inventory skipped was left untested; a row
 			// that turned malformed after its test keeps its fresh result.
 			detail := "so dot cannot tell whether it routes"
-			if tested {
+			if r := fresh[c.ID]; r == "ok" || r == "failed" {
 				detail += "; its fresh test result above was taken while it was active"
+			} else if tested {
+				detail += "; its test did not complete"
 			} else if fresh != nil {
 				detail += " and did not test it"
 			}
@@ -235,7 +240,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				continue
 			}
 			if testsRan {
-				add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") became active after the tests started, so it has no fresh result. Run "+rerunTest(t), true)
+				add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") became active after the tests started, so it has no fresh result. Run "+rerunTest(t, in), true)
 				continue
 			}
 		}
@@ -251,7 +256,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		case !c.Active:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+"). Reactivate it in OmniRoute or remove it", true)
 		case failingStatus(c.Test):
-			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then run "+rerunTest(t), true)
+			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then run "+rerunTest(t, in), true)
 		default:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+")", false)
 		}
@@ -377,10 +382,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if len(unchecked) > 0 {
 			add("labels", shown, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
 		} else {
-			if in.NamedLabels[key] {
-				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name, so remove only its location with dot ai models labels unset "+shown+" --location", true)
-			} else {
-				add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
+			switch {
+			case in.NamedLabels[key] && shown != key:
+				// The key holds credentials, so no command can name it safely.
+				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name: remove only the location field from this entry in the inspected location map", true)
+			case in.NamedLabels[key]:
+				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name, so remove only its location with dot ai models labels unset "+key+in.SelectFlags+" --location", true)
+			default:
+				add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset"+in.SelectFlags, true)
 			}
 		}
 	}
@@ -413,8 +422,8 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 // labelShown hides userinfo, query and fragment of a URL-shaped label key.
 // rerunTest names the doctor --test command for the gateway just checked, so
 // the test does not run on the default gateway instead.
-func rerunTest(t Target) string {
-	return "dot ai gateway doctor --gateway " + t.Name + " --test (keep any --config or --home flags)"
+func rerunTest(t Target, in DoctorInput) string {
+	return "dot ai gateway doctor --gateway " + t.Name + in.SelectFlags + " --test"
 }
 
 func labelShown(key string) string {

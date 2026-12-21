@@ -274,3 +274,12 @@ func TestDoctorChecksNamedUnusedLocation(t *testing.T) {
 		t.Fatalf("a named key with an unused location fails and keeps its name: %+v", got)
 	}
 }
+
+func TestLabelAdviceKeepsInspectedHome(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	in := DoctorInput{UnusedLabels: []string{"vendor/m", "stale"}, NamedLabels: map[string]bool{"vendor/m": true}, SelectFlags: " --home /h2"}
+	got := f.m.Checks(context.Background(), f.t, in)
+	if !hasFailing(got, "labels", "vendor/m", "labels unset vendor/m --home /h2 --location") || !hasFailing(got, "labels", "stale", "labels unset --home /h2") {
+		t.Fatalf("label advice must keep the inspected --home: %+v", got)
+	}
+}
