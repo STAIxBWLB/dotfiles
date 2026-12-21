@@ -148,6 +148,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			// 3.8.55 stores the result on the connection record.
 			status := "active"
+			if _, err := os.Stat(filepath.Join(dir, "skip-"+id)); err == nil {
+				// A skipped test leaves the stored result in place.
+				emit(map[string]any{"skipped": true})
+				return
+			}
 			if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
 				status = "error"
 				emit(map[string]any{"valid": false, "error": "connection refused"})
@@ -275,7 +280,7 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	if r.Schema != RoutesSchema || len(r.Nodes) != 2 || r.Nodes[1].Active || r.Nodes[0].Prefix != "g1" {
 		t.Fatalf("unexpected routes: %+v", r)
 	}
-	if !slices.Equal(r.Combos[0].Targets, []string{"g1/qwen", "g2/qwen"}) || !slices.Equal(r.Models, []string{"g1/qwen", "g1/small", "g2/qwen", "gpu1/qwen", "gpu1/small", "gpu2/qwen"}) {
+	if !slices.Equal(r.Combos[0].Targets, []string{"g1/qwen", "g2/qwen"}) || !slices.Equal(r.Models, []string{"g1/off", "g1/qwen", "g1/small", "g2/qwen", "gpu1/off", "gpu1/qwen", "gpu1/small", "gpu2/qwen"}) {
 		t.Fatalf("unexpected combos/models: %+v", r)
 	}
 	out, _ := json.Marshal(r)
@@ -398,7 +403,7 @@ func TestDoctorFindings(t *testing.T) {
 	ctx := context.Background()
 	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
 	clean := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "g1/qwen"}}})
-	if len(clean) != 0 {
+	if slices.ContainsFunc(clean, func(x Finding) bool { return x.Fails }) {
 		t.Fatalf("clean gateway reported %+v", clean)
 	}
 	put(t, filepath.Join(f.dir, "settings.json"), `{"visionBridgeEnabled":true,"modalityBridgeVisionMode":"auto","modalityBridgeAudioEnabled":true}`, 0600)
@@ -642,7 +647,7 @@ func TestAnthropicMessagesNormalization(t *testing.T) {
 	if _, err := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.4/v1/messages", false); err != nil {
 		t.Fatalf("normalized URL must pass read-back: %v", err)
 	}
-	if res, _ := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.5/v1/messages", true); res.After.(map[string]any)["baseUrl"] != "http://10.0.0.5/v1" {
+	if res, _ := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.5/v1/messages", true); res.After.(Node).BaseURL != "http://10.0.0.5/v1" {
 		t.Fatalf("dry run After must hold the stored URL: %+v", res.After)
 	}
 	for _, c := range []struct{ typ, id, in, want string }{
@@ -797,5 +802,70 @@ func TestStepAllowlistBeatsPinAndBadSecondaryIsUnchecked(t *testing.T) {
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}})
 	if hasFinding(got, "labels", "stale") {
 		t.Fatalf("an invalid secondary gateway must leave labels unchecked: %+v", got)
+	}
+}
+
+func TestRedactTypedRowsAndExactURLAndStringMirror(t *testing.T) {
+	data, _ := json.Marshal(redact([]map[string]any{{"id": "m", "apiKey": routeSecret, "headers": map[string]any{"x": routeSecret}}}))
+	if strings.Contains(string(data), routeSecret) || !strings.Contains(string(data), `"id":"m"`) {
+		t.Fatalf("typed rows must be redacted: %s", data)
+	}
+	if !routesKept(map[string]any{"chat": map[string]any{"models": []any{"a", "b"}}}, map[string]any{"chat": map[string]any{"models": []any{"b", "a"}}}, []any{"b", "a"}) {
+		t.Fatal("a mirrored string order must pass")
+	}
+	if routesKept(map[string]any{"chat": map[string]any{"models": []any{"a", "b"}}}, map[string]any{"chat": map[string]any{"models": []any{"a", "b"}}}, []any{"b", "a"}) {
+		t.Fatal("an unmirrored string order must fail read-back")
+	}
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "psd-drift"), "", 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":"http://10.0.0.9:8000/v1/"}}]`, 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err == nil {
+		t.Fatal("a connection URL differing by a trailing slash must fail read-back")
+	}
+}
+
+func TestDoctorModelCheckWithSharedGatewayURL(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "alias": f.t.Entry, "zz": f.t.Entry}}
+	for i := 0; i < 5; i++ {
+		got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "gone-model"}}})
+		if !hasFinding(got, "agent", "qwen") {
+			t.Fatalf("a missing model must be reported whichever entry shares the URL: %+v", got)
+		}
+	}
+}
+
+func TestDoctorJudgesFreshOutcomeNotStoredStatus(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error"}]`, 0600)
+	put(t, filepath.Join(f.dir, "skip-conn1"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if hasFinding(got, "combo", "coding") || !slices.ContainsFunc(got, func(x Finding) bool {
+		return x.Subject == "coding" && strings.Contains(x.Detail, "no fresh test result")
+	}) {
+		t.Fatalf("a skipped fresh test must not fail on an old stored error: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !slices.ContainsFunc(got, func(x Finding) bool {
+		return !x.Fails && strings.Contains(x.Detail, "passed its last stored test") && strings.Contains(x.Detail, "recorded 2026-12-20T10:00:00Z")
+	}) {
+		t.Fatalf("a passing stored result must be shown with its time: %+v", got)
+	}
+}
+
+func TestDoctorUsesRawStepOfFirstTarget(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"good","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"bad","provider":"gpu1","isActive":true,"testStatus":"error"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[{"unknown":true},{"model":"g1/qwen","connectionId":"bad"}]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("the pin of the step that yields the first target must apply: %+v", got)
+	}
+}
+
+func TestRedactStripsRelativeEndpointQuery(t *testing.T) {
+	got := redact(map[string]any{"chatPath": "/chat?key=" + routeSecret, "modelsPath": "models#frag", "name": "a?b"}).(map[string]any)
+	if got["chatPath"] != "/chat" || got["modelsPath"] != "models" || got["name"] != "a?b" {
+		t.Fatalf("endpoint queries must be stripped: %v", got)
 	}
 }

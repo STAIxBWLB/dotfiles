@@ -328,6 +328,9 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	}
 	input := gatewayDoctorInput(cmd, settings)
 	input.RunTests, _ = cmd.Flags().GetBool("test")
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && input.RunTests {
+		return fmt.Errorf("doctor --test writes test results on the gateway, so it cannot run with --dry-run. Drop one of the two flags")
+	}
 	findings := m.Checks(cmd.Context(), target, input)
 	if findings == nil {
 		findings = []aigateway.Finding{}

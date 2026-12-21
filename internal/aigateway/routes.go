@@ -402,9 +402,8 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 	}
 	var ids []string
 	for _, row := range rows {
-		if available, ok := row["available"].(bool); ok && !available {
-			continue
-		}
+		// A row with available false is still listed; listing is what
+		// routes and doctor report, not availability.
 		if id := str(row, "fullModel", "id"); id != "" {
 			ids = append(ids, id)
 		}

@@ -75,6 +75,11 @@ var credentialKeys = map[string]bool{
 // or plural. Numeric limits such as inputTokenLimit are kept.
 var secretKey = regexp.MustCompile(`(?i)(^|[_-]|[a-z])(api[_-]?keys?|keys?|tokens?|secrets?|passwords?|passwd|headers?|authorization|auth|credentials?|cookies?)$`)
 
+func endpointKey(k string) bool {
+	l := strings.ToLower(k)
+	return strings.HasSuffix(l, "path") || strings.HasSuffix(l, "url") || strings.HasSuffix(l, "uri") || strings.HasSuffix(l, "endpoint")
+}
+
 func isCredentialKey(k string) bool {
 	norm := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(k))
 	return credentialKeys[norm] || secretKey.MatchString(k)
@@ -89,6 +94,13 @@ func redact(v any) any {
 			if isCredentialKey(k) {
 				continue
 			}
+			// Endpoint fields such as chatPath and modelsPath may be relative
+			// and carry a credential in their query.
+			if s, ok := val.(string); ok && endpointKey(k) {
+				s, _, _ = strings.Cut(s, "#")
+				s, _, _ = strings.Cut(s, "?")
+				val = s
+			}
 			out[k] = redact(val)
 		}
 		return out
@@ -96,6 +108,18 @@ func redact(v any) any {
 		out := make([]any, len(x))
 		for i, val := range x {
 			out[i] = redact(val)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = redact(val)
+		}
+		return out
+	case map[string]map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = redact(val)
 		}
 		return out
 	case string:
@@ -269,7 +293,9 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	}
 	if dryRun {
 		// The dry run shows the URL the server will store.
-		res.After = map[string]any{"id": id, "baseUrl": redactURL(stored)}
+		preview := res.Before.(Node)
+		preview.BaseURL = redactURL(stored)
+		res.After = preview
 		return res, nil
 	}
 	if res.Snapshot, err = m.snapshot(change, map[string]any{"node": before, "connections": snapConns}); err != nil {
@@ -317,7 +343,7 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	}
 	node := nodeFrom(after, conns)
 	res.After = node
-	if !applied(node) || strings.TrimRight(str(after, "baseUrl"), "/") != strings.TrimRight(stored, "/") ||
+	if !applied(node) || str(after, "baseUrl") != stored ||
 		!sameExcept(before, after, "baseUrl", "updatedAt", "updated_at") {
 		return res, &ReadBackError{res.Snapshot, "node " + id, nil}
 	}
@@ -330,7 +356,7 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		}
 		seen[cid] = true
 		psd, _ := row["providerSpecificData"].(map[string]any)
-		if strings.TrimRight(str(psd, "baseUrl"), "/") != strings.TrimRight(stored, "/") {
+		if str(psd, "baseUrl") != stored {
 			return res, &ReadBackError{res.Snapshot, "connection " + cid + " providerSpecificData.baseUrl", nil}
 		}
 		if changed := changedKeys(old, psd, "baseUrl"); len(changed) > 0 {
@@ -482,6 +508,13 @@ func routesKept(before, after any, models []any) bool {
 	}
 	if !aChatOK || !stepsKept(models, anyList(achat["models"])) || !sameExcept(bchat, achat, "models") {
 		return false
+	}
+	// stepsKept skips string steps, so compare every mirrored target too.
+	mirror := anyList(achat["models"])
+	for i := range models {
+		if targetOf(models[i]) != targetOf(mirror[i]) {
+			return false
+		}
 	}
 	return sameExcept(b, a, "chat")
 }

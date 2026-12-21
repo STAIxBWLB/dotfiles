@@ -77,7 +77,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			add("bridges", "audio", "audio modality bridge is enabled and can send user audio to outside services. Disable it in the OmniRoute settings", true)
 		}
 	}
+	// fresh holds each POST outcome of --test: ok, failed, or unavailable
+	// for a skipped or refused test. The stored status is not consulted, as
+	// a skipped test leaves an older result in place.
+	var fresh map[string]string
 	if in.RunTests {
+		fresh = map[string]string{}
 		if all, err := m.connections(ctx, t); err != nil {
 			add("tests", "", "connection tests could not run: "+err.Error(), false)
 		} else {
@@ -85,9 +90,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				if !c.Active || c.ID == "" {
 					continue
 				}
-				if _, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{}); err != nil {
+				raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
+				if err != nil {
+					fresh[c.ID] = "unavailable"
 					add("tests", c.ID, "the test of connection "+c.ID+" could not run: "+err.Error(), false)
+					continue
 				}
+				v, _ := raw.(map[string]any)
+				fresh[c.ID] = testOutcome(v)
 			}
 		}
 	}
@@ -108,20 +118,36 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if !ok {
 			continue
 		}
-		allowed := stepConnections(anyList(c.raw["models"])[0], c.raw)
+		// Read restrictions from the raw step that produced the first target.
+		var first any
+		for _, item := range anyList(c.raw["models"]) {
+			if targetOf(item) != "" {
+				first = item
+				break
+			}
+		}
+		allowed := stepConnections(first, c.raw)
 		active := node.Active
 		if len(allowed) > 0 {
 			active = slices.ContainsFunc(conns, func(x connection) bool { return slices.Contains(allowed, x.ID) && x.Provider == node.ID && x.Active })
 		}
-		result, when := storedResult(conns, node.ID, allowed)
+		var result, when, kind string
+		if fresh != nil {
+			result, kind = freshResult(fresh, conns, node.ID, allowed), "fresh"
+		} else {
+			result, when = storedResult(conns, node.ID, allowed)
+			kind = "last stored"
+		}
 		switch {
 		case !active:
 			add("combo", c.label(), fmt.Sprintf("first target %s is on an inactive node or connection (%s). Reorder it with dot ai gateway combo set", c.Targets[0], node.ID), true)
 		case result == "failed":
-			add("combo", c.label(), fmt.Sprintf("first target %s failed its last stored test on %s%s. Reorder it with dot ai gateway combo set, or retest it in the OmniRoute dashboard", c.Targets[0], node.ID, recorded(when)), true)
+			add("combo", c.label(), fmt.Sprintf("first target %s failed its %s test on %s%s. Reorder it with dot ai gateway combo set, or run dot ai gateway doctor --test", c.Targets[0], kind, node.ID, recordedIf(fresh == nil, when)), true)
 		case result == "unavailable":
-			// No stored result means the test could not run, not a failure.
-			add("combo", c.label(), fmt.Sprintf("first target %s has no stored test result on %s, so its test could not run. Test the connection in the OmniRoute dashboard", c.Targets[0], node.ID), false)
+			// No result means the test could not run, not a failure.
+			add("combo", c.label(), fmt.Sprintf("first target %s has no %s test result on %s, so its test could not run. Run dot ai gateway doctor --test", c.Targets[0], kind, node.ID), false)
+		default:
+			add("combo", c.label(), fmt.Sprintf("first target %s passed its %s test on %s%s", c.Targets[0], kind, node.ID, recordedIf(fresh == nil, when)), false)
 		}
 	}
 	served := map[string]bool{}
@@ -136,11 +162,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		urls[normalURL(g.URL)] = name
 	}
 	for _, a := range in.Agents {
-		name, ok := urls[normalURL(a.BaseURL)]
+		_, ok := urls[normalURL(a.BaseURL)]
+		// Compare with the selected gateway's URL directly: two entries can
+		// share a URL, and the map keeps only one of their names.
+		onThis := normalURL(a.BaseURL) == normalURL(t.Entry.URL)
 		switch {
-		case !ok:
+		case !ok && !onThis:
 			add("agent", a.Agent, "base URL matches no gateway in ai.gateways. Point the agent at a defined gateway or add its gateway", true)
-		case name == t.Name && a.Model != "" && !served[a.Model]:
+		case onThis && a.Model != "" && !served[a.Model]:
 			add("agent", a.Agent, fmt.Sprintf("model %s is not listed by the gateway %s (its configured catalog). Change the agent model or add it to the gateway", a.Model, t.Name), true)
 		}
 	}
@@ -241,6 +270,30 @@ func storedResult(conns []connection, node string, allowed []string) (string, st
 		}
 	}
 	return result, when
+}
+
+// freshResult judges the --test outcomes of a node's eligible connections.
+func freshResult(fresh map[string]string, conns []connection, node string, allowed []string) string {
+	result := "unavailable"
+	for _, c := range conns {
+		if c.Provider != node || !c.Active || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
+			continue
+		}
+		switch fresh[c.ID] {
+		case "failed":
+			return "failed"
+		case "ok":
+			result = "ok"
+		}
+	}
+	return result
+}
+
+func recordedIf(stored bool, when string) string {
+	if !stored {
+		return ""
+	}
+	return recorded(when)
 }
 
 func recorded(when string) string {
