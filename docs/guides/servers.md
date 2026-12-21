@@ -266,6 +266,8 @@ writable by the image user. Use a separate volume for each repository and
 trust context, and separate fixture paths and volumes for concurrent lanes.
 Run each case with a fresh `target`. Keep the compiler cache directory for
 repeats, and choose an empty directory for each cold trial.
+For the one-library edit case, commit the change in the fixture checkout before
+running verify so the fresh checkout includes it.
 
 ```bash
 dot --home "$fixture_home" remote verify "$fixture_checkout" --timings -- \
