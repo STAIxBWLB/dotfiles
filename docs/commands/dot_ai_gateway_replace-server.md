@@ -28,7 +28,7 @@ dot ai gateway replace-server gpu1 --url https://standby.example/v1 --dry-run
       --ascii[=true|false]     use ASCII markers regardless of locale
       --color string           color output: auto, always or never (default "auto")
       --config string          path to custom config YAML
-      --gateway string         gateway name (defaults to ai.gateways.default; start, stop, restart and logs use the gateway enrolled on this machine)
+      --gateway string         gateway name (defaults to the host choice, then ai.gateways.default; lifecycle commands require local enrollment)
       --home string            override home directory (for admin setup of other users)
       --verbose[=true|false]   show library and debug logs on stderr
       --yes[=true|false]       unattended mode (skip all prompts)

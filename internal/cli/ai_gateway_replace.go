@@ -52,6 +52,7 @@ func runAIGatewayReplacement(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 	request := aigateway.ReplacementRequest{Action: action, Old: args[0]}
 	edit := aimodels.GatewayEditRequest{Action: action, Old: args[0], Gateway: gateway.Name}
+	publishEndpoint := false
 	switch action {
 	case "replace-server":
 		request.New, _ = cmd.Flags().GetString("url")
@@ -86,6 +87,12 @@ func runAIGatewayReplacement(cmd *cobra.Command, args []string) error {
 		if edit.GatewayFile == "" {
 			edit.GatewayFile = statePathFor(aiStateHomeOverride(cmd))
 		}
+		endpoint, err := m.PlanEndpointRefresh(settings)
+		if err != nil {
+			return err
+		}
+		publishEndpoint = endpoint.Gateway != "" &&
+			(endpoint.Gateway == gateway.Name || slices.Contains(settings.Fallback, gateway.Name))
 	}
 
 	plan, err := m.PlanReplacement(ctx, gateway, request)
@@ -158,6 +165,9 @@ func runAIGatewayReplacement(cmd *cobra.Command, args []string) error {
 				backups = append(backups, file.Backup)
 			}
 		}
+	}
+	if err == nil && publishEndpoint {
+		_, err = m.RefreshEndpoint(ctx, settings)
 	}
 	if err == nil || len(backups) > 0 {
 		record, recordErr := m.RecordReplacement(plan, backups, err == nil)

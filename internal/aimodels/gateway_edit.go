@@ -23,23 +23,35 @@ type GatewayEditRequest struct {
 	Location, Name                   string
 	LocationKeys                     []string
 	Gateway, GatewayURL, GatewayFile string
+	SwitchURLs                       map[string]bool // known URLs, true for gateways other than the target
 }
 
 // GatewayField identifies a planned edit or a key reference to check. Values
 // are kept private in the in-memory edit, even for fields that are not keys.
 type GatewayField struct {
-	File, Field  string
-	KeyReference bool
+	File         string `json:"file"`
+	Field        string `json:"field"`
+	KeyReference bool   `json:"-"`
 }
 
 type GatewaySkippedField struct {
-	Agent, File, Field string
+	Agent string `json:"agent"`
+	File  string `json:"file"`
+	Field string `json:"field"`
+}
+
+type GatewayURLEdit struct {
+	File  string `json:"file"`
+	Field string `json:"field"`
+	Old   string `json:"old_url"`
+	New   string `json:"new_url"`
 }
 
 type GatewayEditPlan struct {
 	ModelLocation            string
 	Fields                   []GatewayField
 	Skipped                  []GatewaySkippedField
+	URLs                     []GatewayURLEdit
 	files                    []providerConfigEdit
 	newMap                   *locationMap
 	newMapFile, newMapTarget string
@@ -58,6 +70,7 @@ type gatewayConfigReader struct {
 	edits   []configValueEdit
 	keys    []GatewayField
 	skipped []GatewaySkippedField
+	urls    []GatewayURLEdit
 }
 
 func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) string, request GatewayEditRequest) (GatewayEditPlan, error) {
@@ -85,7 +98,7 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 		}
 		var piProviders map[string]any
 		for _, item := range files {
-			if request.Action == "move" && item.variable == "PI_CODING_AGENT_DIR" && item.name == "settings.json" {
+			if request.Action != "replace-model" && item.agent == "pi" && item.name == "settings.json" {
 				continue
 			}
 			dir, err := agentHome(getenv(item.variable), item.variable, opts.Home, filepath.Join(opts.Home, item.fallback))
@@ -109,8 +122,10 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 			return plan, err
 		}
 	}
-	if err := plan.locations(opts.LocationFile, request); err != nil {
-		return plan, err
+	if request.Action != "use" {
+		if err := plan.locations(opts.LocationFile, request); err != nil {
+			return plan, err
+		}
 	}
 	return plan, validateProviderTargets(plan.files)
 }
@@ -138,7 +153,7 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan, piProviders *map[strin
 		if model {
 			entry := qwenSelectedEntry(qwen)
 			r.matchModel(main, []string{"model"}, "name", qwen.endpoint(entry.BaseURL))
-		} else if r.match(main, []string{"model"}, "baseUrl") {
+		} else if r.matchURL(gatewayString(main, "baseUrl"), []string{"model"}, "baseUrl") {
 			r.key(gatewayObject(gatewayObject(root["security"])["auth"]), []string{"security", "auth"}, "apiKey", "envKey")
 		}
 		providers := gatewayObject(root["modelProviders"])
@@ -148,7 +163,7 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan, piProviders *map[strin
 				path := []string{"modelProviders", family, strconv.Itoa(i)}
 				if model {
 					r.matchModel(row, path, "id", qwen.endpoint(gatewayString(row, "baseUrl")))
-				} else if r.match(row, path, "baseUrl") {
+				} else if r.matchURL(gatewayString(row, "baseUrl"), path, "baseUrl") {
 					r.key(row, path, "apiKey", "envKey")
 				}
 			}
@@ -171,14 +186,14 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan, piProviders *map[strin
 			for _, provider := range slices.Sorted(maps.Keys(providers)) {
 				entry := gatewayObject(providers[provider])
 				path := []string{"providers", provider}
-				changed := !model && r.match(entry, path, "baseUrl")
+				changed := !model && r.matchURL(gatewayString(entry, "baseUrl"), path, "baseUrl")
 				for i, row := range gatewayArray(entry["models"]) {
 					item := gatewayObject(row)
 					modelPath := append(slices.Clone(path), "models", strconv.Itoa(i))
 					if model {
 						r.matchModel(item, modelPath, "id", piModelURL(item, gatewayString(entry, "baseUrl")))
 					} else {
-						changed = r.match(item, modelPath, "baseUrl") || changed
+						changed = r.matchURL(gatewayString(item, "baseUrl"), modelPath, "baseUrl") || changed
 					}
 				}
 				if !model && changed {
@@ -202,7 +217,7 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan, piProviders *map[strin
 				for i, row := range gatewayArray(entry["models"]) {
 					r.matchModel(gatewayObject(row), append(slices.Clone(path), "models", strconv.Itoa(i)), "id", endpoint)
 				}
-			} else if r.match(entry, path, "base_url") {
+			} else if r.matchURL(gatewayString(entry, "base_url"), path, "base_url") {
 				r.key(entry, path, "api_key", "api_key_env", "env_file")
 			}
 		}
@@ -212,6 +227,7 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan, piProviders *map[strin
 
 func (r *gatewayConfigReader) apply(plan *GatewayEditPlan) error {
 	plan.Skipped = append(plan.Skipped, r.skipped...)
+	plan.URLs = append(plan.URLs, r.urls...)
 	if len(r.edits) == 0 {
 		return nil
 	}
@@ -257,13 +273,26 @@ func (r *gatewayConfigReader) usesGateway(endpoint string, path []string, field 
 }
 
 func (r *gatewayConfigReader) matchModel(obj map[string]any, path []string, field, endpoint string) {
-	if gatewayString(obj, field) == r.request.Old && r.usesGateway(endpoint, path, field) {
-		r.match(obj, path, field)
+	if value, ok := obj[field].(string); ok && value == r.request.Old && value != r.request.New && r.usesGateway(endpoint, path, field) {
+		r.edits = append(r.edits, configValueEdit{path, field, r.request.New})
 	}
 }
 
-func (r *gatewayConfigReader) match(obj map[string]any, path []string, field string) bool {
-	if value, ok := obj[field].(string); !ok || value != r.request.Old || value == r.request.New {
+func (r *gatewayConfigReader) matchURL(value string, path []string, field string) bool {
+	if value == "" || value == r.request.New {
+		return false
+	}
+	if r.request.Action == "use" {
+		replace, known := r.request.SwitchURLs[value]
+		pointer := configPointer(append(slices.Clone(path), field))
+		if !known {
+			r.skipped = append(r.skipped, GatewaySkippedField{r.agent, r.path, pointer})
+		}
+		if !replace {
+			return false
+		}
+		r.urls = append(r.urls, GatewayURLEdit{r.path, pointer, value, r.request.New})
+	} else if value != r.request.Old {
 		return false
 	}
 	r.edits = append(r.edits, configValueEdit{path, field, r.request.New})
@@ -314,12 +343,11 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 		} else {
 			for _, id := range slices.Sorted(maps.Keys(layer.providers)) {
 				provider := layer.providers[id]
-				if provider.Options.BaseURL != request.Old || request.Old == request.New {
+				path := []string{"provider", id, "options"}
+				if !reader.matchURL(provider.Options.BaseURL, path, "baseURL") {
 					continue
 				}
-				path := []string{"provider", id, "options"}
 				entry := layer.tree.children["provider"].children[id].children["options"]
-				reader.edits = append(reader.edits, configValueEdit{path, "baseURL", request.New})
 				for _, key := range []string{"apiKey", "headers"} {
 					if entry.children[key] != nil {
 						reader.keys = append(reader.keys, GatewayField{layer.path, configPointer(append(slices.Clone(path), key)), true})

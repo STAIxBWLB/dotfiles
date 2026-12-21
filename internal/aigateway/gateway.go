@@ -34,6 +34,7 @@ const (
 )
 
 type hostState struct {
+	Use            string  `json:"use,omitempty"`
 	Gateway        string  `json:"gateway"`
 	RunsHere       bool    `json:"runs_here"`
 	Listen         string  `json:"listen"`
@@ -147,11 +148,15 @@ func (m *Manager) readState() (hostState, error) {
 	if err != nil {
 		return state, errors.New("cannot read the local gateway state.json. Check its permissions and retry")
 	}
-	if json.Unmarshal(data, &state) != nil || !state.RunsHere || state.Gateway == "" {
+	if json.Unmarshal(data, &state) != nil || state.Use != "" && !config.ValidGatewayName(state.Use) ||
+		!state.RunsHere && (state.Use == "" || state.Gateway != "" || state.Listen != "" || state.Port != "") ||
+		state.RunsHere && state.Gateway == "" {
 		return hostState{}, errors.New("invalid local gateway state.json. Restore it or move it aside and rerun setup")
 	}
-	if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
-		return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
+	if state.RunsHere {
+		if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
+			return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
+		}
 	}
 	return state, nil
 }
@@ -260,7 +265,7 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	if port == "" {
 		port = defaultPort
 	}
-	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
+	next := hostState{Use: prior.Use, Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
 	next.XDGConfigHome = prior.XDGConfigHome
 	if next.XDGConfigHome == nil {
 		xdg := strings.TrimSpace(config.XDGConfigHome())
@@ -503,6 +508,9 @@ func (m *Manager) EnrolledGateway(name string) (string, error) {
 	state, err := m.readState()
 	if err != nil {
 		return "", err
+	}
+	if name == "" {
+		name = state.Use
 	}
 	if !state.RunsHere || name != "" && state.Gateway != name {
 		return "", errors.New("gateway is not enrolled on this host. Select the enrolled gateway or run dot ai gateway setup")

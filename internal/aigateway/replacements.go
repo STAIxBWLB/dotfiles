@@ -182,7 +182,11 @@ func (m *Manager) ApplyReplacement(ctx context.Context, plan ReplacementPlan) (R
 // RecordReplacement stores only operation names and recovery paths, never
 // the agent config bytes or HTTP payloads.
 func (m *Manager) RecordReplacement(plan ReplacementPlan, backups []string, completed bool) (string, error) {
-	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + plan.request.Action + ".json"
+	return m.recordChange(plan.target.Name, plan.request.Action, backups, completed)
+}
+
+func (m *Manager) recordChange(gateway, action string, backups []string, completed bool) (string, error) {
+	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + action + ".json"
 	path := filepath.Join(m.home, stateDir, "changes", name)
 	data, err := json.MarshalIndent(struct {
 		Schema    string   `json:"schema"`
@@ -190,7 +194,7 @@ func (m *Manager) RecordReplacement(plan ReplacementPlan, backups []string, comp
 		Action    string   `json:"action"`
 		Backups   []string `json:"backups"`
 		Completed bool     `json:"completed"`
-	}{"dot.ai.gateway.change/v1", plan.target.Name, plan.request.Action, backups, completed}, "", "  ")
+	}{"dot.ai.gateway.change/v1", gateway, action, backups, completed}, "", "  ")
 	if err != nil {
 		return "", err
 	}
