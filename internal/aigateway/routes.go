@@ -455,6 +455,11 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		if id := str(row, "fullModel", "id"); id != "" {
 			ids = append(ids, id)
 		}
+		// A configured alias is listed too; 3.8.55 falls back to the bare
+		// model name, which is not an alias.
+		if alias := str(row, "alias"); alias != "" && alias != str(row, "model") {
+			ids = append(ids, alias)
+		}
 		provider, model := str(row, "provider"), str(row, "model")
 		if p := prefix[provider]; p != "" && model != "" {
 			ids = append(ids, p+"/"+model)
@@ -503,8 +508,42 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 }
 
 func findCombo(combos []Combo, key string) (Combo, bool) {
+	c, ok, _ := selectCombo(combos, key)
+	return c, ok
+}
+
+// selectCombo resolves a user selector: an exact ID first, else a name. It
+// reports ambiguity when the key is one combo's ID and another's name.
+func selectCombo(combos []Combo, key string) (Combo, bool, bool) {
+	var byID, byName []Combo
 	for _, c := range combos {
-		if c.ID == key || c.Name == key {
+		if c.ID == key {
+			byID = append(byID, c)
+		}
+		if c.Name == key {
+			byName = append(byName, c)
+		}
+	}
+	for _, n := range byName {
+		if len(byID) > 0 && n.ID != byID[0].ID {
+			return Combo{}, false, true
+		}
+	}
+	switch {
+	case len(byID) > 0:
+		return byID[0], true, false
+	case len(byName) == 1:
+		return byName[0], true, false
+	case len(byName) > 1:
+		return Combo{}, false, true
+	}
+	return Combo{}, false, false
+}
+
+// comboByID matches an ID only, for drift and read-back checks.
+func comboByID(combos []Combo, id string) (Combo, bool) {
+	for _, c := range combos {
+		if c.ID == id {
 			return c, true
 		}
 	}

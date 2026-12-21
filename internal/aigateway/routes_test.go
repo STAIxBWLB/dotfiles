@@ -97,6 +97,27 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 		}
+		// "rename-prefix-on" "<path> <n>" renames gpu1's prefix on the nth GET.
+		if spec, err := os.ReadFile(filepath.Join(dir, "rename-prefix-on")); err == nil && r.Method == "GET" {
+			var rpath string
+			var n int
+			fmt.Sscanf(string(spec), "%s %d", &rpath, &n)
+			if rpath == r.URL.Path {
+				count, _ := os.ReadFile(filepath.Join(dir, "rename-count"))
+				c, _ := strconv.Atoi(string(count))
+				c++
+				os.WriteFile(filepath.Join(dir, "rename-count"), []byte(strconv.Itoa(c)), 0600)
+				if c == n {
+					list, _ := read("nodes.json").([]any)
+					for _, row := range list {
+						if m := row.(map[string]any); m["id"] == "gpu1" {
+							m["prefix"] = "renamed"
+						}
+					}
+					write("nodes.json", list)
+				}
+			}
+		}
 		emit := func(v any) { json.NewEncoder(w).Encode(v) }
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
@@ -1080,5 +1101,56 @@ func TestAmbiguousMutationErrorSaysCompare(t *testing.T) {
 	put(t, filepath.Join(f.dir, "patch-status"), "400", 0600)
 	if _, err = f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, false); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
 		t.Fatalf("a 4xx write is a definite refusal: %v", err)
+	}
+}
+
+func TestDoctorReportsEveryFreshFailure(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "fail-conn2"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn2") {
+		t.Fatalf("a failed test outside first targets must fail doctor --test: %+v", got)
+	}
+}
+
+func TestDoctorFollowsNestedFirstTarget(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"outer","models":[{"kind":"combo-ref","comboName":"inner"}]},{"id":"c2","name":"inner","models":["g2/qwen"]},{"id":"c3","name":"loop","models":[{"kind":"combo-ref","comboName":"loop"}]}]`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFinding(got, "combo", "outer") {
+		t.Fatalf("a nested first target on an inactive node must be reported: %+v", got)
+	}
+	if !slices.ContainsFunc(got, func(x Finding) bool { return x.Subject == "loop" && strings.Contains(x.Detail, "cannot be evaluated") }) {
+		t.Fatalf("an unresolvable nested route must be reported: %+v", got)
+	}
+}
+
+func TestRoutesListConfiguredAliases(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","alias":"fast-coder"},{"provider":"gpu1","model":"small","fullModel":"gpu1/small","alias":"small"}]`, 0600)
+	r, err := f.m.Routes(context.Background(), f.t)
+	if err != nil || !slices.Contains(r.Models, "fast-coder") || slices.Contains(r.Models, "small") {
+		t.Fatalf("configured aliases are listed, fallback names are not: %v %v", r.Models, err)
+	}
+}
+
+func TestModelAddRefusesPrefixDrift(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "rename-prefix-on"), "/api/provider-nodes 2", 0600)
+	_, err := f.m.ModelAdd(context.Background(), f.t, "gpu1", "g1/new", 0, false)
+	if err == nil || !strings.Contains(err.Error(), "current prefix") || strings.Contains(f.requests(t), "POST /api/provider-models") {
+		t.Fatalf("a renamed prefix must refuse before the POST: %v", err)
+	}
+}
+
+func TestComboSelectorAmbiguity(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"fast","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, true); err == nil || !strings.Contains(err.Error(), "more than one") {
+		t.Fatalf("an ID that is another combo's name must be refused: %v", err)
+	}
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/small"}, true); err != nil {
+		t.Fatalf("an unambiguous name resolves: %v", err)
 	}
 }

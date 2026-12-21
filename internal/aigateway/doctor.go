@@ -109,6 +109,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				}
 				v, _ := raw.(map[string]any)
 				fresh[c.ID] = testOutcome(v)
+				// Every definitive failure counts, not only first targets.
+				if fresh[c.ID] == "failed" {
+					add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") failed its fresh test. Fix the upstream or deactivate the connection in OmniRoute", true)
+				}
 			}
 		}
 	}
@@ -125,19 +129,17 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if len(c.Targets) == 0 {
 			continue
 		}
-		node, ok := nodeForTarget(routes.Nodes, c.Targets[0])
+		// Follow nested combo references to the step that actually runs first.
+		first, owner, target, why := firstStep(routes.Combos, c)
+		if why != "" {
+			add("combo", c.label(), "first target "+c.Targets[0]+" cannot be evaluated: "+why, false)
+			continue
+		}
+		node, ok := nodeForTarget(routes.Nodes, target)
 		if !ok {
 			continue
 		}
-		// Read restrictions from the raw step that produced the first target.
-		var first any
-		for _, item := range anyList(c.raw["models"]) {
-			if targetOf(item) != "" {
-				first = item
-				break
-			}
-		}
-		allowed := stepConnections(first, c.raw)
+		allowed := stepConnections(first, owner.raw)
 		active := node.Active
 		if len(allowed) > 0 {
 			active = slices.ContainsFunc(conns, func(x connection) bool { return slices.Contains(allowed, x.ID) && x.Provider == node.ID && x.Active })
@@ -292,6 +294,40 @@ func storedResult(conns []connection, node string, allowed []string) (string, st
 		}
 	}
 	return result, when
+}
+
+// firstStep returns the raw step that runs first for a combo, the combo that
+// holds it and its target, following combo references. why is set when the
+// route cannot be resolved (missing or cyclic reference).
+func firstStep(combos []Combo, c Combo) (any, Combo, string, string) {
+	seen := map[string]bool{}
+	for depth := 0; depth < 16; depth++ {
+		if seen[c.ID] {
+			return nil, c, "", "combo references form a cycle"
+		}
+		seen[c.ID] = true
+		var step any
+		for _, item := range anyList(c.raw["models"]) {
+			if targetOf(item) != "" {
+				step = item
+				break
+			}
+		}
+		target := targetOf(step)
+		if target == "" {
+			return nil, c, "", "combo " + c.label() + " has no target"
+		}
+		name, nested := strings.CutPrefix(target, "combo:")
+		if !nested {
+			return step, c, target, ""
+		}
+		next, ok := findCombo(combos, name)
+		if !ok {
+			return nil, c, "", "nested combo " + name + " is not on the gateway"
+		}
+		c = next
+	}
+	return nil, c, "", "combo references are nested too deeply"
 }
 
 // freshResult judges the --test outcomes of a node's eligible connections.

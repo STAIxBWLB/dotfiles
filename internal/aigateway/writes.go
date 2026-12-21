@@ -518,7 +518,10 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	if err != nil {
 		return res, err
 	}
-	combo, ok := findCombo(combos, key)
+	combo, ok, ambiguous := selectCombo(combos, key)
+	if ambiguous {
+		return res, fmt.Errorf("combo %s matches more than one combo by ID or name. Pass the combo ID shown by dot ai gateway routes --json", key)
+	}
 	if !ok {
 		return res, fmt.Errorf("gateway has no combo %s. Check the name with dot ai gateway routes", key)
 	}
@@ -545,7 +548,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	if err != nil {
 		return res, err
 	}
-	if now, ok := findCombo(fresh, combo.ID); !ok || !reflect.DeepEqual(now.raw, combo.raw) {
+	if now, ok := comboByID(fresh, combo.ID); !ok || !reflect.DeepEqual(now.raw, combo.raw) {
 		return res, fmt.Errorf("combo %s changed while dot was preparing the update. Rerun the command to use its current steps", key)
 	}
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/combos/"+url.PathEscape(combo.ID), map[string]any{"models": models}); err != nil {
@@ -556,7 +559,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	if err != nil {
 		return res, &ReadBackError{res.Snapshot, "combo " + key, err}
 	}
-	got, ok := findCombo(after, combo.ID)
+	got, ok := comboByID(after, combo.ID)
 	if !ok {
 		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
@@ -665,7 +668,8 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 		return res, errors.New("invalid --context. Pass a positive token count")
 	}
 	// 3.8.53 stores a manual model without its node prefix.
-	if raw, err := m.nodeRaw(ctx, t, node); err == nil {
+	nodeBefore, err := m.nodeRaw(ctx, t, node)
+	if raw := nodeBefore; err == nil {
 		if prefix := str(raw, "prefix"); prefix != "" {
 			for strings.HasPrefix(model, prefix+"/") {
 				model = strings.TrimPrefix(model, prefix+"/")
@@ -706,6 +710,13 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	}
 	if !reflect.DeepEqual(fresh, before) {
 		return res, fmt.Errorf("models of node %s changed while dot was preparing the update. Rerun the command to check the current list", node)
+	}
+	// The model ID was derived from the node prefix, so the node must be
+	// unchanged too.
+	if nowNode, err := m.nodeRaw(ctx, t, node); err != nil {
+		return res, err
+	} else if !reflect.DeepEqual(nowNode, nodeBefore) {
+		return res, fmt.Errorf("node %s changed while dot was preparing the update. Rerun the command to use its current prefix", node)
 	}
 	if _, err := m.api(ctx, t, http.MethodPost, "/api/provider-models", body); err != nil {
 		return res, mutationError(err, res.Snapshot)
