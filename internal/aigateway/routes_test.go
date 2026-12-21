@@ -1453,3 +1453,33 @@ func TestCollectionRefusesNonObjectRows(t *testing.T) {
 		t.Fatalf("an empty array is a valid empty inventory: %v", err)
 	}
 }
+
+func TestComboSetAcceptsLongExistingTarget(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	long := "g1/" + strings.Repeat("m", 250)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","`+long+`"]}]`, 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{long, "g1/qwen"}, true); err != nil {
+		t.Fatalf("a target up to 300 characters is valid: %v", err)
+	}
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/" + strings.Repeat("m", 300)}, true); err == nil {
+		t.Fatal("a target over 300 characters must be refused")
+	}
+}
+
+func TestComboSetDryRunRefusesCycle(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"inner","models":["combo:coding"]}]`, 0600)
+	for _, target := range []string{"combo:coding", "combo:inner"} {
+		if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{target, "g1/qwen"}, true); err == nil || !strings.Contains(err.Error(), "itself") {
+			t.Fatalf("%s makes a cycle and must be refused in the preview: %v", target, err)
+		}
+	}
+}
+
+func TestConnectionRowsNeedIdentity(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"provider":"gpu1","isActive":true}]`, 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "without an id") {
+		t.Fatalf("a connection row without id must be refused: %v", err)
+	}
+}

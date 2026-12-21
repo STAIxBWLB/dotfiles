@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const backupDir = stateDir + "/backups"
@@ -568,7 +569,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, errors.New("combo set needs at least one target. Pass the ordered targets")
 	}
 	for _, target := range targets {
-		if !validName(target) {
+		if !validTarget(target) {
 			return res, errors.New("invalid combo target. Use a target shown by dot ai gateway routes")
 		}
 	}
@@ -618,6 +619,9 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	// (app/api/combos/[id]/route.js) union step providers into it only when
 	// the body sets overrideAllowedProviders true, which dot never sends.
 	// Read-back still checks the field is unchanged.
+	if via := comboCycle(combos, combo.Name, targets); via != "" {
+		return res, fmt.Errorf("combo %s would reference itself through combo:%s, which OmniRoute refuses. Remove that target and retry", key, via)
+	}
 	models := comboModels(combo.raw["models"], targets)
 	for _, step := range models {
 		if row, ok := step.(map[string]any); ok && str(row, "kind") == "provider-wildcard" {
@@ -694,6 +698,46 @@ func routesKept(before, after any, models []any) bool {
 
 // validName admits the combo names and targets OmniRoute accepts, including
 // spaces and brackets. They travel only in a JSON body or an escaped path.
+// validTarget allows the 300 characters OmniRoute 3.8.55 accepts for a
+// combo step (chunks/1642.js), more than a combo name.
+func validTarget(target string) bool {
+	return target != "" && utf8.RuneCountInString(target) <= 300 && strings.TrimSpace(target) == target &&
+		!strings.ContainsFunc(target, unicode.IsControl)
+}
+
+// comboCycle returns the referenced combo through which targets lead back to
+// self, or "". 3.8.55 refuses a cycle with COMBO_005 on the PATCH
+// (app/api/combos/[id]/route.js), so dot refuses it in the preview.
+func comboCycle(combos []Combo, self string, targets []string) string {
+	for _, target := range targets {
+		name, ok := strings.CutPrefix(target, "combo:")
+		if !ok {
+			continue
+		}
+		seen := map[string]bool{}
+		queue := []string{name}
+		for len(queue) > 0 {
+			n := queue[0]
+			queue = queue[1:]
+			if n == self {
+				return name
+			}
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if c, ok := comboByName(combos, n); ok {
+				for _, item := range anyList(c.raw["models"]) {
+					if next, ok := strings.CutPrefix(targetOf(item), "combo:"); ok {
+						queue = append(queue, next)
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func validName(name string) bool {
 	return name != "" && len(name) <= 200 && strings.TrimSpace(name) == name &&
 		!strings.ContainsFunc(name, unicode.IsControl)

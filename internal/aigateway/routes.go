@@ -398,7 +398,18 @@ func (m *Manager) connectionRows(ctx context.Context, t Target) ([]map[string]an
 	if err != nil {
 		return nil, err
 	}
-	return collection(v, "provider connections", "connections")
+	rows, err := collection(v, "provider connections", "connections")
+	if err != nil {
+		return nil, err
+	}
+	// A row without id or provider cannot be matched to a node, so it would
+	// drop out of snapshots, scope checks and doctor unnoticed.
+	for _, row := range rows {
+		if str(row, "id") == "" || str(row, "provider") == "" {
+			return nil, errors.New("gateway returned a provider connection without an id or provider. Check the gateway version and retry")
+		}
+	}
+	return rows, nil
 }
 
 func (m *Manager) connections(ctx context.Context, t Target) ([]connection, error) {
