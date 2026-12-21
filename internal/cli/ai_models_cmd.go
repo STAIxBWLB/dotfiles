@@ -240,7 +240,8 @@ func runAIModelProvidersShow(cmd *cobra.Command, args []string) error {
 		if row.LocationKey != "" {
 			p.Line("  Location: %s  %s", modelCell(row.LocationKey), modelCell(row.Location))
 		}
-		printProviderPlugins(p, "Plugins", row.Plugins)
+		printProviderManualReferences(p, "Plugins", row.Plugins, nil)
+		printProviderManualReferences(p, "Markdown references", nil, row.Markdown)
 	}
 	return nil
 }
@@ -274,16 +275,16 @@ func runAIModelProvidersRename(cmd *cobra.Command, args []string) error {
 		}
 		p.Line("OpenCode uses the new provider ID after its next launch. The next probe uses the same configured model and server.")
 	}
-	printProviderPlugins(p, "Update by hand", result.Plugins)
+	printProviderManualReferences(p, "Update by hand", result.Plugins, result.Markdown)
 	return nil
 }
 
-func printProviderPlugins(p *Printer, title string, matches []aimodels.ProviderPluginMatch) {
-	if len(matches) == 0 {
+func printProviderManualReferences(p *Printer, title string, plugins []aimodels.ProviderPluginMatch, markdown []aimodels.ProviderMarkdownMatch) {
+	if len(plugins) == 0 && len(markdown) == 0 {
 		return
 	}
 	p.Section(title)
-	for _, match := range matches {
+	for _, match := range plugins {
 		if match.UnscannedSymlink {
 			p.Line("  %s: symlink, not scanned. Check it by hand.", modelCell(match.File))
 			continue
@@ -293,6 +294,13 @@ func printProviderPlugins(p *Printer, title string, matches []aimodels.ProviderP
 			lines[i] = strconv.Itoa(line)
 		}
 		p.Line("  %s (lines %s)", modelCell(match.File), strings.Join(lines, ", "))
+	}
+	for _, match := range markdown {
+		if match.UnscannedSymlink {
+			p.Line("  %s: symlink, not scanned. Check it by hand.", modelCell(match.File))
+		} else {
+			p.Line("  %s (%s)", modelCell(match.File), modelCell(match.Field))
+		}
 	}
 }
 
