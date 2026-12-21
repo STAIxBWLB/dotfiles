@@ -218,3 +218,45 @@ func TestSSHReuseSlowDestinationDoesNotBlockOthers(t *testing.T) {
 	}
 	close(release)
 }
+
+func TestSSHReuseJoinsLiveMasterFromEarlierRun(t *testing.T) {
+	d := Deps{Exec: func(_ context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		return 0, 0, nil
+	}}
+	if note := d.EnableSSHReuse(Config{SSHReuse: true, Hosts: map[string]Host{"lab": {SSH: "lab"}}}); note != "" {
+		t.Skip(note)
+	}
+	started := 0
+	var checked []string
+	d.reuse.probe = func(context.Context, string) bool { return false }
+	d.reuse.alive = func(_ context.Context, argv []string) bool { checked = argv; return true }
+	d.reuse.start = func(context.Context, []string) bool { started++; return true }
+	var got []string
+	d.Exec = func(_ context.Context, argv []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		got = argv
+		return 0, 0, nil
+	}
+	d.capture(context.Background(), SSHArgv("lab", "true"), nil)
+	if started != 0 || !slices.Contains(checked, "check") || !slices.Contains(got, "ControlMaster=no") {
+		t.Fatalf("a live master is joined, never replaced: started=%d check=%v argv=%v", started, checked, got)
+	}
+}
+
+func TestSSHReuseMasterBoundsConnect(t *testing.T) {
+	if !slices.Contains(testReuse(t).masterArgv("lab"), "ConnectTimeout="+sshReuseConnectTimeout) {
+		t.Fatal("the master must bound its connect like job transports")
+	}
+}
+
+func TestSSHReuseKeepsRsyncRSH(t *testing.T) {
+	s := testReuse(t)
+	t.Setenv("RSYNC_RSH", "ssh -p 2222")
+	got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"})
+	if len(got) < 3 || got[1] != "-e" || !strings.HasPrefix(got[2], "ssh -p 2222 ") {
+		t.Fatalf("RSYNC_RSH must stay the remote shell: %v", got)
+	}
+	t.Setenv("RSYNC_RSH", "rsh")
+	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); slices.Contains(got, "-e") {
+		t.Fatalf("a non-ssh RSYNC_RSH is left alone: %v", got)
+	}
+}

@@ -34,6 +34,9 @@ const sshReuseMax = 104
 // session closes.
 const sshReusePersist = "60s"
 
+// sshReuseConnectTimeout bounds the master's TCP connect, in seconds.
+const sshReuseConnectTimeout = "10"
+
 // sshReuse rewrites transport argv. A nil *sshReuse leaves argv unchanged.
 type sshReuse struct {
 	// dir holds the sockets: owner-only, never a link, no blank or shell
@@ -50,6 +53,9 @@ type sshReuse struct {
 	// first command, so a command that touches no host costs nothing.
 	probe func(ctx context.Context, dest string) bool
 	start func(ctx context.Context, argv []string) bool
+	// alive runs `ssh -O check` against dest's socket: a master left by an
+	// earlier dot within ControlPersist must be joined, never replaced.
+	alive func(ctx context.Context, argv []string) bool
 	mu    sync.Mutex
 	ready map[string]*reuseEntry
 }
@@ -71,9 +77,16 @@ func (s *sshReuse) options() []string {
 // masterArgv opens a detached master for dest: authenticated, then
 // backgrounded (-f -N), idle-bounded by ControlPersist.
 func (s *sshReuse) masterArgv(dest string) []string {
-	return []string{"ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=yes",
+	// ConnectTimeout bounds an unreachable host, as job transports do, so a
+	// dead host does not hold the first command for the full start timeout.
+	return []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + sshReuseConnectTimeout, "-o", "ControlMaster=yes",
 		"-o", "ControlPath=" + filepath.Join(s.dir, "%C"), "-o", "ControlPersist=" + sshReusePersist,
 		"-f", "-N", dest}
+}
+
+// checkArgv asks the master on dest's socket whether it is alive.
+func (s *sshReuse) checkArgv(dest string) []string {
+	return []string{"ssh", "-o", "ControlPath=" + filepath.Join(s.dir, "%C"), "-O", "check", dest}
 }
 
 // ensure starts dest's master once. false means leave this command alone:
@@ -93,8 +106,15 @@ func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
 		if s.probe != nil && s.probe(ctx, dest) {
 			return
 		}
-		// A concurrent dot may hold the socket already; its master serves
-		// this command too, and a failed start only means direct ssh.
+		// An earlier or concurrent dot may hold the socket already; its master
+		// serves this command too. Starting another with ControlMaster=yes
+		// would not join it: OpenSSH finds the socket taken, disables
+		// multiplexing and leaves a session-less -f -N connection that
+		// ControlPersist never ends. A failed start only means direct ssh.
+		if s.alive != nil && s.alive(ctx, s.checkArgv(dest)) {
+			e.ok = true
+			return
+		}
 		if s.start != nil {
 			s.start(ctx, s.masterArgv(dest))
 		}
@@ -172,6 +192,14 @@ func (s *sshReuse) apply(argv []string) []string {
 				return out
 			}
 		}
+		// RSYNC_RSH is the user's remote shell when no -e is given. Build on
+		// it when it is ssh; any other shell is left alone.
+		if rsh := os.Getenv("RSYNC_RSH"); rsh != "" {
+			if rsh != "ssh" && !strings.HasPrefix(rsh, "ssh ") {
+				return argv
+			}
+			return append([]string{argv[0], "-e", rsh + " " + strings.Join(opts, " ")}, argv[1:]...)
+		}
 		// rsync's default remote shell is plain ssh; name it with the options.
 		return append([]string{argv[0], "-e", "ssh " + strings.Join(opts, " ")}, argv[1:]...)
 	case argv[0] == "env":
@@ -223,6 +251,7 @@ func (d *Deps) EnableSSHReuse(cfg Config) string {
 	}
 	s.probe = ExternalMultiplexing
 	s.start = startDetached
+	s.alive = checkMaster
 	d.reuse = s
 	return ""
 }
@@ -231,6 +260,13 @@ func (d *Deps) EnableSSHReuse(cfg Config) string {
 // nothing dot waits on, and bounds it to the master's own setup.
 func startDetached(ctx context.Context, argv []string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return osexec.CommandContext(ctx, argv[0], argv[1:]...).Run() == nil // #nosec G204 -- dot's own ssh argv
+}
+
+// checkMaster reports whether a master answers on the socket argv names.
+func checkMaster(ctx context.Context, argv []string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return osexec.CommandContext(ctx, argv[0], argv[1:]...).Run() == nil // #nosec G204 -- dot's own ssh argv
 }
