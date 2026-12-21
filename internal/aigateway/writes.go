@@ -332,7 +332,12 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// it over every attached connection's headers, so refuse before the PUT
 	// when there is anything to lose and the running server (not the pin,
 	// which may be ahead of it) is not shown to be 3.8.55 or later.
-	if hasHeaders(before, connRows, id) {
+	// When the node has headers and every attached connection holds exactly
+	// that set, resending it keeps all of them on any release: 3.8.53 copies
+	// a supplied set to the node and its connections, 3.8.55 stores it.
+	if headersInherited(before, connRows, id) {
+		body["customHeaders"] = before["customHeaders"]
+	} else if hasHeaders(before, connRows, id) {
 		running, err := m.runningVersion(ctx, t)
 		var he *HTTPError
 		if errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
@@ -507,6 +512,22 @@ func hasHeaders(node map[string]any, rows []map[string]any, id string) bool {
 		}
 	}
 	return false
+}
+
+// headersInherited reports a nonempty node header set that every attached
+// connection repeats exactly.
+func headersInherited(node map[string]any, rows []map[string]any, id string) bool {
+	h, ok := node["customHeaders"].(map[string]any)
+	if !ok || len(h) == 0 {
+		return false
+	}
+	for _, row := range attachedRows(rows, id) {
+		psd, _ := row["providerSpecificData"].(map[string]any)
+		if !reflect.DeepEqual(psd["customHeaders"], node["customHeaders"]) {
+			return false
+		}
+	}
+	return true
 }
 
 // attachedRows keys the connection rows of a node by ID.

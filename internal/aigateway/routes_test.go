@@ -148,6 +148,14 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 						row[k] = v
 					}
 				}
+				// A server running 3.8.53 stores an omitted header set as
+				// null and copies it to every attached connection.
+				ran, _ := os.ReadFile(filepath.Join(dir, "running-version"))
+				old := strings.TrimSpace(string(ran)) == "3.8.53"
+				if _, ok := body["customHeaders"]; old && !ok {
+					row["customHeaders"] = nil
+					body["customHeaders"] = nil // propagated below, as 3.8.53 does
+				}
 				// 3.8.53 normalizes Anthropic URLs and copies the base URL
 				// into every attached connection's providerSpecificData.
 				stored, _ := body["baseUrl"].(string)
@@ -1183,5 +1191,21 @@ func TestScopeProbeDiscardsBody(t *testing.T) {
 	data, _ := json.Marshal([]any{res, fmt.Sprint(err)})
 	if err != nil || strings.Contains(string(data), "TOKEN-LIST-MARKER") {
 		t.Fatalf("probe body leaked or write failed: %v %s", err, data)
+	}
+}
+
+func TestNodeSetURLKeepsInheritedHeadersOn3853(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "running-version"), "3.8.53", 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":false,"providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"Authorization":"Bearer `+routeSecret+`"}}}]`, 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err != nil {
+		t.Fatalf("a header set every connection inherits can be resent on 3.8.53: %v", err)
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "nodes.json")), `"customHeaders":{"Authorization"`) || !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), `"customHeaders":{"Authorization"`) {
+		t.Fatal("node and connection headers must survive")
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[]`, 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.8:8000/v1", true); err != nil {
+		t.Fatalf("a node with headers and no connections can be updated on 3.8.53: %v", err)
 	}
 }
