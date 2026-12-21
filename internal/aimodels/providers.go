@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -222,7 +223,7 @@ func scanOpenCodePlugins(dir string, ids []string) (map[string][]ProviderPluginM
 	if len(ids) == 0 {
 		return matches, nil
 	}
-	warnings := walkOpenCodeProviderFiles(dir, "plugin", "", []string{"plugin", "plugins"}, func(path string, data []byte, symlink bool) error {
+	warnings := walkOpenCodeProviderFiles(dir, "plugin", []string{"plugin", "plugins"}, nil, func(path string, data []byte, symlink bool) error {
 		if symlink {
 			for _, id := range ids {
 				matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: []int{}, UnscannedSymlink: true})
@@ -251,11 +252,23 @@ func scanOpenCodePlugins(dir string, ids []string) (map[string][]ProviderPluginM
 }
 
 func scanOpenCodeMarkdown(dir string, ids []string) (map[string][]ProviderMarkdownMatch, []error) {
+	return scanOpenCodeMarkdownForPlatform(dir, ids, runtime.GOOS)
+}
+
+func scanOpenCodeMarkdownForPlatform(dir string, ids []string, platform string) (map[string][]ProviderMarkdownMatch, []error) {
 	matches := map[string][]ProviderMarkdownMatch{}
 	if len(ids) == 0 {
 		return matches, nil
 	}
-	warnings := walkOpenCodeProviderFiles(dir, "Markdown", ".md", []string{"agent", "agents", "command", "commands"}, func(path string, data []byte, symlink bool) error {
+	// OpenCode uses node-glob's platform default for case matching.
+	include := func(path string) bool {
+		ext := filepath.Ext(path)
+		if platform == "darwin" || platform == "windows" {
+			return strings.EqualFold(ext, ".md")
+		}
+		return ext == ".md"
+	}
+	warnings := walkOpenCodeProviderFiles(dir, "Markdown", []string{"agent", "agents", "command", "commands"}, include, func(path string, data []byte, symlink bool) error {
 		if symlink {
 			for _, id := range ids {
 				matches[id] = append(matches[id], ProviderMarkdownMatch{File: path, UnscannedSymlink: true})
@@ -275,7 +288,7 @@ func scanOpenCodeMarkdown(dir string, ids []string) (map[string][]ProviderMarkdo
 	return matches, warnings
 }
 
-func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, visit func(string, []byte, bool) error) []error {
+func walkOpenCodeProviderFiles(dir, kind string, subdirs []string, include func(string) bool, visit func(string, []byte, bool) error) []error {
 	var warnings []error
 	warn := func(path string) {
 		warnings = append(warnings, fmt.Errorf("cannot scan OpenCode %s path %s. Check its readability and search it by hand", kind, path))
@@ -291,7 +304,7 @@ func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, vi
 			symlink := entry.Type()&fs.ModeSymlink != 0
 			var data []byte
 			if !symlink {
-				if !entry.Type().IsRegular() || (extension != "" && !strings.EqualFold(filepath.Ext(path), extension)) {
+				if !entry.Type().IsRegular() || (include != nil && !include(path)) {
 					return nil
 				}
 				var err error
@@ -314,14 +327,20 @@ func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, vi
 // scalar belongs to that scalar, and delimiters in the body are irrelevant.
 func openCodeMarkdownModel(data []byte) (string, error) {
 	newline := []byte{'\n'}
+	delimiter := []byte("---")
 	line, header, ok := bytes.Cut(bytes.TrimPrefix(data, utf8BOM), newline)
-	fence := func(line []byte) bool { return bytes.Equal(bytes.TrimRight(line, " \t\r"), []byte("---")) }
-	if !ok || !fence(line) {
+	tag, opening := bytes.CutPrefix(line, delimiter)
+	if !ok || !opening {
+		return "", nil
+	}
+	switch string(bytes.TrimSpace(tag)) {
+	case "", "yaml":
+	default:
 		return "", nil
 	}
 	offset := 0
 	for line := range bytes.SplitSeq(header, newline) {
-		if fence(line) {
+		if bytes.Equal(bytes.TrimRight(line, " \t\r"), delimiter) {
 			var document struct {
 				Model any `yaml:"model"`
 			}

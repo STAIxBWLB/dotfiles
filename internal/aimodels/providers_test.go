@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -195,6 +196,66 @@ func TestOpenCodeProviderMarkdownReferences(t *testing.T) {
 		if target, err := os.Readlink(link); err != nil || target != external {
 			t.Fatalf("Markdown symlink = %q, %v", target, err)
 		}
+	}
+}
+
+func TestOpenCodeMarkdownLoadingRules(t *testing.T) {
+	opts := Options{Home: t.TempDir()}
+	dir, paths := providerTestPaths(opts)
+	writeFixture(t, paths[0], `{"provider":{"old":{}}}`)
+	files := map[string]string{
+		"agent/tagged.md":     "---yaml\nmodel: old/agent\n---\nAgent body.\n",
+		"command/tagged.md":   "--- yaml\r\nmodel: old/command\r\n---\r\nCommand body.\n",
+		"agent/uppercase.MD":  "---\nmodel: old/uppercase\n---\nAgent body.\n",
+		"command/not-yaml.md": "----yaml\nmodel: old/no-match\n---\n",
+	}
+	for rel, data := range files {
+		writeFixture(t, filepath.Join(dir, rel), data)
+	}
+	wantLowercase := []ProviderMarkdownMatch{
+		{File: filepath.Join(dir, "agent/tagged.md"), Field: "model"},
+		{File: filepath.Join(dir, "command/tagged.md"), Field: "model"},
+	}
+	wantFolded := []ProviderMarkdownMatch{
+		wantLowercase[0],
+		{File: filepath.Join(dir, "agent/uppercase.MD"), Field: "model"},
+		wantLowercase[1],
+	}
+	for _, tc := range []struct {
+		platform string
+		want     []ProviderMarkdownMatch
+	}{
+		{"darwin", wantFolded},
+		{"windows", wantFolded},
+		{"linux", wantLowercase},
+	} {
+		t.Run(tc.platform, func(t *testing.T) {
+			matches, warnings := scanOpenCodeMarkdownForPlatform(dir, []string{"old"}, tc.platform)
+			if len(warnings) != 0 || !slices.Equal(matches["old"], tc.want) {
+				t.Fatalf("Markdown matches = %+v, want %+v; warnings = %v", matches["old"], tc.want, warnings)
+			}
+		})
+	}
+	want := wantLowercase
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		want = wantFolded
+	}
+	show, err := ShowOpenCodeProviders(opts, fixtureNameEnv, "old")
+	if err != nil || len(show.Providers) != 1 || len(show.Warnings) != 0 {
+		t.Fatalf("show: %+v, %v", show, err)
+	}
+	if got := show.Providers[0].Markdown; !slices.Equal(got, want) {
+		t.Errorf("show Markdown matches = %+v, want %+v", got, want)
+	}
+	rename, err := RenameOpenCodeProvider(t.Context(), opts, fixtureNameEnv, ProviderRename{Old: "old", New: "new"})
+	if err != nil || len(rename.Files) != 1 || len(rename.Warnings) != 0 {
+		t.Fatalf("rename: %+v, %v", rename, err)
+	}
+	if !slices.Equal(rename.Markdown, want) {
+		t.Errorf("rename Markdown matches = %+v, want %+v", rename.Markdown, want)
+	}
+	for rel, data := range files {
+		requireConfigBytes(t, filepath.Join(dir, rel), data)
 	}
 }
 
