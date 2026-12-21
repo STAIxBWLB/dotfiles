@@ -156,7 +156,7 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	}
 	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
 	writeCLITestFile(t, filepath.Join(bin, "unhealthy"), "")
-	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "health") {
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "ai.gateways.lab.url") || strings.Contains(out+diag, "dot ai gateway start") {
 		t.Fatalf("doctor must exit 1 on an unhealthy gateway: %v %s %s", err, out, diag)
 	}
 	if _, _, err := runDotForTest("ai", "gateway", "status"); err != nil {

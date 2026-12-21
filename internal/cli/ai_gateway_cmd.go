@@ -337,7 +337,12 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	}
 	// A gateway that is not serving fails doctor; status stays report-only.
 	if status.Health != "healthy" {
-		findings = append(findings, aigateway.Finding{Check: "health", Detail: "gateway health is " + status.Health + " (service " + status.Service + "). Start it with dot ai gateway start or check dot ai gateway logs", Fails: true})
+		next := "Start it with dot ai gateway start or check dot ai gateway logs"
+		if !status.RunsHere {
+			// start and logs act on the service enrolled here, not this gateway.
+			next = "Check ai.gateways." + target.Name + ".url and the OmniRoute service on the host that runs it"
+		}
+		findings = append(findings, aigateway.Finding{Check: "health", Subject: target.Name, Detail: "gateway health is " + status.Health + " (service " + status.Service + "). " + next, Fails: true})
 	}
 	status.Checks = findings
 	failed := 0

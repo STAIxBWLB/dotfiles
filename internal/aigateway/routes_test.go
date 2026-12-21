@@ -1372,18 +1372,6 @@ func TestNodeSetURLHeaderGuardVersionEvidence(t *testing.T) {
 	}
 }
 
-func TestComboSetRefusesAllowlistWidening(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	combos := load(t, filepath.Join(f.dir, "combos.json"))
-	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["g1","g2"],`, 1), 0600)
-	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "g2/qwen", "openai/gpt-x"}, false); err == nil || !strings.Contains(err.Error(), "allowedProviders") || strings.Contains(f.requests(t), "PATCH ") {
-		t.Fatalf("a new provider outside the allowlist must be refused before the PATCH: %v", err)
-	}
-	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g2/qwen", "g1/qwen", "g1/small"}, true); err != nil {
-		t.Fatalf("existing steps and allowed providers keep the allowlist: %v", err)
-	}
-}
-
 func TestDoctorResolvesComboReferenceByName(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error"}]`, 0600)
@@ -1442,11 +1430,26 @@ func TestDoctorStoredActiveWithoutTestTimeIsUntested(t *testing.T) {
 	}
 }
 
-func TestComboSetRefusesPrefixOutsideNodeIDAllowlist(t *testing.T) {
+func TestComboSetReorderKeepsNodeIDAllowlist(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	combos := load(t, filepath.Join(f.dir, "combos.json"))
-	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1","gpu2"],`, 1), 0600)
-	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "g2/qwen"}, true); err == nil || !strings.Contains(err.Error(), "allowedProviders") {
-		t.Fatalf("the server adds the literal prefix g1, which a node-ID allowlist lacks: %v", err)
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1"],`, 1), 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g2/qwen", "g1/qwen"}, false); err != nil {
+		t.Fatalf("a models-only PATCH keeps allowedProviders, so a reorder by prefix is safe: %v", err)
+	}
+	if body := load(t, filepath.Join(f.dir, "patch-body.json")); strings.Contains(body, "allowedProviders") || strings.Contains(body, "overrideAllowedProviders") {
+		t.Fatalf("the PATCH must send models only: %s", body)
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "combos.json")), `"allowedProviders":["gpu1"]`) {
+		t.Fatal("allowedProviders must be unchanged after the reorder")
+	}
+}
+
+func TestCollectionRefusesNonObjectRows(t *testing.T) {
+	if _, err := collection(map[string]any{"connections": []any{"x", 3}}, "connections", "connections"); err == nil {
+		t.Fatal("rows that are not objects must not read as an empty inventory")
+	}
+	if rows, err := collection(map[string]any{"connections": []any{}}, "connections", "connections"); err != nil || len(rows) != 0 {
+		t.Fatalf("an empty array is a valid empty inventory: %v", err)
 	}
 }

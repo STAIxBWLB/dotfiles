@@ -246,16 +246,23 @@ func object(v any, what string) (map[string]any, error) {
 }
 
 // collection requires an array, or an object wrapping one under a known key.
+// A row that is not an object is refused, so a malformed inventory is never
+// read as a smaller one; an empty array stays valid.
 func collection(v any, what string, keys ...string) ([]map[string]any, error) {
-	if _, ok := v.([]any); ok {
-		return list(v), nil
-	}
-	if obj, ok := v.(map[string]any); ok {
+	arr, ok := v.([]any)
+	if obj, isObj := v.(map[string]any); isObj {
 		for _, key := range append(keys, "items", "data") {
-			if _, ok := obj[key].([]any); ok {
-				return list(obj[key]), nil
+			if arr, ok = obj[key].([]any); ok {
+				break
 			}
 		}
+	}
+	if ok {
+		rows := list(arr)
+		if len(rows) != len(arr) {
+			return nil, fmt.Errorf("gateway returned a %s response with rows that are not objects. Check the gateway version and retry", what)
+		}
+		return rows, nil
 	}
 	return nil, fmt.Errorf("gateway returned an unexpected %s response. Check the gateway version and retry", what)
 }

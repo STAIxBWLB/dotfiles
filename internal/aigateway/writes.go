@@ -614,11 +614,10 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		}
 		targets[i] = "combo:" + target
 	}
-	if _, ok := combo.raw["allowedProviders"]; ok {
-		if w := allowlistWidened(combo.raw, comboModels(combo.raw["models"], targets)); w != "" {
-			return res, fmt.Errorf("combo %s limits providers with allowedProviders, and adding %s could widen that list. Add the provider to the combo's allowed providers in the OmniRoute dashboard first, or edit the combo there", key, w)
-		}
-	}
+	// A models-only PATCH keeps allowedProviders: 3.8.53 and 3.8.55
+	// (app/api/combos/[id]/route.js) union step providers into it only when
+	// the body sets overrideAllowedProviders true, which dot never sends.
+	// Read-back still checks the field is unchanged.
 	models := comboModels(combo.raw["models"], targets)
 	for _, step := range models {
 		if row, ok := step.(map[string]any); ok && str(row, "kind") == "provider-wildcard" {
@@ -898,42 +897,3 @@ func (m *Manager) runningVersion(ctx context.Context, t Target) (string, error) 
 }
 
 var semverCore = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
-
-// allowlistWidened reports the first step whose provider ID is not in the
-// combo's nonempty allowedProviders. OmniRoute 3.8.55 normalizes every
-// submitted step (chunks/6724.js) with providerId, else provider, else the
-// literal target prefix, and app/api/combos/[id]/route.js unions those IDs
-// into the allowlist on a models PATCH. Retained steps count too. A bare
-// name or combo reference adds nothing.
-func allowlistWidened(raw map[string]any, steps []any) string {
-	allowed := map[string]bool{}
-	for _, p := range anyList(raw["allowedProviders"]) {
-		if s, ok := p.(string); ok {
-			allowed[s] = true
-		}
-	}
-	if len(allowed) == 0 {
-		return ""
-	}
-	for _, step := range steps {
-		target := targetOf(step)
-		if strings.HasPrefix(target, "combo:") {
-			continue
-		}
-		id := ""
-		if row, ok := step.(map[string]any); ok {
-			id = str(row, "providerId", "provider")
-		}
-		if id == "" {
-			prefix, _, ok := strings.Cut(target, "/")
-			if !ok {
-				continue
-			}
-			id = prefix
-		}
-		if !allowed[id] {
-			return target
-		}
-	}
-	return ""
-}
