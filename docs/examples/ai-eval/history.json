@@ -1,0 +1,27 @@
+{
+  "schema": "dot.ai.eval/v1",
+  "runs": [
+    {
+      "id": "lab-cold",
+      "cache_state": "cold",
+      "started_at": "2026-01-01T12:00:00Z",
+      "config": {
+        "target": "https://inference.example",
+        "route": "gateway",
+        "requested_model": "lab/candidate",
+        "served_model": "lab/candidate-r1",
+        "concurrency": 1,
+        "scenario": "isolated"
+      },
+      "cases": [
+        {
+          "id": "one-request",
+          "kind": "service",
+          "status": "pass",
+          "output_tokens": 32,
+          "wall_seconds": 1.25
+        }
+      ]
+    }
+  ]
+}

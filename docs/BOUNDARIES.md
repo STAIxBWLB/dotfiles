@@ -257,6 +257,11 @@ Dot-owned state trees:
   the command text and its output never reach the report, its JSON, the
   state or a log. The command never edits agent configs, or writes or
   backs up the map, env files or OpenCode key file.
+- `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records and
+  quarantine data outside the backup and sync sets, with owner-only files
+  and directories. Only `dot ai eval import` writes the store. Dry runs,
+  show and export leave it untouched. Export writes only its explicit
+  `--output` file when supplied and omits private case content by default.
 - `~/Library/LaunchAgents/io.dotfiles.omniroute.plist` and
   `~/.config/systemd/user/dot-omniroute.service` are the OmniRoute service
   files installed by `dot ai gateway setup` on macOS and Linux, respectively.
