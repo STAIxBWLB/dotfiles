@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-const routeSecret = "route-secret-SHOULD-NOT-LEAK"
+const routeSecret = "oma_route-secret-SHOULD-NOT-LEAK"
 
 // fakeGateway serves the 3.8.53 management routes from JSON files in dir.
 func fakeGateway(t *testing.T, dir string) *httptest.Server {
@@ -708,7 +708,7 @@ func TestTestNodeReturnsRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.t.Entry.TokenEnv = "OMNIROUTE_OTHER_TOKEN"
-	t.Setenv("OMNIROUTE_OTHER_TOKEN", "wrong")
+	t.Setenv("OMNIROUTE_OTHER_TOKEN", "oma_wrong")
 	if _, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil); err == nil {
 		t.Fatal("a refused test must be an error, not a result")
 	}
@@ -1400,5 +1400,44 @@ func TestNodeSetURLNamesScopedTokenVersionLimit(t *testing.T) {
 	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true)
 	if err == nil || !strings.Contains(err.Error(), "cannot read the running OmniRoute version") || strings.Contains(err.Error(), "Upgrade") {
 		t.Fatalf("a 401 from the version route must name the token limit, not ask for an upgrade: %v", err)
+	}
+}
+
+func TestRequestRefusesUnscopedCredential(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	t.Setenv("OMNIROUTE_LAB_TOKEN", "sk-inference-key-SHOULD-NOT-LEAK")
+	for _, err := range []error{Preflight(f.t), func() error { _, err := f.m.Routes(context.Background(), f.t); return err }()} {
+		if err == nil || !strings.Contains(err.Error(), "OMNIROUTE_LAB_TOKEN") || strings.Contains(err.Error(), "SHOULD-NOT-LEAK") {
+			t.Fatalf("a non-oma_ credential must be refused by name only: %v", err)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(f.dir, "requests.log")); len(data) != 0 {
+		t.Fatalf("no request may be sent: %s", data)
+	}
+}
+
+func TestDoctorReportsKnownProviderWithNoConnections(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"openai","model":"gpt-x","fullModel":"openai/gpt-x"}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), `[]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["openai/gpt-x"]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("a listed provider with no connections is inactive and must be reported: %+v", got)
+	}
+}
+
+func TestComboSetAllowsAliasOfAllowedProvider(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"openai","model":"gpt-x","fullModel":"openai/gpt-x","alias":"quick"}]`, 0600)
+	combos := load(t, filepath.Join(f.dir, "combos.json"))
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1","openai"],`, 1), 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "quick"}, true); err != nil {
+		t.Fatalf("alias quick resolves to allowed provider openai: %v", err)
+	}
+}
+
+func TestDoctorStoredActiveWithoutTestTimeIsUntested(t *testing.T) {
+	if got, _ := storedResult([]connection{{ID: "a", Provider: "p", Active: true, Test: "active"}}, "p", nil); got == "ok" {
+		t.Fatal("active without a recorded test time is not a passed test")
 	}
 }

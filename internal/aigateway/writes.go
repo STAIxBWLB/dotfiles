@@ -615,11 +615,11 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		targets[i] = "combo:" + target
 	}
 	if _, ok := combo.raw["allowedProviders"]; ok {
-		nodes, err := m.nodes(ctx, t)
+		r, err := m.Routes(ctx, t)
 		if err != nil {
 			return res, err
 		}
-		if w := allowlistWidened(combo.raw, existing, targets, nodes); w != "" {
+		if w := allowlistWidened(combo.raw, existing, targets, r.Nodes, r.aliases, r.providers); w != "" {
 			return res, fmt.Errorf("combo %s limits providers with allowedProviders, and adding %s could widen that list. Add the provider to the combo's allowed providers in the OmniRoute dashboard first, or edit the combo there", key, w)
 		}
 	}
@@ -907,7 +907,8 @@ var semverCore = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 // the combo's nonempty allowedProviders. OmniRoute 3.8.55
 // (app/api/combos/[id]/route.js, PATCH) can append the providers of the
 // submitted models to that list, so dot refuses such a change up front.
-func allowlistWidened(raw map[string]any, existing map[string]bool, targets []string, nodes []Node) string {
+// A bare alias is resolved through the catalog first.
+func allowlistWidened(raw map[string]any, existing map[string]bool, targets []string, nodes []Node, aliases, providers map[string]string) string {
 	allowed := map[string]bool{}
 	for _, p := range anyList(raw["allowedProviders"]) {
 		if s, ok := p.(string); ok {
@@ -921,8 +922,11 @@ func allowlistWidened(raw map[string]any, existing map[string]bool, targets []st
 		if existing[target] || strings.HasPrefix(target, "combo:") {
 			continue
 		}
+		if full, ok := aliases[target]; ok {
+			target = full
+		}
 		prefix, _, _ := strings.Cut(target, "/")
-		if allowed[prefix] {
+		if allowed[prefix] || allowed[providers[target]] && providers[target] != "" {
 			continue
 		}
 		if n, ok := nodeForTarget(nodes, target); ok && (allowed[n.ID] || allowed[n.Prefix]) {

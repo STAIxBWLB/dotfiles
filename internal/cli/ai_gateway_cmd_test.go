@@ -188,7 +188,7 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 // commands never run the CLI. settings.json in bin holds the bridge flags.
 func installFakeGateway(t *testing.T, bin string) string {
 	t.Helper()
-	t.Setenv("OMNIROUTE_LAB_TOKEN", "fixture-route-token")
+	t.Setenv("OMNIROUTE_LAB_TOKEN", "oma_fixture-route-token")
 	writeCLITestFile(t, filepath.Join(bin, "omniroute"), "#!/bin/sh\n# status reads the version, an informational call that writes nothing\ntest \"$1\" = --version && { echo 3.8.53; exit 0; }\ntouch \"$(dirname \"$0\")/cli-called\"\nexit 99\n")
 	if err := os.Chmod(filepath.Join(bin, "omniroute"), 0700); err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func installFakeGateway(t *testing.T, bin string) string {
 			fmt.Fprintf(f, "%s %s\n", r.Method, r.URL.Path)
 			f.Close()
 		}
-		if r.Header.Get("Authorization") != "Bearer fixture-route-token" {
+		if r.Header.Get("Authorization") != "Bearer oma_fixture-route-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

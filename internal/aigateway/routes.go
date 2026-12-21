@@ -95,8 +95,8 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 		return nil, fmt.Errorf("gateway %s has no token_env. Set ai.gateways.%s.token_env to the variable holding a scoped OmniRoute token", t.Name, t.Name)
 	}
 	token := os.Getenv(t.Entry.TokenEnv)
-	if token == "" {
-		return nil, fmt.Errorf("%s is empty. Export a scoped OmniRoute management token in %s and retry", t.Entry.TokenEnv, t.Entry.TokenEnv)
+	if err := scopedToken(t.Entry.TokenEnv, token); err != nil {
+		return nil, err
 	}
 	origin, err := gatewayOrigin(t.Entry.URL)
 	if err != nil {
@@ -171,8 +171,21 @@ func Preflight(t Target) error {
 	if err := tokenTransportAllowed(t); err != nil {
 		return err
 	}
-	if t.Entry.TokenEnv != "" && os.Getenv(t.Entry.TokenEnv) == "" {
-		return fmt.Errorf("%s is empty. Export a scoped OmniRoute management token in %s and retry", t.Entry.TokenEnv, t.Entry.TokenEnv)
+	if t.Entry.TokenEnv != "" {
+		return scopedToken(t.Entry.TokenEnv, os.Getenv(t.Entry.TokenEnv))
+	}
+	return nil
+}
+
+// scopedToken accepts only a scoped OmniRoute access token (oma_ prefix,
+// #665 Secrets), so an inference API key or another service's credential
+// is never sent. Errors name the variable, never the value.
+func scopedToken(env, token string) error {
+	if token == "" {
+		return fmt.Errorf("%s is empty. Export a scoped OmniRoute management token in %s and retry", env, env)
+	}
+	if !strings.HasPrefix(token, "oma_") {
+		return fmt.Errorf("%s does not hold a scoped OmniRoute access token (oma_...). Mint one in the dashboard or with omniroute connect --scope write, export it in %s and retry", env, env)
 	}
 	return nil
 }

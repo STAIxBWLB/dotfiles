@@ -68,9 +68,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		mode := str(settings, "modalityBridgeVisionMode", "visionBridgeMode")
 		if vision {
 			detail := "vision modality bridge is enabled and can send user images to outside services"
-			if mode != "" {
-				detail += " (mode " + mode + ")"
+			if mode == "" {
+				mode = "auto, the default" // 3.8.55 default when unset
 			}
+			detail += " (mode " + mode + ")"
 			add("bridges", "vision", detail+". Disable it in the OmniRoute settings", true)
 		}
 		if audio {
@@ -316,7 +317,11 @@ func storedResult(conns []connection, node string, allowed []string) (string, st
 		case "error", "failed", "expired", "unavailable", "invalid":
 			return "failed", c.Tested
 		case "active", "ok", "success", "valid":
-			result, when = "ok", c.Tested
+			// Import also sets active without a test (3.8.55), so only a
+			// recorded test time counts as a passed stored test.
+			if c.Tested != "" {
+				result, when = "ok", c.Tested
+			}
 		}
 	}
 	return result, when
@@ -337,7 +342,9 @@ func builtinNode(conns []connection, providers map[string]string, target string)
 		provider = canonical
 	}
 	n := Node{ID: provider}
-	found := false
+	// A provider the catalog lists is known even with no connection left;
+	// it is then inactive rather than skipped.
+	_, found := providers[target]
 	for _, c := range conns {
 		if c.Provider == provider {
 			found = true
