@@ -329,3 +329,13 @@ func TestDoctorWithholdsLabelRemovalWhenAgentDiscoveryFailed(t *testing.T) {
 		t.Fatalf("an unread agent config must withhold removal advice: %+v", got)
 	}
 }
+
+func TestDoctorFreshFailureNamesARecoveryThatClearsIt(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !hasFailing(got, "tests", "conn1", "remove it in OmniRoute") || !hasFailing(got, "tests", "conn1", "only contains the failure") {
+		t.Fatalf("deactivation is containment; the recovery must clear the finding: %+v", got)
+	}
+}

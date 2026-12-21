@@ -576,6 +576,9 @@ func TestDoctorFindings(t *testing.T) {
 			t.Errorf("missing finding %v in %+v", want, got)
 		}
 	}
+	if !hasFailing(got, "bind", "0.0.0.0", "with the same --gateway, --config and --home as this command") || !hasFailing(got, "bind", "0.0.0.0", "account that owns this home") {
+		t.Errorf("bind repair must keep the inspected home, config and gateway: %+v", got)
+	}
 	if hasFinding(got, "labels", "g1") {
 		t.Error("a label keyed by a node prefix is in use")
 	}

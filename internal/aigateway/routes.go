@@ -30,6 +30,9 @@ type Node struct {
 	BaseURL  string `json:"base_url,omitempty"`
 	Active   bool   `json:"active"`
 	LastTest string `json:"last_test"`
+	// unknown marks a node with no well-formed active connection but one
+	// whose isActive is not a boolean: its routing state cannot be told.
+	unknown bool
 }
 
 // Combo is one routing combo with its ordered targets.
@@ -308,6 +311,9 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
 	for _, c := range conns {
+		if c.Provider == n.ID && c.Malformed {
+			n.unknown = true
+		}
 		if c.Provider != n.ID || !c.Active {
 			continue
 		}
@@ -316,7 +322,22 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 			n.LastTest = c.Test
 		}
 	}
+	if n.Active {
+		n.unknown = false
+	}
 	return n
+}
+
+// UnknownActivation returns the nodes whose routing state cannot be told:
+// no well-formed active connection, and one with a non-boolean isActive.
+func (r Routes) UnknownActivation() []string {
+	var ids []string
+	for _, n := range r.Nodes {
+		if n.unknown {
+			ids = append(ids, n.ID)
+		}
+	}
+	return ids
 }
 
 // redactURL drops userinfo and the query, which can carry credentials.

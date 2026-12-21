@@ -242,6 +242,11 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// Reporting such a node as inactive would state a routing fact the
+	// gateway did not give; doctor names the same rows as unknown.
+	if ids := routes.UnknownActivation(); len(ids) > 0 {
+		return fmt.Errorf("gateway %s returned connections with a non-boolean isActive for node %s, so whether it routes is unknown. Check the connections in OmniRoute, then rerun this command; dot ai gateway doctor lists the rows", target.Name, strings.Join(ids, ", "))
+	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(routes)
 	}

@@ -341,7 +341,12 @@ func installFakeGateway(t *testing.T, bin string) string {
 			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
 				status = "error"
 			}
-			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, status)
+			// malformed-active stores a non-boolean isActive.
+			active := "true"
+			if _, err := os.Stat(filepath.Join(bin, "malformed-active")); err == nil {
+				active = "null"
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":%s,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, active, status)
 		case "/api/providers/conn1/test":
 			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
 				fmt.Fprint(w, `{"valid":false,"error":"connection refused"}`)
@@ -385,5 +390,31 @@ func TestRemovableLabelsKeepNameMappings(t *testing.T) {
 	})
 	if !slices.Equal(keys, []string{"stale", "mixed"}) || !named["mixed"] || named["stale"] {
 		t.Fatalf("unused locations are checked, name-only keys are not, and mixed keys keep their name: %v %v", keys, named)
+	}
+}
+
+func TestAIGatewayRoutesRefusesUnknownActivation(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	writeCLITestFile(t, filepath.Join(bin, "malformed-active"), "")
+	for _, args := range [][]string{{"ai", "gateway", "routes"}, {"ai", "gateway", "routes", "--json"}} {
+		out, diag, err := runDotForTest(args...)
+		if err == nil || !strings.Contains(err.Error(), "unknown") || strings.Contains(out, "inactive") || strings.Contains(out, `"active":false`) {
+			t.Fatalf("%v: a node whose activation is not a boolean must not be reported inactive: %v %s %s", args, err, out, diag)
+		}
 	}
 }

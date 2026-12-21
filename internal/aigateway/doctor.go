@@ -76,7 +76,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	if m.platform == "darwin" {
 		if state, err := m.readState(); err == nil && state.RunsHere && state.Gateway == t.Name {
 			if ip, err := netip.ParseAddr(state.Listen); err == nil && !ip.IsLoopback() {
-				add("bind", state.Listen, "macOS gateway is bound outside loopback. Rerun dot ai gateway setup --listen 127.0.0.1", true)
+				add("bind", state.Listen, "macOS gateway is bound outside loopback. As the account that owns this home, run dot ai gateway setup --listen 127.0.0.1 with the same --gateway, --config and --home as this command", true)
 			}
 		}
 	}
@@ -186,7 +186,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") passed its fresh test", false)
 				}
 				if fresh[c.ID] == "failed" {
-					add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") failed its fresh test. Fix the upstream or deactivate the connection in OmniRoute", true)
+					add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") failed its fresh test. Fix the upstream, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command. If the connection is obsolete, remove it in OmniRoute; deactivating it only contains the failure, and doctor keeps reporting it inactive", true)
 				}
 			}
 		}
