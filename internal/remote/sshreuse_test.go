@@ -1,0 +1,153 @@
+package remote
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func testReuse(t *testing.T) *sshReuse {
+	t.Helper()
+	base, err := os.MkdirTemp("/tmp", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	s, err := newSSHReuse(base, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestSSHReuseMatchesAcrossTransports(t *testing.T) {
+	s := testReuse(t)
+	opts := strings.Join(s.options(), " ")
+	sshArgv := s.apply(SSHArgv("lab", "true"))
+	if !slices.Equal(sshArgv[:7], append([]string{"ssh"}, s.options()...)) || !slices.Contains(sshArgv, "BatchMode=yes") {
+		t.Fatalf("ssh argv: %v", sshArgv)
+	}
+	sync := s.apply([]string{"/opt/homebrew/bin/rsync", "-a", "-s", "src/", "lab:dst/"})
+	if sync[1] != "-e" || sync[2] != "ssh "+opts {
+		t.Fatalf("rsync default shell: %v", sync)
+	}
+	job := s.apply([]string{"rsync", "-a", "-e", jobRSH, "x", "lab:y"})
+	if job[3] != jobRSH+" "+opts {
+		t.Fatalf("rsync -e keeps its own options and adds reuse: %v", job)
+	}
+	push := s.apply([]string{"env", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "git", "push", "lab:repo"})
+	if push[1] != "GIT_SSH_COMMAND=ssh -o BatchMode=yes "+opts {
+		t.Fatalf("git push: %v", push)
+	}
+	// %C hashes the effective destination: one socket per destination, a
+	// fixed length whatever the alias.
+	if !strings.Contains(opts, "ControlPath="+filepath.Join(s.dir, "%C")) {
+		t.Fatalf("socket path: %s", opts)
+	}
+	if other := s.apply([]string{"git", "status"}); !slices.Equal(other, []string{"git", "status"}) {
+		t.Fatalf("non-transport argv changed: %v", other)
+	}
+}
+
+func TestSSHReuseOffAndExternalLeaveArgvAlone(t *testing.T) {
+	var none *sshReuse
+	argv := SSHArgv("lab", "true")
+	if got := none.apply(argv); !slices.Equal(got, argv) {
+		t.Fatalf("default must be unchanged: %v", got)
+	}
+	s := testReuse(t)
+	s.external["lab"] = true
+	if got := s.apply(argv); !slices.Equal(got, argv) {
+		t.Fatalf("a destination with its own multiplexing gets no nested master: %v", got)
+	}
+	if got := s.apply([]string{"rsync", "-a", "x/", "lab:y/"}); slices.Contains(got, "-e") {
+		t.Fatalf("rsync to an externally multiplexed host: %v", got)
+	}
+	if got := s.apply(SSHArgv("other", "true")); !slices.Contains(got, "ControlMaster=auto") {
+		t.Fatalf("other destinations still reuse: %v", got)
+	}
+}
+
+func TestSSHReuseRefusesUnsafeSocketDirs(t *testing.T) {
+	if _, err := newSSHReuse("/tmp/"+strings.Repeat("d", 60), os.Getuid()); err == nil {
+		t.Fatal("a socket path over the platform limit must turn reuse off")
+	}
+	if _, err := newSSHReuse("/tmp/with space", os.Getuid()); err == nil {
+		t.Fatal("a directory ssh option strings cannot carry must turn reuse off")
+	}
+	base, _ := os.MkdirTemp("/tmp", "r")
+	defer os.RemoveAll(base)
+	dir := filepath.Join(base, "dot-ssh-"+strconv.Itoa(os.Getuid()))
+	os.Mkdir(dir, 0o755)
+	if _, err := newSSHReuse(base, os.Getuid()); err == nil {
+		t.Fatal("a socket directory others can read must turn reuse off")
+	}
+	os.Remove(dir)
+	os.Symlink(base, dir)
+	if _, err := newSSHReuse(base, os.Getuid()); err == nil {
+		t.Fatal("a linked socket directory must turn reuse off")
+	}
+}
+
+func TestDepsApplyReuseToEveryCommand(t *testing.T) {
+	var seen [][]string
+	d := Deps{Exec: func(_ context.Context, argv []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		seen = append(seen, argv)
+		return 0, 0, nil
+	}}
+	d.capture(context.Background(), SSHArgv("lab", "true"), nil)
+	if slices.Contains(seen[0], "ControlMaster=auto") {
+		t.Fatal("reuse is opt-in")
+	}
+	if note := d.EnableSSHReuse(Config{SSHReuse: true, Hosts: map[string]Host{"lab": {SSH: "lab"}}}, func(string) bool { return false }); note != "" {
+		t.Skip("reuse unavailable here: " + note)
+	}
+	d.capture(context.Background(), SSHArgv("lab", "true"), nil)
+	if !slices.Contains(seen[1], "ControlMaster=auto") {
+		t.Fatalf("enabled reuse must reach the executor: %v", seen[1])
+	}
+}
+
+func TestSSHReuseNeverReplaysAfterDispatch(t *testing.T) {
+	calls := 0
+	d := Deps{Exec: func(_ context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		calls++
+		// 255 is how ssh reports a lost or refused mux session; the remote
+		// command may already have run.
+		return 255, 0, nil
+	}}
+	d.reuse = testReuse(t)
+	if _, err := d.capture(context.Background(), SSHArgv("lab", "touch x"), nil); err == nil || calls != 1 {
+		t.Fatalf("an ambiguous failure is reported once, never retried: calls=%d err=%v", calls, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	d.Exec = func(ctx context.Context, _ []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		calls++
+		return 0, syscall.SIGINT, ctx.Err()
+	}
+	if _, err := d.capture(ctx, SSHArgv("lab", "true"), nil); err == nil || calls != 1 {
+		t.Fatalf("an interrupt passes through unchanged: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestSSHReuseConcurrentStartsShareOneDir(t *testing.T) {
+	base, _ := os.MkdirTemp("/tmp", "r")
+	defer os.RemoveAll(base)
+	errs := make(chan error, 8)
+	for range 8 {
+		go func() { _, err := newSSHReuse(base, os.Getuid()); errs <- err }()
+	}
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent starts must all get the private directory: %v", err)
+		}
+	}
+}

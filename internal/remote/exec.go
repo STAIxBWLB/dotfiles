@@ -69,6 +69,9 @@ type Deps struct {
 	// DotBinary is the dot the local fallback runs `dot admit` from. Empty
 	// means this executable.
 	DotBinary string
+	// reuse adds the SSH connection reuse options to every transport command
+	// (remote.ssh_reuse). Nil runs ordinary ssh.
+	reuse *sshReuse
 }
 
 func (d Deps) exLocal() LocalExecer {
@@ -92,10 +95,14 @@ func DefaultDeps(runner *exec.Runner) Deps {
 }
 
 func (d Deps) ex() Execer {
-	if d.Exec != nil {
-		return d.Exec
+	next := d.Exec
+	if next == nil {
+		next = execAttached
 	}
-	return execAttached
+	if d.reuse != nil {
+		return reuseExecer(d.reuse, next)
+	}
+	return next
 }
 
 func (d Deps) now() time.Time {

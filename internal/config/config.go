@@ -516,12 +516,15 @@ type UserRemoteState struct {
 	LocalRoot    string                       `yaml:"local_root,omitempty"`
 	ExcludeExtra []string                     `yaml:"exclude_extra,omitempty"`
 	Projects     map[string]UserRemoteProject `yaml:"projects,omitempty"`
+	// SSHReuse opts dot remote into OpenSSH connection reuse (ControlMaster)
+	// across its ssh, rsync and Git transports. Off by default.
+	SSHReuse bool `yaml:"ssh_reuse,omitempty"`
 }
 
 // IsZero lets yaml.v3 omit an unset remote block from rendered output.
 func (r UserRemoteState) IsZero() bool {
 	return r.Default == "" && len(r.Hosts) == 0 && r.Pool == nil && r.LocalRoot == "" &&
-		len(r.ExcludeExtra) == 0 && len(r.Projects) == 0
+		len(r.ExcludeExtra) == 0 && len(r.Projects) == 0 && !r.SSHReuse
 }
 
 // UserRemotePool opts run and verify into host selection with explicit resource floors.

@@ -61,6 +61,8 @@ type Config struct {
 	ExcludeExtra []string
 	Projects     []Project
 	Pool         *config.UserRemotePool
+	// SSHReuse opts remote commands into OpenSSH connection reuse.
+	SSHReuse bool
 }
 
 // Host is one resolved host entry.
@@ -132,6 +134,7 @@ func Load(state config.UserRemoteState, home string) (Config, error) {
 		LocalRoot:    localRoot,
 		Hosts:        make(map[string]Host, len(state.Hosts)),
 		ExcludeExtra: append([]string(nil), state.ExcludeExtra...),
+		SSHReuse:     state.SSHReuse,
 	}
 	for _, name := range sortedKeys(state.Hosts) {
 		host, herr := resolveHost(name, state.Hosts[name], home)

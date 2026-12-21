@@ -371,6 +371,39 @@ to measure install, build and test separately inside the container.
 dot remote verify --timings -- 'time make install && time make build && time make test'
 ```
 
+### Reuse SSH connections
+
+A warm `dot remote run` opens several SSH connections: the admission check,
+the sync passes, the run and the cleanup. Set `remote.ssh_reuse: true` in the
+user state to let them share one authenticated connection per destination:
+
+```yaml
+remote:
+  ssh_reuse: true
+```
+
+With it on, every ssh dot starts for remote work, the remote shell rsync uses
+and the ssh `git push` uses for `dot remote verify` carry the same OpenSSH
+options: `ControlMaster=auto`, `ControlPath=/tmp/dot-ssh-<uid>/%C` and
+`ControlPersist=60s`. `%C` is OpenSSH's hash of the effective destination, so
+each host, user, port and jump gets its own socket. An idle master closes 60
+seconds after its last session.
+
+- `BatchMode`, host key checking and authentication stay exactly as your SSH
+  configuration sets them. dot adds no trust and does not edit `~/.ssh`.
+- A host whose own SSH configuration already sets `ControlMaster` or
+  `ControlPath` (as `ssh -G` shows) is left to it: dot adds nothing there,
+  so no master nests in yours.
+- When the socket directory cannot be made private to you (another owner,
+  wider permissions, a link) or its socket paths would be too long, dot says
+  so on stderr and uses ordinary ssh.
+- A command is never sent twice. If a multiplexed session fails after the
+  command was dispatched (exit 255), dot reports the failure as it would
+  without reuse; rerun the command after checking the host.
+
+To turn reuse off, remove the setting or set it to `false`. To drop a master
+before it times out, run `ssh -O exit -o ControlPath=/tmp/dot-ssh-$(id -u)/%C <host>`.
+
 ### Cache exclusions and supplemental inputs
 
 For Git checkouts, `run` and `verify --dirty` skip untracked subtrees marked
