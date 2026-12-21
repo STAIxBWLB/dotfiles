@@ -228,7 +228,7 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 	for _, c := range routes.Combos {
 		p.Line("  %s  %s", modelCell(c.Name), modelCell(strings.Join(c.Targets, " > ")))
 	}
-	p.Line("Models:")
+	p.Line("Listed models (configured catalog, not a live check):")
 	for _, id := range routes.Models {
 		p.Line("  %s", modelCell(id))
 	}
@@ -266,9 +266,15 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 		for _, step := range result.Plan {
 			p.Line("Dry run. Would run %s", modelCell(step))
 		}
+		if len(result.Plan) > 0 {
+			p.Line("Applying it follows last writer wins: a gateway edit made just before the write is overwritten.")
+		}
 		return nil
 	}
 	p.Line("Applied %s. Snapshot: %s", result.Change, result.Snapshot)
+	for _, note := range result.Notes {
+		p.Warn("%s", modelCell(note))
+	}
 	if result.Test != "" {
 		p.Line("Node test: %s", result.Test)
 		if result.Test == "failed" {

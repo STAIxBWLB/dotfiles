@@ -130,7 +130,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		case !ok:
 			add("agent", a.Agent, "base URL matches no gateway in ai.gateways. Point the agent at a defined gateway or add its gateway", true)
 		case name == t.Name && a.Model != "" && !served[a.Model]:
-			add("agent", a.Agent, fmt.Sprintf("model %s is not served by gateway %s. Change the agent model or add it to the gateway", a.Model, t.Name), true)
+			add("agent", a.Agent, fmt.Sprintf("model %s is not listed by the gateway %s (its configured catalog). Change the agent model or add it to the gateway", a.Model, t.Name), true)
 		}
 	}
 	known := map[string]bool{}

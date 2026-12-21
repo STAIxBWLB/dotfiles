@@ -83,6 +83,30 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				for _, k := range []string{"name", "prefix", "baseUrl", "customHeaders"} {
 					row[k] = body[k]
 				}
+				// 3.8.53 normalizes Anthropic URLs and copies the base URL
+				// into every attached connection's providerSpecificData.
+				stored, _ := body["baseUrl"].(string)
+				if row["type"] == "anthropic-compatible" {
+					stored = strings.TrimSuffix(stored, "/messages")
+				}
+				row["baseUrl"] = stored
+				conns, _ := read("connections.json").([]any)
+				for _, c := range conns {
+					crow := c.(map[string]any)
+					if crow["provider"] != row["id"] {
+						continue
+					}
+					psd, _ := crow["providerSpecificData"].(map[string]any)
+					if psd == nil {
+						psd = map[string]any{}
+					}
+					if _, err := os.Stat(filepath.Join(dir, "psd-drift")); err != nil {
+						psd["baseUrl"] = stored
+					}
+					psd["nodeName"] = row["name"]
+					crow["providerSpecificData"] = psd
+				}
+				write("connections.json", conns)
 			}
 			write("nodes.json", nodes)
 			emit(map[string]any{"ok": true})
@@ -167,7 +191,7 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
  {"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"Authorization":"Bearer `+routeSecret+`"},"apiKey":"`+routeSecret+`"},
  {"id":"gpu2","name":"GPU 2","prefix":"g2","baseUrl":"http://10.0.0.2:8000/v1","enabled":false}]`, 0600)
 	put(t, filepath.Join(dir, "connections.json"), `[
- {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`"},
+ {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`","providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","nodeName":"old","apiKey":"`+routeSecret+`"}},
  {"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	put(t, filepath.Join(dir, "combos.json"), `[
  {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
@@ -270,7 +294,7 @@ func TestNodeWritesSnapshotApplyAndTest(t *testing.T) {
 	if err != nil || res.Test != "ok" || res.Snapshot == "" {
 		t.Fatalf("set-url: %+v %v", res, err)
 	}
-	if !strings.Contains(f.requests(t), "PUT /api/provider-nodes/gpu1\nGET /api/provider-nodes?offset=0&limit=100\nGET /api/providers\nPOST /api/providers/conn1/test") {
+	if !strings.Contains(f.requests(t), "PUT /api/provider-nodes/gpu1\nGET /api/provider-nodes?offset=0&limit=100\nGET /api/providers\nGET /api/providers\nGET /api/providers\nPOST /api/providers/conn1/test") {
 		t.Fatalf("node write must PUT, read back and test: %s", f.requests(t))
 	}
 	if res, err = f.m.ModelAdd(ctx, f.t, "gpu1", "new-model", 4096, false); err != nil || res.Snapshot == "" {
@@ -487,5 +511,62 @@ func TestTestNodeReturnsRefusal(t *testing.T) {
 	t.Setenv("OMNIROUTE_OTHER_TOKEN", "wrong")
 	if _, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil); err == nil {
 		t.Fatal("a refused test must be an error, not a result")
+	}
+}
+
+func TestNodeSetURLConnectionSideEffects(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	dry, err := f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.9:8000/v1", true)
+	if err != nil || !slices.Equal(dry.Connections, []string{"conn1"}) || !strings.Contains(strings.Join(dry.Plan, "\n"), "connections conn1") {
+		t.Fatalf("dry run must list attached connections: %+v %v", dry, err)
+	}
+	res, err := f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(res.Notes, "\n")
+	if !strings.Contains(notes, "last writer wins") || !strings.Contains(notes, "connection conn1: providerSpecificData keys also changed: nodeName") {
+		t.Fatalf("notes: %q", notes)
+	}
+	snap := load(t, res.Snapshot)
+	if !strings.Contains(snap, `"nodeName": "old"`) || strings.Contains(snap, routeSecret) {
+		t.Fatalf("snapshot must hold redacted providerSpecificData: %s", snap)
+	}
+	put(t, filepath.Join(f.dir, "psd-drift"), "", 0600)
+	_, err = f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.7:8000/v1", false)
+	var rb *ReadBackError
+	if !errors.As(err, &rb) || !strings.Contains(err.Error(), "conn1") {
+		t.Fatalf("a connection baseUrl mismatch must fail read-back: %v", err)
+	}
+}
+
+func TestAnthropicMessagesNormalization(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"ant","type":"anthropic-compatible","name":"A","prefix":"a","baseUrl":"http://10.0.0.3/v1"}]`, 0600)
+	ctx := context.Background()
+	dry, err := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.4/v1/messages", true)
+	if err != nil || !strings.Contains(dry.Plan[0], "stored as http://10.0.0.4/v1)") {
+		t.Fatalf("dry run must show the stored URL: %+v %v", dry, err)
+	}
+	if _, err := f.m.NodeSetURL(ctx, f.t, "ant", "http://10.0.0.4/v1/messages", false); err != nil {
+		t.Fatalf("normalized URL must pass read-back: %v", err)
+	}
+	if normalizeNodeURL("openai-compatible", "http://x/v1/messages") != "http://x/v1/messages" {
+		t.Fatal("only Anthropic-compatible nodes are normalized")
+	}
+}
+
+func TestEveryAppliedWriteSaysLastWriterWins(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	for _, write := range []func() (WriteResult, error){
+		func() (WriteResult, error) { return f.m.ComboSet(ctx, f.t, "fast", []string{"g1/qwen"}, false) },
+		func() (WriteResult, error) { return f.m.ModelAdd(ctx, f.t, "gpu1", "m3", 0, false) },
+	} {
+		res, err := write()
+		if err != nil || !slices.Contains(res.Notes, lastWriterWins) {
+			t.Fatalf("missing last writer wins note: %+v %v", res, err)
+		}
 	}
 }

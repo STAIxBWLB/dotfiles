@@ -316,12 +316,18 @@ const pageSize = 100
 
 // connections reads provider connections. Only the provider, ID, active flag
 // and test status are kept; credentials are never retained.
-func (m *Manager) connections(ctx context.Context, t Target) ([]connection, error) {
+// connectionRows returns raw connection rows. Callers keep only redacted
+// fields; a row can hold credentials.
+func (m *Manager) connectionRows(ctx context.Context, t Target) ([]map[string]any, error) {
 	v, err := m.api(ctx, t, http.MethodGet, "/api/providers", nil)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := collection(v, "provider connections", "connections")
+	return collection(v, "provider connections", "connections")
+}
+
+func (m *Manager) connections(ctx context.Context, t Target) ([]connection, error) {
+	rows, err := m.connectionRows(ctx, t)
 	if err != nil {
 		return nil, err
 	}
