@@ -388,8 +388,11 @@ options: `ControlMaster=no` and `ControlPath=/tmp/dot-ssh-<uid>/%C`. On the
 first command for a host dot starts one detached master
 (`ssh -o ControlMaster=yes -o ControlPersist=60s -f -N <host>`) with no pipes
 attached, and every command joins it. `%C` is OpenSSH's hash of the effective destination, so
-each host, user, port and jump gets its own socket. An idle master closes 60
-seconds after its last session.
+each host, user, port and jump gets its own socket. The master carries
+`ControlPersist=60s`, so OpenSSH closes it 60 seconds after its last session
+ends. dot checks for a live master (`ssh -O check`) and takes a per-host lock
+file in the socket directory around that check and the start, so concurrent
+`dot` processes on this machine share one master instead of starting two.
 
 - `BatchMode`, host key checking and authentication stay exactly as your SSH
   configuration sets them. dot adds no trust and does not edit `~/.ssh`.
