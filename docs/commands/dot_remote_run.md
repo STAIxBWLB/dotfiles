@@ -37,10 +37,13 @@ dot remote run [<path>] -- <command> [<arg>...] [flags]
 ### Options
 
 ```
-      --cgroup[=true|false]   delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)
-  -h, --help[=true|false]     help for run
-      --json[=true|false]     print the defer record as JSON
-  -p, --port ints             publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)
+      --allow-large-input[=true|false]   allow this invocation to exceed --max-input-bytes
+      --artifact stringArray             send one build artifact separately from the checkout (repeatable; verify requires --dirty)
+      --cgroup[=true|false]              delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)
+  -h, --help[=true|false]                help for run
+      --json[=true|false]                print the defer record as JSON
+      --max-input-bytes int              limit estimated checkout and artifact bytes (0 means unlimited)
+  -p, --port ints                        publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)
 ```
 
 ### Options inherited from parent commands

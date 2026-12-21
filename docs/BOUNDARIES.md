@@ -604,8 +604,8 @@ and one written for another mirror is read as no record rather than acted on.
 The listing stays on this machine rather than on the host because two machines
 can share one mirror, and a listing written by the other machine must never
 drive deletions here. Every remote path is either anchored at the remote user's
-`$HOME` or carries the host's `prefix`, and all of the names below are
-configurable in the `remote:` block:
+`$HOME` or carries the host's `prefix`. The `remote:` block configures host roots,
+image names and runtime name prefixes:
 
 - `~/dot-remote` (`root`) — the mirrors: one directory per mirrored checkout, at
   `<root>/<path relative to remote.local_root>`, fed by rsync and read back only
@@ -625,6 +625,10 @@ configurable in the `remote:` block:
   ends; no branch in the bare repository is written
 - `~/dot-remote-src` (`src_root`) — the third-party clones `src` makes and
   analyzes; `src` creates the directory and writes nothing else there itself
+- `~/.dot-artifacts-<random>` (mode 700) holds only the files selected for one
+  `run` or `verify --dirty` invocation. It mounts read-only at `/dot-artifacts`
+  and is removed when the invocation ends. The upload uses a private file in
+  the local system temporary directory, removed once staging finishes.
 - the image, named `<prefix>:latest` for a Dockerfile the host builds or the
   configured `image.ref` for one it pulls
 - the cache volumes `<prefix>-<cache>`, one per `caches` entry, and the

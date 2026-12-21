@@ -236,6 +236,7 @@ cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.`,
 	cmd.Flags().Bool("json", false, "print the defer record as JSON")
 	cmd.Flags().IntSliceP("port", "p", nil, "publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)")
 	cmd.Flags().Bool("cgroup", false, "delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)")
+	addRemoteInputFlags(cmd)
 	return cmd
 }
 
@@ -286,6 +287,7 @@ func runRemoteRun(cmd *cobra.Command, _ []string) error {
 		Home:      homeFor(cmd),
 		Ports:     ports,
 		Cgroup:    cgroup,
+		Inputs:    remoteInputFlags(cmd),
 	})
 	var deferred *remote.Deferred
 	if errors.As(err, &deferred) {
@@ -375,6 +377,7 @@ deleted when the job ends. verify and run of one checkout exclude each other.`,
 	}
 	cmd.Flags().Bool("dirty", false, "verify the working tree as it is, not HEAD (index and refs untouched)")
 	cmd.Flags().Bool("json", false, "print the defer record as JSON")
+	addRemoteInputFlags(cmd)
 	return cmd
 }
 
@@ -411,7 +414,21 @@ func runRemoteVerify(cmd *cobra.Command, _ []string) error {
 	}
 	dirty, _ := cmd.Flags().GetBool("dirty")
 	opts.Path, opts.Command, opts.Dirty, opts.Home = checkout, command, dirty, homeFor(cmd)
+	opts.Inputs = remoteInputFlags(cmd)
 	return remoteDeferred(cmd, p, deps.Verify(cmd.Context(), cfg, opts))
+}
+
+func addRemoteInputFlags(cmd *cobra.Command) {
+	cmd.Flags().Int64("max-input-bytes", 0, "limit estimated checkout and artifact bytes (0 means unlimited)")
+	cmd.Flags().Bool("allow-large-input", false, "allow this invocation to exceed --max-input-bytes")
+	cmd.Flags().StringArray("artifact", nil, "send one build artifact separately from the checkout (repeatable; verify requires --dirty)")
+}
+
+func remoteInputFlags(cmd *cobra.Command) remote.InputOptions {
+	max, _ := cmd.Flags().GetInt64("max-input-bytes")
+	allow, _ := cmd.Flags().GetBool("allow-large-input")
+	artifacts, _ := cmd.Flags().GetStringArray("artifact")
+	return remote.InputOptions{MaxBytes: max, AllowLarge: allow, Artifacts: artifacts}
 }
 
 func newRemoteSrcCmd() *cobra.Command {

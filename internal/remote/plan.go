@@ -119,7 +119,8 @@ type RunExtras struct {
 	// Cgroup starts the container as root with CAP_SYS_ADMIN and a private
 	// cgroup namespace, delegates a writable cgroup v2 subtree, then drops to the
 	// image's user with no capabilities before CMD runs.
-	Cgroup bool
+	Cgroup    bool
+	artifacts artifactMountSpec
 }
 
 // ContainerArgvWith is ContainerArgv with the run's extras.
@@ -138,6 +139,7 @@ func ContainerArgvWith(h Host, name, rel string, command []string, extra RunExtr
 	for _, port := range extra.Ports {
 		argv = append(argv, "-p", fmt.Sprintf("127.0.0.1:%d:%d", port, port))
 	}
+	argv = extra.artifacts.environment(argv)
 	if extra.Cgroup {
 		argv = append(argv, "--user", "0", "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined", "--cgroupns", "private")
 		return append(argv, h.Image(), "bash", "-c", CgroupScript(command))
@@ -194,7 +196,7 @@ func RunCommand(h Host, name, rel string, command []string) string {
 // DOT_REMOTE_USER for the drop.
 func RunCommandWith(h Host, name, rel string, command []string, extra RunExtras) string {
 	argv := ContainerArgvWith(h, name, rel, command, extra)
-	mount := `-v "$HOME"/` + ShellQuote(h.MirrorDir(rel)) + ":" + ShellQuote(h.WorkDir(rel))
+	mount := `-v "$HOME"/` + ShellQuote(h.MirrorDir(rel)) + ":" + ShellQuote(h.WorkDir(rel)) + extra.artifacts.mount()
 	if extra.Cgroup {
 		user := `DOT_REMOTE_USER=$(` + h.Runtime + ` image inspect -f '{{.Config.User}}' ` + ShellQuote(h.Image()) + `) && DOT_REMOTE_USER=${DOT_REMOTE_USER%%:*} && `
 		return user + h.Runtime + ` run --rm -e DOT_REMOTE_USER="$DOT_REMOTE_USER" ` + mount + " " + ShellJoin(argv[2:])
