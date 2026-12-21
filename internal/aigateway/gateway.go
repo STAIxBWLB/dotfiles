@@ -315,25 +315,15 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 		return aitooling.ItemResult{}, err
 	}
 	defer release()
-	state, err := m.readState()
-	if err != nil {
-		return aitooling.ItemResult{}, err
-	}
-	if state.RunsHere && state.Gateway != name {
-		return aitooling.ItemResult{}, errors.New("another gateway is enrolled on this host. Select it before installing a different version")
-	}
 	if version == "" {
 		version = entry.Version
 	}
-	binary, err := m.tooling.InspectOmniRoute(ctx)
+	check, err := m.inspectInstall(ctx, name, version)
 	if err != nil {
 		return aitooling.ItemResult{}, err
 	}
-	changing := binary.Version != strings.TrimPrefix(version, "v")
-	if changing && binary.Path != "" && !state.RunsHere {
-		return aitooling.ItemResult{}, errors.New("existing OmniRoute is not enrolled. Run dot ai gateway setup before changing its version")
-	}
-	reconcile := state.RunsHere && (changing || state.InstallPending)
+	state := check.state
+	reconcile := state.RunsHere && (check.changing || state.InstallPending)
 	if reconcile {
 		if err := m.checkServiceHome(); err != nil {
 			return aitooling.ItemResult{}, err
@@ -357,6 +347,64 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 	return result, m.recordEvent(ctx, state, "install", err)
 }
 
+type installCheck struct {
+	state     hostState
+	installed string
+	changing  bool
+}
+
+func (m *Manager) inspectInstall(ctx context.Context, name, version string) (installCheck, error) {
+	state, err := m.readState()
+	if err != nil {
+		return installCheck{}, err
+	}
+	if state.RunsHere && state.Gateway != name {
+		return installCheck{}, errors.New("another gateway is enrolled on this host. Select it before installing a different version")
+	}
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return installCheck{}, err
+	}
+	changing := binary.Version != strings.TrimPrefix(version, "v")
+	if changing && binary.Path != "" && !state.RunsHere {
+		return installCheck{}, errors.New("existing OmniRoute is not enrolled. Run dot ai gateway setup before changing its version")
+	}
+	return installCheck{state: state, installed: binary.Version, changing: changing}, nil
+}
+
+// PreviewInstall checks enrollment and the version transition read-only.
+func (m *Manager) PreviewInstall(ctx context.Context, name, version string, allowDowngrade bool) (bool, error) {
+	check, err := m.inspectInstall(ctx, name, version)
+	if err != nil {
+		return false, err
+	}
+	if err := ValidateVersion(version); err != nil {
+		return false, err
+	}
+	return checkVersionTransition(check.installed, strings.TrimPrefix(version, "v"), allowDowngrade)
+}
+
+// PreviewVersionTransition reads the installed version without acquiring
+// admission or invoking the installer or service manager.
+func (m *Manager) PreviewVersionTransition(ctx context.Context, version string, allowDowngrade bool) (bool, error) {
+	if err := ValidateVersion(version); err != nil {
+		return false, err
+	}
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return false, err
+	}
+	return checkVersionTransition(binary.Version, strings.TrimPrefix(version, "v"), allowDowngrade)
+}
+
+func checkVersionTransition(installed, requested string, allowDowngrade bool) (bool, error) {
+	downgrade := installed != "" && compareVersion(installed, requested) > 0
+	if downgrade && !allowDowngrade {
+		return true, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
+	}
+	return downgrade, nil
+}
+
 func (m *Manager) install(ctx context.Context, version string, state *hostState, persistPending, allowDowngrade bool) (aitooling.ItemResult, error) {
 	if err := ValidateVersion(version); err != nil {
 		return aitooling.ItemResult{}, err
@@ -367,10 +415,10 @@ func (m *Manager) install(ctx context.Context, version string, state *hostState,
 		return aitooling.ItemResult{}, err
 	}
 	var result aitooling.ItemResult
+	if _, err := checkVersionTransition(binary.Version, version, allowDowngrade); err != nil {
+		return result, err
+	}
 	if binary.Version != "" && binary.Version != version {
-		if compareVersion(binary.Version, version) > 0 && !allowDowngrade {
-			return result, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
-		}
 		result.Detail, err = m.backup(ctx, binary.Path, *state)
 		if err != nil {
 			return result, err
