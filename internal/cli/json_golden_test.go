@@ -113,7 +113,7 @@ func goldenCases() []goldenCase {
 		{surface: "git transport", args: []string{"git", "transport", "--json"}, fixture: goldenGitTransportFixture},
 		{surface: "ai memory audit", args: []string{"ai", "memory", "audit", "--json"}, wantExit: 1, fixture: goldenMemoryFixture},
 		{surface: "ai models", args: []string{"ai", "models", "--json"}, fixture: goldenAIModelsFixture},
-		{surface: "ai models providers show", args: []string{"ai", "models", "providers", "show", "opencode", "--json"}, fixture: goldenAIModelsFixture},
+		{surface: "ai models providers show", args: []string{"ai", "models", "providers", "show", "opencode", "--json"}, fixture: goldenAIModelProvidersFixture},
 		{surface: "ai models names", args: []string{"ai", "models", "names", "--json"}, fixture: goldenAIModelsFixture},
 		{surface: "ai models labels list", args: []string{"ai", "models", "labels", "list", "--json"}, fixture: goldenAIModelLabelsFixture},
 		{surface: "ai policy inspect", args: []string{"ai", "policy", "inspect", "--json"}, fixture: goldenAIPolicyFixture},
@@ -312,6 +312,15 @@ func goldenAIModelsFixture(t *testing.T) (home, root string) {
 	t.Setenv("DOTFILES_HOME", home)
 	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "opencode.json"),
 		`{"model":"lab/coding","provider":{"lab":{"options":{"baseURL":"https://gateway.invalid/v1"},"models":{"coding":{"name":"Coding alias"}}}}}`)
+	return home, root
+}
+
+func goldenAIModelProvidersFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenAIModelsFixture(t)
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	writeCLITestFile(t, filepath.Join(home, ".config", "opencode", "agents", "coding.md"),
+		"---\nmodel: lab/coding\n---\nAgent body.\n")
 	return home, root
 }
 

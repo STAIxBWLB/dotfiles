@@ -359,18 +359,34 @@ func TestAIModelProvidersCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	dir := filepath.Join(home, ".config", "opencode")
 	path := filepath.Join(dir, "opencode.jsonc")
 	const secret, header, pluginContents = "fixture-credential", "fixture-header", "fixture-plugin-source"
 	writeCLITestFile(t, path, fmt.Sprintf(`{"provider":{"old":{"options":{"baseURL":"https://lab.invalid/v1","apiKey":%q,"headers":{"X-Test":%q}}}},"model":"old/item"}`, secret, header))
 	writeCLITestFile(t, filepath.Join(dir, "plugins", "match.ts"), "export const literal = 'old'; // "+pluginContents)
+	markdown := map[string]string{
+		filepath.Join(dir, "agent", "draft.md"):    "---\nmodel: old/fixture-markdown-model\n---\nAgent text.\n",
+		filepath.Join(dir, "command", "review.md"): "---\nmodel: old/review\n---\nCommand text.\n",
+		filepath.Join(dir, "command", "body.md"):   "old/body only\n",
+	}
+	for path, data := range markdown {
+		writeCLITestFile(t, path, data)
+	}
 	linkTarget := filepath.Join(t.TempDir(), "external.ts")
 	writeCLITestFile(t, linkTarget, "old // "+pluginContents)
 	linkRoot := filepath.Join(dir, "plugin")
 	if err := os.Symlink(filepath.Dir(linkTarget), linkRoot); err != nil {
 		t.Fatal(err)
 	}
+	markdownTarget := filepath.Join(t.TempDir(), "external-agent.md")
+	writeCLITestFile(t, markdownTarget, "---\nmodel: old/fixture-markdown-model\n---\n")
+	if err := os.Symlink(markdownTarget, filepath.Join(dir, "command", "linked.md")); err != nil {
+		t.Fatal(err)
+	}
 	const linkNotice = "plugin: symlink, not scanned. Check it by hand."
+	const markdownLinkNotice = "linked.md: symlink, not scanned. Check it by hand."
 
 	run := func(code int, args ...string) string {
 		t.Helper()
@@ -378,7 +394,7 @@ func TestAIModelProvidersCLI(t *testing.T) {
 		if ErrorExitCode(err) != code {
 			t.Fatalf("providers %v: exit %d, want %d (%v)", args, ErrorExitCode(err), code, err)
 		}
-		for _, value := range []string{secret, header, pluginContents} {
+		for _, value := range []string{secret, header, pluginContents, "fixture-markdown-model"} {
 			if strings.Contains(out+diag+fmt.Sprint(err), value) {
 				t.Fatal("provider command disclosed private config or plugin data")
 			}
@@ -389,11 +405,13 @@ func TestAIModelProvidersCLI(t *testing.T) {
 		return out + diag
 	}
 	if out := run(0, "show", "opencode", "old", "--json"); !json.Valid([]byte(out)) || !strings.Contains(out, `"lines":[1]`) ||
-		!strings.Contains(out, `"unscanned_symlink":true`) || strings.Contains(out, "external.ts") {
+		!strings.Contains(out, `"unscanned_symlink":true`) || !strings.Contains(out, `"markdown":[`) ||
+		!strings.Contains(out, `"field":"model"`) || strings.Contains(out, "external.ts") || strings.Contains(out, "body.md") {
 		t.Fatalf("provider JSON: %s", out)
 	}
 	if out := run(0, "show", "opencode"); !strings.Contains(out, "old/item") || !strings.Contains(out, "match.ts") ||
-		!strings.Contains(out, linkNotice) {
+		!strings.Contains(out, linkNotice) || !strings.Contains(out, "draft.md (model)") ||
+		!strings.Contains(out, "review.md (model)") || !strings.Contains(out, markdownLinkNotice) || strings.Contains(out, "body.md") {
 		t.Fatalf("provider table: %s", out)
 	}
 	if out := run(2, "show", "pi"); !strings.Contains(out, "OpenCode only") {
@@ -405,10 +423,18 @@ func TestAIModelProvidersCLI(t *testing.T) {
 		!reflect.DeepEqual(before, treeOf(t, home)) {
 		t.Fatalf("preview: %s", out)
 	}
-	if out := run(0, "rename", "opencode", "old", "new", "--name", "New"); !strings.Contains(out, "next launch") ||
-		!strings.Contains(out, "lines 1") || !strings.Contains(out, ".bak-") ||
-		!strings.Contains(out, "Update by hand") || !strings.Contains(out, linkNotice) {
+	out := run(0, "rename", "opencode", "old", "new", "--name", "New")
+	_, manual, found := strings.Cut(out, "Update by hand")
+	if !strings.Contains(out, "next launch") || !strings.Contains(out, ".bak-") || !found ||
+		!strings.Contains(manual, "lines 1") || !strings.Contains(manual, linkNotice) ||
+		!strings.Contains(manual, "draft.md (model)") || !strings.Contains(manual, "review.md (model)") ||
+		!strings.Contains(manual, markdownLinkNotice) || strings.Contains(manual, "body.md") {
 		t.Fatalf("rename receipt: %s", out)
+	}
+	for path, want := range markdown {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("rename changed Markdown %s: %v", path, err)
+		}
 	}
 	if out := run(0, "rename", "opencode", "old", "new"); !strings.Contains(out, "absent") {
 		t.Fatalf("rerun: %s", out)

@@ -141,6 +141,74 @@ func TestRenameOpenCodeProvider(t *testing.T) {
 	}
 }
 
+func TestOpenCodeProviderMarkdownReferences(t *testing.T) {
+	opts := Options{Home: t.TempDir()}
+	dir, paths := providerTestPaths(opts)
+	writeFixture(t, paths[0], `{"provider":{"old":{},"old-extra":{}}}`)
+	files := map[string]string{
+		"agent/a.md":             "---\nmodel: old/coding\n---\nAgent body.\n",
+		"agents/sub/b.md":        string(utf8BOM) + "---\r\nmodel: 'old/vendor/model'\r\n---\r\n",
+		"command/c.md":           "---\nmodel: \"old/tool\" # comment\n---\n",
+		"commands/d.md":          "---\ninfo: |\n  ---\n  text\nmodel: old/z\n---\n",
+		"agents/body-only.md":    "Body mentions old/coding.\n---\nmodel: old/coding\n---\n",
+		"agents/other.md":        "---\nmodel: old-extra/item\n---\n",
+		"agents/nested-field.md": "---\nagent:\n  model: old/x\n---\n",
+		"agents/object-model.md": "---\nmodel: {provider: old, model: x}\n---\n",
+		"commands/ignored.txt":   "---\nmodel: old/x\n---\n",
+	}
+	for rel, content := range files {
+		writeFixture(t, filepath.Join(dir, rel), content)
+	}
+	external := filepath.Join(t.TempDir(), "unscanned.md")
+	writeFixture(t, external, "---\nmodel: old/private\n---\n")
+	link := filepath.Join(dir, "commands", "linked.md")
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	report, err := ShowOpenCodeProviders(opts, fixtureNameEnv, "")
+	if err != nil || len(report.Providers) != 2 || len(report.Warnings) != 0 {
+		t.Fatalf("show: %+v, %v", report, err)
+	}
+	want := []ProviderMarkdownMatch{
+		{File: filepath.Join(dir, "agent/a.md"), Field: "model"},
+		{File: filepath.Join(dir, "agents/sub/b.md"), Field: "model"},
+		{File: filepath.Join(dir, "command/c.md"), Field: "model"},
+		{File: filepath.Join(dir, "commands/d.md"), Field: "model"},
+		{File: link, UnscannedSymlink: true},
+	}
+	if got := report.Providers[0].Markdown; report.Providers[0].ID != "old" || !slices.Equal(got, want) {
+		t.Fatalf("old Markdown matches = %+v, want %+v", got, want)
+	}
+	other := []ProviderMarkdownMatch{{File: filepath.Join(dir, "agents/other.md"), Field: "model"}, {File: link, UnscannedSymlink: true}}
+	if got := report.Providers[1].Markdown; report.Providers[1].ID != "old-extra" || !slices.Equal(got, other) {
+		t.Fatalf("old-extra Markdown matches = %+v, want %+v", got, other)
+	}
+	for _, dry := range []bool{true, false, false} {
+		result, err := RenameOpenCodeProvider(t.Context(), opts, fixtureNameEnv, ProviderRename{Old: "old", New: "new", DryRun: dry})
+		if err != nil || len(result.Warnings) != 0 || !slices.Equal(result.Markdown, want) {
+			t.Fatalf("rename dry=%t: %+v, %v", dry, result, err)
+		}
+		for rel, content := range files {
+			requireConfigBytes(t, filepath.Join(dir, rel), content)
+		}
+		requireConfigBytes(t, external, "---\nmodel: old/private\n---\n")
+		if target, err := os.Readlink(link); err != nil || target != external {
+			t.Fatalf("Markdown symlink = %q, %v", target, err)
+		}
+	}
+}
+
+func TestOpenCodeMarkdownWarningsDoNotExposeFrontmatter(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "agent", "invalid.md")
+	writeFixture(t, bad, "---\nprivate: fixture-secret\nmodel: [\n---\n")
+	matches, warnings := scanOpenCodeMarkdown(dir, []string{"old"})
+	if len(matches) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), bad) ||
+		strings.Contains(warnings[0].Error(), "fixture-secret") {
+		t.Fatalf("Markdown diagnostics: %+v, %v", matches, warnings)
+	}
+}
+
 func TestRenameOpenCodeProviderRefusalsLeaveFilesUntouched(t *testing.T) {
 	const original = `{"provider":{"old":{}}, "model":"old/model"}`
 	for _, tc := range []struct {

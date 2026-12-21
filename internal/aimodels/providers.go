@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
+	"gopkg.in/yaml.v3"
 )
 
 type ProviderReference struct {
@@ -28,21 +29,28 @@ type ProviderPluginMatch struct {
 	UnscannedSymlink bool   `json:"unscanned_symlink,omitempty"`
 }
 
+type ProviderMarkdownMatch struct {
+	File             string `json:"file"`
+	Field            string `json:"field,omitempty"`
+	UnscannedSymlink bool   `json:"unscanned_symlink,omitempty"`
+}
+
 type ProviderModel struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
 type ProviderRow struct {
-	ID          string                `json:"id"`
-	Name        string                `json:"name"`
-	Files       []string              `json:"files"`
-	Server      string                `json:"server"`
-	Models      []ProviderModel       `json:"models"`
-	References  []ProviderReference   `json:"references"`
-	LocationKey string                `json:"location_key"`
-	Location    string                `json:"location"`
-	Plugins     []ProviderPluginMatch `json:"plugins"`
+	ID          string                  `json:"id"`
+	Name        string                  `json:"name"`
+	Files       []string                `json:"files"`
+	Server      string                  `json:"server"`
+	Models      []ProviderModel         `json:"models"`
+	References  []ProviderReference     `json:"references"`
+	LocationKey string                  `json:"location_key"`
+	Location    string                  `json:"location"`
+	Plugins     []ProviderPluginMatch   `json:"plugins"`
+	Markdown    []ProviderMarkdownMatch `json:"markdown,omitempty"`
 }
 
 type ProviderReport struct {
@@ -70,6 +78,7 @@ type ProviderRenameResult struct {
 	Changes        []ProviderChange
 	Files          []ProviderFileChange
 	Plugins        []ProviderPluginMatch
+	Markdown       []ProviderMarkdownMatch
 	Warnings       []error
 	AlreadyRenamed bool
 }
@@ -185,10 +194,13 @@ func ShowOpenCodeProviders(opts Options, getenv func(string) string, provider st
 	for i, row := range report.Providers {
 		ids[i] = row.ID
 	}
-	matches, warnings := scanOpenCodePlugins(dir, ids)
+	plugins, warnings := scanOpenCodePlugins(dir, ids)
+	markdown, markdownWarnings := scanOpenCodeMarkdown(dir, ids)
 	report.Warnings = append(report.Warnings, warnings...)
+	report.Warnings = append(report.Warnings, markdownWarnings...)
 	for i, row := range report.Providers {
-		report.Providers[i].Plugins = append(row.Plugins, matches[row.ID]...)
+		report.Providers[i].Plugins = append(row.Plugins, plugins[row.ID]...)
+		report.Providers[i].Markdown = markdown[row.ID]
 	}
 	return report, nil
 }
@@ -210,53 +222,118 @@ func scanOpenCodePlugins(dir string, ids []string) (map[string][]ProviderPluginM
 	if len(ids) == 0 {
 		return matches, nil
 	}
+	warnings := walkOpenCodeProviderFiles(dir, "plugin", "", []string{"plugin", "plugins"}, func(path string, data []byte, symlink bool) error {
+		if symlink {
+			for _, id := range ids {
+				matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: []int{}, UnscannedSymlink: true})
+			}
+			return nil
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			return nil
+		}
+		lines := map[string][]int{}
+		number := 0
+		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+			number++
+			for _, id := range ids {
+				if id != "" && bytes.Contains(line, []byte(id)) {
+					lines[id] = append(lines[id], number)
+				}
+			}
+		}
+		for id, positions := range lines {
+			matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: positions})
+		}
+		return nil
+	})
+	return matches, warnings
+}
+
+func scanOpenCodeMarkdown(dir string, ids []string) (map[string][]ProviderMarkdownMatch, []error) {
+	matches := map[string][]ProviderMarkdownMatch{}
+	if len(ids) == 0 {
+		return matches, nil
+	}
+	warnings := walkOpenCodeProviderFiles(dir, "Markdown", ".md", []string{"agent", "agents", "command", "commands"}, func(path string, data []byte, symlink bool) error {
+		if symlink {
+			for _, id := range ids {
+				matches[id] = append(matches[id], ProviderMarkdownMatch{File: path, UnscannedSymlink: true})
+			}
+			return nil
+		}
+		model, err := openCodeMarkdownModel(data)
+		if err != nil {
+			return fmt.Errorf("cannot parse OpenCode frontmatter in %s. Check its YAML and model field by hand", path)
+		}
+		provider, name, ok := strings.Cut(model, "/")
+		if ok && provider != "" && name != "" && slices.Contains(ids, provider) {
+			matches[provider] = append(matches[provider], ProviderMarkdownMatch{File: path, Field: "model"})
+		}
+		return nil
+	})
+	return matches, warnings
+}
+
+func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, visit func(string, []byte, bool) error) []error {
 	var warnings []error
 	warn := func(path string) {
-		warnings = append(warnings, fmt.Errorf("cannot scan OpenCode plugin path %s. Check its readability and search it by hand", path))
+		warnings = append(warnings, fmt.Errorf("cannot scan OpenCode %s path %s. Check its readability and search it by hand", kind, path))
 	}
-	for _, subdir := range []string{"plugin", "plugins"} {
-		root := filepath.Join(dir, subdir)
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	for _, subdir := range subdirs {
+		_ = filepath.WalkDir(filepath.Join(dir, subdir), func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				if !errors.Is(walkErr, os.ErrNotExist) {
 					warn(path)
 				}
 				return nil
 			}
-			if entry.Type()&fs.ModeSymlink != 0 {
-				for _, id := range ids {
-					matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: []int{}, UnscannedSymlink: true})
+			symlink := entry.Type()&fs.ModeSymlink != 0
+			var data []byte
+			if !symlink {
+				if !entry.Type().IsRegular() || (extension != "" && !strings.EqualFold(filepath.Ext(path), extension)) {
+					return nil
 				}
-				return nil
-			}
-			if !entry.Type().IsRegular() {
-				return nil
-			}
-			data, _, err := readAgentFile(path)
-			if err != nil {
-				warn(path)
-				return nil
-			}
-			if bytes.IndexByte(data, 0) >= 0 {
-				return nil
-			}
-			lines := map[string][]int{}
-			number := 0
-			for line := range bytes.SplitSeq(data, []byte{'\n'}) {
-				number++
-				for _, id := range ids {
-					if id != "" && bytes.Contains(line, []byte(id)) {
-						lines[id] = append(lines[id], number)
-					}
+				var err error
+				data, _, err = readAgentFile(path)
+				if err != nil {
+					warn(path)
+					return nil
 				}
 			}
-			for id, positions := range lines {
-				matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: positions})
+			if err := visit(path, data, symlink); err != nil {
+				warnings = append(warnings, err)
 			}
 			return nil
 		})
 	}
-	return matches, warnings
+	return warnings
+}
+
+// Parse only the leading YAML block. An indented delimiter inside a YAML
+// scalar belongs to that scalar, and delimiters in the body are irrelevant.
+func openCodeMarkdownModel(data []byte) (string, error) {
+	newline := []byte{'\n'}
+	line, header, ok := bytes.Cut(bytes.TrimPrefix(data, utf8BOM), newline)
+	fence := func(line []byte) bool { return bytes.Equal(bytes.TrimRight(line, " \t\r"), []byte("---")) }
+	if !ok || !fence(line) {
+		return "", nil
+	}
+	offset := 0
+	for line := range bytes.SplitSeq(header, newline) {
+		if fence(line) {
+			var document struct {
+				Model any `yaml:"model"`
+			}
+			if err := yaml.Unmarshal(header[:offset], &document); err != nil {
+				return "", err
+			}
+			model, _ := document.Model.(string)
+			return model, nil
+		}
+		offset += len(line) + 1
+	}
+	return "", errors.New("unclosed YAML frontmatter")
 }
 
 type providerConfigEdit struct {
@@ -293,8 +370,11 @@ func RenameOpenCodeProvider(ctx context.Context, opts Options, getenv func(strin
 	case len(definitions) > 1:
 		return result, fmt.Errorf("OpenCode provider %q is defined in %s. Consolidate it into one file and retry", edit.Old, strings.Join(definitions, ", "))
 	}
-	matches, warnings := scanOpenCodePlugins(dir, []string{edit.Old})
-	result.Plugins, result.Warnings = matches[edit.Old], warnings
+	ids := []string{edit.Old}
+	plugins, warnings := scanOpenCodePlugins(dir, ids)
+	markdown, markdownWarnings := scanOpenCodeMarkdown(dir, ids)
+	result.Plugins, result.Markdown = plugins[edit.Old], markdown[edit.Old]
+	result.Warnings = append(warnings, markdownWarnings...)
 	if result.AlreadyRenamed {
 		return result, nil
 	}
