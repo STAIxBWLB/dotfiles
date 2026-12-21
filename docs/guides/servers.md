@@ -235,6 +235,54 @@ mounted as for a run. `verify` and `run` of one checkout hold the same path
 lease, so they exclude each other; the host's `max_runs` and load check apply
 as for a run.
 
+#### Evaluate a Rust compiler cache
+
+Keep the default `verify` behavior. On the remote test host, a synthetic
+workspace with 12 libraries and one executable did not run faster with
+sccache than with incremental compilation disabled alone. Each case had
+three samples per configuration, a fresh `target`, and the same pinned Rust
+1.93.0 and sccache 0.10.0 image. These medians include admission, Git transfer,
+container startup, compilation, and cleanup.
+
+| Case | Default | `CARGO_INCREMENTAL=0` | `CARGO_INCREMENTAL=0` with sccache |
+| --- | ---: | ---: | ---: |
+| Empty compiler cache | 2.012 s | 2.083 s | 2.321 s |
+| Identical tree | 2.123 s | 1.981 s | 2.027 s |
+| One library edited | 2.080 s | 1.980 s | 2.095 s |
+| Compiler flag changed | 2.355 s | 2.245 s | 2.623 s |
+
+The cache hit on all 12 cacheable calls for the identical tree and 11 after
+the one-library edit. The flag change invalidated all 12 entries. Executable
+output agreed across configurations and reflected the edit. Two overlapping
+builds used separate volumes and produced the same output. The synthetic
+workspace has no registry dependencies, so measure a representative checkout
+before opting in.
+
+To repeat the comparison, put a pinned Rust toolchain and sccache in a test
+image. In a fixture home, keep the same host alias and admission limits. Set
+`remote.hosts.<host>.image.ref` to the test tag and give the fixture a distinct
+`prefix` and `git_root`. Mount one named `caches` volume at `/compiler-cache`,
+writable by the image user. Use a separate volume for each repository and
+trust context, and separate fixture paths and volumes for concurrent lanes.
+Run each case with a fresh `target`. Keep the compiler cache directory for
+repeats, and choose an empty directory for each cold trial.
+For the one-library edit case, commit the change in the fixture checkout before
+running verify so the fresh checkout includes it.
+
+```bash
+dot --home "$fixture_home" remote verify "$fixture_checkout" --timings -- \
+  'cargo build --locked --offline --jobs 2'
+dot --home "$fixture_home" remote verify "$fixture_checkout" --timings -- \
+  'CARGO_INCREMENTAL=0 cargo build --locked --offline --jobs 2'
+dot --home "$fixture_home" remote verify "$fixture_checkout" --timings -- \
+  'export CARGO_INCREMENTAL=0 RUSTC_WRAPPER=sccache
+   export SCCACHE_DIR=/compiler-cache/trial-1 SCCACHE_CACHE_SIZE=256M
+   cargo build --locked --offline --jobs 2 && sccache --show-stats'
+```
+
+Use the default command to opt out. Remove only the fixture's image tag and
+volumes when the comparison is complete.
+
 ### Select a host from a pool
 
 Add a `remote.pool` block to opt unpinned `run` and `verify` into host
