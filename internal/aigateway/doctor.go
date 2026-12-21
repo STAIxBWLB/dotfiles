@@ -2,7 +2,6 @@ package aigateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -85,7 +84,8 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	if in.RunTests {
 		fresh = map[string]string{}
 		if err := m.checkTestScope(ctx, t); err != nil {
-			add("tests", "", "connection tests were refused: "+err.Error(), errors.Is(err, ErrScopeRefused))
+			// Any failed probe fails doctor --test: the requested tests did not run.
+			add("tests", "", "connection tests did not run: "+err.Error(), true)
 		} else if all, err := m.connections(ctx, t); err != nil {
 			add("tests", "", "connection tests could not run: "+err.Error(), false)
 		} else {
@@ -101,8 +101,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					continue
 				}
 				if err != nil {
-					fresh[c.ID] = "unavailable"
-					add("tests", c.ID, "the test of connection "+c.ID+" could not run: "+err.Error(), false)
+					// A failed request is not a test that answered skipped.
+					fresh[c.ID] = "error"
+					add("tests", c.ID, "the test of connection "+c.ID+" failed to run: "+err.Error(), true)
 					continue
 				}
 				v, _ := raw.(map[string]any)

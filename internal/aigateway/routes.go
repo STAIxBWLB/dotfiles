@@ -158,6 +158,18 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 	return v, nil
 }
 
+// Preflight validates the transport and, when token_env is set, that the
+// token is present, before status or doctor send any request.
+func Preflight(t Target) error {
+	if err := tokenTransportAllowed(t); err != nil {
+		return err
+	}
+	if t.Entry.TokenEnv != "" && os.Getenv(t.Entry.TokenEnv) == "" {
+		return fmt.Errorf("%s is empty. Export a scoped OmniRoute management token in %s and retry", t.Entry.TokenEnv, t.Entry.TokenEnv)
+	}
+	return nil
+}
+
 // tokenTransportAllowed refuses, before any request, to send the bearer
 // token in cleartext: it goes only to a loopback origin, an https origin, or
 // a non-loopback http origin whose gateway sets allow_http: true.

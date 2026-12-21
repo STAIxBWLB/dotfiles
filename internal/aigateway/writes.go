@@ -132,7 +132,7 @@ func redact(v any) any {
 
 var changeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-func (m *Manager) snapshot(change string, objects any) (string, error) {
+func (m *Manager) snapshot(t Target, change string, objects any) (string, error) {
 	// Bound the file name below the common 255-byte limit; the full IDs stay
 	// in the snapshot content.
 	label := strings.Trim(changeName.ReplaceAllString(change, "-"), "-")
@@ -142,7 +142,7 @@ func (m *Manager) snapshot(change string, objects any) (string, error) {
 	}
 	name := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + label + ".json"
 	path := filepath.Join(m.home, backupDir, name)
-	data, err := json.MarshalIndent(map[string]any{"schema": "dot.ai.gateway.backup/v1", "change": change, "objects": redact(objects)}, "", "  ")
+	data, err := json.MarshalIndent(map[string]any{"schema": "dot.ai.gateway.backup/v1", "gateway": t.Name, "origin": snapshotOrigin(t), "change": change, "objects": redact(objects)}, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -150,6 +150,16 @@ func (m *Manager) snapshot(change string, objects any) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// snapshotOrigin names the management origin a snapshot came from, without
+// credentials, query or fragment.
+func snapshotOrigin(t Target) string {
+	origin, err := gatewayOrigin(t.Entry.URL)
+	if err != nil {
+		return ""
+	}
+	return redactURL(origin)
 }
 
 func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]any, error) {
@@ -336,7 +346,7 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		res.After = preview
 		return res, nil
 	}
-	if res.Snapshot, err = m.snapshot(change, map[string]any{"node": before, "connections": snapConns}); err != nil {
+	if res.Snapshot, err = m.snapshot(t, change, map[string]any{"node": before, "connections": snapConns}); err != nil {
 		return res, err
 	}
 	// PUT replaces every editable field, so refuse when the node changed
@@ -354,14 +364,9 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	if err != nil {
 		return res, err
 	}
-	nowAttached := map[string]map[string]any{}
-	for _, row := range nowRows {
-		if str(row, "provider") == id && str(row, "id") != "" {
-			psd, _ := row["providerSpecificData"].(map[string]any)
-			nowAttached[str(row, "id")] = psd
-		}
-	}
-	if !reflect.DeepEqual(nowAttached, attached) {
+	// Whole rows are compared, so an activation change (which decides
+	// whether the admin scope check applies) also counts as drift.
+	if !reflect.DeepEqual(attachedRows(nowRows, id), attachedRows(connRows, id)) {
 		return res, fmt.Errorf("connections of node %s changed while dot was preparing the update. Rerun the command to use their current settings", id)
 	}
 	if _, err := m.api(ctx, t, http.MethodPut, "/api/provider-nodes/"+url.PathEscape(id), body); err != nil {
@@ -427,6 +432,17 @@ var (
 	ccMessagesSuffix   = regexp.MustCompile(`(?i)/(?:v\d+/)?messages(?:\?[^#]*)?$`)
 	anthMessagesSuffix = regexp.MustCompile(`(?i)/messages(?:\?[^#]*)?$`)
 )
+
+// attachedRows keys the connection rows of a node by ID.
+func attachedRows(rows []map[string]any, node string) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for _, row := range rows {
+		if str(row, "provider") == node && str(row, "id") != "" {
+			out[str(row, "id")] = row
+		}
+	}
+	return out
+}
 
 // normalizeNodeURL returns the base URL the server stores for raw.
 func normalizeNodeURL(nodeType, id, raw string) string {
@@ -497,7 +513,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		res.After = targets
 		return res, nil
 	}
-	if res.Snapshot, err = m.snapshot(res.Change, map[string]any{"combo": combo.raw}); err != nil {
+	if res.Snapshot, err = m.snapshot(t, res.Change, map[string]any{"combo": combo.raw}); err != nil {
 		return res, err
 	}
 	// The models array replaces the stored one, so refuse when the combo
@@ -656,7 +672,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	if dryRun {
 		return res, nil
 	}
-	if res.Snapshot, err = m.snapshot(res.Change, map[string]any{"node": node, "manual_models": before}); err != nil {
+	if res.Snapshot, err = m.snapshot(t, res.Change, map[string]any{"node": node, "manual_models": before}); err != nil {
 		return res, err
 	}
 	// Refuse when the model list changed since it was read: a model added

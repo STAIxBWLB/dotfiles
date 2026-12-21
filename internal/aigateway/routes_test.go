@@ -78,6 +78,25 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 		}
+		// "activate-on" "<path> <n>" activates every connection on the nth GET.
+		if spec, err := os.ReadFile(filepath.Join(dir, "activate-on")); err == nil && r.Method == "GET" {
+			var apath string
+			var n int
+			fmt.Sscanf(string(spec), "%s %d", &apath, &n)
+			if apath == r.URL.Path {
+				count, _ := os.ReadFile(filepath.Join(dir, "activate-count"))
+				c, _ := strconv.Atoi(string(count))
+				c++
+				os.WriteFile(filepath.Join(dir, "activate-count"), []byte(strconv.Itoa(c)), 0600)
+				if c == n {
+					conns, _ := read("connections.json").([]any)
+					for _, row := range conns {
+						row.(map[string]any)["isActive"] = true
+					}
+					write("connections.json", conns)
+				}
+			}
+		}
 		emit := func(v any) { json.NewEncoder(w).Encode(v) }
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
@@ -149,6 +168,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			// 3.8.55 stores the result on the connection record.
 			status := "active"
+			if _, err := os.Stat(filepath.Join(dir, "test-status-500")); err == nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if _, err := os.Stat(filepath.Join(dir, "skip-"+id)); err == nil {
 				// A skipped test leaves the stored result in place.
 				emit(map[string]any{"skipped": true})
@@ -198,6 +221,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			// 3.8.55 reserves this route for the admin scope.
 			if _, err := os.Stat(filepath.Join(dir, "scope-refused")); err == nil {
 				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if _, err := os.Stat(filepath.Join(dir, "probe-503")); err == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			// Not JSON, with a marker: the probe must not read or print it.
@@ -490,7 +517,7 @@ func TestNodeSetURLKeepsStoredFields(t *testing.T) {
 func TestSnapshotNameIsBounded(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	long := strings.Repeat("m", 200)
-	path, err := f.m.snapshot("model-add-"+long+"-"+long, map[string]any{"id": long})
+	path, err := f.m.snapshot(f.t, "model-add-"+long+"-"+long, map[string]any{"id": long})
 	if err != nil || len(filepath.Base(path)) > 200 || !strings.Contains(load(t, path), long) {
 		t.Fatalf("snapshot name not bounded: %s %v", path, err)
 	}
@@ -951,5 +978,60 @@ func TestScopeProbeDiscardsBody(t *testing.T) {
 	data, _ := json.Marshal([]any{res, got, fmt.Sprint(err)})
 	if err != nil || strings.Contains(string(data), "TOKEN-LIST-MARKER") {
 		t.Fatalf("probe body leaked or write failed: %v %s", err, data)
+	}
+}
+
+func TestDoctorTestHTTPFailuresFail(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]`, 0600)
+	put(t, filepath.Join(f.dir, "test-status-500"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn1") {
+		t.Fatalf("a test POST with HTTP 500 must fail doctor --test: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "test-status-500"))
+	put(t, filepath.Join(f.dir, "probe-503"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "") {
+		t.Fatalf("a probe with HTTP 503 must fail doctor --test: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "probe-503"))
+	put(t, filepath.Join(f.dir, "skip-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); slices.ContainsFunc(got, func(x Finding) bool { return x.Fails }) {
+		t.Fatalf("an explicit skipped response stays non-failing: %+v", got)
+	}
+}
+
+func TestNodeWriteRefusesActivationDrift(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":false,"providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1"}}]`, 0600)
+	put(t, filepath.Join(f.dir, "activate-on"), "/api/providers 3", 0600)
+	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err == nil || !strings.Contains(err.Error(), "changed") || strings.Contains(f.requests(t), "PUT ") {
+		t.Fatalf("a connection activated after the scope decision must refuse before the PUT: %v", err)
+	}
+}
+
+func TestSnapshotNamesGateway(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	res, err := f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, _ := gatewayOrigin(f.t.Entry.URL)
+	if snap := load(t, res.Snapshot); !strings.Contains(snap, `"gateway": "lab"`) || !strings.Contains(snap, `"origin": "`+origin+`"`) {
+		t.Fatalf("snapshot must name its gateway and origin: %s", snap)
+	}
+}
+
+func TestStatusRefusesDisallowedTransportBeforeHealth(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer srv.Close()
+	m := New(t.TempDir(), "linux", true)
+	if _, err := m.Status(context.Background(), "lab", config.GatewayConfig{URL: "http://10.255.255.1:20128/v1", Version: "3.8.55"}); err == nil || !strings.Contains(err.Error(), "allow_http") {
+		t.Fatalf("status must refuse a disallowed transport: %v", err)
+	}
+	t.Setenv("OMNIROUTE_EMPTY_TOKEN", "")
+	if _, err := m.Status(context.Background(), "lab", config.GatewayConfig{URL: srv.URL + "/v1", TokenEnv: "OMNIROUTE_EMPTY_TOKEN", Version: "3.8.55"}); err == nil || hits != 0 {
+		t.Fatalf("status must refuse an empty token before any request: %v hits=%d", err, hits)
 	}
 }

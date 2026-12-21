@@ -405,6 +405,11 @@ func compareVersion(a, b string) int {
 
 func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayConfig) (Report, error) {
 	report := Report{Schema: "dot.ai.gateway.status/v1", Gateway: name, Pin: entry.Version, Service: "not-enrolled", Health: "unknown"}
+	// Refuse a disallowed transport before any request, the anonymous health
+	// probe included.
+	if err := Preflight(Target{Name: name, Entry: entry}); err != nil {
+		return report, err
+	}
 	state, err := m.readState()
 	if err != nil {
 		return report, err
