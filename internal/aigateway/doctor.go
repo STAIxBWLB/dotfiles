@@ -44,15 +44,21 @@ type DoctorInput struct {
 // agentOnDefinedGateway reports whether an agent's base URL names a gateway in
 // ai.gateways or the selected one.
 func agentOnDefinedGateway(in DoctorInput, t Target, a AgentRoute) bool {
-	if normalURL(a.BaseURL) == normalURL(t.Entry.URL) {
+	if onGateway(t.Entry, a.BaseURL) {
 		return true
 	}
 	for _, g := range in.Gateways.Entries {
-		if normalURL(g.URL) == normalURL(a.BaseURL) {
+		if onGateway(g, a.BaseURL) {
 			return true
 		}
 	}
 	return false
+}
+
+// onGateway reports whether url is the gateway's primary URL or one of its
+// alt_urls, which gateway use keeps as valid agent endpoints.
+func onGateway(g config.GatewayConfig, url string) bool {
+	return slices.ContainsFunc(gatewayURLs(g), func(u string) bool { return u != "" && normalURL(u) == normalURL(url) })
 }
 
 func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Finding {
@@ -151,7 +157,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					fresh[c.ID] = "error"
 					// The gateway may have stored a result before the response
 					// was lost, so the outcome is unknown, not a failed run.
-					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Check its stored status with dot ai gateway status --gateway "+t.Name+" before testing again", true)
+					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Check its stored status with dot ai gateway status --gateway "+t.Name+" (keep any --config or --home flags) before testing again", true)
 					continue
 				}
 				v, _ := raw.(map[string]any)
@@ -267,13 +273,17 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	}
 	urls := map[string]string{}
 	for name, g := range in.Gateways.Entries {
-		urls[normalURL(g.URL)] = name
+		for _, u := range gatewayURLs(g) {
+			if u != "" {
+				urls[normalURL(u)] = name
+			}
+		}
 	}
 	for _, a := range in.Agents {
 		_, ok := urls[normalURL(a.BaseURL)]
-		// Compare with the selected gateway's URL directly: two entries can
+		// Compare with the selected gateway's URLs directly: two entries can
 		// share a URL, and the map keeps only one of their names.
-		onThis := normalURL(a.BaseURL) == normalURL(t.Entry.URL)
+		onThis := onGateway(t.Entry, a.BaseURL)
 		switch {
 		case !ok && !onThis:
 			add("agent", a.Agent, "base URL matches no gateway in ai.gateways. Point the agent at a defined gateway or add its gateway", true)
@@ -297,9 +307,11 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	// Model labels key endpoints by scheme and host, so a gateway's origin
 	// is a valid label too.
 	for _, g := range in.Gateways.Entries {
-		if origin, err := gatewayOrigin(g.URL); err == nil {
-			known[origin] = true
-			known[normalURL(origin)] = true
+		for _, u := range gatewayURLs(g) {
+			if origin, err := gatewayOrigin(u); err == nil {
+				known[origin] = true
+				known[normalURL(origin)] = true
+			}
 		}
 	}
 	var unchecked []string

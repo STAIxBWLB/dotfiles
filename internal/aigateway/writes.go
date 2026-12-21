@@ -384,7 +384,13 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// The decision uses the same rows as the snapshot and the drift check.
 	needsAdmin := false
 	for _, row := range attachedRows(connRows, id) {
-		if boolField(row, true, "isActive", "is_active") {
+		// The same decoder as the post-PUT test: a malformed activation is
+		// refused before any write, so no change is left half verified.
+		active, ok := activation(row)
+		if !ok {
+			return res, fmt.Errorf("node %s was not changed: connection %s has no boolean isActive. Check it in OmniRoute and the gateway version", id, str(row, "id"))
+		}
+		if active {
 			needsAdmin = true
 		}
 	}

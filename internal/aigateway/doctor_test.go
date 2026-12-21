@@ -252,3 +252,17 @@ func TestDoctorLostTestResponseIsUnknown(t *testing.T) {
 		t.Fatalf("a lost test response is an unknown outcome with a status re-check: %+v", got)
 	}
 }
+
+func TestDoctorAcceptsAlternateGatewayURL(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	alt := "http://alt.example:20128/v1"
+	f.t.Entry.AltURLs = []string{alt}
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"listed", alt, "g1/qwen"}, {"unlisted", alt, "gone-model"}}})
+	if hasFinding(got, "agent", "listed") {
+		t.Fatalf("an alt_urls endpoint with a listed model is valid: %+v", got)
+	}
+	if !hasFailing(got, "agent", "unlisted", "not listed by the gateway") {
+		t.Fatalf("an alt_urls endpoint gets the selected gateway's catalog check: %+v", got)
+	}
+}

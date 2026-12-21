@@ -299,18 +299,6 @@ func str(row map[string]any, keys ...string) string {
 	return ""
 }
 
-func boolField(row map[string]any, fallback bool, keys ...string) bool {
-	for _, key := range keys {
-		switch v := row[key].(type) {
-		case bool:
-			return v
-		case float64:
-			return v != 0
-		}
-	}
-	return fallback
-}
-
 // nodeFrom derives a node's state from its provider connections: 3.8.53
 // nodes carry no enabled flag, so a node is active when one of its
 // connections is, and its last test is the best active connection's status.
