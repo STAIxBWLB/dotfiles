@@ -302,6 +302,7 @@ func TestOpenCodeJSONFrontmatter(t *testing.T) {
 		"agent/wrong-key.md":     "---json\n{\"Model\":\"old/wrong-key\"}\n---\n",
 		"commands/wrong-type.md": "---json\n{\"model\":{\"id\":\"old/wrong-type\"}}\n---\n",
 		"commands/invalid.md":    "---json\n{\"model\":\"old/fixture-secret\",}",
+		"commands/mixed.md":      "---json\n# a comment with JSON data\n{\"model\":\"old/fixture-secret\"}\n---\n",
 		"commands/trailing.md":   "---json\n{\"model\":\"old/fixture-secret\"} {}\n---\n",
 	}
 	for rel, data := range files {
@@ -313,10 +314,10 @@ func TestOpenCodeJSONFrontmatter(t *testing.T) {
 		if !slices.Equal(matches, want) {
 			t.Errorf("Markdown matches = %+v, want %+v", matches, want)
 		}
-		if len(warnings) != 2 {
-			t.Fatalf("Markdown warnings = %v, want two sanitized warnings", warnings)
+		if len(warnings) != 3 {
+			t.Fatalf("Markdown warnings = %v, want three sanitized warnings", warnings)
 		}
-		for i, rel := range []string{"commands/invalid.md", "commands/trailing.md"} {
+		for i, rel := range []string{"commands/invalid.md", "commands/mixed.md", "commands/trailing.md"} {
 			message := warnings[i].Error()
 			if !strings.Contains(message, filepath.Join(dir, rel)) || !strings.Contains(message, "Check its frontmatter") ||
 				strings.Contains(message, "fixture-secret") || strings.Contains(message, "invalid character") {
@@ -347,6 +348,8 @@ func TestOpenCodeMarkdownClosingDelimiters(t *testing.T) {
 		file, data string
 		match      bool
 	}{
+		{"agent/comment-json.md", "---json\r\n  # model: old/ignored\r\n\r\n\t# another comment\r\n---\r\n", false},
+		{"agent/comment-yaml.md", "---\n  # model: old/ignored\n \n\t# another comment", false},
 		{"agent/empty.md", "---json\n----\nBody without a model.\n", false},
 		{"agent/eof.md", "---\nmodel: old/yaml-eof", true},
 		{"agents/eof-newline.md", "---\nmodel: old/yaml-line\n", true},

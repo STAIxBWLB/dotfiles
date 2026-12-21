@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 	"gopkg.in/yaml.v3"
@@ -361,7 +362,7 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 		return "", nil
 	}
 	header, _, _ = bytes.Cut(header, []byte("\n---"))
-	if len(bytes.TrimSpace(header)) == 0 {
+	if openCodeFrontmatterEmpty(header) {
 		return "", nil
 	}
 	if language == "json" {
@@ -384,6 +385,19 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 	}
 	model, _ := document.Model.(string)
 	return model, nil
+}
+
+// gray-matter ignores whole-line comments for the empty check and passes the
+// original block to the parser when there is data.
+func openCodeFrontmatterEmpty(header []byte) bool {
+	for line := range bytes.SplitSeq(header, []byte("\n")) {
+		line = bytes.TrimLeftFunc(line, unicode.IsSpace)
+		if len(line) == 0 || (len(line) > 1 && line[0] == '#') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type providerConfigEdit struct {
