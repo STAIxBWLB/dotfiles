@@ -3,6 +3,7 @@ package aimodels
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -222,7 +224,7 @@ func scanOpenCodePlugins(dir string, ids []string) (map[string][]ProviderPluginM
 	if len(ids) == 0 {
 		return matches, nil
 	}
-	warnings := walkOpenCodeProviderFiles(dir, "plugin", "", []string{"plugin", "plugins"}, func(path string, data []byte, symlink bool) error {
+	warnings := walkOpenCodeProviderFiles(dir, "plugin", []string{"plugin", "plugins"}, nil, func(path string, data []byte, symlink bool) error {
 		if symlink {
 			for _, id := range ids {
 				matches[id] = append(matches[id], ProviderPluginMatch{File: path, Lines: []int{}, UnscannedSymlink: true})
@@ -251,11 +253,23 @@ func scanOpenCodePlugins(dir string, ids []string) (map[string][]ProviderPluginM
 }
 
 func scanOpenCodeMarkdown(dir string, ids []string) (map[string][]ProviderMarkdownMatch, []error) {
+	return scanOpenCodeMarkdownForPlatform(dir, ids, runtime.GOOS)
+}
+
+func scanOpenCodeMarkdownForPlatform(dir string, ids []string, platform string) (map[string][]ProviderMarkdownMatch, []error) {
 	matches := map[string][]ProviderMarkdownMatch{}
 	if len(ids) == 0 {
 		return matches, nil
 	}
-	warnings := walkOpenCodeProviderFiles(dir, "Markdown", ".md", []string{"agent", "agents", "command", "commands"}, func(path string, data []byte, symlink bool) error {
+	// OpenCode uses node-glob's platform default for case matching.
+	include := func(path string) bool {
+		ext := filepath.Ext(path)
+		if platform == "darwin" || platform == "windows" {
+			return strings.EqualFold(ext, ".md")
+		}
+		return ext == ".md"
+	}
+	warnings := walkOpenCodeProviderFiles(dir, "Markdown", []string{"agent", "agents", "command", "commands"}, include, func(path string, data []byte, symlink bool) error {
 		if symlink {
 			for _, id := range ids {
 				matches[id] = append(matches[id], ProviderMarkdownMatch{File: path, UnscannedSymlink: true})
@@ -264,7 +278,7 @@ func scanOpenCodeMarkdown(dir string, ids []string) (map[string][]ProviderMarkdo
 		}
 		model, err := openCodeMarkdownModel(data)
 		if err != nil {
-			return fmt.Errorf("cannot parse OpenCode frontmatter in %s. Check its YAML and model field by hand", path)
+			return fmt.Errorf("cannot parse OpenCode frontmatter in %s. Check its frontmatter syntax and model field by hand", path)
 		}
 		provider, name, ok := strings.Cut(model, "/")
 		if ok && provider != "" && name != "" && slices.Contains(ids, provider) {
@@ -275,13 +289,14 @@ func scanOpenCodeMarkdown(dir string, ids []string) (map[string][]ProviderMarkdo
 	return matches, warnings
 }
 
-func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, visit func(string, []byte, bool) error) []error {
+func walkOpenCodeProviderFiles(dir, kind string, subdirs []string, include func(string) bool, visit func(string, []byte, bool) error) []error {
 	var warnings []error
 	warn := func(path string) {
 		warnings = append(warnings, fmt.Errorf("cannot scan OpenCode %s path %s. Check its readability and search it by hand", kind, path))
 	}
 	for _, subdir := range subdirs {
-		_ = filepath.WalkDir(filepath.Join(dir, subdir), func(path string, entry fs.DirEntry, walkErr error) error {
+		root := filepath.Join(dir, subdir)
+		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				if !errors.Is(walkErr, os.ErrNotExist) {
 					warn(path)
@@ -289,9 +304,24 @@ func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, vi
 				return nil
 			}
 			symlink := entry.Type()&fs.ModeSymlink != 0
+			if include != nil && !include(path) {
+				if !symlink {
+					return nil
+				}
+				if path != root {
+					// Check only the target type. WalkDir never enters the link.
+					info, err := os.Stat(path)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						warn(path)
+					}
+					if err != nil || !info.IsDir() {
+						return nil
+					}
+				}
+			}
 			var data []byte
 			if !symlink {
-				if !entry.Type().IsRegular() || (extension != "" && !strings.EqualFold(filepath.Ext(path), extension)) {
+				if !entry.Type().IsRegular() {
 					return nil
 				}
 				var err error
@@ -310,18 +340,35 @@ func walkOpenCodeProviderFiles(dir, kind, extension string, subdirs []string, vi
 	return warnings
 }
 
-// Parse only the leading YAML block. An indented delimiter inside a YAML
+// Parse only the leading frontmatter block. An indented delimiter inside a YAML
 // scalar belongs to that scalar, and delimiters in the body are irrelevant.
 func openCodeMarkdownModel(data []byte) (string, error) {
 	newline := []byte{'\n'}
+	delimiter := []byte("---")
 	line, header, ok := bytes.Cut(bytes.TrimPrefix(data, utf8BOM), newline)
-	fence := func(line []byte) bool { return bytes.Equal(bytes.TrimRight(line, " \t\r"), []byte("---")) }
-	if !ok || !fence(line) {
+	tag, opening := bytes.CutPrefix(line, delimiter)
+	if !ok || !opening {
+		return "", nil
+	}
+	language := string(bytes.TrimSpace(tag))
+	if language != "" && language != "json" && !strings.EqualFold(language, "yaml") && !strings.EqualFold(language, "yml") {
 		return "", nil
 	}
 	offset := 0
 	for line := range bytes.SplitSeq(header, newline) {
-		if fence(line) {
+		if bytes.Equal(bytes.TrimRight(line, " \t\r"), delimiter) {
+			if language == "json" {
+				// JSON object keys are case-sensitive and only a string model counts.
+				var document map[string]json.RawMessage
+				if err := json.Unmarshal(header[:offset], &document); err != nil {
+					return "", err
+				}
+				var model string
+				if err := json.Unmarshal(document["model"], &model); err != nil {
+					return "", nil
+				}
+				return model, nil
+			}
 			var document struct {
 				Model any `yaml:"model"`
 			}
@@ -333,7 +380,7 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 		}
 		offset += len(line) + 1
 	}
-	return "", errors.New("unclosed YAML frontmatter")
+	return "", errors.New("unclosed frontmatter")
 }
 
 type providerConfigEdit struct {
