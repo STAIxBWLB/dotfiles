@@ -2,12 +2,14 @@ package remote
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -258,5 +260,71 @@ func TestSSHReuseKeepsRsyncRSH(t *testing.T) {
 	t.Setenv("RSYNC_RSH", "rsh")
 	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); slices.Contains(got, "-e") {
 		t.Fatalf("a non-ssh RSYNC_RSH is left alone: %v", got)
+	}
+}
+
+func TestSSHReuseConcurrentProcessesStartOneMaster(t *testing.T) {
+	a := testReuse(t)
+	// A second process: its own state, the same socket directory.
+	b := &sshReuse{dir: a.dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]*reuseEntry{}}
+	var mu sync.Mutex
+	live, starts := false, 0
+	alive := func(context.Context, []string) bool { mu.Lock(); defer mu.Unlock(); return live }
+	start := func(context.Context, []string) bool {
+		time.Sleep(50 * time.Millisecond) // the master authenticates
+		mu.Lock()
+		defer mu.Unlock()
+		starts++
+		live = true
+		return true
+	}
+	for _, s := range []*sshReuse{a, b} {
+		s.alive, s.start = alive, start
+	}
+	var wg sync.WaitGroup
+	for _, s := range []*sshReuse{a, b} {
+		wg.Add(1)
+		go func(s *sshReuse) { defer wg.Done(); s.ensure(context.Background(), "lab") }(s)
+	}
+	wg.Wait()
+	if starts != 1 {
+		t.Fatalf("two processes must start one master, not leak a second: %d", starts)
+	}
+}
+
+func TestSSHReuseFallsBackWhenMasterRefusesSession(t *testing.T) {
+	calls := 0
+	d := Deps{Exec: func(_ context.Context, argv []string, _ io.Reader, out, errOut io.Writer) (int, syscall.Signal, error) {
+		calls++
+		if slices.Contains(argv, "ControlMaster=no") {
+			// A master at MaxSessions refuses before the command starts.
+			fmt.Fprintln(errOut, "mux_client_request_session: session request failed: Session open refused by peer")
+			return 255, 0, nil
+		}
+		fmt.Fprint(out, "ok")
+		return 0, 0, nil
+	}}
+	d.reuse = testReuse(t)
+	d.reuse.hosts["lab"] = true
+	d.reuse.start = func(context.Context, []string) bool { return true }
+	got, err := d.capture(context.Background(), SSHArgv("lab", "true"), nil)
+	if err != nil || calls != 2 || !strings.Contains(got, "ok") {
+		t.Fatalf("a refused mux session must rerun as ordinary ssh and succeed: calls=%d out=%q err=%v", calls, got, err)
+	}
+}
+
+func TestSSHReuseOffNoteNamesNextStep(t *testing.T) {
+	base, err := os.MkdirTemp("/tmp", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(base)
+	dir := filepath.Join(base, fmt.Sprintf("dot-ssh-%d", os.Getuid()))
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = newSSHReuse(base, os.Getuid())
+	if err == nil || !strings.Contains(err.Error(), "chmod 700") || !strings.Contains(err.Error(), "remote.ssh_reuse to false") {
+		t.Fatalf("the reuse-off note must name how to fix it: %v", err)
 	}
 }

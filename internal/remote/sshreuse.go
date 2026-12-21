@@ -2,6 +2,8 @@ package remote
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -84,6 +86,25 @@ func (s *sshReuse) masterArgv(dest string) []string {
 		"-f", "-N", dest}
 }
 
+// lockDest takes an exclusive flock on dest's lock file in the socket
+// directory and returns its release. Without a lock file the start goes
+// ahead unlocked: the lock prevents a leaked duplicate, never a command.
+func (s *sshReuse) lockDest(dest string) func() {
+	sum := sha256.Sum256([]byte(dest))
+	f, err := os.OpenFile(filepath.Join(s.dir, hex.EncodeToString(sum[:8])+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return func() {}
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}
+}
+
 // checkArgv asks the master on dest's socket whether it is alive.
 func (s *sshReuse) checkArgv(dest string) []string {
 	return []string{"ssh", "-o", "ControlPath=" + filepath.Join(s.dir, "%C"), "-O", "check", dest}
@@ -111,6 +132,11 @@ func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
 		// would not join it: OpenSSH finds the socket taken, disables
 		// multiplexing and leaves a session-less -f -N connection that
 		// ControlPersist never ends. A failed start only means direct ssh.
+		// Another dot process may start the same master at the same moment.
+		// A per-destination file lock serializes check-then-start across
+		// processes, so the loser joins the winner's master.
+		unlock := s.lockDest(dest)
+		defer unlock()
 		if s.alive != nil && s.alive(ctx, s.checkArgv(dest)) {
 			e.ok = true
 			return
@@ -147,21 +173,21 @@ func (s *sshReuse) destOf(argv []string) string {
 func newSSHReuse(base string, uid int) (*sshReuse, error) {
 	dir := filepath.Join(base, fmt.Sprintf("dot-ssh-%d", uid))
 	if strings.ContainsAny(dir, " \t\n'\"\\$`;&|<>*?[]#~%") {
-		return nil, fmt.Errorf("ssh reuse is off: the socket directory %s holds a character ssh option strings cannot carry", dir)
+		return nil, fmt.Errorf("ssh reuse is off: the socket directory %s holds a character ssh option strings cannot carry. Set remote.ssh_reuse to false to silence this", dir)
 	}
 	if len(dir)+1+40+17 > sshReuseMax {
-		return nil, fmt.Errorf("ssh reuse is off: socket paths under %s would exceed %d bytes", dir, sshReuseMax)
+		return nil, fmt.Errorf("ssh reuse is off: socket paths under %s would exceed %d bytes. Set remote.ssh_reuse to false to silence this", dir, sshReuseMax)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
-		return nil, fmt.Errorf("ssh reuse is off: creating %s: %w", dir, err)
+		return nil, fmt.Errorf("ssh reuse is off: creating %s: %w. Make %s writable, or set remote.ssh_reuse to false", dir, err, base)
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return nil, fmt.Errorf("ssh reuse is off: %w", err)
+		return nil, fmt.Errorf("ssh reuse is off: %w. Remove %s, or set remote.ssh_reuse to false", err, dir)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o700 || !ok || int(st.Uid) != uid {
-		return nil, fmt.Errorf("ssh reuse is off: %s is not a directory private to this user", dir)
+		return nil, fmt.Errorf("ssh reuse is off: %s is not a directory private to this user. Remove it, or run chmod 700 %s if you own it, or set remote.ssh_reuse to false", dir, dir)
 	}
 	return &sshReuse{dir: dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]*reuseEntry{}}, nil
 }
@@ -227,10 +253,21 @@ func (s *sshReuse) namesExternal(argv []string) bool {
 // reuseExecer wraps an Execer so every command it starts goes through apply.
 func reuseExecer(s *sshReuse, next Execer) Execer {
 	return func(ctx context.Context, argv []string, in io.Reader, out, errOut io.Writer) (int, syscall.Signal, error) {
-		if dest := s.destOf(argv); dest != "" && s.ensure(ctx, dest) {
-			argv = s.apply(argv)
+		dest := s.destOf(argv)
+		if dest == "" || !s.ensure(ctx, dest) {
+			return next(ctx, argv, in, out, errOut)
 		}
-		return next(ctx, argv, in, out, errOut)
+		reused := s.apply(argv)
+		// A master at MaxSessions refuses the session before any remote
+		// command starts (OpenSSH mux client: "session request failed").
+		// That refusal is definite, so the command reruns once as ordinary
+		// ssh. Any other failure may follow dispatch and is never replayed.
+		tail := &tailWriter{w: errOut}
+		code, sig, err := next(ctx, reused, in, out, tail)
+		if code == 255 && sig == 0 && sessionRefused(tail.String()) && ctx.Err() == nil {
+			return next(ctx, argv, in, out, errOut)
+		}
+		return code, sig, err
 	}
 }
 
@@ -288,3 +325,29 @@ func ExternalMultiplexing(ctx context.Context, dest string) bool {
 	}
 	return false
 }
+
+// sessionRefused reports OpenSSH's mux client refusal of a new session, which
+// happens before the remote command starts.
+func sessionRefused(stderr string) bool {
+	return strings.Contains(stderr, "mux_client_request_session: session request failed") ||
+		strings.Contains(stderr, "Session open refused by peer")
+}
+
+// tailWriter passes writes through and keeps the last 4 KiB for inspection.
+type tailWriter struct {
+	w   io.Writer
+	buf []byte
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > 4096 {
+		t.buf = t.buf[len(t.buf)-4096:]
+	}
+	if t.w == nil {
+		return len(p), nil
+	}
+	return t.w.Write(p)
+}
+
+func (t *tailWriter) String() string { return string(t.buf) }
