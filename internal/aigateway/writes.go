@@ -342,7 +342,7 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		running, err := m.runningVersion(ctx, t)
 		var he *HTTPError
 		if errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
-			return res, fmt.Errorf("node %s or one of its connections has custom headers, and this token cannot read the running OmniRoute version (GET /api/system/version accepts only a dashboard session or a manage-scoped API key), so dot cannot confirm the headers survive. Change the URL in the OmniRoute dashboard", id)
+			return res, fmt.Errorf("node %s or one of its connections has custom headers, and this token cannot read the running OmniRoute version (GET /api/monitoring/health and /api/system/version both refused it), so dot cannot confirm the headers survive. Change the URL in the OmniRoute dashboard", id)
 		}
 		if running == "" || compareVersion(running, "3.8.55") < 0 {
 			shown := running
@@ -925,19 +925,25 @@ func normalJSON(v any) any {
 // (app/api/system/version/route.js). Any failure yields "", which callers
 // treat as unknown.
 // That handler uses the older isRequestAuthorized guard, so a scoped CLI
-// token gets 401 there; the error is returned so callers can say so.
+// token gets 401 there. The authenticated GET /api/monitoring/health
+// (app/api/monitoring/health/route.js, requireManagementAuth) accepts the
+// scoped token and returns "version", so it is asked first. The last error
+// is returned so callers can say so.
 // A value that is not exactly MAJOR.MINOR.PATCH counts as unknown.
 func (m *Manager) runningVersion(ctx context.Context, t Target) (string, error) {
-	v, err := m.api(ctx, t, http.MethodGet, "/api/system/version", nil)
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, probe := range []struct{ path, key string }{{"/api/monitoring/health", "version"}, {"/api/system/version", "current"}} {
+		v, err := m.api(ctx, t, http.MethodGet, probe.path, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		row, _ := v.(map[string]any)
+		if s := strings.TrimPrefix(str(row, probe.key), "v"); semverCore.MatchString(s) {
+			return s, nil
+		}
 	}
-	row, _ := v.(map[string]any)
-	s := strings.TrimPrefix(str(row, "current"), "v")
-	if !semverCore.MatchString(s) {
-		return "", nil
-	}
-	return s, nil
+	return "", lastErr
 }
 
 var semverCore = regexp.MustCompile(`^\d+\.\d+\.\d+$`)

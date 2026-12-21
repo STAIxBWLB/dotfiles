@@ -238,7 +238,18 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 			emit(map[string]any{"combos": combos})
-		case r.Method == "GET" && path == "/api/system/version":
+		case r.Method == "GET" && (path == "/api/system/version" || path == "/api/monitoring/health"):
+			// 3.8.55 refuses a scoped token on /api/system/version;
+			// "system-version-refused" mimics that.
+			if _, err := os.Stat(filepath.Join(dir, "system-version-refused")); err == nil && path == "/api/system/version" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			// "health-version-missing" mimics a health payload without version.
+			if _, err := os.Stat(filepath.Join(dir, "health-version-missing")); err == nil && path == "/api/monitoring/health" {
+				emit(map[string]any{"status": "healthy"})
+				return
+			}
 			// The fixture runs 3.8.55 unless "running-version" says
 			// otherwise; "unknown" answers 404 as a server without it.
 			v, err := os.ReadFile(filepath.Join(dir, "running-version"))
@@ -253,7 +264,7 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			emit(map[string]any{"current": strings.TrimSpace(string(v))})
+			emit(map[string]any{"current": strings.TrimSpace(string(v)), "version": strings.TrimSpace(string(v))})
 		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/") && func() bool {
 			_, err := os.Stat(filepath.Join(dir, "patch-status"))
 			return err == nil
@@ -1481,5 +1492,18 @@ func TestConnectionRowsNeedIdentity(t *testing.T) {
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"provider":"gpu1","isActive":true}]`, 0600)
 	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "without an id") {
 		t.Fatalf("a connection row without id must be refused: %v", err)
+	}
+}
+
+func TestNodeSetURLReadsVersionWithScopedToken(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"customHeaders":{"X-Conn":"own"}}}]`, 0600)
+	put(t, filepath.Join(f.dir, "system-version-refused"), "", 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err != nil {
+		t.Fatalf("the authenticated health route gives the version to a scoped token: %v", err)
+	}
+	put(t, filepath.Join(f.dir, "health-version-missing"), "", 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "cannot read the running OmniRoute version") {
+		t.Fatalf("with neither route giving a version the update must stop: %v", err)
 	}
 }
