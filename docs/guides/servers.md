@@ -397,6 +397,10 @@ seconds after its last session.
 - When the socket directory cannot be made private to you (another owner,
   wider permissions, a link) or its socket paths would be too long, dot says
   so on stderr and uses ordinary ssh.
+- A run with `--port` forwards opens its own connection: a forward opened
+  through a master would outlive the run.
+- When the master refuses another session (the server's `MaxSessions`, 10 by
+  default), that ssh exits 255 and dot reports it like any connection failure.
 - A command is never sent twice. If a multiplexed session fails after the
   command was dispatched (exit 255), dot reports the failure as it would
   without reuse; rerun the command after checking the host.

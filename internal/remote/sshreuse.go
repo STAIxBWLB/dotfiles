@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -83,6 +84,12 @@ func newSSHReuse(base string, uid int) (*sshReuse, error) {
 // multiplexing, comes back unchanged.
 func (s *sshReuse) apply(argv []string) []string {
 	if s == nil || len(argv) == 0 || s.namesExternal(argv) {
+		return argv
+	}
+	// A port forward opened through a master belongs to the master and would
+	// outlive the run by ControlPersist, so a run with -L uses its own
+	// connection.
+	if argv[0] == "ssh" && slices.Contains(argv, "-L") {
 		return argv
 	}
 	opts := s.options()

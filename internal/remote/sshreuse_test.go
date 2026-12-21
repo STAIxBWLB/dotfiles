@@ -151,3 +151,11 @@ func TestSSHReuseConcurrentStartsShareOneDir(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHReuseSkipsPortForwards(t *testing.T) {
+	s := testReuse(t)
+	argv := RunSSHArgv(Host{SSH: "lab"}, []int{8080}, "true")
+	if got := s.apply(argv); !slices.Equal(got, argv) {
+		t.Fatalf("a run with port forwards must not attach them to a persistent master: %v", got)
+	}
+}
