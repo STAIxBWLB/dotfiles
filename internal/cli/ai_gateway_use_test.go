@@ -34,7 +34,7 @@ func TestAIGatewayUsePublishesAndMoveRefreshesEndpoint(t *testing.T) {
 				}
 				health.Add(1)
 				fmt.Fprint(w, `{"status":"healthy"}`)
-			case "POST /v1/chat/completions":
+			case "POST /v1/chat/completions", "POST /chat/completions":
 				if r.Header.Get("Authorization") != "Bearer "+key {
 					t.Error("agent probe did not retain the configured key")
 				}
@@ -118,14 +118,14 @@ func TestAIGatewayUsePublishesAndMoveRefreshesEndpoint(t *testing.T) {
 		}
 	}
 	verifyEndpoint(target.URL + "/v1")
-	run("move", "local", "--url", next.URL+"/v1")
+	run("move", "local", "--url", next.URL)
 	verifyEndpoint(next.URL + "/v1")
 	if err := os.Remove(recordPath); err != nil {
 		t.Fatal(err)
 	}
 	verifyEndpoint(next.URL+"/v1", "--write")
 	patched, err := os.ReadFile(qwen)
-	if err != nil || string(patched) != strings.Replace(initial, alternate, next.URL+"/v1", 1) {
+	if err != nil || string(patched) != strings.Replace(initial, alternate, next.URL, 1) {
 		t.Fatalf("unexpected Qwen edits after switch and move: %s, %v", patched, err)
 	}
 	records, err := filepath.Glob(filepath.Join(filepath.Dir(recordPath), "changes", "*.json"))

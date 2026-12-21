@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -35,9 +36,17 @@ func (m *Manager) ResolveGateway(settings config.GatewaysConfig, requested strin
 		if err != nil {
 			return Target{}, err
 		}
-		requested = state.Use
+		return resolveGatewayChoice(settings, state.Use)
 	}
 	name, entry, err := settings.Resolve(requested)
+	return Target{Name: name, Entry: entry}, err
+}
+
+func resolveGatewayChoice(settings config.GatewaysConfig, choice string) (Target, error) {
+	if _, exists := settings.Entries[choice]; choice != "" && !exists {
+		return Target{}, fmt.Errorf("host gateway choice %q is no longer in ai.gateways. Run dot ai gateway use <name> with a configured name, or pass --gateway for a single command", choice)
+	}
+	name, entry, err := settings.Resolve(choice)
 	return Target{Name: name, Entry: entry}, err
 }
 
@@ -62,7 +71,10 @@ func planEndpoint(settings config.GatewaysConfig, target Target) (EndpointRecord
 		entries = append(entries, entry)
 	}
 	for _, entry := range entries {
-		for _, value := range gatewayURLs(entry) {
+		// Keep the configured URL for exact-match edits. Publish the
+		// inference base with a single trailing /v1 for consumers.
+		primary := strings.TrimSuffix(strings.TrimRight(entry.URL, "/"), "/v1") + "/v1"
+		for _, value := range append([]string{primary}, entry.AltURLs...) {
 			if err := config.ValidateGatewayEndpointURL(value); err != nil {
 				return EndpointRecord{}, err
 			}
@@ -75,8 +87,8 @@ func planEndpoint(settings config.GatewaysConfig, target Target) (EndpointRecord
 }
 
 // PlanEndpointRefresh checks the effective machine choice without publishing.
-// An explicit operation can proceed without a record when no choice is set.
-func (m *Manager) PlanEndpointRefresh(settings config.GatewaysConfig) (EndpointRecord, error) {
+// Explicit operations can proceed without publishing when the choice is absent or stale.
+func (m *Manager) PlanEndpointRefresh(settings config.GatewaysConfig, explicit bool) (EndpointRecord, error) {
 	state, err := m.readState()
 	if err != nil {
 		return EndpointRecord{}, err
@@ -84,11 +96,14 @@ func (m *Manager) PlanEndpointRefresh(settings config.GatewaysConfig) (EndpointR
 	if state.Use == "" && settings.Default == "" {
 		return EndpointRecord{}, nil
 	}
-	name, entry, err := settings.Resolve(state.Use)
+	if _, exists := settings.Entries[state.Use]; explicit && state.Use != "" && !exists {
+		return EndpointRecord{}, nil
+	}
+	target, err := resolveGatewayChoice(settings, state.Use)
 	if err != nil {
 		return EndpointRecord{}, err
 	}
-	return planEndpoint(settings, Target{Name: name, Entry: entry})
+	return planEndpoint(settings, target)
 }
 
 func (m *Manager) ReadEndpoint() (EndpointRecord, error) {
@@ -122,7 +137,7 @@ func (m *Manager) RefreshEndpoint(ctx context.Context, settings config.GatewaysC
 		return EndpointRecord{}, err
 	}
 	defer release()
-	record, err := m.PlanEndpointRefresh(settings)
+	record, err := m.PlanEndpointRefresh(settings, false)
 	if err != nil {
 		return EndpointRecord{}, err
 	}
@@ -134,7 +149,7 @@ func (m *Manager) RefreshEndpoint(ctx context.Context, settings config.GatewaysC
 
 // SetupWithEndpoint publishes the machine choice after successful enrollment.
 func (m *Manager) SetupWithEndpoint(ctx context.Context, settings config.GatewaysConfig, target Target, listen string, allowDowngrade bool) (string, error) {
-	record, err := m.PlanEndpointRefresh(settings)
+	record, err := m.PlanEndpointRefresh(settings, true)
 	if err != nil {
 		return "", err
 	}

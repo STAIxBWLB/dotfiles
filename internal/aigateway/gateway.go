@@ -174,6 +174,17 @@ func (m *Manager) writeState(state hostState) error {
 	return m.writeFile(filepath.Join(m.home, stateFile), append(data, '\n'), nil)
 }
 
+// Service operations own enrollment and lifecycle fields. Preserve the latest
+// machine choice when publishing a service snapshot after work has completed.
+func (m *Manager) writeServiceState(state hostState) error {
+	latest, err := m.readState()
+	if err != nil {
+		return err
+	}
+	state.Use = latest.Use
+	return m.writeState(state)
+}
+
 func (m *Manager) writeFile(path string, data []byte, owns func([]byte, []byte) bool) error {
 	root, err := os.OpenRoot(m.home)
 	if err != nil {
@@ -265,7 +276,7 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	if port == "" {
 		port = defaultPort
 	}
-	next := hostState{Use: prior.Use, Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
+	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
 	next.XDGConfigHome = prior.XDGConfigHome
 	if next.XDGConfigHome == nil {
 		xdg := strings.TrimSpace(config.XDGConfigHome())
@@ -297,7 +308,7 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	}
 	// Record enrollment before activation so a failed first launch is still
 	// manageable and a later start cannot bypass the selected bind.
-	if err := m.writeState(next); err != nil {
+	if err := m.writeServiceState(next); err != nil {
 		return installed.Detail, err
 	}
 	err = m.activate(ctx)
@@ -431,7 +442,7 @@ func (m *Manager) install(ctx context.Context, version string, state *hostState,
 	}
 	if persistPending && binary.Version != version && !state.InstallPending {
 		state.InstallPending = true
-		if err := m.writeState(*state); err != nil {
+		if err := m.writeServiceState(*state); err != nil {
 			return result, err
 		}
 	}

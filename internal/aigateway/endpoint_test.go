@@ -1,6 +1,7 @@
 package aigateway
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +14,7 @@ import (
 func TestMachineEndpointOrderAndPermissions(t *testing.T) {
 	m, _, _ := fixture(t, "linux")
 	settings := config.GatewaysConfig{Default: "lab", Fallback: []string{"lab", "local", "lab"}, Entries: map[string]config.GatewayConfig{
-		"lab": {URL: "https://lab.example/v1", AltURLs: []string{"https://alt.example/v1"}, Version: "3.8.53",
+		"lab": {URL: "https://lab.example/v1/", AltURLs: []string{"https://alt.example/v1"}, Version: "3.8.53",
 			TokenEnv: "OMNIROUTE_TOKEN_NEVER_IN_ENDPOINT", DataDir: filepath.Join(m.home, fixtureSecret)},
 		"local": {URL: "http://127.0.0.1:20128/v1", AltURLs: []string{"https://alt.example/v1"}, Version: "3.8.53"},
 	}}
@@ -110,5 +111,83 @@ func TestGatewaySetupPublishesAndPreservesChoice(t *testing.T) {
 	}
 	if name, err := m.EnrolledGateway("lab"); err != nil || name != "lab" {
 		t.Fatalf("explicit local lifecycle selection: %s, %v", name, err)
+	}
+}
+
+func TestGatewaySetupNormalizesPublishedEndpoint(t *testing.T) {
+	for _, suffix := range []string{"", "/", "/v1", "/v1/"} {
+		t.Run(suffix, func(t *testing.T) {
+			m, entry, _ := fixture(t, "linux")
+			const origin = "http://example.invalid:20128"
+			entry.URL = origin + suffix
+			entry.AltURLs = []string{origin + "/v1"}
+			settings := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": entry}}
+			if _, err := m.SetupWithEndpoint(t.Context(), settings, Target{Name: "lab", Entry: entry}, "192.0.2.10", false); err != nil {
+				t.Fatal(err)
+			}
+			record, err := m.ReadEndpoint()
+			if err != nil || !slices.Equal(record.URLs, []string{origin + "/v1"}) {
+				t.Fatalf("setup publication: %+v, %v", record, err)
+			}
+		})
+	}
+}
+
+func TestGatewayRemovedHostChoiceReportsRecovery(t *testing.T) {
+	m, entry, _ := fixture(t, "linux")
+	settings := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": entry}}
+	if err := m.writeState(hostState{Use: "former"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.ResolveGateway(settings, "")
+	if err == nil || !strings.Contains(err.Error(), `host gateway choice "former" is no longer in ai.gateways`) ||
+		!strings.Contains(err.Error(), "dot ai gateway use <name>") || !strings.Contains(err.Error(), "--gateway") {
+		t.Fatalf("missing recovery for removed host gateway: %v", err)
+	}
+	if target, err := m.ResolveGateway(settings, "lab"); err != nil || target.Name != "lab" {
+		t.Fatalf("explicit selection with removed host choice: %+v, %v", target, err)
+	}
+	if _, publishErr := m.RefreshEndpoint(t.Context(), settings); publishErr == nil || publishErr.Error() != err.Error() {
+		t.Fatalf("endpoint refresh reported a different recovery: %v", publishErr)
+	}
+	if _, err := m.SetupWithEndpoint(t.Context(), settings, Target{Name: "lab", Entry: entry}, "192.0.2.10", false); err != nil {
+		t.Fatalf("explicit setup with removed host choice: %v", err)
+	}
+	state, err := m.readState()
+	if err != nil || state.Gateway != "lab" || state.Use != "former" {
+		t.Fatalf("explicit setup changed the host choice: %+v, %v", state, err)
+	}
+	if _, err := m.ReadEndpoint(); err == nil {
+		t.Fatal("explicit setup published an endpoint for a missing host choice")
+	}
+}
+
+func TestGatewaySetupKeepsChoiceWrittenDuringActivation(t *testing.T) {
+	m, entry, _ := fixture(t, "linux")
+	settings := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{
+		"lab": entry, "remote": {URL: "https://remote.example/v1", Version: entry.Version},
+	}}
+	transport := m.healthClient.Transport
+	m.healthClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		state, err := m.readState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Use = "remote"
+		if err := m.writeState(state); err != nil {
+			t.Fatal(err)
+		}
+		return transport.RoundTrip(req)
+	})
+	if _, err := m.SetupWithEndpoint(t.Context(), settings, Target{Name: "lab", Entry: entry}, "192.0.2.10", false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := m.readState()
+	if err != nil || !state.RunsHere || state.Gateway != "lab" || state.Use != "remote" || len(state.Events) != 1 {
+		t.Fatalf("setup lost enrollment or newer selection: %+v, %v", state, err)
+	}
+	record, err := m.ReadEndpoint()
+	if err != nil || record.Gateway != "remote" {
+		t.Fatalf("setup published a stale selection: %+v, %v", record, err)
 	}
 }

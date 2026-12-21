@@ -70,3 +70,20 @@ func TestGatewayUseRollsBackChoiceIfEndpointFails(t *testing.T) {
 		t.Fatalf("endpoint failure left a machine choice: %v", err)
 	}
 }
+
+func TestGatewayUseWritesAreDocumented(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "BOUNDARIES.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(raw), "- `dot ai gateway use`")
+	if !found {
+		t.Fatal("BOUNDARIES.md has no gateway use entry")
+	}
+	entry, _, _ := strings.Cut(section, "\n- ")
+	for _, field := range []string{"`model.baseUrl`", "`baseUrl`", "pi provider/model", "`base_url`", "`options.baseURL`", "`state.json`", "`endpoint.json`"} {
+		if !strings.Contains(entry, field) {
+			t.Errorf("gateway use boundary omits %s", field)
+		}
+	}
+}

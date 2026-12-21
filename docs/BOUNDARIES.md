@@ -221,6 +221,13 @@ Dot-owned state trees:
   atomic writes and owner-only backups beside the targets. The replacement
   flows can also update the selected location-map entries and run a model
   probe after successful writes.
+- `dot ai gateway use` can update Qwen `model.baseUrl` and `modelProviders`
+  entry `baseUrl`, pi provider/model `baseUrl`, jcode provider `base_url`,
+  and V1 OpenCode provider `options.baseURL`. It changes exact matches to
+  other configured gateways' URLs or alternate URLs. Each changed config
+  is replaced atomically, with an owner-only recovery copy beside the target.
+  The command writes a change record under `ai/gateway/changes/`, the local
+  gateway choice in `state.json`, and the published URLs in `endpoint.json`.
 - `~/.local/share/dotfiles/ai/models.json` is the only state file written
   by `dot ai models --probe`. It stores machine-local observations and
   the last 50 changes, outside the AI backup and sync sets. It contains

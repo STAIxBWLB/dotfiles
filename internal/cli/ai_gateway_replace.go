@@ -87,7 +87,7 @@ func runAIGatewayReplacement(cmd *cobra.Command, args []string) error {
 		if edit.GatewayFile == "" {
 			edit.GatewayFile = statePathFor(aiStateHomeOverride(cmd))
 		}
-		endpoint, err := m.PlanEndpointRefresh(settings)
+		endpoint, err := m.PlanEndpointRefresh(settings, true)
 		if err != nil {
 			return err
 		}
