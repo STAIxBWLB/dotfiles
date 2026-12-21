@@ -272,18 +272,36 @@ func TestGatewayDowngradePreviewMatchesInstallAndSetup(t *testing.T) {
 	m, entry, calls := fixture(t, "linux")
 	ctx := t.Context()
 	const listen = "192.0.2.10"
+	older := entry
+	older.Version = "3.8.52"
+	matchInstallRefusal := func(name string, allow bool, want string) {
+		t.Helper()
+		_, previewErr := m.PreviewInstall(ctx, name, older.Version, allow)
+		_, installErr := m.Install(ctx, name, entry, older.Version, allow)
+		if previewErr == nil || installErr == nil || !strings.Contains(installErr.Error(), want) ||
+			previewErr.Error() != installErr.Error() {
+			t.Fatalf("expected %q; preview: %v, install: %v", want, previewErr, installErr)
+		}
+		if got := load(t, calls); got != "" {
+			t.Fatalf("preview or refused install made a write-side call: %s", got)
+		}
+	}
+	if _, err := m.Install(ctx, "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	put(t, calls, "", 0600)
+	matchInstallRefusal("lab", false, "existing OmniRoute is not enrolled")
+	matchInstallRefusal("lab", true, "existing OmniRoute is not enrolled")
 	if _, err := m.Setup(ctx, "lab", entry, listen, false); err != nil {
 		t.Fatal(err)
 	}
 	put(t, calls, "", 0600)
-	older := entry
-	older.Version = "3.8.52"
+	matchInstallRefusal("other", true, "another gateway is enrolled")
 	_, refusal := m.PreviewVersionTransition(ctx, older.Version, false)
-	_, installErr := m.Install(ctx, "lab", entry, older.Version, false)
+	matchInstallRefusal("lab", false, "requested OmniRoute version is a downgrade")
 	_, setupErr := m.Setup(ctx, "lab", older, listen, false)
-	if refusal == nil || installErr == nil || setupErr == nil ||
-		installErr.Error() != refusal.Error() || setupErr.Error() != refusal.Error() {
-		t.Fatalf("refusals differ: preview %v, install %v, setup %v", refusal, installErr, setupErr)
+	if refusal == nil || setupErr == nil || setupErr.Error() != refusal.Error() {
+		t.Fatalf("refusals differ: preview %v, setup %v", refusal, setupErr)
 	}
 	for _, tc := range []struct {
 		version string

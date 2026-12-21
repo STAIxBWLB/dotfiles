@@ -102,7 +102,12 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 				version = entry.Version
 			}
 			allowDowngrade, _ := cmd.Flags().GetBool("allow-downgrade")
-			downgrade, err := m.PreviewVersionTransition(cmd.Context(), version, allowDowngrade)
+			var downgrade bool
+			if action == "install" {
+				downgrade, err = m.PreviewInstall(cmd.Context(), name, version, allowDowngrade)
+			} else {
+				downgrade, err = m.PreviewVersionTransition(cmd.Context(), version, allowDowngrade)
+			}
 			if err != nil {
 				return err
 			}
