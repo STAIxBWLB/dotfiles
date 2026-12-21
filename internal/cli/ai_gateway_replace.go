@@ -19,6 +19,7 @@ func addAIGatewayReplacementCmds(group *cobra.Command) {
 	server.Flags().String("url", "", "replacement node URL")
 	server.Flags().String("location", "", "new label for the node's existing location entries")
 	server.Flags().Bool("drop-from-combos", false, "remove the node from combos instead of changing its URL")
+	server.MarkFlagsMutuallyExclusive("url", "drop-from-combos")
 	model := &cobra.Command{Use: "replace-model <old-model-id> <new-model-id>", Short: "Replace a model in combos and agent configs",
 		Example: "dot ai gateway replace-model g1/old g1/new --dry-run",
 		Args:    cobra.ExactArgs(2), RunE: runAIGatewayReplacement}
@@ -64,6 +65,7 @@ func runAIGatewayReplacement(cmd *cobra.Command, args []string) error {
 		}
 	case "replace-model":
 		request.New, edit.New = args[1], args[1]
+		edit.GatewayURL = gateway.Entry.URL
 		edit.Name, _ = cmd.Flags().GetString("name")
 		if cmd.Flags().Changed("name") && strings.TrimSpace(edit.Name) == "" {
 			return errors.New("replacement name is empty. Pass a nonempty display name")
@@ -122,6 +124,9 @@ func runAIGatewayReplacement(cmd *cobra.Command, args []string) error {
 		} else {
 			p.Line("Edit %s %s", modelCell(field.File), modelCell(field.Field))
 		}
+	}
+	for _, field := range clientPlan.Skipped {
+		p.Line("Skip %s %s %s (does not use the selected gateway)", field.Agent, modelCell(field.File), modelCell(field.Field))
 	}
 	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
 		p.Line("Dry run complete.")
@@ -193,7 +198,7 @@ func gatewayProbeMismatches(edit aimodels.GatewayEditRequest, modelLocation stri
 		model, location := row.ConfiguredModel, row.Location
 		switch edit.Action {
 		case "replace-model":
-			if model == edit.Old {
+			if model == edit.Old && targets[i].BaseURL == edit.GatewayURL {
 				model = edit.New
 				if modelLocation != "" && (row.LocationKey == "" || row.LocationKey == edit.Old) {
 					location = modelLocation

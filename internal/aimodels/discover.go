@@ -347,6 +347,22 @@ func discoverQwen(dir string) ([]Target, error) {
 	if settings.Model.Name == "" {
 		return nil, nil
 	}
+	entry := qwenSelectedEntry(settings)
+	target := Target{
+		Agent: "qwen", Model: settings.Model.Name, Source: path,
+		BaseURL: settings.endpoint(entry.BaseURL), Label: entry.Name,
+		Key: KeySource{Env: entry.EnvKey, Literal: entry.APIKey},
+	}
+	if target.Key.Env != "" {
+		target.Key.DotEnv = filepath.Join(dir, ".env")
+	}
+	if target.BaseURL == "" {
+		return nil, nil
+	}
+	return []Target{target}, nil
+}
+
+func qwenSelectedEntry(settings qwenSettings) qwenProvider {
 	// The entry is the one qwen-code picks: the model id and the persisted
 	// endpoint name it, and the selected auth type chooses between entries of
 	// the same id. Both walks are in file order, the order qwen-code's
@@ -391,22 +407,10 @@ func discoverQwen(dir string) ([]Target, error) {
 			chosen = 0
 		}
 	}
-	var entry qwenProvider
 	if chosen >= 0 {
-		entry = candidates[chosen].entry
+		return candidates[chosen].entry
 	}
-	target := Target{
-		Agent: "qwen", Model: settings.Model.Name, Source: path,
-		BaseURL: settings.endpoint(entry.BaseURL), Label: entry.Name,
-		Key: KeySource{Env: entry.EnvKey, Literal: entry.APIKey},
-	}
-	if target.Key.Env != "" {
-		target.Key.DotEnv = filepath.Join(dir, ".env")
-	}
-	if target.BaseURL == "" {
-		return nil, nil
-	}
-	return []Target{target}, nil
+	return qwenProvider{}
 }
 
 type piSettings struct {

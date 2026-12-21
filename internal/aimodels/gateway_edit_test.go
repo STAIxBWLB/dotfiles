@@ -3,14 +3,14 @@ package aimodels
 import (
 	"context"
 	"errors"
-
 	"os"
 	"path/filepath"
 	"slices"
-
 	"strings"
 	"testing"
 )
+
+const gatewayModelFixtureURL = "https://old.example/v1"
 
 func writeGatewayFixture(t *testing.T, home, name, content string) string {
 	t.Helper()
@@ -36,11 +36,11 @@ func readGatewayFixture(t *testing.T, file string) string {
 func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	home := t.TempDir()
 	files := map[string]string{
-		".qwen/settings.json":                "{\n // keep me\n \"model\":{\"name\":\"g/old\"},\"modelProviders\":{\"openai\":[{\"id\":\"g/old\",\"apiKey\":\"fixture-secret\"}]}}",
+		".qwen/settings.json":                "{\n // keep me\n \"model\":{\"name\":\"g/old\"},\"modelProviders\":{\"openai\":[{\"id\":\"g/old\",\"baseUrl\":\"https://old.example/v1\",\"apiKey\":\"fixture-secret\"}]}}",
 		".pi/agent/settings.json":            `{"defaultProvider":"gateway","defaultModel":"g/old"}`,
 		".pi/agent/models.json":              `{"providers":{"gateway":{"baseUrl":"https://old.example/v1","models":[{"id":"g/old"}]}}}`,
-		".jcode/config.toml":                 "[provider]\ndefault_model = 'g/old' # keep me\n[providers.g]\ndefault_model = 'g/old'\n[[providers.g.models]]\nid = 'g/old'\n",
-		".config/opencode/opencode.jsonc":    "{ // keep me\n \"model\":\"gateway/g/old\",\"small_model\":\"gateway/g/old\",\"agent\":{\"build\":{\"model\":\"gateway/g/old\"}}}",
+		".jcode/config.toml":                 "[provider]\ndefault_provider = 'g'\ndefault_model = 'g/old' # keep me\n[providers.g]\nbase_url = 'https://old.example/v1'\ndefault_model = 'g/old'\n[[providers.g.models]]\nid = 'g/old'\n",
+		".config/opencode/opencode.jsonc":    "{ // keep me\n \"model\":\"gateway/g/old\",\"small_model\":\"gateway/g/old\",\"agent\":{\"build\":{\"model\":\"gateway/g/old\"}},\"provider\":{\"gateway\":{\"options\":{\"baseURL\":\"https://old.example/v1\"},\"models\":{\"g/new\":{}}}}}",
 		".config/dotfiles/ai-locations.yaml": "locations:\n  g/old:\n    location: Lab\n    name: Old\n",
 	}
 	for file, original := range files {
@@ -49,7 +49,7 @@ func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	opts := Options{Home: home, LocationFile: filepath.Join(home, ".config/dotfiles/ai-locations.yaml")}
 	ctx := context.Background()
 	plan, err := PlanGatewayEdits(ctx, opts, func(string) string { return "" }, GatewayEditRequest{
-		Action: "replace-model", Old: "g/old", New: "g/new", Name: "New name",
+		Action: "replace-model", Old: "g/old", New: "g/new", Name: "New name", GatewayURL: gatewayModelFixtureURL,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +81,100 @@ func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	loc := readGatewayFixture(t, opts.LocationFile)
 	if !strings.Contains(loc, "Lab") || !strings.Contains(loc, "New name") {
 		t.Fatalf("location/display-name move did not apply: %s", loc)
+	}
+}
+
+func TestGatewayReplaceModelSkipsRoutesOnOtherEndpoints(t *testing.T) {
+	home := t.TempDir()
+	fixtures := map[string]string{
+		".qwen/settings.json":     `{"model":{"name":"g/old"},"modelProviders":{"openai":[{"id":"g/old","baseUrl":"https://old.example/v1/other"}]}}`,
+		".pi/agent/settings.json": `{"defaultProvider":"override","defaultModel":"g/old"}`,
+		".pi/agent/models.json": `{"providers":{
+ "override":{"baseUrl":"https://old.example/v1","models":[{"id":"g/old","baseUrl":"https://other.example/v1"}]},
+ "external":{"baseUrl":"https://other.example/v1","models":[{"id":"g/old"}]}
+}}`,
+		".jcode/config.toml": "[provider]\ndefault_provider = 'other'\ndefault_model = 'g/old'\n[providers.other]\nbase_url = 'https://other.example/v1'\ndefault_model = 'g/old'\n[[providers.other.models]]\nid = 'g/old'\n",
+		".config/opencode/config.json": `{
+ "model":"gateway/alias","agent":{"review":{"model":"gateway/g/old"}},
+ "provider":{"gateway":{"options":{"baseURL":"https://old.example/v1"},"models":{"alias":{"id":"g/old"}}}}
+}`,
+		".config/opencode/opencode.jsonc": `{"provider":{"gateway":{"options":{"baseURL":"https://other.example/v1"}}}}`,
+	}
+	for file, data := range fixtures {
+		writeGatewayFixture(t, home, file, data)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: filepath.Join(home, "locations.yaml")},
+		func(string) string { return "" }, GatewayEditRequest{Action: "replace-model", Old: "g/old", New: "g/new", GatewayURL: gatewayModelFixtureURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []GatewaySkippedField{
+		{"qwen", ".qwen/settings.json", "/model/name"},
+		{"qwen", ".qwen/settings.json", "/modelProviders/openai/0/id"},
+		{"pi", ".pi/agent/models.json", "/providers/external/models/0/id"},
+		{"pi", ".pi/agent/models.json", "/providers/override/models/0/id"},
+		{"pi", ".pi/agent/settings.json", "/defaultModel"},
+		{"jcode", ".jcode/config.toml", "/provider/default_model"},
+		{"jcode", ".jcode/config.toml", "/providers/other/default_model"},
+		{"jcode", ".jcode/config.toml", "/providers/other/models/0/id"},
+		{"opencode", ".config/opencode/config.json", "/provider/gateway/models/alias/id"},
+		{"opencode", ".config/opencode/config.json", "/model"},
+		{"opencode", ".config/opencode/config.json", "/agent/review/model"},
+	}
+	for i := range want {
+		want[i].File = filepath.Join(home, want[i].File)
+	}
+	if len(plan.Fields) != 0 || !slices.Equal(plan.Skipped, want) {
+		t.Fatalf("edits = %+v, skips = %+v, want %+v", plan.Fields, plan.Skipped, want)
+	}
+	if files, err := ApplyGatewayEdits(t.Context(), plan); err != nil || len(files) != 0 {
+		t.Fatalf("skipped entries produced file changes: %v, %v", files, err)
+	}
+	for file, original := range fixtures {
+		if got := readGatewayFixture(t, filepath.Join(home, file)); got != original {
+			t.Errorf("changed bytes for skipped %s: %s", file, got)
+		}
+	}
+}
+
+func TestGatewayReplaceModelFollowsOpenCodeModelIDs(t *testing.T) {
+	home := t.TempDir()
+	opts := Options{Home: home, LocationFile: filepath.Join(home, "locations.yaml")}
+	env := func(string) string { return "" }
+	const main = `{"model":"gateway/coding","small_model":"unqualified","agent":{"build":{"model":"gateway/coding"}}}`
+	mainPath := writeGatewayFixture(t, home, ".config/opencode/config.json", main)
+	const models = `{"provider":{"gateway":{"options":{"baseURL":"https://old.example/v1"},"models":{"coding":{"id":"g/old"}}}}}`
+	modelPath := writeGatewayFixture(t, home, ".config/opencode/opencode.jsonc", models)
+	request := GatewayEditRequest{Action: "replace-model", Old: "g/old", New: "g/new", GatewayURL: gatewayModelFixtureURL}
+
+	plan, err := PlanGatewayEdits(t.Context(), opts, env, request)
+	want := GatewayField{File: modelPath, Field: "/provider/gateway/models/coding/id"}
+	if err != nil || !slices.Equal(plan.Fields, []GatewayField{want}) {
+		t.Fatalf("mapped edit: got %+v, %v", plan.Fields, err)
+	}
+	if _, err := ApplyGatewayEdits(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := discoverOpencode(home, env)
+	if err != nil || len(targets) != 1 || targets[0].Model != request.New {
+		t.Fatalf("discovered OpenCode route: %+v, %v", targets, err)
+	}
+	if got := readGatewayFixture(t, mainPath); got != main {
+		t.Fatal("stable OpenCode references changed")
+	}
+
+	const dangling = `{"model":"gateway/g/old","provider":{"gateway":{"options":{"baseURL":"https://old.example/v1"},"models":{"g/old":{}}}}}`
+	for _, destination := range []string{"", `,"g/new":{"id":"different"}`} {
+		source := strings.Replace(dangling, `"g/old":{}`, `"g/old":{}`+destination, 1)
+		writeGatewayFixture(t, home, ".config/opencode/opencode.jsonc", source)
+		_, err := PlanGatewayEdits(t.Context(), opts, env, request)
+		if err == nil || !strings.Contains(err.Error(), modelPath+" /model") ||
+			!strings.Contains(err.Error(), "/provider/gateway/models/g~1new") {
+			t.Fatalf("expected named OpenCode entry refusal, got %v", err)
+		}
+		if got := readGatewayFixture(t, modelPath); got != source {
+			t.Fatal("refusal changed the OpenCode config")
+		}
 	}
 }
 
@@ -195,10 +289,11 @@ func TestGatewayEditPlanRefusesUnsafeInputs(t *testing.T) {
 		{name: "agent config directory", file: ".qwen/settings.json", directory: true, want: "regular file"},
 		{name: "unreadable JSON", file: ".qwen/settings.json", content: "{", want: "config did not parse"},
 		{name: "unreadable TOML", file: ".jcode/config.toml", content: "[missing", want: "config did not parse"},
-		{name: "inline TOML change unsupported", file: ".jcode/config.toml", content: "provider = { default_model = 'old' }", want: "missing or ambiguous"},
-		{name: "read-only agent", file: ".qwen/settings.json", content: `{"model":{"name":"old"}}`, readOnly: true, want: "writable regular file"},
+		{name: "invalid Qwen route", file: ".qwen/settings.json", content: `{"model":{"name":"old","baseUrl":42}}`, want: "config did not parse"},
+		{name: "inline TOML change unsupported", file: ".jcode/config.toml", content: "provider = { default_provider = 'g', default_model = 'old' }\n[providers.g]\nbase_url = 'https://old.example/v1'", want: "missing or ambiguous"},
+		{name: "read-only agent", file: ".qwen/settings.json", content: `{"model":{"name":"old","baseUrl":"https://old.example/v1"}}`, readOnly: true, want: "writable regular file"},
 		{name: "OpenCode outside V1", file: ".config/opencode/opencode.json", content: `{"agents":{}}`, want: "agents"},
-		{name: "read-only OpenCode", file: ".config/opencode/opencode.json", content: `{"model":"agent/old"}`, readOnly: true, want: "writable regular file"},
+		{name: "read-only OpenCode", file: ".config/opencode/opencode.json", content: `{"model":"agent/old","provider":{"agent":{"options":{"baseURL":"https://old.example/v1"},"models":{"new":{}}}}}`, readOnly: true, want: "writable regular file"},
 		{name: "invalid location map", file: ".config/dotfiles/ai-locations.yaml", content: "locations: x", want: "invalid location map"},
 		{name: "duplicate location key", file: ".config/dotfiles/ai-locations.yaml", content: "locations: {old: Lab, new: Rack}", want: "already contains"},
 		{name: "aliased location key", file: ".config/dotfiles/ai-locations.yaml", content: "locations:\n  &old old: Lab\n  fallback: *old\n", want: "shared through"},
@@ -239,7 +334,7 @@ func TestGatewayEditPlanRefusesUnsafeInputs(t *testing.T) {
 			}
 			_, err := PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{
 				Action: action, Old: "old", New: "new", Name: tc.nameFlag, Location: tc.location, LocationKeys: []string{"old"},
-				Gateway: "lab", GatewayFile: filepath.Join(home, ".config/dotfiles/config.yaml"),
+				Gateway: "lab", GatewayURL: gatewayModelFixtureURL, GatewayFile: filepath.Join(home, ".config/dotfiles/config.yaml"),
 			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
@@ -294,7 +389,7 @@ func TestGatewayApplyChecksOriginalBytesAndPaths(t *testing.T) {
 	for _, change := range []string{"bytes", "symlink"} {
 		t.Run(change, func(t *testing.T) {
 			home := t.TempDir()
-			original := `{"model":{"name":"old"}}`
+			original := `{"model":{"name":"old","baseUrl":"https://old.example/v1"}}`
 			target := writeGatewayFixture(t, home, "config-data/qwen.json", original)
 			path := filepath.Join(home, ".qwen/settings.json")
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -304,7 +399,7 @@ func TestGatewayApplyChecksOriginalBytesAndPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: filepath.Join(home, "missing.yaml")}, func(string) string { return "" }, GatewayEditRequest{
-				Action: "replace-model", Old: "old", New: "new",
+				Action: "replace-model", Old: "old", New: "new", GatewayURL: gatewayModelFixtureURL,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -332,9 +427,9 @@ func TestGatewayApplyChecksOriginalBytesAndPaths(t *testing.T) {
 
 func TestGatewayApplyRefusesLockedTarget(t *testing.T) {
 	home := t.TempDir()
-	path := writeGatewayFixture(t, home, ".qwen/settings.json", `{"model":{"name":"old"}}`)
+	path := writeGatewayFixture(t, home, ".qwen/settings.json", `{"model":{"name":"old","baseUrl":"https://old.example/v1"}}`)
 	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: filepath.Join(home, "missing.yaml")}, func(string) string { return "" }, GatewayEditRequest{
-		Action: "replace-model", Old: "old", New: "new",
+		Action: "replace-model", Old: "old", New: "new", GatewayURL: gatewayModelFixtureURL,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +534,9 @@ func TestGatewayReplacementLeavesOpenCodeMarkdownDiagnosticsIntact(t *testing.T)
 	if err := os.Symlink(loop, loop); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{Action: "replace-model", Old: "old", New: "new"})
+	plan, err := PlanGatewayEdits(t.Context(), opts, env, GatewayEditRequest{
+		Action: "replace-model", Old: "old", New: "new", GatewayURL: "https://gateway.example",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

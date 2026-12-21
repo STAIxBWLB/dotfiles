@@ -19,10 +19,10 @@ import (
 
 // GatewayEditRequest names the references a migration can change.
 type GatewayEditRequest struct {
-	Action, Old, New     string
-	Location, Name       string
-	LocationKeys         []string
-	Gateway, GatewayFile string
+	Action, Old, New                 string
+	Location, Name                   string
+	LocationKeys                     []string
+	Gateway, GatewayURL, GatewayFile string
 }
 
 // GatewayField identifies a planned edit or a key reference to check. Values
@@ -32,9 +32,14 @@ type GatewayField struct {
 	KeyReference bool
 }
 
+type GatewaySkippedField struct {
+	Agent, File, Field string
+}
+
 type GatewayEditPlan struct {
 	ModelLocation            string
 	Fields                   []GatewayField
+	Skipped                  []GatewaySkippedField
 	files                    []providerConfigEdit
 	newMap                   *locationMap
 	newMapFile, newMapTarget string
@@ -45,12 +50,14 @@ type GatewayFileChange struct {
 }
 
 type gatewayConfigReader struct {
+	agent   string
 	path    string
 	data    []byte
 	dialect configDialect
 	request GatewayEditRequest
 	edits   []configValueEdit
 	keys    []GatewayField
+	skipped []GatewaySkippedField
 }
 
 func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) string, request GatewayEditRequest) (GatewayEditPlan, error) {
@@ -68,14 +75,15 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 	}
 	if request.Action != "replace-server" {
 		files := []struct {
-			variable, fallback, name string
-			dialect                  configDialect
+			agent, variable, fallback, name string
+			dialect                         configDialect
 		}{
-			{"QWEN_HOME", ".qwen", "settings.json", qwenJSON},
-			{"PI_CODING_AGENT_DIR", ".pi/agent", "settings.json", piConfigJSON},
-			{"PI_CODING_AGENT_DIR", ".pi/agent", "models.json", piConfigJSON},
-			{"JCODE_HOME", ".jcode", "config.toml", jcodeTOML},
+			{"qwen", "QWEN_HOME", ".qwen", "settings.json", qwenJSON},
+			{"pi", "PI_CODING_AGENT_DIR", ".pi/agent", "models.json", piConfigJSON},
+			{"pi", "PI_CODING_AGENT_DIR", ".pi/agent", "settings.json", piConfigJSON},
+			{"jcode", "JCODE_HOME", ".jcode", "config.toml", jcodeTOML},
 		}
+		var piProviders map[string]any
 		for _, item := range files {
 			if request.Action == "move" && item.variable == "PI_CODING_AGENT_DIR" && item.name == "settings.json" {
 				continue
@@ -92,8 +100,8 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 			if !present {
 				continue
 			}
-			reader := gatewayConfigReader{path: path, data: data, dialect: item.dialect, request: request}
-			if err := reader.plan(&plan); err != nil {
+			reader := gatewayConfigReader{agent: item.agent, path: path, data: data, dialect: item.dialect, request: request}
+			if err := reader.plan(&plan, &piProviders); err != nil {
 				return plan, err
 			}
 		}
@@ -107,8 +115,10 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 	return plan, validateProviderTargets(plan.files)
 }
 
-func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
+func (r *gatewayConfigReader) plan(plan *GatewayEditPlan, piProviders *map[string]any) error {
 	var root map[string]any
+	var qwen qwenSettings
+	model := r.request.Action == "replace-model"
 	if r.dialect == jcodeTOML {
 		if toml.Unmarshal(r.data, &root) != nil {
 			return configNameError(r.path, errConfigSyntax)
@@ -118,13 +128,16 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 		if err != nil || json.Unmarshal(doc, &root) != nil || root == nil {
 			return configNameError(r.path, errConfigSyntax)
 		}
+		if model && r.dialect == qwenJSON && json.Unmarshal(doc, &qwen) != nil {
+			return configNameError(r.path, errConfigSyntax)
+		}
 	}
-	model := r.request.Action == "replace-model"
 	switch r.dialect {
 	case qwenJSON:
 		main := gatewayObject(root["model"])
 		if model {
-			r.match(main, []string{"model"}, "name")
+			entry := qwenSelectedEntry(qwen)
+			r.matchModel(main, []string{"model"}, "name", qwen.endpoint(entry.BaseURL))
 		} else if r.match(main, []string{"model"}, "baseUrl") {
 			r.key(gatewayObject(gatewayObject(root["security"])["auth"]), []string{"security", "auth"}, "apiKey", "envKey")
 		}
@@ -134,7 +147,7 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 				row := gatewayObject(entry)
 				path := []string{"modelProviders", family, strconv.Itoa(i)}
 				if model {
-					r.match(row, path, "id")
+					r.matchModel(row, path, "id", qwen.endpoint(gatewayString(row, "baseUrl")))
 				} else if r.match(row, path, "baseUrl") {
 					r.key(row, path, "apiKey", "envKey")
 				}
@@ -142,19 +155,31 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 		}
 	case piConfigJSON:
 		if filepath.Base(r.path) == "settings.json" {
-			r.match(root, nil, "defaultModel")
+			entry := gatewayObject((*piProviders)[gatewayString(root, "defaultProvider")])
+			endpoint := gatewayString(entry, "baseUrl")
+			for _, row := range gatewayArray(entry["models"]) {
+				item := gatewayObject(row)
+				if gatewayString(item, "id") == r.request.Old {
+					endpoint = piModelURL(item, endpoint)
+					break
+				}
+			}
+			r.matchModel(root, nil, "defaultModel", endpoint)
 		} else {
 			providers := gatewayObject(root["providers"])
+			*piProviders = providers
 			for _, provider := range slices.Sorted(maps.Keys(providers)) {
 				entry := gatewayObject(providers[provider])
 				path := []string{"providers", provider}
 				changed := !model && r.match(entry, path, "baseUrl")
 				for i, row := range gatewayArray(entry["models"]) {
-					field := "baseUrl"
+					item := gatewayObject(row)
+					modelPath := append(slices.Clone(path), "models", strconv.Itoa(i))
 					if model {
-						field = "id"
+						r.matchModel(item, modelPath, "id", piModelURL(item, gatewayString(entry, "baseUrl")))
+					} else {
+						changed = r.match(item, modelPath, "baseUrl") || changed
 					}
-					changed = r.match(gatewayObject(row), append(slices.Clone(path), "models", strconv.Itoa(i)), field) || changed
 				}
 				if !model && changed {
 					r.key(entry, path, "apiKey")
@@ -162,17 +187,20 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 			}
 		}
 	case jcodeTOML:
-		if model {
-			r.match(gatewayObject(root["provider"]), []string{"provider"}, "default_model")
-		}
 		providers := gatewayObject(root["providers"])
+		if model {
+			selected := gatewayObject(root["provider"])
+			entry := gatewayObject(providers[gatewayString(selected, "default_provider")])
+			r.matchModel(selected, []string{"provider"}, "default_model", gatewayString(entry, "base_url"))
+		}
 		for _, provider := range slices.Sorted(maps.Keys(providers)) {
 			entry := gatewayObject(providers[provider])
 			path := []string{"providers", provider}
 			if model {
-				r.match(entry, path, "default_model")
+				endpoint := gatewayString(entry, "base_url")
+				r.matchModel(entry, path, "default_model", endpoint)
 				for i, row := range gatewayArray(entry["models"]) {
-					r.match(gatewayObject(row), append(slices.Clone(path), "models", strconv.Itoa(i)), "id")
+					r.matchModel(gatewayObject(row), append(slices.Clone(path), "models", strconv.Itoa(i)), "id", endpoint)
 				}
 			} else if r.match(entry, path, "base_url") {
 				r.key(entry, path, "api_key", "api_key_env", "env_file")
@@ -183,6 +211,7 @@ func (r *gatewayConfigReader) plan(plan *GatewayEditPlan) error {
 }
 
 func (r *gatewayConfigReader) apply(plan *GatewayEditPlan) error {
+	plan.Skipped = append(plan.Skipped, r.skipped...)
 	if len(r.edits) == 0 {
 		return nil
 	}
@@ -205,6 +234,32 @@ func gatewayObject(value any) map[string]any {
 func gatewayArray(value any) []any {
 	arr, _ := value.([]any)
 	return arr
+}
+
+func gatewayString(obj map[string]any, field string) string {
+	value, _ := obj[field].(string)
+	return value
+}
+
+func piModelURL(model map[string]any, providerURL string) string {
+	if endpoint := gatewayString(model, "baseUrl"); endpoint != "" {
+		return endpoint
+	}
+	return providerURL
+}
+
+func (r *gatewayConfigReader) usesGateway(endpoint string, path []string, field string) bool {
+	if endpoint != "" && endpoint == r.request.GatewayURL {
+		return true
+	}
+	r.skipped = append(r.skipped, GatewaySkippedField{r.agent, r.path, configPointer(append(slices.Clone(path), field))})
+	return false
+}
+
+func (r *gatewayConfigReader) matchModel(obj map[string]any, path []string, field, endpoint string) {
+	if gatewayString(obj, field) == r.request.Old && r.usesGateway(endpoint, path, field) {
+		r.match(obj, path, field)
+	}
 }
 
 func (r *gatewayConfigReader) match(obj map[string]any, path []string, field string) bool {
@@ -241,20 +296,20 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 	if err != nil {
 		return err
 	}
+	var settings opencodeSettings
+	if request.Action == "replace-model" {
+		settings.Provider = map[string]opencodeProvider{}
+		endpointSource := map[string]string{}
+		headerSource := map[string]map[string]string{}
+		for _, layer := range layers {
+			mergeOpencode(&settings, opencodeSettings{Provider: layer.providers}, layer.path, endpointSource, headerSource)
+		}
+	}
 	for _, layer := range layers {
-		reader := gatewayConfigReader{path: layer.path, data: layer.data, dialect: openCodeJSONC, request: request}
+		reader := gatewayConfigReader{agent: "opencode", path: layer.path, data: layer.data, dialect: openCodeJSONC, request: request}
 		if request.Action == "replace-model" {
-			for _, ref := range layer.references {
-				if !ref.model || (len(ref.path) > 1 && ref.path[0] != "agent") || !gatewayModelMatches(ref.value, request.Old) {
-					continue
-				}
-				newID := request.New
-				if ref.value != request.Old || !strings.Contains(newID, "/") {
-					provider, _, _ := strings.Cut(ref.value, "/")
-					newID = provider + "/" + newID
-				}
-				field := len(ref.path) - 1
-				reader.edits = append(reader.edits, configValueEdit{ref.path[:field], ref.path[field], newID})
+			if err := reader.openCodeModels(layer, settings.Provider); err != nil {
+				return err
 			}
 		} else {
 			for _, id := range slices.Sorted(maps.Keys(layer.providers)) {
@@ -279,9 +334,44 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 	return nil
 }
 
-func gatewayModelMatches(reference, model string) bool {
-	_, suffix, ok := strings.Cut(reference, "/")
-	return ok && (reference == model || suffix == model)
+func (r *gatewayConfigReader) openCodeModels(layer openCodeLayer, providers map[string]opencodeProvider) error {
+	for _, id := range slices.Sorted(maps.Keys(layer.providers)) {
+		provider := providers[id]
+		models := layer.providers[id].Models
+		for _, key := range slices.Sorted(maps.Keys(models)) {
+			if models[key].ID == r.request.Old && provider.Models[key].ID == r.request.Old {
+				path := []string{"provider", id, "models", key}
+				if r.usesGateway(provider.Options.BaseURL, path, "id") {
+					r.edits = append(r.edits, configValueEdit{path, "id", r.request.New})
+				}
+			}
+		}
+	}
+	for _, ref := range layer.references {
+		if !ref.model || (len(ref.path) > 1 && ref.path[0] != "agent") {
+			continue
+		}
+		id, key, ok := strings.Cut(ref.value, "/")
+		if !ok {
+			continue
+		}
+		provider := providers[id]
+		mapped := provider.Models[key].ID
+		if mapped != r.request.Old && (mapped != "" || key != r.request.Old) {
+			continue
+		}
+		path, field := ref.path[:len(ref.path)-1], ref.path[len(ref.path)-1]
+		if !r.usesGateway(provider.Options.BaseURL, path, field) || mapped != "" {
+			continue
+		}
+		next, declared := provider.Models[r.request.New]
+		if !declared || (next.ID != "" && next.ID != r.request.New && next.ID != r.request.Old) {
+			entry := configPointer([]string{"provider", id, "models", r.request.New})
+			return fmt.Errorf("%s %s would reference an undeclared or mismatched OpenCode model at %s. Configure that entry before retrying", layer.path, configPointer(ref.path), entry)
+		}
+		r.edits = append(r.edits, configValueEdit{path, field, id + "/" + r.request.New})
+	}
+	return nil
 }
 
 func (p *GatewayEditPlan) locations(file string, request GatewayEditRequest) error {

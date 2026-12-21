@@ -212,7 +212,9 @@ Dot-owned state trees:
 - `dot ai gateway replace-model` can update Qwen `model.name` and
   `modelProviders` entry IDs, pi `settings.json`'s `defaultModel` and
   `models.json` IDs, jcode provider `default_model` fields and model IDs,
-  and V1 OpenCode model references. `dot ai gateway move` can update Qwen
+  and V1 OpenCode model references and provider `models.<key>.id` fields.
+  These edits require an exact match with the selected gateway's URL.
+  `dot ai gateway move` can update Qwen
   `model.baseUrl` and entry `baseUrl`, pi provider/model `baseUrl`, jcode
   provider `base_url`, V1 OpenCode provider `options.baseURL`, and the
   selected `ai.gateways.<name>.url` in dotfiles config. These changes use

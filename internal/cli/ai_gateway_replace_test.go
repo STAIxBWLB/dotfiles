@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,15 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestAIGatewayReplaceServerRejectsConflictingFlags(t *testing.T) {
+	t.Setenv("DOTFILES_HOME", t.TempDir())
+	_, _, err := runDotForTest("ai", "gateway", "replace-server", "node",
+		"--url", "https://standby.example/v1", "--drop-from-combos")
+	if ErrorExitCode(err) != 2 || !strings.Contains(err.Error(), "url") || !strings.Contains(err.Error(), "drop-from-combos") {
+		t.Fatalf("expected both flag names in refusal: %v", err)
+	}
+}
 
 func TestAIGatewayReplacementDryRunAndGatewayFailure(t *testing.T) {
 	home := t.TempDir()
@@ -53,7 +61,10 @@ func TestAIGatewayReplacementDryRunAndGatewayFailure(t *testing.T) {
       token_env: OMNIROUTE_LAB_TOKEN
 `, server.URL))
 	qwen := filepath.Join(home, ".qwen/settings.json")
-	initial := `{"model":{"name":"g/old"},"modelProviders":{"openai":[{"id":"g/old","apiKey":"` + agentSecret + `"}]}}`
+	initial := fmt.Sprintf(`{"model":{"name":"g/old"},"modelProviders":{"openai":[
+	  {"id":"g/old","baseUrl":%q,"apiKey":%q},
+	  {"id":"g/old","baseUrl":"https://other.example/v1"}
+	]}}`, server.URL+"/v1", agentSecret)
 	writeCLITestFile(t, qwen, initial)
 
 	for _, dry := range []bool{true, false} {
@@ -76,6 +87,9 @@ func TestAIGatewayReplacementDryRunAndGatewayFailure(t *testing.T) {
 				t.Fatalf("dry=%v: plan or error leaked a secret", dry)
 			}
 		}
+		if !strings.Contains(report, "Skip qwen "+qwen+" /modelProviders/openai/1/id") {
+			t.Fatalf("dry=%v: plan did not name the skipped field: %s", dry, report)
+		}
 		if got, err := os.ReadFile(qwen); err != nil || string(got) != initial {
 			t.Fatalf("dry=%v: gateway failure or plan changed agent config: %v", dry, err)
 		}
@@ -87,6 +101,16 @@ func TestAIGatewayReplacementDryRunAndGatewayFailure(t *testing.T) {
 	}
 	if got := mutations.Load(); got != 1 {
 		t.Fatalf("got %d mutations, expected one failing PATCH", got)
+	}
+	opencode := filepath.Join(home, ".config/opencode/opencode.json")
+	source := fmt.Sprintf(`{"model":"gateway/g/old","provider":{"gateway":{"options":{"baseURL":%q},"models":{"g/old":{}}}}}`, server.URL+"/v1")
+	writeCLITestFile(t, opencode, source)
+	_, _, err := runDotForTest("ai", "gateway", "replace-model", "g/old", "g/new")
+	if err == nil || !strings.Contains(err.Error(), "/provider/gateway/models/g~1new") || mutations.Load() != 1 {
+		t.Fatalf("undeclared model should refuse before a gateway write: %v, %d mutations", err, mutations.Load())
+	}
+	if got, err := os.ReadFile(opencode); err != nil || string(got) != source {
+		t.Fatalf("refusal changed the OpenCode fixture: %q, %v", got, err)
 	}
 	dotState := filepath.Join(home, ".local/share/dotfiles/ai/gateway")
 	for _, dir := range []string{"backups", "changes"} {
