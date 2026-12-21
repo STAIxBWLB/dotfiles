@@ -1,0 +1,29 @@
+## dot ai eval
+
+Manage local AI evaluation records
+
+### Options
+
+```
+  -h, --help[=true|false]   help for eval
+```
+
+### Options inherited from parent commands
+
+```
+      --ascii[=true|false]     use ASCII markers regardless of locale
+      --color string           color output: auto, always or never (default "auto")
+      --config string          path to custom config YAML
+      --dry-run[=true|false]   show what would be done without executing
+      --home string            override home directory (for admin setup of other users)
+      --verbose[=true|false]   show library and debug logs on stderr
+      --yes[=true|false]       unattended mode (skip all prompts)
+```
+
+### SEE ALSO
+
+* [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
+* [dot ai eval export](dot_ai_eval_export.md)	 - Export deterministic dot.ai.eval/v1 JSON
+* [dot ai eval import](dot_ai_eval_import.md)	 - Import dot.ai.eval/v1 JSON or CSV records
+* [dot ai eval show](dot_ai_eval_show.md)	 - List evaluation runs or show a run's public observations
+
