@@ -227,6 +227,16 @@ func (d Deps) poolReports(ctx context.Context, cfg Config, hosts []Host, rel str
 	return reports, nil
 }
 
+// An expectation already matched the read-only preview. Losing eligibility
+// during admission is transient and cannot select a different launch plan.
+func (p *poolProbe) requirePlannedImage(image poolImage) {
+	if p.State == "eligible" && p.image != image {
+		p.State, p.Reason = "busy", "planned image changed during admission; regenerate the launch plan"
+	} else if p.State == "ineligible" {
+		p.State = "busy"
+	}
+}
+
 func poolRank(reports []poolCandidate, verify bool) []poolCandidate {
 	var eligible []poolCandidate
 	for _, report := range reports {
@@ -264,17 +274,68 @@ func poolRefusal(checkout string, reports []poolCandidate) error {
 	return fmt.Errorf("%s; check `dot remote status` and the pool configuration", reason)
 }
 
-func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings) (Host, error) {
+func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings) (poolCandidate, error) {
 	defer timing.begin(phaseLoad)()
 	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
 	if err != nil {
-		return Host{}, err
+		return poolCandidate{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Host{}, err
+		return poolCandidate{}, err
 	}
 	if ranked := poolRank(reports, verify); len(ranked) > 0 {
-		return ranked[0].host, nil
+		return ranked[0], nil
 	}
-	return Host{}, poolRefusal(checkout, reports)
+	return poolCandidate{}, poolRefusal(checkout, reports)
+}
+
+// resolvePoolPlan resolves the expected host independently of current
+// ranking. A plan file names it directly. A hash can match any configured
+// host's current plan, including a host with no spare capacity.
+func (d Deps) resolvePoolPlan(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings, expected planExpectation, resolve func(Host, poolImage) (LaunchPlan, error)) (poolCandidate, LaunchPlan, error) {
+	defer timing.begin(phaseLoad)()
+	if expected.file != nil {
+		i := slices.IndexFunc(hosts, func(host Host) bool { return host.Name == expected.file.Host })
+		if i < 0 {
+			return poolCandidate{}, LaunchPlan{}, &PlanMismatch{message: fmt.Sprintf("remote launch plan changed: host %q is no longer in the selected pool. Regenerate the launch plan", expected.file.Host)}
+		}
+		hosts = hosts[i : i+1]
+	}
+	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
+	if err != nil {
+		return poolCandidate{}, LaunchPlan{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return poolCandidate{}, LaunchPlan{}, err
+	}
+
+	// In the hash-only mismatch diagnostic, prefer the same current plan
+	// an ordinary preview would show. Unranked reports are still checked
+	// for a matching identity before reporting a mismatch.
+	ranked := poolRank(reports, verify)
+	var candidate poolCandidate
+	var current LaunchPlan
+	unresolved := false
+	for _, report := range reports {
+		if report.image.id == "" {
+			unresolved = true
+			continue
+		}
+		plan, err := resolve(report.host, report.image)
+		if err != nil {
+			return report, LaunchPlan{}, err
+		}
+		if expected.file != nil || plan.PlanID == expected.id {
+			return report, plan, nil
+		}
+		if current.PlanID == "" || len(ranked) > 0 && report.Host == ranked[0].Host {
+			candidate, current = report, plan
+		}
+	}
+	if unresolved {
+		// Without an image proof we cannot tell a stale hash from a
+		// temporarily unreachable planned host.
+		return poolCandidate{}, LaunchPlan{}, deferFor(PathScope(checkout), "cannot resolve every candidate needed for the expected plan; check dot remote status", 2*time.Second)
+	}
+	return candidate, current, nil
 }

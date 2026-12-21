@@ -228,12 +228,15 @@ life of the run (repeatable). A port already taken here fails the run.
 DOT_REMOTE_CGROUP: the container starts as root with CAP_SYS_ADMIN and a private
 cgroup namespace only to set the subtree up, then drops to the image's own user
 with every capability removed before the command runs. The host must use
-cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.`,
+cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.
+
+--plan --json prints the resolved launch environment without acquiring a slot.
+For an execution, --json writes one completion receipt to stderr after cleanup.`,
 		Args:         cobra.ArbitraryArgs,
 		RunE:         runRemoteRun,
 		SilenceUsage: true,
 	}
-	cmd.Flags().Bool("json", false, "print the defer record as JSON")
+	addRemoteLaunchFlags(cmd)
 	cmd.Flags().Bool("timings", false, "emit one JSON phase timing record to stderr")
 	cmd.Flags().IntSliceP("port", "p", nil, "publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)")
 	cmd.Flags().Bool("cgroup", false, "delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)")
@@ -242,6 +245,10 @@ cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.`,
 }
 
 func runRemoteRun(cmd *cobra.Command, _ []string) (err error) {
+	launch, err := remoteLaunchFlags(cmd)
+	if err != nil {
+		return err
+	}
 	timing := remoteTimings(cmd, false)
 	var jobErr error
 	if timing != nil {
@@ -295,6 +302,7 @@ func runRemoteRun(cmd *cobra.Command, _ []string) (err error) {
 		Cgroup:    cgroup,
 		Inputs:    remoteInputFlags(cmd),
 		Timing:    timing,
+		Launch:    launch,
 	})
 	return remoteDeferred(cmd, p, jobErr)
 }
@@ -372,19 +380,26 @@ history lets a repo's own gate (diff against main, commit checks) run unchanged.
 rule covers) in a throwaway index and writes a commit object on top of HEAD:
 the checkout's index, branches and refs are untouched. The base is
 remote.projects.<path>.base, or the remote's default branch. The pushed ref is
-deleted when the job ends. verify and run of one checkout exclude each other.`,
+deleted when the job ends. verify and run of one checkout exclude each other.
+
+--plan --json prints the resolved launch environment without acquiring a slot.
+For an execution, --json writes one completion receipt to stderr after cleanup.`,
 		Args:         cobra.ArbitraryArgs,
 		RunE:         runRemoteVerify,
 		SilenceUsage: true,
 	}
 	cmd.Flags().Bool("dirty", false, "verify the working tree as it is, not HEAD (index and refs untouched)")
-	cmd.Flags().Bool("json", false, "print the defer record as JSON")
+	addRemoteLaunchFlags(cmd)
 	cmd.Flags().Bool("timings", false, "emit one JSON phase timing record to stderr")
 	addRemoteInputFlags(cmd)
 	return cmd
 }
 
 func runRemoteVerify(cmd *cobra.Command, _ []string) (err error) {
+	launch, err := remoteLaunchFlags(cmd)
+	if err != nil {
+		return err
+	}
 	timing := remoteTimings(cmd, true)
 	var jobErr error
 	if timing != nil {
@@ -424,8 +439,32 @@ func runRemoteVerify(cmd *cobra.Command, _ []string) (err error) {
 	opts.Path, opts.Command, opts.Dirty, opts.Home = checkout, command, dirty, homeFor(cmd)
 	opts.Inputs = remoteInputFlags(cmd)
 	opts.Timing = timing
+	opts.Launch = launch
 	jobErr = deps.Verify(cmd.Context(), cfg, opts)
 	return remoteDeferred(cmd, p, jobErr)
+}
+
+func addRemoteLaunchFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("json", false, "emit a JSON plan or completion receipt and preserve JSON deferrals")
+	cmd.Flags().Bool("plan", false, "print the launch plan without claiming a slot (requires --json)")
+	cmd.Flags().String("expect-plan", "", "require a plan ID or saved plan JSON before launch (mismatch exits 78)")
+}
+
+func remoteLaunchFlags(cmd *cobra.Command) (remote.LaunchOptions, error) {
+	plan, _ := cmd.Flags().GetBool("plan")
+	asJSON, _ := cmd.Flags().GetBool("json")
+	expect, _ := cmd.Flags().GetString("expect-plan")
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	if plan && !asJSON {
+		return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--plan requires --json"))
+	}
+	if cmd.Flags().Changed("expect-plan") && strings.TrimSpace(expect) == "" {
+		return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--expect-plan requires a plan ID or file"))
+	}
+	if (plan && expect != "") || (dryRun && (plan || expect != "")) {
+		return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--plan, --expect-plan and --dry-run cannot be combined"))
+	}
+	return remote.LaunchOptions{Plan: plan, Expect: expect, Receipt: asJSON && !dryRun, Version: cmd.Root().Version}, nil
 }
 
 func remoteTimings(cmd *cobra.Command, verify bool) *remote.Timings {
@@ -523,14 +562,18 @@ func remoteDeferred(cmd *cobra.Command, p *Printer, err error) error {
 func splitRemoteArgs(cmd *cobra.Command) (string, []string, error) {
 	args := cmd.Flags().Args()
 	dash := cmd.ArgsLenAtDash()
+	plan, _ := cmd.Flags().GetBool("plan")
 	if dash < 0 {
 		dash = 0
+		if plan {
+			dash = len(args)
+		}
 	}
 	if dash > 1 {
 		return "", nil, fmt.Errorf("pass at most one PATH before --: %s", strings.Join(args[:dash], " "))
 	}
 	command := args[dash:]
-	if len(command) == 0 {
+	if len(command) == 0 && !plan {
 		return "", nil, fmt.Errorf("needs a command: dot remote run [PATH] -- COMMAND [ARG...]")
 	}
 	if dash == 1 {

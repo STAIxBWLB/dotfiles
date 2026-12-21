@@ -45,6 +45,7 @@ type RunOptions struct {
 	Cgroup bool
 	Inputs InputOptions
 	Timing *Timings
+	Launch LaunchOptions
 }
 
 // Extras are the run options that change the container and the ssh argv.
@@ -81,8 +82,10 @@ const sshFailureStatus = 255
 // whatever an earlier run or another machine left under this mirror's container
 // name, then sync, then run. Every defer releases what it already holds, and
 // nothing but the command's own output comes back.
-func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
+func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result error) {
 	timing := opts.Timing
+	attempt := startLaunch("run", opts.Launch)
+	defer func() { attempt.finish(ctx, d, result) }()
 	path, err := d.checkoutPath(ctx, opts.Path)
 	if err != nil {
 		return err
@@ -102,17 +105,50 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	if err != nil {
 		return err
 	}
+	expect, err := readPlanExpectation(opts.Launch.Expect)
+	if err != nil {
+		return err
+	}
+	var candidate poolCandidate
+	if len(pool) > 0 && expect.id == "" && (opts.DryRun || opts.Launch.Plan) {
+		candidate, err = d.previewPool(ctx, cfg, pool, path, rel, false, timing)
+		if err != nil {
+			return err
+		}
+		h = candidate.host
+	}
+	attempt.host(h)
+	resolvePlan := func(h Host, image poolImage) (LaunchPlan, error) {
+		settings := effectiveLaunchSettings(h, opts.Wait, opts.Ignore, opts.Inputs)
+		settings.Ports = opts.Ports
+		settings.Cgroup = opts.Cgroup
+		return d.resolveLaunchPlan(ctx, h, image, "run", opts.Launch.Version, baseRef{}, "", settings)
+	}
+	var plan LaunchPlan
+	if opts.Launch.Plan || expect.id != "" {
+		if len(pool) > 0 && expect.id != "" {
+			candidate, plan, err = d.resolvePoolPlan(ctx, cfg, pool, path, rel, false, timing, expect, resolvePlan)
+			h = candidate.host
+		} else {
+			plan, err = resolvePlan(h, candidate.image)
+		}
+		if err != nil {
+			return err
+		}
+		if opts.Launch.Plan {
+			return plan.write(d.out())
+		}
+		attempt.host(h)
+		attempt.resolved(plan)
+		if err := expect.compare(plan); err != nil {
+			return err
+		}
+	}
 	rsyncPath, err := d.localRsync(ctx)
 	if err != nil {
 		return err
 	}
 	if opts.DryRun {
-		if len(pool) > 0 {
-			h, err = d.previewPool(ctx, cfg, pool, path, rel, false, timing)
-			if err != nil {
-				return err
-			}
-		}
 		if opts.Inputs.used() {
 			stop := timing.begin(phaseListing)
 			_, _, files, budget, err := d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
@@ -127,7 +163,13 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	}
 	var leases *Leases
 	if len(pool) > 0 {
-		h, leases, err = d.admitPool(ctx, cfg, pool, path, rel, false, admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, Timing: timing})
+		options := admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, Timing: timing}
+		if expect.id != "" {
+			planned := candidate
+			options.PlannedHost = &planned
+		}
+		candidate, leases, err = d.admitPool(ctx, cfg, pool, path, rel, false, options)
+		h = candidate.host
 	} else {
 		leases, err = d.admitFixedRun(ctx, h, path, opts)
 	}
@@ -135,8 +177,15 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 		return err
 	}
 	defer timing.release(leases)
+	attempt.host(h)
 	mirror, container := h.MirrorDir(rel), h.ContainerName(rel)
 
+	if plan.PlanID == "" && attempt != nil {
+		plan = attempt.resolveBestEffort(resolvePlan(h, candidate.image))
+	}
+	if plan.PlanID != "" {
+		h.Ref = plan.imageRef()
+	}
 	var listing []byte
 	var policy *inputPolicy
 	var files artifactSet
@@ -276,9 +325,13 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	}
 	extra := opts.Extras()
 	extra.artifacts = artifactMount
+	extra.platform = plan.Platform
+	argv := RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, extra))
 	stop = timing.begin(phaseExecution)
-	exit, sig, runErr := d.ex()(ctx, RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, extra)), d.in(), d.out(), d.errOut())
+	attempt.startExecution(d)
+	exit, sig, runErr := d.ex()(ctx, argv, d.in(), d.out(), d.errOut())
 	stop()
+	attempt.observe(d, plan.Image, exit, sig, runErr)
 	if runErr != nil {
 		return runErr
 	}
@@ -307,7 +360,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			exit, container)}
 	}
 	if exit != 0 {
-		return &ExitCode{Code: exit, Err: fmt.Errorf("remote command exited with status %d", exit)}
+		return remoteCommandFailed(exit, expect.id != "")
 	}
 	return nil
 }

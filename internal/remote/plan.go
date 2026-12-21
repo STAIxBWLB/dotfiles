@@ -121,11 +121,13 @@ type RunExtras struct {
 	// image's user with no capabilities before CMD runs.
 	Cgroup    bool
 	artifacts artifactMountSpec
+	platform  string
 }
 
 // ContainerArgvWith is ContainerArgv with the run's extras.
 func ContainerArgvWith(h Host, name, rel string, command []string, extra RunExtras) []string {
 	argv := []string{"run", "--rm", "--init", "-i", "--name", name}
+	argv = appendLaunchPlatform(argv, extra.platform)
 	if h.CPUs > 0 {
 		argv = append(argv, "--cpus", strconv.Itoa(h.CPUs))
 	}
@@ -198,8 +200,16 @@ func RunCommandWith(h Host, name, rel string, command []string, extra RunExtras)
 	argv := ContainerArgvWith(h, name, rel, command, extra)
 	mount := `-v "$HOME"/` + ShellQuote(h.MirrorDir(rel)) + ":" + ShellQuote(h.WorkDir(rel)) + extra.artifacts.mount()
 	if extra.Cgroup {
-		user := `DOT_REMOTE_USER=$(` + h.Runtime + ` image inspect -f '{{.Config.User}}' ` + ShellQuote(h.Image()) + `) && DOT_REMOTE_USER=${DOT_REMOTE_USER%%:*} && `
-		return user + h.Runtime + ` run --rm -e DOT_REMOTE_USER="$DOT_REMOTE_USER" ` + mount + " " + ShellJoin(argv[2:])
+		user := `DOT_REMOTE_USER=$(` + h.Runtime + ` image inspect -f '{{.Config.User}}' ` + ShellQuote(h.Image()) + `)`
+		if extra.platform != "" {
+			// The image can still be removed before launch. Use the runtime
+			// startup-failure status so a receipt does not claim it ran.
+			user += ` || exit 125; `
+		} else {
+			user += ` && `
+		}
+		return user + `DOT_REMOTE_USER=${DOT_REMOTE_USER%%:*} && ` + h.Runtime +
+			` run --rm -e DOT_REMOTE_USER="$DOT_REMOTE_USER" ` + mount + " " + ShellJoin(argv[2:])
 	}
 	return h.Runtime + " run --rm " + mount + " " + ShellJoin(argv[2:])
 }

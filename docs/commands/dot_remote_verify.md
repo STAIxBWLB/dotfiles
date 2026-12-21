@@ -16,6 +16,9 @@ the checkout's index, branches and refs are untouched. The base is
 remote.projects.<path>.base, or the remote's default branch. The pushed ref is
 deleted when the job ends. verify and run of one checkout exclude each other.
 
+--plan --json prints the resolved launch environment without acquiring a slot.
+For an execution, --json writes one completion receipt to stderr after cleanup.
+
 ```
 dot remote verify [<path>] [--dirty] [-- <command> [<arg>...]] [flags]
 ```
@@ -33,9 +36,11 @@ dot remote verify [<path>] [--dirty] [-- <command> [<arg>...]] [flags]
       --allow-large-input[=true|false]   allow this invocation to exceed --max-input-bytes
       --artifact stringArray             send one build artifact separately from the checkout (repeatable; verify requires --dirty)
       --dirty[=true|false]               verify the working tree as it is, not HEAD (index and refs untouched)
+      --expect-plan string               require a plan ID or saved plan JSON before launch (mismatch exits 78)
   -h, --help[=true|false]                help for verify
-      --json[=true|false]                print the defer record as JSON
+      --json[=true|false]                emit a JSON plan or completion receipt and preserve JSON deferrals
       --max-input-bytes int              limit estimated checkout and artifact bytes (0 means unlimited)
+      --plan[=true|false]                print the launch plan without claiming a slot (requires --json)
       --timings[=true|false]             emit one JSON phase timing record to stderr
 ```
 

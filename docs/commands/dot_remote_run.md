@@ -23,6 +23,9 @@ cgroup namespace only to set the subtree up, then drops to the image's own user
 with every capability removed before the command runs. The host must use
 cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.
 
+--plan --json prints the resolved launch environment without acquiring a slot.
+For an execution, --json writes one completion receipt to stderr after cleanup.
+
 ```
 dot remote run [<path>] -- <command> [<arg>...] [flags]
 ```
@@ -40,9 +43,11 @@ dot remote run [<path>] -- <command> [<arg>...] [flags]
       --allow-large-input[=true|false]   allow this invocation to exceed --max-input-bytes
       --artifact stringArray             send one build artifact separately from the checkout (repeatable; verify requires --dirty)
       --cgroup[=true|false]              delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)
+      --expect-plan string               require a plan ID or saved plan JSON before launch (mismatch exits 78)
   -h, --help[=true|false]                help for run
-      --json[=true|false]                print the defer record as JSON
+      --json[=true|false]                emit a JSON plan or completion receipt and preserve JSON deferrals
       --max-input-bytes int              limit estimated checkout and artifact bytes (0 means unlimited)
+      --plan[=true|false]                print the launch plan without claiming a slot (requires --json)
   -p, --port ints                        publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)
       --timings[=true|false]             emit one JSON phase timing record to stderr
 ```
