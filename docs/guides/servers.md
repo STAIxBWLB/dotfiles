@@ -256,11 +256,12 @@ An explicit `--host` wins, followed by the matching project's `host`. A
 continue to use their configured hosts. Remove `remote.pool` to restore fixed
 routing for unpinned runs and verifies.
 
-Pool members must use the same runtime, image configuration, container CPU
-and memory limits, cache mounts and environment. Each candidate's local image
-content and platform must match the reference host. That is `remote.default`
-when it belongs to the pool, or the first listed member otherwise. If the
-reference image cannot be inspected, the pool cannot establish compatibility.
+Pool members must use the same prebuilt `image.ref`, runtime, container CPU
+and memory limits, cache mounts and environment. Keep `image.dockerfile` hosts
+outside the pool and select them directly. Each candidate's local image content
+and platform must match the reference host. The pool uses `remote.default`
+when it belongs to the pool, or the first listed member otherwise. The pool
+defers when it cannot inspect the reference image and establish compatibility.
 
 Selection reads host load, available memory, free disk at the workspace and
 container runtime roots, image readiness, running containers and live local
@@ -274,9 +275,10 @@ Dry runs probe and show the choice without taking leases or mutating hosts.
 Normal runs and verifies hold the same checkout lease across candidates, take
 a host slot atomically within one `--wait` budget, and recheck readiness before
 remote work begins. Pool admission always enforces slot and load checks. A
-busy pool defers with exit 75. Missing telemetry and incompatible hosts are
-called out separately. Once remote work starts, a lost connection or a command
-failure never triggers a submission to another host.
+pool with no eligible hosts defers with exit 75 when capacity is exhausted or
+eligibility needs missing telemetry. Invalid configuration and incompatible
+images are reported separately. Once remote work starts, a lost connection or
+a command failure never triggers a submission to another host.
 
 ### Compare remote phase timings
 

@@ -90,6 +90,32 @@ func TestPoolRoutingAndConfig(t *testing.T) {
 	}
 }
 
+func TestPoolRejectsIndependentDockerfileBuilds(t *testing.T) {
+	home := t.TempDir()
+	dockerfile := filepath.Join(home, "Dockerfile")
+	write(t, dockerfile, "FROM scratch\nUSER build\n")
+	host := config.UserRemoteHost{Image: config.UserRemoteImage{Dockerfile: dockerfile}}
+	pool := testPool()
+	state := config.UserRemoteState{
+		Default: "alpha", Hosts: map[string]config.UserRemoteHost{"alpha": host, "beta": host}, Pool: &pool,
+	}
+	if _, err := Load(state, home); err == nil || !strings.Contains(err.Error(), "image.ref") {
+		t.Fatalf("Dockerfile pool error = %v, want guidance to use a prebuilt ref", err)
+	}
+	state.Hosts["beta"], state.Hosts["gamma"] = validHost(), validHost()
+	state.Pool.Hosts = []string{"beta", "gamma"}
+	cfg, err := Load(state, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixed, err := cfg.HostFor("", home); err != nil || fixed.Dockerfile != dockerfile {
+		t.Fatalf("fixed host Dockerfile = %q, %v", fixed.Dockerfile, err)
+	}
+	if candidates := cfg.PoolHosts("", home); len(candidates) != 0 {
+		t.Fatalf("fixed Dockerfile default activated the pool: %+v", candidates)
+	}
+}
+
 func poolMetrics(running int, warm bool) string {
 	return fmt.Sprintf("load\t0.50 0 0\t4\nmemory\t65536\nworkspace\t65536\nruntime\t65536\nrunning\t%d\nimage\tsha256:%s linux/amd64 dev\nwarm\t%s\n",
 		running, strings.Repeat("a", 64), map[bool]string{false: "no", true: "yes"}[warm])
@@ -189,6 +215,27 @@ func TestPoolStatusObservesStaleLease(t *testing.T) {
 	}
 	if len(f.leases()) != 1 {
 		t.Fatal("read-only status removed the stale lease")
+	}
+}
+
+func TestPoolUnavailableReferenceDefers(t *testing.T) {
+	f := newRunFixture(t)
+	configureFixturePool(f)
+	d := fixturePoolProbes(f.deps(), func(_ context.Context, host string) string {
+		if host == "alpha" {
+			return ""
+		}
+		return poolMetrics(0, false)
+	})
+	for _, dry := range []bool{true, false} {
+		var deferred *Deferred
+		err := d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, DryRun: dry, Command: []string{"fixture-command"}})
+		if !errors.As(err, &deferred) || !strings.Contains(deferred.Outcome.Reason, "reference host image identity unavailable") {
+			t.Errorf("reference unavailable with dry-run=%t: %v, want retryable deferral", dry, err)
+		}
+		if len(f.exec.calls) != 0 || len(f.leases()) != 0 {
+			t.Fatalf("reference unavailable touched remote state or leaked leases: %v, %+v", f.exec.calls, f.leases())
+		}
 	}
 }
 

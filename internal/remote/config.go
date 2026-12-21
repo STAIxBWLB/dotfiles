@@ -263,11 +263,14 @@ func (c Config) validatePool(pool config.UserRemotePool) error {
 		if !ok {
 			return fmt.Errorf("remote.pool.hosts: unknown host %q; use names from remote.hosts", name)
 		}
+		if host.Dockerfile != "" {
+			return fmt.Errorf("remote.pool.hosts: %q builds its image on the host; remove it from the pool or configure a shared prebuilt image.ref", name)
+		}
 		if seen[host.SSH] {
 			return fmt.Errorf("remote.pool.hosts: %q repeats an SSH destination; list each host once", name)
 		}
 		seen[host.SSH] = true
-		if host.Runtime != first.Runtime || host.Ref != first.Ref || host.Dockerfile != first.Dockerfile ||
+		if host.Runtime != first.Runtime || host.Ref != first.Ref ||
 			host.CPUs != first.CPUs || host.Memory != first.Memory || !slices.Equal(host.Caches, first.Caches) ||
 			!slices.Equal(host.EnvPairs(), first.EnvPairs()) {
 			return fmt.Errorf("remote.pool.hosts: %q and %q must use the same runtime, image configuration, CPU/memory limits, caches and environment", first.Name, name)

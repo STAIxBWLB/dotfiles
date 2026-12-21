@@ -252,13 +252,13 @@ func poolRank(reports []poolCandidate, verify bool) []poolCandidate {
 
 func poolRefusal(checkout string, reports []poolCandidate) error {
 	reasons := make([]string, 0, len(reports))
-	busy := false
+	retryable := false
 	for _, report := range reports {
 		reasons = append(reasons, report.Host+": "+report.Reason)
-		busy = busy || report.State == "busy"
+		retryable = retryable || report.State == "busy" || report.State == "unavailable"
 	}
 	reason := "no eligible remote pool host (" + strings.Join(reasons, "; ") + ")"
-	if busy {
+	if retryable {
 		return deferFor(PathScope(checkout), reason, 2*time.Second)
 	}
 	return fmt.Errorf("%s; check `dot remote status` and the pool configuration", reason)
