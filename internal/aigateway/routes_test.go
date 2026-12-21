@@ -158,6 +158,12 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			write("nodes.json", nodes)
 			emit(map[string]any{"ok": true})
+		case r.Method == "GET" && path == "/api/providers" && func() bool {
+			_, err := os.Stat(filepath.Join(dir, "providers-fail-once"))
+			return err == nil
+		}():
+			os.Remove(filepath.Join(dir, "providers-fail-once"))
+			w.WriteHeader(http.StatusInternalServerError)
 		case r.Method == "GET" && path == "/api/providers":
 			emit(map[string]any{"connections": read("connections.json")})
 		case r.Method == "POST" && strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/test"):
@@ -192,6 +198,13 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			write("connections.json", conns)
 		case r.Method == "GET" && path == "/api/combos":
 			emit(map[string]any{"combos": read("combos.json")})
+		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/") && func() bool {
+			_, err := os.Stat(filepath.Join(dir, "patch-status"))
+			return err == nil
+		}():
+			code, _ := os.ReadFile(filepath.Join(dir, "patch-status"))
+			n, _ := strconv.Atoi(strings.TrimSpace(string(code)))
+			w.WriteHeader(n)
 		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/"):
 			data, _ := json.Marshal(body)
 			os.WriteFile(filepath.Join(dir, "patch-body.json"), data, 0600)
@@ -1033,5 +1046,39 @@ func TestStatusRefusesDisallowedTransportBeforeHealth(t *testing.T) {
 	t.Setenv("OMNIROUTE_EMPTY_TOKEN", "")
 	if _, err := m.Status(context.Background(), "lab", config.GatewayConfig{URL: srv.URL + "/v1", TokenEnv: "OMNIROUTE_EMPTY_TOKEN", Version: "3.8.55"}); err == nil || hits != 0 {
 		t.Fatalf("status must refuse an empty token before any request: %v hits=%d", err, hits)
+	}
+}
+
+func TestBridgesDefaultEnabledWhenUnset(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "settings.json"), `{}`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFinding(got, "bridges", "vision") || !hasFinding(got, "bridges", "audio") {
+		t.Fatalf("unset bridge flags are enabled by default in 3.8.55: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "settings.json"), `{"visionBridgeEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); hasFinding(got, "bridges", "vision") || hasFinding(got, "bridges", "audio") {
+		t.Fatalf("explicit false and the legacy vision flag must be honored: %+v", got)
+	}
+}
+
+func TestDoctorTestEnumerationFailureFails(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "providers-fail-once"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "") {
+		t.Fatalf("a failed connection listing must fail doctor --test: %+v", got)
+	}
+}
+
+func TestAmbiguousMutationErrorSaysCompare(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "patch-status"), "500", 0600)
+	_, err := f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, false)
+	if err == nil || !strings.Contains(err.Error(), "uncertain") || !strings.Contains(err.Error(), "Compare dot ai gateway routes") || strings.Contains(err.Error(), "and retry") {
+		t.Fatalf("a 5xx write must not suggest a blind retry: %v", err)
+	}
+	put(t, filepath.Join(f.dir, "patch-status"), "400", 0600)
+	if _, err = f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, false); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("a 4xx write is a definite refusal: %v", err)
 	}
 }

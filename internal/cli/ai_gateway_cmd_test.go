@@ -143,7 +143,7 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil {
 		t.Fatalf("clean doctor failed: %v %s %s", err, out, diag)
 	}
-	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":true}`)
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":true,"modalityBridgeAudioEnabled":false}`)
 	out, diag, err := runDotForTest("ai", "gateway", "doctor")
 	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "vision") {
 		t.Fatalf("doctor must exit 1 on an enabled bridge: %v %s %s", err, out, diag)
@@ -193,7 +193,7 @@ func installFakeGateway(t *testing.T, bin string) string {
 	if err := os.Chmod(filepath.Join(bin, "omniroute"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false}`)
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
 	node := `{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

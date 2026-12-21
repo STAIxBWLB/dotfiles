@@ -334,7 +334,14 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// The connection test after the PUT needs admin scope; check it before
 	// anything is written so a write-scoped token cannot leave a half-done
 	// change behind.
-	if !dryRun && slices.ContainsFunc(conns, func(c connection) bool { return c.Provider == id && c.Active }) {
+	// The decision uses the same rows as the snapshot and the drift check.
+	needsAdmin := false
+	for _, row := range attachedRows(connRows, id) {
+		if boolField(row, true, "isActive", "is_active") {
+			needsAdmin = true
+		}
+	}
+	if !dryRun && needsAdmin {
 		if err := m.checkTestScope(ctx, t); err != nil {
 			return res, fmt.Errorf("node %s was not changed: %w", id, err)
 		}
@@ -370,7 +377,7 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		return res, fmt.Errorf("connections of node %s changed while dot was preparing the update. Rerun the command to use their current settings", id)
 	}
 	if _, err := m.api(ctx, t, http.MethodPut, "/api/provider-nodes/"+url.PathEscape(id), body); err != nil {
-		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
+		return res, mutationError(err, res.Snapshot)
 	}
 	res.Notes = append(res.Notes, lastWriterWins)
 	after, err := m.nodeRaw(ctx, t, id)
@@ -432,6 +439,22 @@ var (
 	ccMessagesSuffix   = regexp.MustCompile(`(?i)/(?:v\d+/)?messages(?:\?[^#]*)?$`)
 	anthMessagesSuffix = regexp.MustCompile(`(?i)/messages(?:\?[^#]*)?$`)
 )
+
+// mutationError reports a failed write request. A 4xx is a refusal the
+// server answered before changing anything. Any other failure (5xx, lost
+// connection, unreadable answer) is ambiguous: OmniRoute 3.8.55 can persist a
+// node before a later step fails, so the operator compares before retrying.
+func mutationError(err error, snapshot string) error {
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status >= 400 && he.Status < 500 {
+		return fmt.Errorf("%w. Nothing was changed; snapshot %s holds the state dot read", err, snapshot)
+	}
+	what := "the request failed"
+	if errors.As(err, &he) {
+		what = fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
+	}
+	return fmt.Errorf("gateway write result is uncertain: %s, and the change may be partly applied. Compare dot ai gateway routes with snapshot %s before running the command again", what, snapshot)
+}
 
 // attachedRows keys the connection rows of a node by ID.
 func attachedRows(rows []map[string]any, node string) map[string]map[string]any {
@@ -526,7 +549,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		return res, fmt.Errorf("combo %s changed while dot was preparing the update. Rerun the command to use its current steps", key)
 	}
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/combos/"+url.PathEscape(combo.ID), map[string]any{"models": models}); err != nil {
-		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
+		return res, mutationError(err, res.Snapshot)
 	}
 	res.Notes = append(res.Notes, lastWriterWins)
 	after, err := m.combos(ctx, t)
@@ -685,7 +708,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 		return res, fmt.Errorf("models of node %s changed while dot was preparing the update. Rerun the command to check the current list", node)
 	}
 	if _, err := m.api(ctx, t, http.MethodPost, "/api/provider-models", body); err != nil {
-		return res, fmt.Errorf("%w. Snapshot %s holds the prior state", err, res.Snapshot)
+		return res, mutationError(err, res.Snapshot)
 	}
 	res.Notes = append(res.Notes, lastWriterWins)
 	after, err := m.manualModels(ctx, t, node)

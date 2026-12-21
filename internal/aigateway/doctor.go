@@ -87,7 +87,8 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			// Any failed probe fails doctor --test: the requested tests did not run.
 			add("tests", "", "connection tests did not run: "+err.Error(), true)
 		} else if all, err := m.connections(ctx, t); err != nil {
-			add("tests", "", "connection tests could not run: "+err.Error(), false)
+			// The requested tests did not run, so the check fails.
+			add("tests", "", "connection tests did not run: "+err.Error(), true)
 		} else {
 			for _, c := range all {
 				if !c.Active || c.ID == "" {
@@ -264,7 +265,10 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 			return v
 		}
 	}
-	return false
+	// OmniRoute 3.8.55 omits unset bridge flags from GET /api/settings and
+	// enables both bridges by default (chunks 33170 and 11072), so an absent
+	// flag counts as enabled.
+	return true
 }
 
 func normalURL(raw string) string {
