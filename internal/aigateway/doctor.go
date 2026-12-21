@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -31,10 +30,10 @@ type AgentRoute struct {
 type DoctorInput struct {
 	Gateways     config.GatewaysConfig
 	Agents       []AgentRoute
-	UnusedLabels []string // location map keys no agent matched (#663 unused)
-	// NamedLabels marks unused keys that also set name or provider_name:
-	// only their location field may be removed.
-	NamedLabels map[string]bool
+	UnusedLabels []string // location map keys #663 marks unused, listed only
+	// AgentsIncomplete is set when an agent config could not be read, so
+	// the unused marking may be wrong for keys that agent uses.
+	AgentsIncomplete bool
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
 	// RunTests (doctor --test) first runs POST /api/providers/{id}/test on
@@ -72,13 +71,6 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	}
 	for _, msg := range in.InputErrors {
 		add("inputs", "", msg+". Fix the file so doctor can check it", true)
-	}
-	if m.platform == "darwin" {
-		if state, err := m.readState(); err == nil && state.RunsHere && state.Gateway == t.Name {
-			if ip, err := netip.ParseAddr(state.Listen); err == nil && !ip.IsLoopback() {
-				add("bind", state.Listen, "macOS gateway is bound outside loopback. As the account that owns this home, run dot ai gateway setup --listen 127.0.0.1 with the same --gateway, --config and --home as this command", true)
-			}
-		}
 	}
 	v, err := m.api(ctx, t, http.MethodGet, "/api/settings", nil)
 	var settings map[string]any
@@ -161,7 +153,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					fresh[c.ID] = "error"
 					// The gateway may have stored a result before the response
 					// was lost, so the outcome is unknown, not a failed run.
-					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Run dot ai gateway status with the same --gateway, --config and --home as this command (without --test) and check this connection's stored status before testing again: a repeated test can change routing again", true)
+					// Name the method and status only: the generic HTTP hint
+					// says retry, which must wait for the status check.
+					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome ("+testFailure(err)+"). "+unknownTestNext, true)
 					continue
 				}
 				v, _ := raw.(map[string]any)
@@ -179,7 +173,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				}
 				if skipped, _ := v["skipped"].(bool); fresh[c.ID] == "unavailable" && !skipped {
 					fresh[c.ID] = "error"
-					add("tests", c.ID, "the test of connection "+c.ID+" returned no result OmniRoute 3.8.55 defines. Check the gateway version", true)
+					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome (a reply with no result OmniRoute 3.8.55 defines). "+unknownTestNext, true)
 					continue
 				}
 				if fresh[c.ID] == "ok" {
@@ -305,99 +299,19 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			add("agent", a.Agent, fmt.Sprintf("model %s is not listed by the gateway %s (its configured catalog). Change the agent model or add it to the gateway", a.Model, t.Name), true)
 		}
 	}
-	known := map[string]bool{}
-	for _, n := range routes.Nodes {
-		known[n.ID], known[n.Prefix] = true, true
-	}
-	for _, c := range conns {
-		known[c.Provider] = true
-	}
-	for id := range served {
-		known[id] = true
-	}
-	for url := range urls {
-		known[url] = true
-	}
-	// Model labels key endpoints by scheme and host, so a gateway's origin
-	// is a valid label too.
-	for _, g := range in.Gateways.Entries {
-		for _, u := range gatewayURLs(g) {
-			if origin, err := gatewayOrigin(u); err == nil {
-				known[origin] = true
-				known[normalURL(origin)] = true
-			}
-		}
-	}
-	var unchecked []string
-	pending := slices.DeleteFunc(slices.Clone(in.UnusedLabels), func(k string) bool { return labelKnown(known, k) })
-	if len(pending) > 0 {
-		names := make([]string, 0, len(in.Gateways.Entries))
-		for name := range in.Gateways.Entries {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			if name == t.Name {
-				continue
-			}
-			// Validate the entry as --gateway would before sending a request.
-			_, entry, err := in.Gateways.Resolve(name)
-			if err != nil {
-				unchecked = append(unchecked, name)
-				continue
-			}
-			other, err := m.Routes(ctx, Target{Name: name, Entry: entry})
-			if err != nil {
-				unchecked = append(unchecked, name)
-				continue
-			}
-			for _, n := range other.Nodes {
-				known[n.ID], known[n.Prefix] = true, true
-			}
-			// Provider IDs are location keys too (docs/guides/agents.md).
-			for _, c := range other.conns {
-				known[c.Provider] = true
-			}
-			for _, id := range other.Models {
-				known[id] = true
-			}
-			for _, c := range other.Combos {
-				known[c.Name] = true
-			}
-			// Stop once every label is placed.
-			pending = slices.DeleteFunc(pending, func(k string) bool { return labelKnown(known, k) })
-			if len(pending) == 0 {
-				break
-			}
-		}
-	}
+	// Spec #665: location map keys #663 marks unused are listed for
+	// information only. doctor adds no judgement, sends no request for them
+	// and never fails on them.
 	for _, key := range in.UnusedLabels {
-		if labelKnown(known, key) {
-			continue
-		}
-		// Compare with the raw key, but print a URL key without credentials.
 		shown := labelShown(key)
-		if len(unchecked) > 0 {
-			add("labels", shown, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
-		} else if len(in.InputErrors) > 0 {
-			// An unreadable agent config hides the routes it names, so a key
-			// only that agent uses would look unused.
-			add("labels", shown, "location map key matches no agent that could be read, but some agent configs could not be read (see the input findings). Fix them before removing the key", false)
-		} else {
-			// Spec #665 "Next steps": name the command and flags, show the
-			// key on its own (the finding subject), never build a command
-			// line from it.
-			detail := "location map key matches no node, model or gateway. "
-			if in.NamedLabels[key] {
-				detail += "It also sets a display name, so remove only its location: run dot ai models labels unset --location with this key, and the same --config and --home as this command"
-			} else {
-				detail += "Remove it: run dot ai models labels unset with this key, and the same --config and --home as this command"
-			}
-			if note := alteredNote(key, shown); note != "" {
-				detail += ". " + note
-			}
-			add("labels", shown, detail, true)
+		detail := "location map key is marked unused by dot ai models labels: no agent config read on this host uses its location"
+		if in.AgentsIncomplete {
+			detail += ". Some agent configs could not be read, so the marking may be wrong for keys those agents use"
 		}
+		if note := alteredNote(key, shown); note != "" {
+			detail += ". " + note
+		}
+		add("labels", shown, detail, false)
 	}
 	slices.SortStableFunc(out, func(a, b Finding) int { return strings.Compare(a.Check, b.Check) })
 	return out
@@ -423,15 +337,6 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 	// enables both bridges by default (chunks 33170 and 11072), so an absent
 	// flag counts as enabled.
 	return true
-}
-
-// labelKnown matches a location key exactly, as locationMap.match does;
-// only an endpoint key (a URL) is also matched normalized.
-func labelKnown(known map[string]bool, key string) bool {
-	if known[key] {
-		return true
-	}
-	return strings.Contains(key, "://") && known[normalURL(key)]
 }
 
 func labelShown(key string) string {
@@ -491,4 +396,28 @@ func alteredNote(key, shown string) string {
 		return "The key is shown altered: it contains tabs, line breaks or line separators, shown as spaces"
 	}
 	return ""
+}
+
+// unknownTestNext is the one recovery for a test whose outcome is unknown:
+// the gateway may have stored a result, and a repeated test can change
+// routing again, so the stored status is checked first.
+const unknownTestNext = "Run dot ai gateway status with the same --gateway, --config and --home as this command (without --test) and check this connection's stored status before testing again: a repeated test can change routing again"
+
+// testFailure names a failed test request without the generic HTTP hint.
+func testFailure(err error) string {
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
+	}
+	return err.Error()
+}
+
+// BindFinding judges the macOS bind from the status report doctor prints,
+// never from a second read of the service state, so the exit code and the
+// printed bind state agree (spec #665 Status and doctor).
+func (m *Manager) BindFinding(r Report) (Finding, bool) {
+	if m.platform != "darwin" || !r.RunsHere || r.BindLoopback == nil || *r.BindLoopback {
+		return Finding{}, false
+	}
+	return Finding{Check: "bind", Subject: r.Listen, Detail: "macOS gateway is bound outside loopback. As the account that owns this home, run dot ai gateway setup --listen 127.0.0.1 with the same --gateway, --config and --home as this command", Fails: true}, true
 }

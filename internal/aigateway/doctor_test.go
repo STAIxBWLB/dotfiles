@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,14 +171,6 @@ func TestDoctorReportsStoredStatusWhenLaterRouteReadFails(t *testing.T) {
 	}
 }
 
-func TestDoctorAcceptsProviderIDLabel(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"o1","provider":"openai","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
-	if got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"openai"}}); hasFinding(got, "labels", "openai") {
-		t.Fatalf("a provider ID is a valid location key: %+v", got)
-	}
-}
-
 func TestDoctorListsCombosDespiteCatalogError(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "models.json"), `not json`, 0600)
@@ -259,21 +252,6 @@ func TestDoctorAcceptsAlternateGatewayURL(t *testing.T) {
 	}
 }
 
-func TestDoctorChecksNamedUnusedLocation(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"vendor/model-b"}, NamedLabels: map[string]bool{"vendor/model-b": true}})
-	if !hasFailing(got, "labels", "vendor/model-b", "labels unset --location with this key") {
-		t.Fatalf("a named key with an unused location fails and keeps its name: %+v", got)
-	}
-}
-
-func TestLabelMatchIsExactForNonURLKeys(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	if got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"g1/qwen/"}}); !hasFinding(got, "labels", "g1/qwen/") {
-		t.Fatalf("a model key is matched exactly: %+v", got)
-	}
-}
-
 func TestNextStepsNeverEmbedConfiguredValues(t *testing.T) {
 	// Spec #665 "Next steps": values with spaces, quotes and a tab appear
 	// only as subjects, never inside a command line.
@@ -287,8 +265,8 @@ func TestNextStepsNeverEmbedConfiguredValues(t *testing.T) {
 			t.Fatalf("a configured value is built into a next step: %+v", x)
 		}
 	}
-	if !hasFailing(got, "labels", key, "dot ai models labels unset") || !hasFailing(got, "labels", key, "shown altered") {
-		t.Fatalf("the label step names the command and says the key is shown altered: %+v", got)
+	if !hasLabelInfo(got, key, "shown altered") {
+		t.Fatalf("the listed key says it is shown altered: %+v", got)
 	}
 	if !hasFailing(got, "connection", "conn1", "run dot ai gateway doctor --test with the same --gateway, --config and --home") {
 		t.Fatalf("the --test step is text, not a rebuilt command: %+v", got)
@@ -316,17 +294,6 @@ func TestDoctorRefusesDuplicateConnectionIDsBeforeTesting(t *testing.T) {
 	}
 	if _, err := f.m.connections(context.Background(), f.t); err == nil || !strings.Contains(err.Error(), "one id") {
 		t.Fatalf("duplicate ids must be refused: %v", err)
-	}
-}
-
-func TestDoctorWithholdsLabelRemovalWhenAgentDiscoveryFailed(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"vendor/model-b"}, InputErrors: []string{"jcode config could not be read"}})
-	held := slices.ContainsFunc(got, func(f Finding) bool {
-		return f.Check == "labels" && f.Subject == "vendor/model-b" && !f.Fails && strings.Contains(f.Detail, "could not be read")
-	})
-	if hasFailing(got, "labels", "vendor/model-b", "") || !held {
-		t.Fatalf("an unread agent config must withhold removal advice: %+v", got)
 	}
 }
 
@@ -360,5 +327,102 @@ func TestDoctorAcceptsPublishedInferenceURLForBareOrigin(t *testing.T) {
 		return x.Check == "agent" && x.Subject == "listed" && strings.Contains(x.Detail, "matches no gateway")
 	}) {
 		t.Fatalf("with routes unreadable the published URL is still the gateway: %+v", got)
+	}
+}
+
+// hasLabelInfo reports a non-failing labels item for subject whose detail
+// contains text.
+func hasLabelInfo(got []Finding, subject, text string) bool {
+	return slices.ContainsFunc(got, func(f Finding) bool {
+		return f.Check == "labels" && f.Subject == subject && !f.Fails && strings.Contains(f.Detail, text)
+	})
+}
+
+func TestDoctorListsUnusedLabelsForInformationOnly(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	// A second gateway that answers every request: doctor must send none for
+	// this item, so its hit count stays zero.
+	hits := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; w.WriteHeader(http.StatusOK) }))
+	defer other.Close()
+	t.Setenv("OMNIROUTE_OTHER_TOKEN", "oma_other")
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{
+		"lab":   f.t.Entry,
+		"other": {URL: other.URL + "/v1", TokenEnv: "OMNIROUTE_OTHER_TOKEN", Version: f.t.Entry.Version, AllowHTTP: true},
+	}}
+	// g1 is a node prefix and gpu1 a provider: doctor no longer compares.
+	keys := []string{"g1", "gpu1", "stale-key", "  "}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: keys})
+	for _, k := range keys {
+		if !hasLabelInfo(got, k, "marked unused by dot ai models labels") {
+			t.Errorf("key %q must be listed from #663's marking: %+v", k, got)
+		}
+	}
+	for _, x := range got {
+		if x.Check == "labels" && (x.Fails || strings.Contains(x.Detail, "unset") || strings.Contains(strings.ToLower(x.Detail), "remove")) {
+			t.Errorf("a label item never fails or advises removal: %+v", x)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("listing labels must send no request to other gateways: %d", hits)
+	}
+}
+
+func TestDoctorLabelsSayMarkingMayBeWrongWhenAgentUnread(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"k"}, AgentsIncomplete: true})
+	if !hasLabelInfo(got, "k", "marking may be wrong") {
+		t.Fatalf("an unread agent config must qualify the marking: %+v", got)
+	}
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"k"}})
+	if hasLabelInfo(got, "k", "marking may be wrong") {
+		t.Fatalf("with every agent read the marking stands: %+v", got)
+	}
+}
+
+func TestDoctorBindUsesPrintedReport(t *testing.T) {
+	m, entry, _ := fixture(t, "darwin")
+	if _, err := m.Setup(t.Context(), "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(m.home, stateFile)
+	data, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, state, strings.Replace(string(data), `"127.0.0.1"`, `"0.0.0.0"`, 1), 0600)
+	report, err := m.Status(t.Context(), "lab", entry)
+	if err != nil || report.BindLoopback == nil || *report.BindLoopback {
+		t.Fatalf("fixture must report a non-loopback bind: %+v %v", report, err)
+	}
+	for _, change := range []func(){
+		func() { put(t, state, strings.Replace(string(data), `"0.0.0.0"`, `"127.0.0.1"`, 1), 0600) },
+		func() { _ = os.Remove(state) },
+	} {
+		change()
+		if f, ok := m.BindFinding(report); !ok || !f.Fails || f.Subject != "0.0.0.0" {
+			t.Fatalf("the bind finding must follow the printed report, not a later read: %+v %v", f, ok)
+		}
+	}
+	// Checks no longer reads the service state for the bind.
+	if slices.ContainsFunc(m.Checks(t.Context(), Target{Name: "lab", Entry: entry}, DoctorInput{}), func(f Finding) bool { return f.Check == "bind" }) {
+		t.Fatal("bind must come only from the status report")
+	}
+}
+
+func TestDoctorUnknownTestOutcomesShareStatusFirstStep(t *testing.T) {
+	for _, marker := range []string{"test-status-500", "odd-conn1"} {
+		f := newRouteFixture(t, "linux")
+		put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+		put(t, filepath.Join(f.dir, marker), "", 0600)
+		got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+		if !hasFailing(got, "tests", "conn1", "unknown outcome") || !hasFailing(got, "tests", "conn1", unknownTestNext) {
+			t.Fatalf("%s: the reply must get the status-first step: %+v", marker, got)
+		}
+		for _, x := range got {
+			if x.Check == "tests" && strings.Contains(strings.ToLower(strings.Replace(x.Detail, "before testing again", "", 1)), "retry") {
+				t.Fatalf("%s: no generic retry hint: %+v", marker, x)
+			}
+		}
 	}
 }

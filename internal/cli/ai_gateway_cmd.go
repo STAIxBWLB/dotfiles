@@ -326,6 +326,7 @@ func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aiga
 	for _, warning := range warnings {
 		in.InputErrors = append(in.InputErrors, warning.Error())
 	}
+	in.AgentsIncomplete = len(warnings) > 0
 	for _, t := range targets {
 		in.Agents = append(in.Agents, aigateway.AgentRoute{Agent: t.Agent, BaseURL: t.BaseURL, Model: t.Model})
 	}
@@ -345,27 +346,20 @@ func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aiga
 		}
 		return in
 	}
-	in.UnusedLabels, in.NamedLabels = removableLabels(labels.Rows)
+	in.UnusedLabels = unusedLabels(labels.Rows)
 	return in
 }
 
-// removableLabels lists location map keys whose location no agent matched,
-// for doctor to check against the gateways. Unused covers only the location
-// lookup, so keys that also set name or provider_name are marked: only their
-// location may be removed. Name-only keys are never checked.
-func removableLabels(rows []aimodels.LabelRow) ([]string, map[string]bool) {
+// unusedLabels lists the location map keys #663 marks unused, for doctor
+// to show for information.
+func unusedLabels(rows []aimodels.LabelRow) []string {
 	var keys []string
-	named := map[string]bool{}
 	for _, row := range rows {
-		if !row.Unused || row.Location == "" {
-			continue
-		}
-		keys = append(keys, row.Key)
-		if row.Name != "" || row.ProviderName != "" {
-			named[row.Key] = true
+		if row.Unused && row.Location != "" {
+			keys = append(keys, row.Key)
 		}
 	}
-	return keys, named
+	return keys
 }
 
 func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
@@ -386,6 +380,9 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	findings := m.Checks(cmd.Context(), target, input)
 	if findings == nil {
 		findings = []aigateway.Finding{}
+	}
+	if bind, ok := m.BindFinding(status); ok {
+		findings = append(findings, bind)
 	}
 	// A gateway that is not serving fails doctor; status stays report-only.
 	if status.Health != "healthy" {

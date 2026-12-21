@@ -571,16 +571,17 @@ func TestDoctorFindings(t *testing.T) {
 		{"qwen", f.t.Entry.URL, "gone-model"},
 		{"pi", "http://elsewhere:1/v1", "x"},
 	}, UnusedLabels: []string{"g1", "stale-key"}})
-	for _, want := range [][2]string{{"bridges", "vision"}, {"bridges", "audio"}, {"bind", "0.0.0.0"}, {"connection", "conn1"}, {"connection", "conn2"}, {"agent", "qwen"}, {"agent", "pi"}, {"labels", "stale-key"}} {
+	for _, want := range [][2]string{{"bridges", "vision"}, {"bridges", "audio"}, {"connection", "conn1"}, {"connection", "conn2"}, {"agent", "qwen"}, {"agent", "pi"}} {
 		if !hasFinding(got, want[0], want[1]) {
 			t.Errorf("missing finding %v in %+v", want, got)
 		}
 	}
-	if !hasFailing(got, "bind", "0.0.0.0", "with the same --gateway, --config and --home as this command") || !hasFailing(got, "bind", "0.0.0.0", "account that owns this home") {
-		t.Errorf("bind repair must keep the inspected home, config and gateway: %+v", got)
+	if !hasLabelInfo(got, "stale-key", "marked unused") || hasFinding(got, "labels", "stale-key") {
+		t.Errorf("unused keys are listed, never failing: %+v", got)
 	}
-	if hasFinding(got, "labels", "g1") {
-		t.Error("a label keyed by a node prefix is in use")
+	bind, ok := f.m.BindFinding(Report{RunsHere: true, Listen: "0.0.0.0", BindLoopback: new(bool)})
+	if !ok || !strings.Contains(bind.Detail, "with the same --gateway, --config and --home as this command") || !strings.Contains(bind.Detail, "account that owns this home") {
+		t.Errorf("bind repair must keep the inspected home, config and gateway: %+v", bind)
 	}
 }
 
@@ -644,23 +645,6 @@ func TestSnapshotNameIsBounded(t *testing.T) {
 	path, err := f.m.snapshot(f.t, "model-add-"+long+"-"+long, map[string]any{"id": long})
 	if err != nil || len(filepath.Base(path)) > 200 || !strings.Contains(load(t, path), long) {
 		t.Fatalf("snapshot name not bounded: %s %v", path, err)
-	}
-}
-
-func TestDoctorLabelsCheckOtherGateways(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	ctx := context.Background()
-	other := newRouteFixture(t, "linux")
-	put(t, filepath.Join(other.dir, "nodes.json"), `[{"id":"far","prefix":"farp","baseUrl":"http://10.9.9.9/v1"}]`, 0600)
-	gateways := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "remote": other.t.Entry}}
-	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"farp", "stale"}})
-	if hasFinding(got, "labels", "farp") || !hasFinding(got, "labels", "stale") {
-		t.Fatalf("labels across gateways: %+v", got)
-	}
-	gateways.Entries["broken"] = config.GatewayConfig{URL: other.t.Entry.URL, Version: "3.8.53"}
-	got = f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}, InputErrors: []string{"bad.json unreadable"}})
-	if hasFinding(got, "labels", "stale") || !slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "labels" && !x.Fails }) || !hasFinding(got, "inputs", "") {
-		t.Fatalf("unreadable gateway must downgrade, input errors must fail: %+v", got)
 	}
 }
 
@@ -932,15 +916,6 @@ func TestNodeWriteRefusedTestExitsNonzero(t *testing.T) {
 	}
 }
 
-func TestBadSecondaryGatewayIsUnchecked(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	gateways := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "bad": {URL: "ftp://x", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.53"}}}
-	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}})
-	if hasFinding(got, "labels", "stale") {
-		t.Fatalf("an invalid secondary gateway must leave labels unchecked: %+v", got)
-	}
-}
-
 func TestRedactTypedRowsAndExactURLAndStringMirror(t *testing.T) {
 	data, _ := json.Marshal(redact([]map[string]any{{"id": "m", "apiKey": routeSecret, "headers": map[string]any{"x": routeSecret}}}))
 	if strings.Contains(string(data), routeSecret) || !strings.Contains(string(data), `"id":"m"`) {
@@ -1066,15 +1041,6 @@ func TestRefusedScopeBlocksWriteAndFailsDoctorTest(t *testing.T) {
 	put(t, filepath.Join(f.dir, "refuse-conn1"), "", 0600)
 	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn1") {
 		t.Fatalf("a test refused with 403 must fail doctor --test: %+v", got)
-	}
-}
-
-func TestDoctorKnowsGatewayOriginLabel(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	origin, _ := gatewayOrigin(f.t.Entry.URL)
-	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
-	if got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{origin}}); hasFinding(got, "labels", origin) {
-		t.Fatalf("a gateway origin label is in use: %+v", got)
 	}
 }
 
@@ -1224,7 +1190,7 @@ func TestLabelFindingHidesURLCredentials(t *testing.T) {
 	key := "http://user:" + routeSecret + "@10.9.9.9:8000/v1?key=" + routeSecret
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{key}})
 	data, _ := json.Marshal(got)
-	if strings.Contains(string(data), routeSecret) || !hasFinding(got, "labels", "http://10.9.9.9:8000/v1") {
+	if strings.Contains(string(data), routeSecret) || !hasLabelInfo(got, "http://10.9.9.9:8000/v1", "credentials removed") {
 		t.Fatalf("label findings must hide URL credentials: %s", data)
 	}
 }

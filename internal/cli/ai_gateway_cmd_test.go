@@ -381,15 +381,15 @@ func installFakeGateway(t *testing.T, bin string) string {
 	return server.URL
 }
 
-func TestRemovableLabelsKeepNameMappings(t *testing.T) {
-	keys, named := removableLabels([]aimodels.LabelRow{
+func TestUnusedLabelsFollowTheMarking(t *testing.T) {
+	keys := unusedLabels([]aimodels.LabelRow{
 		{Key: "stale", Location: "lab", Unused: true},
 		{Key: "named", Name: "Qwen", Unused: true},
 		{Key: "mixed", Location: "lab", ProviderName: "GPU", Unused: true},
 		{Key: "used", Location: "lab"},
 	})
-	if !slices.Equal(keys, []string{"stale", "mixed"}) || !named["mixed"] || named["stale"] {
-		t.Fatalf("unused locations are checked, name-only keys are not, and mixed keys keep their name: %v %v", keys, named)
+	if !slices.Equal(keys, []string{"stale", "mixed"}) {
+		t.Fatalf("keys whose location #663 marks unused are listed: %v", keys)
 	}
 }
 
