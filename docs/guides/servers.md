@@ -390,9 +390,15 @@ first command for a host dot starts one detached master
 attached, and every command joins it. `%C` is OpenSSH's hash of the effective destination, so
 each host, user, port and jump gets its own socket. The master carries
 `ControlPersist=60s`, so OpenSSH closes it 60 seconds after its last session
-ends. dot checks for a live master (`ssh -O check`) and takes a per-host lock
-file in the socket directory around that check and the start, so concurrent
-`dot` processes on this machine share one master instead of starting two.
+ends. dot checks for a live master (`ssh -O check`) and takes a lock file in
+the socket directory around that check and the start. The lock is keyed by
+the user, host name, port and jump `ssh -G` resolves, so concurrent `dot`
+processes on this machine, and two aliases for one host, share one master
+instead of starting two.
+
+Reuse applies only to commands that change the host: `dot remote status`,
+`--dry-run` (`run`, `verify`, `setup`) and `--plan` use ordinary ssh and
+neither create the socket directory nor start or join a master.
 
 - `BatchMode`, host key checking and authentication stay exactly as your SSH
   configuration sets them. dot adds no trust and does not edit `~/.ssh`.
@@ -402,6 +408,9 @@ file in the socket directory around that check and the start, so concurrent
 - When the socket directory cannot be made private to you (another owner,
   wider permissions, a link) or its socket paths would be too long, dot says
   so on stderr and uses ordinary ssh.
+- An `RSYNC_RSH` with options that change the connection (`-p`, `-F`, `-i`,
+  `-l`, `-J`, `-o` and similar) is left as it is: the master was opened for
+  the plain host, so rsync connects directly with your options.
 - A run with `--port` forwards opens its own connection: a forward opened
   through a master would outlive the run.
 - When a master cannot start or refuses another session (the server's

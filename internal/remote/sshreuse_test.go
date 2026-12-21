@@ -252,9 +252,9 @@ func TestSSHReuseMasterBoundsConnect(t *testing.T) {
 
 func TestSSHReuseKeepsRsyncRSH(t *testing.T) {
 	s := testReuse(t)
-	t.Setenv("RSYNC_RSH", "ssh -p 2222")
+	t.Setenv("RSYNC_RSH", "ssh -v")
 	got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"})
-	if len(got) < 3 || got[1] != "-e" || !strings.HasPrefix(got[2], "ssh -p 2222 ") {
+	if len(got) < 3 || got[1] != "-e" || !strings.HasPrefix(got[2], "ssh -v ") {
 		t.Fatalf("RSYNC_RSH must stay the remote shell: %v", got)
 	}
 	t.Setenv("RSYNC_RSH", "rsh")
@@ -339,5 +339,60 @@ func TestSSHReuseOffNoteNamesNextStep(t *testing.T) {
 	_, err = newSSHReuse(base, os.Getuid())
 	if err == nil || !strings.Contains(err.Error(), "chmod 700") || !strings.Contains(err.Error(), "remote.ssh_reuse to false") {
 		t.Fatalf("the reuse-off note must name how to fix it: %v", err)
+	}
+}
+
+func TestSSHReuseAliasesOfOneDestinationStartOneMaster(t *testing.T) {
+	a := testReuse(t)
+	b := &sshReuse{dir: a.dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]*reuseEntry{}}
+	var mu sync.Mutex
+	live, starts := false, 0
+	alive := func(context.Context, []string) bool { mu.Lock(); defer mu.Unlock(); return live }
+	start := func(context.Context, []string) bool {
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		starts++
+		live = true
+		return true
+	}
+	// "lab" and "gpu" are two Host aliases for one user@host:port, so %C
+	// gives them one socket.
+	resolve := func(context.Context, string) string { return "me@10.0.0.5:22 " }
+	for _, s := range []*sshReuse{a, b} {
+		s.alive, s.start, s.resolve = alive, start, resolve
+	}
+	var wg sync.WaitGroup
+	for s, dest := range map[*sshReuse]string{a: "lab", b: "gpu"} {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.ensure(context.Background(), dest) }()
+	}
+	wg.Wait()
+	if starts != 1 {
+		t.Fatalf("two aliases sharing a %%C socket must start one master: %d", starts)
+	}
+}
+
+func TestEffectiveFromGNamesPercentCInputs(t *testing.T) {
+	out := "host lab\nuser me\nhostname 10.0.0.5\nport 22\nproxyjump none\n"
+	if got := effectiveFromG(out); got != "me@10.0.0.5:22 none" {
+		t.Fatalf("effective destination: %q", got)
+	}
+	if effectiveFromG("") != "" {
+		t.Fatal("no hostname falls back to the alias")
+	}
+}
+
+func TestSSHReuseLeavesConnectionChangingRsyncRSH(t *testing.T) {
+	s := testReuse(t)
+	for _, rsh := range []string{"ssh -p 2222", "ssh -F /etc/other", "ssh -i key", "ssh -oPort=2", "ssh -l bob", "ssh -J jump"} {
+		t.Setenv("RSYNC_RSH", rsh)
+		if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); slices.Contains(got, "-e") {
+			t.Fatalf("RSYNC_RSH %q changes the connection; the master for lab would not match it: %v", rsh, got)
+		}
+	}
+	t.Setenv("RSYNC_RSH", "ssh -q -C")
+	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); len(got) < 3 || !strings.HasPrefix(got[2], "ssh -q -C ") {
+		t.Fatalf("options that keep the connection still reuse: %v", got)
 	}
 }
