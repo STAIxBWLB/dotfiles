@@ -137,6 +137,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		node, ok := nodeForTarget(routes.Nodes, target)
 		if !ok {
+			// A bare first target may be a catalog alias; check its backing node.
+			if full, isAlias := routes.aliases[target]; isAlias {
+				node, ok = nodeForTarget(routes.Nodes, full)
+			}
+		}
+		if !ok {
 			continue
 		}
 		allowed := stepConnections(first, owner.raw)

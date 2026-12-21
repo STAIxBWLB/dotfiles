@@ -140,8 +140,13 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				if row["id"] != strings.TrimPrefix(path, "/api/provider-nodes/") || frozen() {
 					continue
 				}
+				data, _ := json.Marshal(body)
+				os.WriteFile(filepath.Join(dir, "put-body.json"), data, 0600)
+				// 3.8.55 replaces only the fields present in the body.
 				for _, k := range []string{"name", "prefix", "baseUrl", "customHeaders"} {
-					row[k] = body[k]
+					if v, ok := body[k]; ok {
+						row[k] = v
+					}
 				}
 				// 3.8.53 normalizes Anthropic URLs and copies the base URL
 				// into every attached connection's providerSpecificData.
@@ -170,6 +175,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 						psd["baseUrl"] = stored
 					}
 					psd["nodeName"] = row["name"]
+					// A body with customHeaders rewrites each connection's own.
+					if h, ok := body["customHeaders"]; ok {
+						psd["customHeaders"] = h
+					}
 					crow["providerSpecificData"] = psd
 				}
 				if _, err := os.Stat(filepath.Join(dir, "drop-conns-on-put")); err == nil {
@@ -1061,7 +1070,7 @@ func TestStatusRefusesDisallowedTransportBeforeHealth(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
 	defer srv.Close()
 	m := New(t.TempDir(), "linux", true)
-	if _, err := m.Status(context.Background(), "lab", config.GatewayConfig{URL: "http://10.255.255.1:20128/v1", Version: "3.8.55"}); err == nil || !strings.Contains(err.Error(), "allow_http") {
+	if _, err := m.Status(context.Background(), "lab", config.GatewayConfig{URL: "http://10.255.255.1:20128/v1", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.55"}); err == nil || !strings.Contains(err.Error(), "allow_http") {
 		t.Fatalf("status must refuse a disallowed transport: %v", err)
 	}
 	t.Setenv("OMNIROUTE_EMPTY_TOKEN", "")
@@ -1178,5 +1187,70 @@ func TestNodeSetURLNeedsHostname(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://:8000/v1", true); err == nil {
 		t.Fatal("a URL without a host name must be refused")
+	}
+}
+
+func TestNodeWriteKeepsConnectionHeaders(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"X-Conn":"own-value"}}}]`, 0600)
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(load(t, filepath.Join(f.dir, "put-body.json")), "customHeaders") {
+		t.Fatal("the PUT must not carry customHeaders, which would overwrite connection headers")
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), `"X-Conn":"own-value"`) {
+		t.Fatal("a connection's own headers must survive a node URL change")
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "nodes.json")), `"customHeaders":{"Authorization"`) {
+		t.Fatal("the node's stored headers must be kept")
+	}
+}
+
+func TestSnapshotOmitsRequestTemplates(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1","customJsonConfig":{"body":{"upstream":"`+routeSecret+`-json"}}}]`, 0600)
+	res, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := load(t, res.Snapshot)
+	if strings.Contains(snap, routeSecret) || !strings.Contains(snap, "omitted: request template") {
+		t.Fatalf("a request template must be left out of the snapshot: %s", snap)
+	}
+}
+
+func TestComboSetKeepsExplicitModelStepAndRefusesAmbiguousName(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","alias":"fast"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[{"model":"g1/qwen"},{"model":"fast","weight":2}]},{"id":"c2","name":"fast","models":["g1/small"]},{"id":"c3","name":"other","models":["g1/qwen"]}]`, 0600)
+	res, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"fast", "g1/qwen"}, false)
+	if err != nil || !slices.Equal(res.After.([]string), []string{"fast", "g1/qwen"}) || !strings.Contains(load(t, filepath.Join(f.dir, "patch-body.json")), `"weight":2`) {
+		t.Fatalf("an existing model step must keep its type and fields: %+v %v", res, err)
+	}
+	if _, err := f.m.ComboSet(context.Background(), f.t, "other", []string{"fast"}, true); err == nil || !strings.Contains(err.Error(), "combo:fast") {
+		t.Fatalf("a bare name that is both a model and a combo must be refused: %v", err)
+	}
+}
+
+func TestDoctorResolvesAliasFirstTarget(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"gpu2","model":"qwen","fullModel":"gpu2/qwen","alias":"coder"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["coder"]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("an alias first target on an inactive node must fail doctor: %+v", got)
+	}
+}
+
+func TestPreflightOnlyGuardsTokenTransport(t *testing.T) {
+	plain := Target{Name: "lab", Entry: config.GatewayConfig{URL: "http://10.9.9.9:20128/v1", Version: "3.8.55"}}
+	if err := Preflight(plain); err != nil {
+		t.Fatalf("no token_env means no token is sent, so plain HTTP is allowed: %v", err)
+	}
+	t.Setenv("OMNIROUTE_LAB_TOKEN", routeSecret)
+	withToken := plain
+	withToken.Entry.TokenEnv = "OMNIROUTE_LAB_TOKEN"
+	if err := Preflight(withToken); err == nil || !strings.Contains(err.Error(), "allow_http") {
+		t.Fatalf("a token over plain non-loopback HTTP must be refused: %v", err)
 	}
 }

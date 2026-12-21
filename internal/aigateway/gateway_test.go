@@ -157,7 +157,7 @@ echo Linger=no
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	m.waitTimeout, m.waitInterval = time.Second, 10*time.Millisecond
-	return m, config.GatewayConfig{Version: "3.8.53", URL: "http://example.invalid:20128/v1", AllowHTTP: true}, calls
+	return m, config.GatewayConfig{Version: "3.8.53", URL: "http://example.invalid:20128/v1"}, calls
 }
 
 func TestMacSetupUsesLoopbackAndKeepsSecretOutputPrivate(t *testing.T) {

@@ -85,6 +85,10 @@ func isCredentialKey(k string) bool {
 	return credentialKeys[norm] || secretKey.MatchString(k)
 }
 
+// opaqueKeys hold request templates whose field names are arbitrary, so a
+// credential can sit under any key. Snapshots keep only that they exist.
+var opaqueKeys = map[string]bool{"customjsonconfig": true, "customjson": true, "customjsonconfigjson": true}
+
 // redact removes every field whose name can hold a credential, recursively.
 func redact(v any) any {
 	switch x := v.(type) {
@@ -92,6 +96,12 @@ func redact(v any) any {
 		out := make(map[string]any, len(x))
 		for k, val := range x {
 			if isCredentialKey(k) {
+				continue
+			}
+			if opaqueKeys[strings.ToLower(k)] {
+				if val != nil {
+					out[k] = "(omitted: request template)"
+				}
 				continue
 			}
 			// Endpoint fields such as chatPath and modelsPath may be relative
@@ -271,7 +281,13 @@ func isRefused(err error) bool {
 
 // nodeUpdateFields are the fields 3.8.53's PUT /api/provider-nodes/{id}
 // replaces. Each is copied from the stored node so the update keeps them.
-var nodeUpdateFields = []string{"name", "prefix", "apiType", "baseUrl", "chatPath", "modelsPath", "customHeaders", "iconUrl", "dailyQuotaResetTimezone", "dailyQuotaResetHour"}
+//
+// customHeaders is left out on purpose. In 3.8.55, when the body carries
+// customHeaders the handler (app/api/provider-nodes/[id]/route.js, function
+// u, headerUpdate) rewrites every attached connection's own headers with the
+// node's set; when it is absent the node update keeps the stored headers
+// (chunks/33400.js keeps custom_headers_json) and connections are untouched.
+var nodeUpdateFields = []string{"name", "prefix", "apiType", "baseUrl", "chatPath", "modelsPath", "iconUrl", "dailyQuotaResetTimezone", "dailyQuotaResetHour"}
 
 // NodeSetURL points a node at a new base URL.
 func (m *Manager) NodeSetURL(ctx context.Context, t Target, id, raw string, dryRun bool) (WriteResult, error) {
@@ -528,14 +544,33 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
 	// combo reference (chunks/6724.js), so normalize it the same way before
 	// planning and verifying.
+	// An existing step with the same target keeps its type and fields, so
+	// it is matched before any inference. A bare name that is both a listed
+	// model and a combo, with no existing step to settle it, is refused.
 	targets = slices.Clone(targets)
+	existing := map[string]bool{}
+	for _, item := range anyList(combo.raw["models"]) {
+		existing[targetOf(item)] = true
+	}
+	var listed []string
 	for i, target := range targets {
-		if strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
+		if existing[target] || strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
 			continue
 		}
-		if slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
-			targets[i] = "combo:" + target
+		if !slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
+			continue
 		}
+		if listed == nil {
+			r, err := m.Routes(ctx, t)
+			if err != nil {
+				return res, err
+			}
+			listed = append([]string{}, r.Models...)
+		}
+		if slices.Contains(listed, target) {
+			return res, fmt.Errorf("combo target %s names both a listed model and a combo. Pass combo:%s for the combo, or the model as <prefix>/<model>", target, target)
+		}
+		targets[i] = "combo:" + target
 	}
 	models := comboModels(combo.raw["models"], targets)
 	for _, step := range models {

@@ -47,6 +47,8 @@ type Routes struct {
 	Nodes   []Node   `json:"nodes"`
 	Combos  []Combo  `json:"combos"`
 	Models  []string `json:"models"`
+	// aliases maps a configured catalog alias to its provider/model ID.
+	aliases map[string]string
 }
 
 // Target selects the gateway a route command manages.
@@ -160,7 +162,12 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 
 // Preflight validates the transport and, when token_env is set, that the
 // token is present, before status or doctor send any request.
+// The transport rule limits where the token goes, so an entry without
+// token_env (no token is ever attached) needs no allow_http.
 func Preflight(t Target) error {
+	if t.Entry.TokenEnv == "" {
+		return nil
+	}
 	if err := tokenTransportAllowed(t); err != nil {
 		return err
 	}
@@ -431,17 +438,18 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	return combos, nil
 }
 
-func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, error) {
+func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, map[string]string, error) {
 	// /api/v1/models can require an inference key; /api/models is the
 	// management catalog the scoped token can read.
 	v, err := m.api(ctx, t, http.MethodGet, "/api/models", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := collection(v, "listed models", "models")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	aliases := map[string]string{}
 	// 3.8.53 lists {provider, model, fullModel, alias, available}. A model is
 	// served under provider/model and, for a node, under its prefix too.
 	prefix := map[string]string{}
@@ -459,6 +467,9 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		// model name, which is not an alias.
 		if alias := str(row, "alias"); alias != "" && alias != str(row, "model") {
 			ids = append(ids, alias)
+			if full := str(row, "fullModel", "id"); full != "" {
+				aliases[alias] = full
+			}
 		}
 		provider, model := str(row, "provider"), str(row, "model")
 		if p := prefix[provider]; p != "" && model != "" {
@@ -469,7 +480,7 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 	for _, n := range nodes {
 		manual, err := m.manualModels(ctx, t, n.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, row := range manual {
 			id := str(row, "id")
@@ -483,7 +494,7 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		}
 	}
 	slices.Sort(ids)
-	return slices.Compact(ids), nil
+	return slices.Compact(ids), aliases, nil
 }
 
 // Routes reads nodes, combos and served model IDs.
@@ -497,10 +508,11 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	if err != nil {
 		return r, err
 	}
-	models, err := m.servedModels(ctx, t, nodes)
+	models, aliases, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
+	r.aliases = aliases
 	r.Nodes = append(r.Nodes, nodes...)
 	r.Combos = append(r.Combos, combos...)
 	r.Models = append(r.Models, models...)
