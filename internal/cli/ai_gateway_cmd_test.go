@@ -178,6 +178,46 @@ func TestAIGatewayLifecycleUsesHostStateAfterConfigRemoval(t *testing.T) {
 	}
 }
 
+func TestAIGatewayLifecycleIgnoresAgentGatewayChoice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), `ai:
+  gateways:
+    default: other
+    local:
+      url: http://127.0.0.1:20128/v1
+      version: 3.8.53
+    remote:
+      url: https://remote.example/v1
+      version: 3.8.54
+    other:
+      url: https://other.example/v1
+      version: 3.8.55
+`)
+	state := filepath.Join(home, ".local/share/dotfiles/ai/gateway/state.json")
+	writeCLITestFile(t, state, `{"use":"remote","gateway":"local","runs_here":true,"listen":"127.0.0.1","port":"20128","events":[{"time":"2026-12-20T12:00:00Z","action":"setup","state":"running","exit_status":0}]}`)
+	check := func(want string, args ...string) {
+		t.Helper()
+		out, diag, err := runDotForTest(append([]string{"ai", "gateway"}, args...)...)
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("%v: want %q, got %q %q, %v", args, want, out, diag, err)
+		}
+	}
+	for _, action := range []string{"start", "stop", "restart", "setup", "install"} {
+		check("Would "+action+" gateway local", action, "--dry-run")
+	}
+	check("Raw logs", "logs")
+	if _, _, err := runDotForTest("ai", "gateway", "start", "--gateway", "remote", "--dry-run"); err == nil {
+		t.Error("a remote gateway was accepted for a local service action")
+	}
+	writeCLITestFile(t, state, `{"use":"remote"}`)
+	check("Would setup gateway other", "setup", "--listen", "127.0.0.1", "--dry-run")
+	check("Would install gateway other", "install", "--dry-run")
+}
+
 func TestAIGatewayRoutesUseManagementHTTP(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()

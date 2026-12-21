@@ -124,6 +124,8 @@ func goldenCases() []goldenCase {
 		{surface: "ai policy rollback", args: []string{"ai", "policy", "rollback", "--json", "--dry-run"}, fixture: goldenAIPolicyFixture},
 		{surface: "ai handoff show", args: []string{"ai", "handoff", "show", "--json"}, fixture: goldenAIHandoffFixture},
 		{surface: "ai gateway status", args: []string{"ai", "gateway", "status", "--json"}, fixture: goldenAIGatewayFixture},
+		{surface: "ai gateway use", args: []string{"ai", "gateway", "use", "local", "--dry-run", "--force", "--json"}, fixture: goldenAIGatewayUseFixture},
+		{surface: "ai gateway endpoint", args: []string{"ai", "gateway", "endpoint", "--json"}, fixture: goldenAIGatewayUseFixture},
 		{surface: "ai gateway routes", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
@@ -307,6 +309,29 @@ func goldenAIGatewayFixture(t *testing.T) (home, root string) {
       url: %s/v1
       version: 3.8.53
 `, server.URL))
+	return home, root
+}
+
+func goldenAIGatewayUseFixture(t *testing.T) (home, root string) {
+	home, root = goldenAIFixture(t)
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), `ai:
+  gateways:
+    default: lab
+    fallback: [lab]
+    lab:
+      url: https://lab.example/v1
+      version: 3.8.53
+    local:
+      url: http://127.0.0.1:20128/v1
+      version: 3.8.53
+`)
+	path := filepath.Join(home, ".local/share/dotfiles/ai/gateway/endpoint.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"schema":"dot.ai.gateway.endpoint/v1","gateway":"local","urls":["http://127.0.0.1:20128/v1","https://lab.example/v1"],"updated_at":"2026-12-21T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	return home, root
 }
 

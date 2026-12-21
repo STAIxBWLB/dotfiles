@@ -219,6 +219,56 @@ func TestGatewayMoveOnlyChangesExactURL(t *testing.T) {
 	}
 }
 
+func TestGatewayUseSharesMoveURLFields(t *testing.T) {
+	home := t.TempDir()
+	const primary = "https://old.example/v1"
+	const alternate = "https://old-alt.example/v1"
+	const target = "https://target.example/v1"
+	const targetAlias = "https://target-alt.example/v1"
+	files := map[string]string{
+		".qwen/settings.json": `{"model":{"baseUrl":"https://old.example/v1"},"security":{"auth":{"apiKey":"fixture-key"}},
+ "modelProviders":{"openai":[{"baseUrl":"https://old-alt.example/v1","envKey":"FIXTURE_QWEN"},{"baseUrl":"https://old.example/v1/other"},{"baseUrl":"https://target-alt.example/v1"}]}}`,
+		".pi/agent/models.json": `{"providers":{"lab":{"baseUrl":"https://old.example/v1","apiKey":"fixture-key",
+ "models":[{"id":"coding","baseUrl":"https://old-alt.example/v1"}]}}}`,
+		".jcode/config.toml": "[providers.lab]\nbase_url = 'https://old-alt.example/v1'\napi_key_env = 'FIXTURE_JCODE'\n",
+		".config/opencode/opencode.jsonc": `{"provider":{"lab":{"options":{"baseURL":"https://old.example/v1","headers":{"X-Test":"fixture-header"}}},
+ "other":{"options":{"baseURL":"https://sample:fixture-unknown@example.invalid/v1"}}}}`,
+	}
+	for path, content := range files {
+		writeGatewayFixture(t, home, path, content)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home}, func(string) string { return "" }, GatewayEditRequest{
+		Action: "use", New: target, SwitchURLs: map[string]bool{primary: true, alternate: true, targetAlias: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.URLs) != 6 || len(plan.Skipped) != 2 {
+		t.Fatalf("exact URL plan: %+v; unknown fields: %+v", plan.URLs, plan.Skipped)
+	}
+	for _, row := range plan.URLs {
+		if (row.Old != primary && row.Old != alternate) || row.New != target {
+			t.Fatalf("bad URL edit: %+v", row)
+		}
+	}
+	for path, content := range files {
+		if got := readGatewayFixture(t, filepath.Join(home, path)); got != content {
+			t.Fatalf("planning changed %s", path)
+		}
+	}
+	if _, err := ApplyGatewayEdits(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range files {
+		want := strings.ReplaceAll(content, primary+`"`, target+`"`)
+		want = strings.ReplaceAll(want, alternate+`"`, target+`"`)
+		want = strings.ReplaceAll(want, "'"+alternate+"'", `"`+target+`"`)
+		if got := readGatewayFixture(t, filepath.Join(home, path)); got != want {
+			t.Fatalf("incorrect switch in %s: %s", path, got)
+		}
+	}
+}
+
 func TestGatewayMoveEditsAgentURLsAndListsCredentialFields(t *testing.T) {
 	home := t.TempDir()
 	for _, key := range []string{"QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {

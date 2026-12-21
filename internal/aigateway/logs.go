@@ -22,7 +22,7 @@ func (m *Manager) recordEvent(ctx context.Context, state hostState, action strin
 	events := append(state.Events, event)
 	const keep = 100
 	state.Events = events[max(0, len(events)-keep):]
-	return errors.Join(result, m.writeState(state))
+	return errors.Join(result, m.writeServiceState(state))
 }
 
 // Logs returns dot's lifecycle events. App output belongs to the managed

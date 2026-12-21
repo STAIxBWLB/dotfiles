@@ -17,7 +17,7 @@ import (
 
 func newAIGatewayCmd() *cobra.Command {
 	group := &cobra.Command{Use: "gateway", Short: "Manage an OmniRoute gateway", Example: "dot ai gateway status", RunE: runAIGroupHelp}
-	group.PersistentFlags().String("gateway", "", "gateway name (defaults to ai.gateways.default; start, stop, restart and logs use the gateway enrolled on this machine)")
+	group.PersistentFlags().String("gateway", "", "gateway name (service commands prefer local enrollment; other commands prefer the host choice)")
 	setup := &cobra.Command{Use: "setup", Short: "Enroll this host and start OmniRoute", Example: "dot ai gateway setup --listen 127.0.0.1", Args: cobra.NoArgs, RunE: runAIGateway}
 	setup.Flags().String("listen", "", "address for the service bind (IPv4 or IPv6)")
 	setup.Flags().Bool("allow-downgrade", false, "allow installation of an older release")
@@ -37,6 +37,7 @@ func newAIGatewayCmd() *cobra.Command {
 	}
 	addAIGatewayRouteCmds(group)
 	addAIGatewayReplacementCmds(group)
+	addAIGatewayUseCmds(group)
 	return group
 }
 
@@ -64,18 +65,24 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 	m := aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != "")
 	requested, _ := cmd.Flags().GetString("gateway")
 	var (
-		name  string
-		entry config.GatewayConfig
-		err   error
+		name     string
+		entry    config.GatewayConfig
+		err      error
+		settings config.GatewaysConfig
 	)
 	switch action {
 	case "start", "stop", "restart", "logs":
 		name, err = m.EnrolledGateway(requested)
 	default:
-		var settings config.GatewaysConfig
 		settings, err = gatewaySettingsForCmd(cmd)
 		if err == nil {
-			name, entry, err = settings.Resolve(requested)
+			resolve := m.ResolveGateway
+			if action == "setup" || action == "install" {
+				resolve = m.ResolveServiceGateway
+			}
+			var target aigateway.Target
+			target, err = resolve(settings, requested)
+			name, entry = target.Name, target.Entry
 		}
 	}
 	if err != nil {
@@ -133,7 +140,7 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		printGatewayStatus(p, report)
 	case "setup":
 		downgrade, _ := cmd.Flags().GetBool("allow-downgrade")
-		note, err := m.Setup(ctx, name, entry, listen, downgrade)
+		note, err := m.SetupWithEndpoint(ctx, settings, aigateway.Target{Name: name, Entry: entry}, listen, downgrade)
 		if note != "" {
 			p.Line("%s", note)
 		}
@@ -207,11 +214,12 @@ func gatewayTargetForCmd(cmd *cobra.Command) (*aigateway.Manager, aigateway.Targ
 		return nil, aigateway.Target{}, settings, err
 	}
 	requested, _ := cmd.Flags().GetString("gateway")
-	name, entry, err := settings.Resolve(requested)
+	m := aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != "")
+	target, err := m.ResolveGateway(settings, requested)
 	if err != nil {
 		return nil, aigateway.Target{}, settings, err
 	}
-	return aigateway.New(home, runtime.GOOS, homeOverrideFrom(cmd) != ""), aigateway.Target{Name: name, Entry: entry}, settings, nil
+	return m, target, settings, nil
 }
 
 func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {

@@ -137,7 +137,7 @@ echo Linger=no
 	m := New(home, platform, true)
 	m.serviceHome = func() (string, error) { return home, nil }
 	m.acquire = func(_ context.Context, opts resourceguard.Options) (func(), error) {
-		if opts.ScopeKey != "tooling" || !opts.Unbounded {
+		if opts.ScopeKey != "tooling" || opts.Unbounded != (opts.Purpose == "OmniRoute gateway") {
 			t.Fatalf("wrong maintenance admission: %+v", opts)
 		}
 		return func() {}, nil

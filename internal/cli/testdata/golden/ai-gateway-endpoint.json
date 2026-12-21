@@ -1,0 +1,1 @@
+{"schema":"dot.ai.gateway.endpoint/v1","gateway":"local","urls":["http://127.0.0.1:20128/v1","https://lab.example/v1"],"updated_at":"2026-12-21T00:00:00Z"}

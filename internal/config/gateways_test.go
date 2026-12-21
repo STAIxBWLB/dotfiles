@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,8 +17,10 @@ func TestGatewaySettingsRoundTripLeavesEnrollmentOut(t *testing.T) {
 	const yaml = `ai:
   gateways:
     default: lab
+    fallback: [lab]
     lab:
       url: http://127.0.0.1:20128/v1
+      alt_urls: [https://alt.example/v1]
       version: 3.8.53
       token_env: OMNIROUTE_LAB_TOKEN
       runs_here: true
@@ -33,12 +36,18 @@ func TestGatewaySettingsRoundTripLeavesEnrollmentOut(t *testing.T) {
 	if err != nil || name != "lab" || entry.TokenEnv != "OMNIROUTE_LAB_TOKEN" || entry.Version != "3.8.53" {
 		t.Fatalf("gateway selection: %q %+v %v", name, entry, err)
 	}
+	if !slices.Equal(entry.AltURLs, []string{"https://alt.example/v1"}) || !slices.Equal(state.AI.Gateways.Fallback, []string{"lab"}) {
+		t.Fatalf("candidate settings did not load: %+v", state.AI.Gateways)
+	}
 	if err := SaveStateForHome(home, state); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := os.ReadFile(path)
 	if err != nil || strings.Contains(string(saved), "runs_here") || !strings.Contains(string(saved), "http://127.0.0.1:20128/v1") {
 		t.Fatalf("incorrect portable gateway state: %s, %v", saved, err)
+	}
+	if !strings.Contains(string(saved), "fallback:") || !strings.Contains(string(saved), "https://alt.example/v1") {
+		t.Fatalf("candidate settings did not survive save: %s", saved)
 	}
 }
 
@@ -49,5 +58,22 @@ func TestGatewaySettingsRefuseURLSecrets(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatalf("unsafe gateway URL: %v", err)
 		}
+	}
+}
+
+func TestGatewayCandidateValidation(t *testing.T) {
+	for _, endpoint := range []string{"https://alt.example/", "https://key:private@alt.example/v1", "https://alt.example/v1?token=private", "file:///tmp/v1"} {
+		cfg := GatewaysConfig{Entries: map[string]GatewayConfig{
+			"lab": {Version: "3.8.53", URL: "https://lab.example/v1", AltURLs: []string{endpoint}},
+		}}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "alt_urls") || strings.Contains(err.Error(), "private") {
+			t.Errorf("unsafe alternate URL error: %v", err)
+		}
+	}
+	cfg := GatewaysConfig{Fallback: []string{"missing"}, Entries: map[string]GatewayConfig{
+		"lab": {Version: "3.8.53", URL: "https://lab.example/v1"},
+	}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "fallback") {
+		t.Fatalf("unknown fallback accepted: %v", err)
 	}
 }

@@ -34,6 +34,7 @@ const (
 )
 
 type hostState struct {
+	Use            string  `json:"use,omitempty"`
 	Gateway        string  `json:"gateway"`
 	RunsHere       bool    `json:"runs_here"`
 	Listen         string  `json:"listen"`
@@ -147,11 +148,15 @@ func (m *Manager) readState() (hostState, error) {
 	if err != nil {
 		return state, errors.New("cannot read the local gateway state.json. Check its permissions and retry")
 	}
-	if json.Unmarshal(data, &state) != nil || !state.RunsHere || state.Gateway == "" {
+	if json.Unmarshal(data, &state) != nil || state.Use != "" && !config.ValidGatewayName(state.Use) ||
+		!state.RunsHere && (state.Use == "" || state.Gateway != "" || state.Listen != "" || state.Port != "") ||
+		state.RunsHere && state.Gateway == "" {
 		return hostState{}, errors.New("invalid local gateway state.json. Restore it or move it aside and rerun setup")
 	}
-	if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
-		return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
+	if state.RunsHere {
+		if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
+			return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
+		}
 	}
 	return state, nil
 }
@@ -167,6 +172,17 @@ func (m *Manager) writeState(state hostState) error {
 		return err
 	}
 	return m.writeFile(filepath.Join(m.home, stateFile), append(data, '\n'), nil)
+}
+
+// Service operations own enrollment and lifecycle fields. Preserve the latest
+// machine choice when publishing a service snapshot after work has completed.
+func (m *Manager) writeServiceState(state hostState) error {
+	latest, err := m.readState()
+	if err != nil {
+		return err
+	}
+	state.Use = latest.Use
+	return m.writeState(state)
 }
 
 func (m *Manager) writeFile(path string, data []byte, owns func([]byte, []byte) bool) error {
@@ -292,7 +308,7 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	}
 	// Record enrollment before activation so a failed first launch is still
 	// manageable and a later start cannot bypass the selected bind.
-	if err := m.writeState(next); err != nil {
+	if err := m.writeServiceState(next); err != nil {
 		return installed.Detail, err
 	}
 	err = m.activate(ctx)
@@ -426,7 +442,7 @@ func (m *Manager) install(ctx context.Context, version string, state *hostState,
 	}
 	if persistPending && binary.Version != version && !state.InstallPending {
 		state.InstallPending = true
-		if err := m.writeState(*state); err != nil {
+		if err := m.writeServiceState(*state); err != nil {
 			return result, err
 		}
 	}
@@ -496,6 +512,20 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 		report.Health = "healthy"
 	}
 	return report, nil
+}
+
+// ResolveServiceGateway uses enrollment for setup and install when the caller
+// does not specify a gateway. A fresh host uses the synced default.
+func (m *Manager) ResolveServiceGateway(settings config.GatewaysConfig, name string) (Target, error) {
+	if name == "" {
+		state, err := m.readState()
+		if err != nil {
+			return Target{}, err
+		}
+		name = state.Gateway
+	}
+	name, entry, err := settings.Resolve(name)
+	return Target{Name: name, Entry: entry}, err
 }
 
 // EnrolledGateway selects the local service without relying on synced definitions.
