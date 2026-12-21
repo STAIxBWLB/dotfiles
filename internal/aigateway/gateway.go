@@ -357,6 +357,27 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 	return result, m.recordEvent(ctx, state, "install", err)
 }
 
+// PreviewVersionTransition reads the installed version without acquiring
+// admission or invoking the installer or service manager.
+func (m *Manager) PreviewVersionTransition(ctx context.Context, version string, allowDowngrade bool) (bool, error) {
+	if err := ValidateVersion(version); err != nil {
+		return false, err
+	}
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return false, err
+	}
+	return checkVersionTransition(binary.Version, strings.TrimPrefix(version, "v"), allowDowngrade)
+}
+
+func checkVersionTransition(installed, requested string, allowDowngrade bool) (bool, error) {
+	downgrade := installed != "" && compareVersion(installed, requested) > 0
+	if downgrade && !allowDowngrade {
+		return true, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
+	}
+	return downgrade, nil
+}
+
 func (m *Manager) install(ctx context.Context, version string, state *hostState, persistPending, allowDowngrade bool) (aitooling.ItemResult, error) {
 	if err := ValidateVersion(version); err != nil {
 		return aitooling.ItemResult{}, err
@@ -367,10 +388,10 @@ func (m *Manager) install(ctx context.Context, version string, state *hostState,
 		return aitooling.ItemResult{}, err
 	}
 	var result aitooling.ItemResult
+	if _, err := checkVersionTransition(binary.Version, version, allowDowngrade); err != nil {
+		return result, err
+	}
 	if binary.Version != "" && binary.Version != version {
-		if compareVersion(binary.Version, version) > 0 && !allowDowngrade {
-			return result, errors.New("requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup")
-		}
 		result.Detail, err = m.backup(ctx, binary.Path, *state)
 		if err != nil {
 			return result, err

@@ -268,6 +268,37 @@ func TestUpgradeBacksUpBeforeNpmAndRestartThenChecksHealth(t *testing.T) {
 	}
 }
 
+func TestGatewayDowngradePreviewMatchesInstallAndSetup(t *testing.T) {
+	m, entry, calls := fixture(t, "linux")
+	ctx := t.Context()
+	const listen = "192.0.2.10"
+	if _, err := m.Setup(ctx, "lab", entry, listen, false); err != nil {
+		t.Fatal(err)
+	}
+	put(t, calls, "", 0600)
+	older := entry
+	older.Version = "3.8.52"
+	_, refusal := m.PreviewVersionTransition(ctx, older.Version, false)
+	_, installErr := m.Install(ctx, "lab", entry, older.Version, false)
+	_, setupErr := m.Setup(ctx, "lab", older, listen, false)
+	if refusal == nil || installErr == nil || setupErr == nil ||
+		installErr.Error() != refusal.Error() || setupErr.Error() != refusal.Error() {
+		t.Fatalf("refusals differ: preview %v, install %v, setup %v", refusal, installErr, setupErr)
+	}
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{{older.Version, true}, {entry.Version, false}, {"3.8.54", false}} {
+		got, err := m.PreviewVersionTransition(ctx, tc.version, true)
+		if err != nil || got != tc.want {
+			t.Errorf("preview %s: downgrade %v, err %v, want %v", tc.version, got, err, tc.want)
+		}
+	}
+	if got := load(t, calls); got != "" {
+		t.Fatalf("preview or refused command made a write-side call: %s", got)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

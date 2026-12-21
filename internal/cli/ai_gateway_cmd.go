@@ -97,6 +97,20 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 				return err
 			}
 		}
+		if action == "setup" || action == "install" {
+			if version == "" {
+				version = entry.Version
+			}
+			allowDowngrade, _ := cmd.Flags().GetBool("allow-downgrade")
+			downgrade, err := m.PreviewVersionTransition(cmd.Context(), version, allowDowngrade)
+			if err != nil {
+				return err
+			}
+			if downgrade {
+				p.Line("Dry run. Would downgrade OmniRoute to %s for gateway %s.", version, name)
+				return nil
+			}
+		}
 		p.Line("Dry run. Would %s gateway %s.", action, name)
 		return nil
 	}

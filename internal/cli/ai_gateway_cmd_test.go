@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,52 @@ func TestAIGatewayCLIUsesFixtureConfigWithoutActivation(t *testing.T) {
 `)
 	if out := run(1, "status", "--json"); strings.Contains(out, "fixture-private-token") {
 		t.Fatal("status exposed credentials from invalid configuration")
+	}
+}
+
+func TestAIGatewayDowngradePreview(t *testing.T) {
+	home, fakeBin := t.TempDir(), t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", fakeBin)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	fake := filepath.Join(fakeBin, "omniroute")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = --version ] || exit 9\nprintf '3.8.55\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: https://gateway.example/v1
+      version: 3.8.54
+`)
+	before := treeOf(t, home)
+	for _, tc := range []struct {
+		action, pin string
+		flags       []string
+	}{
+		{action: "install", pin: "3.8.53", flags: []string{"--version", "3.8.53"}},
+		{action: "setup", pin: "3.8.54", flags: []string{"--listen", "127.0.0.1"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			args := append([]string{"ai", "gateway", tc.action, "--dry-run"}, tc.flags...)
+			out, _, err := runDotForTest(args...)
+			const refusal = "requested OmniRoute version is a downgrade. Pass --allow-downgrade to proceed with a backup"
+			if ErrorExitCode(err) != 1 || err.Error() != refusal || out != "" {
+				t.Fatalf("unexpected refusal: %v, output %q", err, out)
+			}
+			out, _, err = runDotForTest(append(args, "--allow-downgrade")...)
+			if err != nil || !strings.Contains(out, "Would downgrade OmniRoute to "+tc.pin+" for gateway lab") {
+				t.Fatalf("unexpected allowed preview: %v, output %q", err, out)
+			}
+			if !maps.Equal(before, treeOf(t, home)) {
+				t.Fatal("preview changed fixture files")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
+				t.Fatalf("preview initialized local state: %v", err)
+			}
+		})
 	}
 }
 
