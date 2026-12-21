@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func testReuse(t *testing.T) *sshReuse {
@@ -192,4 +193,28 @@ func TestSSHReuseSkipsPortForwards(t *testing.T) {
 	if got := s.apply(argv); !slices.Equal(got, argv) {
 		t.Fatalf("a run with port forwards must not attach them to a persistent master: %v", got)
 	}
+}
+
+func TestSSHReuseSlowDestinationDoesNotBlockOthers(t *testing.T) {
+	s := testReuse(t)
+	s.hosts["slow"], s.hosts["fast"] = true, true
+	release, entered := make(chan struct{}), make(chan struct{})
+	s.probe = func(_ context.Context, dest string) bool {
+		if dest == "slow" {
+			close(entered)
+			<-release
+		}
+		return false
+	}
+	s.start = func(context.Context, []string) bool { return true }
+	go s.ensure(context.Background(), "slow")
+	<-entered
+	done := make(chan bool)
+	go func() { done <- s.ensure(context.Background(), "fast") }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a slow destination's probe must not hold up another destination")
+	}
+	close(release)
 }

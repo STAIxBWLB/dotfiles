@@ -51,7 +51,7 @@ type sshReuse struct {
 	probe func(ctx context.Context, dest string) bool
 	start func(ctx context.Context, argv []string) bool
 	mu    sync.Mutex
-	ready map[string]bool
+	ready map[string]*reuseEntry
 }
 
 // options are the ssh -o settings that turn reuse on. %C is OpenSSH's hash
@@ -80,22 +80,32 @@ func (s *sshReuse) masterArgv(dest string) []string {
 // the destination multiplexes on its own, or no master could start, so the
 // command runs as ordinary ssh.
 func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
+	// One entry per destination: its probe and master start run once, and a
+	// slow destination never holds up another (pool probes run in parallel).
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ok, seen := s.ready[dest]; seen {
-		return ok
+	e := s.ready[dest]
+	if e == nil {
+		e = &reuseEntry{}
+		s.ready[dest] = e
 	}
-	ok := true
-	if s.probe != nil && s.probe(ctx, dest) {
-		s.external[dest] = true
-		ok = false
-	} else if s.start != nil {
+	s.mu.Unlock()
+	e.once.Do(func() {
+		if s.probe != nil && s.probe(ctx, dest) {
+			return
+		}
 		// A concurrent dot may hold the socket already; its master serves
 		// this command too, and a failed start only means direct ssh.
-		s.start(ctx, s.masterArgv(dest))
-	}
-	s.ready[dest] = ok
-	return ok
+		if s.start != nil {
+			s.start(ctx, s.masterArgv(dest))
+		}
+		e.ok = true
+	})
+	return e.ok
+}
+
+type reuseEntry struct {
+	once sync.Once
+	ok   bool
 }
 
 // destOf returns the configured destination argv talks to, or "".
@@ -133,7 +143,7 @@ func newSSHReuse(base string, uid int) (*sshReuse, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o700 || !ok || int(st.Uid) != uid {
 		return nil, fmt.Errorf("ssh reuse is off: %s is not a directory private to this user", dir)
 	}
-	return &sshReuse{dir: dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]bool{}}, nil
+	return &sshReuse{dir: dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]*reuseEntry{}}, nil
 }
 
 // apply returns argv with the reuse options for the three transports dot
