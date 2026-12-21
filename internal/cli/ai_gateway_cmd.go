@@ -334,7 +334,10 @@ func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aiga
 	}
 	labels, err := aimodels.ManageLabels(cmd.Context(), opts, report.Agents, aimodels.LabelEdit{Action: "list"})
 	if err != nil {
-		in.InputErrors = append(in.InputErrors, "location map could not be read: "+err.Error())
+		// Inspect already reported the same unreadable location map.
+		if report.Warning == "" || !strings.Contains(err.Error(), report.Warning) && !strings.Contains(report.Warning, err.Error()) {
+			in.InputErrors = append(in.InputErrors, "location map could not be read: "+err.Error())
+		}
 		return in
 	}
 	in.UnusedLabels = removableLabels(labels.Rows)
@@ -375,7 +378,12 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	}
 	// A gateway that is not serving fails doctor; status stays report-only.
 	if status.Health != "healthy" {
-		next := "Start it with dot ai gateway start or check dot ai gateway logs"
+		// start and logs act on the enrollment under the inspected home.
+		homeFlag := ""
+		if h := homeOverrideFrom(cmd); h != "" {
+			homeFlag = " --home " + h
+		}
+		next := "Start it with dot ai gateway start" + homeFlag + " or check dot ai gateway logs" + homeFlag + ", as the account that owns that home"
 		if !status.RunsHere {
 			// start and logs act on the service enrolled here, not this gateway.
 			next = "Check ai.gateways." + target.Name + ".url and the OmniRoute service on the host that runs it"

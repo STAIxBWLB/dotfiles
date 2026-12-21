@@ -134,7 +134,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		} else {
 			testsRan = true
 			for _, c := range all {
-				if !c.Active || c.ID == "" {
+				// A malformed activation state is never tested: the test
+				// writes results and can change routing.
+				if c.Malformed || !c.Active || c.ID == "" {
 					continue
 				}
 				raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
@@ -147,7 +149,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				if err != nil {
 					// A failed request is not a test that answered skipped.
 					fresh[c.ID] = "error"
-					add("tests", c.ID, "the test of connection "+c.ID+" failed to run: "+err.Error(), true)
+					// The gateway may have stored a result before the response
+					// was lost, so the outcome is unknown, not a failed run.
+					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Check its stored status with dot ai gateway status --gateway "+t.Name+" before testing again", true)
 					continue
 				}
 				v, _ := raw.(map[string]any)
@@ -193,6 +197,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	// connection --test just tested is reported by its fresh result above.
 	for _, c := range conns {
 		if c.ID == "" {
+			continue
+		}
+		if c.Malformed {
+			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has no boolean isActive in the gateway inventory, so dot cannot tell whether it routes and did not test it. Check the connection in OmniRoute and the gateway version", true)
 			continue
 		}
 		// A fresh result replaces the stored status, but never hides a

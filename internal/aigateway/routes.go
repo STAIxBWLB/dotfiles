@@ -422,8 +422,11 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 	}
 	out := make([]connection, 0, len(rows))
 	for _, row := range rows {
+		// Only a JSON boolean is an activation state; a string, null or
+		// missing value leaves the row malformed and never active.
+		active, wellFormed := activation(row)
 		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
-			Active: boolField(row, true, "isActive", "is_active"), Test: str(row, "testStatus", "test_status"),
+			Active: active, Malformed: !wellFormed, Test: str(row, "testStatus", "test_status"),
 			// lastHealthCheckAt is a health check, not a test (3.8.55
 			// chunks/85809.js); manual tests set lastTested (chunks/81901.js).
 			Tested: str(row, "lastTested", "lastTestedAt", "last_tested"), Checked: str(row, "lastHealthCheckAt")})
@@ -439,6 +442,19 @@ type connection struct {
 	// can rewrite testStatus without a test.
 	Checked string
 	Active  bool
+	// Malformed marks a row whose isActive is not a JSON boolean.
+	Malformed bool
+}
+
+// activation reads isActive (or is_active) as a JSON boolean.
+func activation(row map[string]any) (active, ok bool) {
+	for _, key := range []string{"isActive", "is_active"} {
+		if v, present := row[key]; present {
+			b, isBool := v.(bool)
+			return isBool && b, isBool
+		}
+	}
+	return false, false
 }
 
 // nodesWithConns returns the nodes and the connection inventory they were

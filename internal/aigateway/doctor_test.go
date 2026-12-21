@@ -227,3 +227,28 @@ func TestInactiveConnectionShowsStoredStatus(t *testing.T) {
 		t.Fatalf("an inactive connection keeps its stored status: %+v", got)
 	}
 }
+
+func TestDoctorNeverTestsMalformedActivation(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"bad1","provider":"gpu1","isActive":"false"},{"id":"bad2","provider":"gpu2","isActive":null},{"id":"bad3","provider":"gpu2"}]`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	reqs := f.requests(t)
+	if !strings.Contains(reqs, "POST /api/providers/conn1/test") {
+		t.Fatalf("the valid active row is tested: %s", reqs)
+	}
+	for _, id := range []string{"bad1", "bad2", "bad3"} {
+		if strings.Contains(reqs, "POST /api/providers/"+id+"/test") || !hasFailing(got, "connection", id, "no boolean isActive") {
+			t.Fatalf("%s has a malformed isActive: report it, never POST: %+v %s", id, got, reqs)
+		}
+	}
+}
+
+func TestDoctorLostTestResponseIsUnknown(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "test-status-500"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !hasFailing(got, "tests", "conn1", "unknown outcome") || !hasFailing(got, "tests", "conn1", "dot ai gateway status --gateway") {
+		t.Fatalf("a lost test response is an unknown outcome with a status re-check: %+v", got)
+	}
+}
