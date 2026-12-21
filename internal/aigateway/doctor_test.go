@@ -266,3 +266,11 @@ func TestDoctorAcceptsAlternateGatewayURL(t *testing.T) {
 		t.Fatalf("an alt_urls endpoint gets the selected gateway's catalog check: %+v", got)
 	}
 }
+
+func TestDoctorChecksNamedUnusedLocation(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"vendor/model-b"}, NamedLabels: map[string]bool{"vendor/model-b": true}})
+	if !hasFailing(got, "labels", "vendor/model-b", "labels unset vendor/model-b --location") {
+		t.Fatalf("a named key with an unused location fails and keeps its name: %+v", got)
+	}
+}

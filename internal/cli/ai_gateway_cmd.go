@@ -340,21 +340,27 @@ func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aiga
 		}
 		return in
 	}
-	in.UnusedLabels = removableLabels(labels.Rows)
+	in.UnusedLabels, in.NamedLabels = removableLabels(labels.Rows)
 	return in
 }
 
-// removableLabels lists location map keys doctor may call orphaned. Unused
-// covers only the location lookup, so a key that also sets name or
-// provider_name may still name a model and is never offered for removal.
-func removableLabels(rows []aimodels.LabelRow) []string {
+// removableLabels lists location map keys whose location no agent matched,
+// for doctor to check against the gateways. Unused covers only the location
+// lookup, so keys that also set name or provider_name are marked: only their
+// location may be removed. Name-only keys are never checked.
+func removableLabels(rows []aimodels.LabelRow) ([]string, map[string]bool) {
 	var keys []string
+	named := map[string]bool{}
 	for _, row := range rows {
-		if row.Unused && row.Name == "" && row.ProviderName == "" {
-			keys = append(keys, row.Key)
+		if !row.Unused || row.Location == "" {
+			continue
+		}
+		keys = append(keys, row.Key)
+		if row.Name != "" || row.ProviderName != "" {
+			named[row.Key] = true
 		}
 	}
-	return keys
+	return keys, named
 }
 
 func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {

@@ -377,13 +377,13 @@ func installFakeGateway(t *testing.T, bin string) string {
 }
 
 func TestRemovableLabelsKeepNameMappings(t *testing.T) {
-	got := removableLabels([]aimodels.LabelRow{
+	keys, named := removableLabels([]aimodels.LabelRow{
 		{Key: "stale", Location: "lab", Unused: true},
 		{Key: "named", Name: "Qwen", Unused: true},
-		{Key: "provider", Location: "lab", ProviderName: "GPU", Unused: true},
+		{Key: "mixed", Location: "lab", ProviderName: "GPU", Unused: true},
 		{Key: "used", Location: "lab"},
 	})
-	if !slices.Equal(got, []string{"stale"}) {
-		t.Fatalf("only a location-only unused key is removable: %v", got)
+	if !slices.Equal(keys, []string{"stale", "mixed"}) || !named["mixed"] || named["stale"] {
+		t.Fatalf("unused locations are checked, name-only keys are not, and mixed keys keep their name: %v %v", keys, named)
 	}
 }

@@ -31,6 +31,9 @@ type DoctorInput struct {
 	Gateways     config.GatewaysConfig
 	Agents       []AgentRoute
 	UnusedLabels []string // location map keys no agent matched (#663 unused)
+	// NamedLabels marks unused keys that also set name or provider_name:
+	// only their location field may be removed.
+	NamedLabels map[string]bool
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
 	// RunTests (doctor --test) first runs POST /api/providers/{id}/test on
@@ -205,13 +208,21 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if c.ID == "" {
 			continue
 		}
+		_, tested := fresh[c.ID]
 		if c.Malformed {
-			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has no boolean isActive in the gateway inventory, so dot cannot tell whether it routes and did not test it. Check the connection in OmniRoute and the gateway version", true)
+			// Only a row the test inventory skipped was left untested; a row
+			// that turned malformed after its test keeps its fresh result.
+			detail := "so dot cannot tell whether it routes"
+			if tested {
+				detail += "; its fresh test result above was taken while it was active"
+			} else if fresh != nil {
+				detail += " and did not test it"
+			}
+			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has no boolean isActive in the gateway inventory, "+detail+". Check the connection in OmniRoute and the gateway version", true)
 			continue
 		}
 		// A fresh result replaces the stored status, but never hides a
 		// connection that is inactive now.
-		_, tested := fresh[c.ID]
 		if tested && c.Active {
 			continue
 		}
@@ -366,7 +377,11 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if len(unchecked) > 0 {
 			add("labels", shown, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
 		} else {
-			add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
+			if in.NamedLabels[key] {
+				add("labels", shown, "location map key matches no node, model or gateway. It also sets a display name, so remove only its location with dot ai models labels unset "+shown+" --location", true)
+			} else {
+				add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
+			}
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Finding) int { return strings.Compare(a.Check, b.Check) })

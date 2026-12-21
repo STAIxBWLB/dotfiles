@@ -200,6 +200,11 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 	tested, failed := 0, false
 	var reqErr error
 	for _, c := range conns {
+		// A malformed in-scope row makes verification incomplete; it is not
+		// an inactive connection to skip.
+		if c.Provider == id && c.Malformed && (len(allowed) == 0 || slices.Contains(allowed, c.ID)) {
+			return "unavailable", fmt.Errorf("connection %s has no boolean isActive after the change, so it could not be verified. Check it in OmniRoute and the gateway version", c.ID)
+		}
 		if c.Provider != id || !c.Active || c.ID == "" || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
 			continue
 		}
