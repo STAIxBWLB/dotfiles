@@ -295,7 +295,7 @@ func (m *Manager) NodeSetURL(ctx context.Context, t Target, id, raw string, dryR
 		return WriteResult{}, err
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || (u.Port() != "" && !validPort(u.Port())) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return WriteResult{}, errors.New("invalid node url. Pass an absolute HTTP(S) URL without credentials, query or fragment")
 	}
 	return m.nodeWrite(ctx, t, id, "node-set-url-"+id, dryRun, raw, func(Node) bool { return true })
@@ -326,6 +326,13 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 		}
 	}
 	body["baseUrl"] = baseURL
+	// Omitting customHeaders preserves headers only from 3.8.55 on. Earlier
+	// releases (3.8.53 checked) store an omitted header set as null and copy
+	// it over every attached connection's headers, so refuse before the PUT
+	// when there is anything to lose.
+	if compareVersion(t.Entry.Version, "3.8.55") < 0 && hasHeaders(before, connRows, id) {
+		return res, fmt.Errorf("node %s or one of its connections has custom headers, which OmniRoute %s would erase on this update. Upgrade the gateway to 3.8.55 or later, or change the URL in the OmniRoute dashboard", id, t.Entry.Version)
+	}
 	if str(body, "name") == "" || str(body, "prefix") == "" {
 		return res, fmt.Errorf("node %s has no name or prefix to keep. Check it in the OmniRoute dashboard", id)
 	}
@@ -470,6 +477,23 @@ func mutationError(err error, snapshot string) error {
 		what = fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
 	}
 	return fmt.Errorf("gateway write result is uncertain: %s, and the change may be partly applied. Compare dot ai gateway routes with snapshot %s before running the command again", what, snapshot)
+}
+
+// hasHeaders reports custom headers on the node or an attached connection.
+func hasHeaders(node map[string]any, rows []map[string]any, id string) bool {
+	nonEmpty := func(v any) bool {
+		m, ok := v.(map[string]any)
+		return ok && len(m) > 0
+	}
+	if nonEmpty(node["customHeaders"]) {
+		return true
+	}
+	for _, row := range attachedRows(rows, id) {
+		if psd, _ := row["providerSpecificData"].(map[string]any); nonEmpty(psd["customHeaders"]) {
+			return true
+		}
+	}
+	return false
 }
 
 // attachedRows keys the connection rows of a node by ID.

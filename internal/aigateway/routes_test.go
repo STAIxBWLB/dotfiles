@@ -343,7 +343,7 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
 			t.Errorf("route code ran omniroute %s", data)
 		}
 	})
-	return routeFixture{m, Target{Name: "lab", Entry: config.GatewayConfig{URL: srv.URL + "/v1", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.53"}}, dir, home}
+	return routeFixture{m, Target{Name: "lab", Entry: config.GatewayConfig{URL: srv.URL + "/v1", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.55"}}, dir, home}
 }
 
 func (f routeFixture) requests(t *testing.T) string {
@@ -1252,5 +1252,34 @@ func TestPreflightOnlyGuardsTokenTransport(t *testing.T) {
 	withToken.Entry.TokenEnv = "OMNIROUTE_LAB_TOKEN"
 	if err := Preflight(withToken); err == nil || !strings.Contains(err.Error(), "allow_http") {
 		t.Fatalf("a token over plain non-loopback HTTP must be refused: %v", err)
+	}
+}
+
+func TestNodeSetURLRefusesHeaderLossBefore3855(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","customHeaders":{"X-Conn":"own"}}}]`, 0600)
+	f.t.Entry.Version = "3.8.53"
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err == nil || !strings.Contains(err.Error(), "custom headers") || strings.Contains(f.requests(t), "PUT ") {
+		t.Fatalf("3.8.53 would erase headers, so the write must stop before the PUT: %v", err)
+	}
+	f.t.Entry.Version = "3.8.55"
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err != nil {
+		t.Fatalf("3.8.55 keeps headers when they are omitted: %v", err)
+	}
+}
+
+func TestDoctorChecksBuiltinProviderFirstTarget(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"oa1","provider":"openai","isActive":true,"testStatus":"error"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["openai/gpt-x"]}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "combo", "coding") {
+		t.Fatalf("a built-in provider first target with a failed stored test must fail doctor: %+v", got)
+	}
+}
+
+func TestNodeSetURLRefusesPortOutOfRange(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:65536/v1", true); err == nil {
+		t.Fatal("a port above 65535 must be refused in the preview too")
 	}
 }

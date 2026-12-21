@@ -26,7 +26,7 @@ dot ai gateway node set-url gpu1 http://10.0.0.5:8000/v1
       --ascii[=true|false]     use ASCII markers regardless of locale
       --color string           color output: auto, always or never (default "auto")
       --config string          path to custom config YAML
-      --gateway string         gateway name (defaults to ai.gateways.default or the enrolled service)
+      --gateway string         gateway name (defaults to ai.gateways.default; service commands also fall back to the enrolled service)
       --home string            override home directory (for admin setup of other users)
       --verbose[=true|false]   show library and debug logs on stderr
       --yes[=true|false]       unattended mode (skip all prompts)

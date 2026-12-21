@@ -140,7 +140,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			// A bare first target may be a catalog alias; check its backing node.
 			if full, isAlias := routes.aliases[target]; isAlias {
 				node, ok = nodeForTarget(routes.Nodes, full)
+				if !ok {
+					node, ok = builtinNode(conns, full)
+				}
 			}
+		}
+		if !ok {
+			// A built-in provider has connections but no provider node.
+			node, ok = builtinNode(conns, target)
 		}
 		if !ok {
 			continue
@@ -313,6 +320,24 @@ func storedResult(conns []connection, node string, allowed []string) (string, st
 		}
 	}
 	return result, when
+}
+
+// builtinNode stands in for a built-in provider (no provider node) that
+// serves target through its connections.
+func builtinNode(conns []connection, target string) (Node, bool) {
+	provider, _, ok := strings.Cut(target, "/")
+	if !ok || provider == "" {
+		return Node{}, false
+	}
+	n := Node{ID: provider}
+	found := false
+	for _, c := range conns {
+		if c.Provider == provider {
+			found = true
+			n.Active = n.Active || c.Active
+		}
+	}
+	return n, found
 }
 
 // firstStep returns the raw step that runs first for a combo, the combo that
