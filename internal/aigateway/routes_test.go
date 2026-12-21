@@ -146,11 +146,21 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
+			// 3.8.55 stores the result on the connection record.
+			status := "active"
 			if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
+				status = "error"
 				emit(map[string]any{"valid": false, "error": "connection refused"})
 			} else {
 				emit(map[string]any{"valid": true})
 			}
+			conns, _ := read("connections.json").([]any)
+			for _, c := range conns {
+				if crow := c.(map[string]any); crow["id"] == id {
+					crow["testStatus"], crow["lastTested"] = status, "2026-12-21T00:00:00Z"
+				}
+			}
+			write("connections.json", conns)
 		case r.Method == "GET" && path == "/api/combos":
 			emit(map[string]any{"combos": read("combos.json")})
 		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/combos/"):
@@ -513,6 +523,21 @@ func TestDoctorReadsPinnedConnectionResult(t *testing.T) {
 	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[{"model":"g1/qwen","connectionId":"good"}]}]`, 0600)
 	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); hasFinding(got, "combo", "coding") {
 		t.Fatalf("another connection's failure must not count: %+v", got)
+	}
+}
+
+func TestDoctorTestFlagRunsFreshTests(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); hasFinding(got, "combo", "coding") {
+		t.Fatalf("without --test the stored passing result counts: %+v", got)
+	}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !strings.Contains(f.requests(t), "POST /api/providers/conn1/test") || !hasFinding(got, "combo", "coding") {
+		t.Fatalf("--test must run the test and judge the fresh result: %+v %s", got, f.requests(t))
+	}
+	if strings.Contains(f.requests(t), "POST /api/providers/conn2/test") {
+		t.Fatal("--test must skip inactive connections")
 	}
 }
 

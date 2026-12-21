@@ -2,6 +2,14 @@
 
 Check gateway routes, bridges and agent configs
 
+### Synopsis
+
+Check gateway routes, bridges and agent configs.
+
+Doctor reads the last stored connection test results and sends no write
+to the gateway. With --test it first runs a connection test on every
+active connection, and OmniRoute writes each test result on the gateway.
+
 ```
 dot ai gateway doctor [flags]
 ```
@@ -10,6 +18,7 @@ dot ai gateway doctor [flags]
 
 ```
 dot ai gateway doctor
+  dot ai gateway doctor --test
 ```
 
 ### Options
@@ -17,6 +26,7 @@ dot ai gateway doctor
 ```
   -h, --help[=true|false]   help for doctor
       --json[=true|false]   emit the findings as JSON
+      --test[=true|false]   first run a connection test on every active connection; OmniRoute writes each test result on the gateway
 ```
 
 ### Options inherited from parent commands

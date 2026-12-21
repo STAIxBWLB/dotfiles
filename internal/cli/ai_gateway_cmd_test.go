@@ -161,6 +161,10 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
 		t.Fatalf("doctor and status must send no write to the gateway: %s", data)
 	}
+	runDotForTest("ai", "gateway", "doctor", "--test")
+	if data, _ := os.ReadFile(filepath.Join(bin, "writes.log")); !strings.Contains(string(data), "POST /api/providers/conn1/test") {
+		t.Fatalf("doctor --test must run the connection test: %s", data)
+	}
 }
 
 // installFakeGateway serves the management routes from an httptest server

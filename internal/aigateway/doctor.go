@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -31,11 +32,12 @@ type DoctorInput struct {
 	UnusedLabels []string // location map keys no agent matched (#663 unused)
 	// InputErrors name agent configs or the location map that could not be read.
 	InputErrors []string
+	// RunTests (doctor --test) first runs POST /api/providers/{id}/test on
+	// every active connection; OmniRoute stores each result on the gateway.
+	// Without it doctor and status send no POST and read the stored results
+	// from GET /api/providers (#665 Reads).
+	RunTests bool
 }
-
-// Doctor and status never run a connection test: OmniRoute stores every test
-// result on the connection, and read-only commands must not write state. They
-// read the last result from GET /api/providers (#665 Reads).
 
 // Checks reports the route-level doctor findings for one gateway.
 func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Finding {
@@ -73,6 +75,20 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		if audio {
 			add("bridges", "audio", "audio modality bridge is enabled and can send user audio to outside services. Disable it in the OmniRoute settings", true)
+		}
+	}
+	if in.RunTests {
+		if all, err := m.connections(ctx, t); err != nil {
+			add("tests", "", "connection tests could not run: "+err.Error(), false)
+		} else {
+			for _, c := range all {
+				if !c.Active || c.ID == "" {
+					continue
+				}
+				if _, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{}); err != nil {
+					add("tests", c.ID, "the test of connection "+c.ID+" could not run: "+err.Error(), false)
+				}
+			}
 		}
 	}
 	routes, err := m.Routes(ctx, t)

@@ -180,8 +180,11 @@ func addAIGatewayRouteCmds(group *cobra.Command) {
 		c.Flags().Bool("dry-run", false, "show the change without applying it")
 		c.Flags().Bool("json", false, "emit the write result as JSON")
 	}
-	doctor := &cobra.Command{Use: "doctor", Short: "Check gateway routes, bridges and agent configs", Example: "dot ai gateway doctor", Args: cobra.NoArgs, RunE: runAIGatewayDoctor}
+	doctor := &cobra.Command{Use: "doctor", Short: "Check gateway routes, bridges and agent configs",
+		Long:    "Check gateway routes, bridges and agent configs.\n\nDoctor reads the last stored connection test results and sends no write\nto the gateway. With --test it first runs a connection test on every\nactive connection, and OmniRoute writes each test result on the gateway.",
+		Example: "dot ai gateway doctor\n  dot ai gateway doctor --test", Args: cobra.NoArgs, RunE: runAIGatewayDoctor}
 	doctor.Flags().Bool("json", false, "emit the findings as JSON")
+	doctor.Flags().Bool("test", false, "first run a connection test on every active connection; OmniRoute writes each test result on the gateway")
 	group.AddCommand(routes, node, combo, model, doctor)
 }
 
@@ -323,7 +326,9 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	findings := m.Checks(cmd.Context(), target, gatewayDoctorInput(cmd, settings))
+	input := gatewayDoctorInput(cmd, settings)
+	input.RunTests, _ = cmd.Flags().GetBool("test")
+	findings := m.Checks(cmd.Context(), target, input)
 	if findings == nil {
 		findings = []aigateway.Finding{}
 	}
