@@ -264,10 +264,10 @@ image. In a fixture home, keep the same host alias and admission limits. Set
 `prefix` and `git_root`. Mount one named `caches` volume at `/compiler-cache`,
 writable by the image user. Use a separate volume for each repository and
 trust context, and separate fixture paths and volumes for concurrent lanes.
-Run each case with a fresh `target`. Keep the compiler cache directory for
-repeats, and choose an empty directory for each cold trial.
-For the one-library edit case, commit the change in the fixture checkout before
-running verify so the fresh checkout includes it.
+Run all three configurations for each case, with a fresh `target` every
+time. Start from the baseline commit with an empty compiler-cache directory,
+then repeat the same commit with that directory intact. For the one-library
+edit case, commit the change in the fixture checkout and keep the cache.
 
 ```bash
 dot --home "$fixture_home" remote verify "$fixture_checkout" --timings -- \
@@ -280,8 +280,27 @@ dot --home "$fixture_home" remote verify "$fixture_checkout" --timings -- \
    cargo build --locked --offline --jobs 2 && sccache --show-stats'
 ```
 
-Use the default command to opt out. Remove only the fixture's image tag and
-volumes when the comparison is complete.
+For the compiler-flag case, return to the baseline commit and reuse the
+compiler-cache directory from the preceding case. In each of the three
+container commands, set `export RUSTFLAGS="-C opt-level=1"` before
+`cargo build`. Keep the other settings for each configuration.
+
+Use the default command to opt out. When the comparison is complete,
+run your local cleanup script under the same remote admission limits,
+on the same remote test host.
+
+```bash
+dot --home "$fixture_home" remote hold --host "$fixture_host" -- "$cleanup_script"
+```
+
+Have the script connect to the remote test host and remove the fixture's
+test image tag, named cache volumes, and bare Git repository under the
+fixture's configured `git_root`. If that root was created exclusively for
+the fixture, remove the root as in the measured run. Remove any dedicated
+mirror and source roots the fixture created as well. Check each exact tag,
+volume and path against the fixture setup before removal, and confirm they
+are absent afterward. Leave shared roots and production images in place.
+If admission returns exit 75, the cleanup script has not run.
 
 ### Select a host from a pool
 
