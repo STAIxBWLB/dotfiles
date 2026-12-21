@@ -512,6 +512,7 @@ func (c UserAdmissionUncovered) IsZero() bool {
 type UserRemoteState struct {
 	Default      string                       `yaml:"default,omitempty"`
 	Hosts        map[string]UserRemoteHost    `yaml:"hosts,omitempty"`
+	Pool         *UserRemotePool              `yaml:"pool,omitempty"`
 	LocalRoot    string                       `yaml:"local_root,omitempty"`
 	ExcludeExtra []string                     `yaml:"exclude_extra,omitempty"`
 	Projects     map[string]UserRemoteProject `yaml:"projects,omitempty"`
@@ -519,8 +520,16 @@ type UserRemoteState struct {
 
 // IsZero lets yaml.v3 omit an unset remote block from rendered output.
 func (r UserRemoteState) IsZero() bool {
-	return r.Default == "" && len(r.Hosts) == 0 && r.LocalRoot == "" &&
+	return r.Default == "" && len(r.Hosts) == 0 && r.Pool == nil && r.LocalRoot == "" &&
 		len(r.ExcludeExtra) == 0 && len(r.Projects) == 0
+}
+
+// UserRemotePool opts run and verify into host selection with explicit resource floors.
+type UserRemotePool struct {
+	Hosts                 []string `yaml:"hosts"`
+	MinAvailableMemoryMiB int64    `yaml:"min_available_memory_mib"`
+	MinWorkspaceFreeMiB   int64    `yaml:"min_workspace_free_mib"`
+	MinRuntimeFreeMiB     int64    `yaml:"min_runtime_free_mib"`
 }
 
 // UserRemoteHost is one host's settings. Every remote name is configurable so

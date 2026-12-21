@@ -3,12 +3,31 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+func TestRemotePoolRoundTrip(t *testing.T) {
+	pool := UserRemotePool{Hosts: []string{"alpha", "beta"}, MinAvailableMemoryMiB: 1024, MinWorkspaceFreeMiB: 4096, MinRuntimeFreeMiB: 8192}
+	state := UserState{Name: "fixture", Remote: UserRemoteState{Pool: &pool}}
+	data, err := MarshalState(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got UserState
+	if err := yaml.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if restored := got.Remote.Pool; restored == nil || !slices.Equal(restored.Hosts, pool.Hosts) ||
+		restored.MinAvailableMemoryMiB != pool.MinAvailableMemoryMiB || restored.MinWorkspaceFreeMiB != pool.MinWorkspaceFreeMiB ||
+		restored.MinRuntimeFreeMiB != pool.MinRuntimeFreeMiB {
+		t.Fatalf("pool did not survive state export: %+v", restored)
+	}
+}
 
 func TestIsModuleEnabled(t *testing.T) {
 	cfg := &Config{

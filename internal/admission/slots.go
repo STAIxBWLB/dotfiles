@@ -620,6 +620,13 @@ func (sl *Slot) SetGPUs(uuids []string) error {
 	return sl.Heartbeat()
 }
 
+// SetRemoteTarget records the selected host and container on an existing path
+// lease before the caller starts heartbeating it.
+func (sl *Slot) SetRemoteTarget(host, container string) error {
+	sl.lease.Host, sl.lease.Container = host, container
+	return sl.Heartbeat()
+}
+
 // UpdateIdentity rewires the lease to a different process incarnation —
 // concretely, the child workload the wrapper just started. Without this the
 // lease would track the wrapper: a SIGKILLed wrapper would let the lease

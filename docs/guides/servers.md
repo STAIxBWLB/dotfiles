@@ -235,6 +235,51 @@ mounted as for a run. `verify` and `run` of one checkout hold the same path
 lease, so they exclude each other; the host's `max_runs` and load check apply
 as for a run.
 
+### Select a host from a pool
+
+Add a `remote.pool` block to opt unpinned `run` and `verify` into host
+selection. List host aliases already defined in `remote.hosts` and set the
+minimum free resources for a new job in MiB.
+
+```yaml
+remote:
+  default: build-a
+  pool:
+    hosts: [build-a, build-b]
+    min_available_memory_mib: 8192
+    min_workspace_free_mib: 32768
+    min_runtime_free_mib: 20480
+```
+
+An explicit `--host` wins, followed by the matching project's `host`. A
+`remote.default` outside the pool stays fixed. Source jobs, holds and media jobs
+continue to use their configured hosts. Remove `remote.pool` to restore fixed
+routing for unpinned runs and verifies.
+
+Pool members must use the same prebuilt `image.ref`, runtime, container CPU
+and memory limits, cache mounts and environment. Keep `image.dockerfile` hosts
+outside the pool and select them directly. Each candidate's local image content
+and platform must match the reference host. The pool uses `remote.default`
+when it belongs to the pool, or the first listed member otherwise. The pool
+defers when it cannot inspect the reference image and establish compatibility.
+
+Selection reads host load, available memory, free disk at the workspace and
+container runtime roots, image readiness, running containers and live local
+leases. An expired lease is counted as stale only when its owner is known to
+be gone. `run` prefers an eligible host with an existing mirror. `verify`
+prefers the most spare slots. Ties use the host alias. `dot remote status`
+shows pool estimates and exclusion reasons, including the run workspace disk.
+`dot remote verify --dry-run` checks the Git workspace for a specific verify.
+
+Dry runs probe and show the choice without taking leases or mutating hosts.
+Normal runs and verifies hold the same checkout lease across candidates, take
+a host slot atomically within one `--wait` budget, and recheck readiness before
+remote work begins. Pool admission always enforces slot and load checks. A
+pool with no eligible hosts defers with exit 75 when capacity is exhausted or
+eligibility needs missing telemetry. Invalid configuration and incompatible
+images are reported separately. Once remote work starts, a lost connection or
+a command failure never triggers a submission to another host.
+
 ### Compare remote phase timings
 
 Add `--timings` to `dot remote run` or `dot remote verify` to get one

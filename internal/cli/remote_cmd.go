@@ -576,7 +576,17 @@ to confirm.`,
 
 func runRemoteStatus(cmd *cobra.Command, _ []string) error {
 	p := printerFrom(cmd)
-	cfg, host, deps, err := remoteSession(cmd, "")
+	cfg, deps, err := remoteBase(cmd)
+	if err != nil {
+		return err
+	}
+	name, _ := cmd.Flags().GetString("host")
+	if name == "" && cfg.Default == "" {
+		if hosts := cfg.PoolHosts("", ""); len(hosts) > 0 {
+			name = hosts[0].Name
+		}
+	}
+	host, err := cfg.Host(name)
 	if err != nil {
 		return err
 	}
@@ -608,12 +618,25 @@ func runRemoteStatus(cmd *cobra.Command, _ []string) error {
 		p.KV("Gate", "admitting")
 	}
 	p.KV("Runs", fmt.Sprintf("%d held, at most %d", countRuns(status.Active, "host")+countRuns(status.Active, "hold"), status.MaxRuns))
+	if status.PoolUnavailable != "" {
+		p.KV("Pool", "unavailable: "+status.PoolUnavailable)
+	}
+	for _, candidate := range status.Pool {
+		line := fmt.Sprintf("%s, %d live of %d slots, %d stale", candidate.State, candidate.LiveSlots, candidate.MaxRuns, candidate.StaleSlots)
+		if candidate.Reason != "" {
+			line += ", " + candidate.Reason
+		}
+		p.KV("Pool "+candidate.Host, line)
+	}
 	for _, run := range status.Active {
 		line := fmt.Sprintf("  [%s] %s %s pid %d since %s", run.Kind, run.Scope, run.Owner, run.PID, run.Since.Format("2006-01-02 15:04"))
 		if run.Container != "" {
 			line += " container " + run.Container
 		}
 		line = appendHoldDetails(line, run.Program, run.CommandPID, run.GPUs)
+		if run.Stale {
+			line += " (stale)"
+		}
 		p.Line("%s", line)
 	}
 	if status.SizesUnavailable != "" {
@@ -659,7 +682,7 @@ func statusImageLine(status remote.Status) string {
 func countRuns(runs []remote.ActiveRun, kind string) int {
 	count := 0
 	for _, run := range runs {
-		if run.Kind == kind {
+		if run.Kind == kind && !run.Stale {
 			count++
 		}
 	}
