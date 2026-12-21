@@ -257,17 +257,12 @@ func reuseExecer(s *sshReuse, next Execer) Execer {
 		if dest == "" || !s.ensure(ctx, dest) {
 			return next(ctx, argv, in, out, errOut)
 		}
-		reused := s.apply(argv)
-		// A master at MaxSessions refuses the session before any remote
-		// command starts (OpenSSH mux client: "session request failed").
-		// That refusal is definite, so the command reruns once as ordinary
-		// ssh. Any other failure may follow dispatch and is never replayed.
-		tail := &tailWriter{w: errOut}
-		code, sig, err := next(ctx, reused, in, out, tail)
-		if code == 255 && sig == 0 && sessionRefused(tail.String()) && ctx.Err() == nil {
-			return next(ctx, argv, in, out, errOut)
-		}
-		return code, sig, err
+		// A master at MaxSessions refuses the session before the remote
+		// command starts, and OpenSSH's mux client then falls back to a
+		// direct connection on its own (ssh.c: a muxclient() that returns
+		// means multiplexing failed). dot never replays a command: a 255 may
+		// come from the remote command itself.
+		return next(ctx, s.apply(argv), in, out, errOut)
 	}
 }
 
@@ -325,29 +320,3 @@ func ExternalMultiplexing(ctx context.Context, dest string) bool {
 	}
 	return false
 }
-
-// sessionRefused reports OpenSSH's mux client refusal of a new session, which
-// happens before the remote command starts.
-func sessionRefused(stderr string) bool {
-	return strings.Contains(stderr, "mux_client_request_session: session request failed") ||
-		strings.Contains(stderr, "Session open refused by peer")
-}
-
-// tailWriter passes writes through and keeps the last 4 KiB for inspection.
-type tailWriter struct {
-	w   io.Writer
-	buf []byte
-}
-
-func (t *tailWriter) Write(p []byte) (int, error) {
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > 4096 {
-		t.buf = t.buf[len(t.buf)-4096:]
-	}
-	if t.w == nil {
-		return len(p), nil
-	}
-	return t.w.Write(p)
-}
-
-func (t *tailWriter) String() string { return string(t.buf) }

@@ -296,11 +296,8 @@ func TestSSHReuseFallsBackWhenMasterRefusesSession(t *testing.T) {
 	calls := 0
 	d := Deps{Exec: func(_ context.Context, argv []string, _ io.Reader, out, errOut io.Writer) (int, syscall.Signal, error) {
 		calls++
-		if slices.Contains(argv, "ControlMaster=no") {
-			// A master at MaxSessions refuses before the command starts.
-			fmt.Fprintln(errOut, "mux_client_request_session: session request failed: Session open refused by peer")
-			return 255, 0, nil
-		}
+		// OpenSSH's mux client reports the refusal and connects directly.
+		fmt.Fprintln(errOut, "mux_client_request_session: session request failed: Session open refused by peer")
 		fmt.Fprint(out, "ok")
 		return 0, 0, nil
 	}}
@@ -308,8 +305,24 @@ func TestSSHReuseFallsBackWhenMasterRefusesSession(t *testing.T) {
 	d.reuse.hosts["lab"] = true
 	d.reuse.start = func(context.Context, []string) bool { return true }
 	got, err := d.capture(context.Background(), SSHArgv("lab", "true"), nil)
-	if err != nil || calls != 2 || !strings.Contains(got, "ok") {
-		t.Fatalf("a refused mux session must rerun as ordinary ssh and succeed: calls=%d out=%q err=%v", calls, got, err)
+	if err != nil || calls != 1 || !strings.Contains(got, "ok") {
+		t.Fatalf("ssh falls back itself; dot runs the command once and succeeds: calls=%d out=%q err=%v", calls, got, err)
+	}
+}
+
+func TestSSHReuseNeverReplaysRemoteRefusalText(t *testing.T) {
+	calls := 0
+	d := Deps{Exec: func(_ context.Context, _ []string, _ io.Reader, _, errOut io.Writer) (int, syscall.Signal, error) {
+		calls++
+		// The remote command prints the marker and exits 255 itself.
+		fmt.Fprintln(errOut, "Session open refused by peer")
+		return 255, 0, nil
+	}}
+	d.reuse = testReuse(t)
+	d.reuse.hosts["lab"] = true
+	d.reuse.start = func(context.Context, []string) bool { return true }
+	if _, err := d.capture(context.Background(), SSHArgv("lab", "echo ran >> result; exit 255"), nil); err == nil || calls != 1 {
+		t.Fatalf("a remote 255 with refusal text runs once: calls=%d err=%v", calls, err)
 	}
 }
 
