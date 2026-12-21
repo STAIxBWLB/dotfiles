@@ -519,13 +519,13 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	var bare string
 	var base baseRef
 	var plan LaunchPlan
-	resolvePlan := func() (LaunchPlan, error) {
+	resolvePlan := func(h Host, image poolImage) (LaunchPlan, error) {
 		settings := effectiveLaunchSettings(h, opts.Wait, opts.Ignore, opts.Inputs)
 		settings.Dirty = opts.Dirty
-		return d.resolveVerifyLaunch(ctx, h, candidate.image, checkout, base, opts.Launch.Version, settings)
+		return d.resolveVerifyLaunch(ctx, h, image, checkout, base, opts.Launch.Version, settings)
 	}
 	if opts.Launch.Plan || expect.id != "" {
-		if len(pool) > 0 {
+		if len(pool) > 0 && expect.id == "" {
 			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
 			if err != nil {
 				return err
@@ -539,13 +539,19 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 		if err != nil {
 			return err
 		}
-		plan, err = resolvePlan()
+		if len(pool) > 0 && expect.id != "" {
+			candidate, plan, err = d.resolvePoolPlan(ctx, cfg, pool, checkout, rel, true, timing, expect, resolvePlan)
+			h = candidate.host
+		} else {
+			plan, err = resolvePlan(h, candidate.image)
+		}
 		if err != nil {
 			return err
 		}
 		if opts.Launch.Plan {
 			return plan.write(d.out())
 		}
+		attempt.host(h)
 		attempt.resolved(plan)
 		if err := expect.compare(plan); err != nil {
 			return err
@@ -640,7 +646,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 			return err
 		}
 		if attempt != nil {
-			plan, err = resolvePlan()
+			plan, err = resolvePlan(h, candidate.image)
 			if err != nil {
 				return err
 			}

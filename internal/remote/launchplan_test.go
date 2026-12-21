@@ -379,7 +379,15 @@ func TestRemoteLaunchPlanWithPool(t *testing.T) {
 			}
 			phase := "preview"
 			d = fixturePoolProbes(d, func(ctx context.Context, host string) string {
-				if phase == "changed" || phase == "race" || phase == "admitted" {
+				switch phase {
+				case "ranking":
+					// Alpha wins the tie when it gains a spare slot.
+					return poolMetrics(0, true)
+				case "drift":
+					if host == "beta" {
+						return strings.Replace(poolMetrics(0, true), strings.Repeat("a", 64), strings.Repeat("b", 64), 1)
+					}
+				case "busy", "race", "admitted":
 					held, _ := f.store.ObserveLeases(ctx)
 					if phase != "race" || len(held) != 0 {
 						if host == "alpha" {
@@ -398,7 +406,7 @@ func TestRemoteLaunchPlanWithPool(t *testing.T) {
 			d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
 				script := argv[len(argv)-1]
 				poolProbe := strings.HasPrefix(script, "# dot-remote pool probe")
-				if phase != "matching" && phase != "admitted" && !poolProbe {
+				if phase != "matching" && phase != "ranking" && phase != "admitted" && !poolProbe {
 					t.Fatalf("unexpected operation during %s: %q", phase, argv)
 				}
 				if !poolProbe && strings.Contains(script, " run --rm ") && strings.Contains(script, "planned-test-command") {
@@ -440,12 +448,39 @@ func TestRemoteLaunchPlanWithPool(t *testing.T) {
 			}
 			f.out.Reset()
 
-			phase = "changed"
+			planPath := filepath.Join(t.TempDir(), "plan.json")
+			var saved bytes.Buffer
+			if err := plan.write(&saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(planPath, saved.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			phase = "drift"
 			var mismatch *PlanMismatch
-			if err := invoke(LaunchOptions{Expect: plan.PlanID}); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), `"host":"alpha"`) {
-				t.Fatalf("a different pool winner did not produce a pre-admission mismatch: %v", err)
+			if err := invoke(LaunchOptions{Expect: planPath}); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "image_digest") {
+				t.Fatalf("the planned host's changed digest should produce a pre-admission mismatch: %v", err)
 			}
 			requireNoStore()
+			if err := invoke(LaunchOptions{Expect: plan.PlanID}); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "Current plan:") {
+				t.Fatalf("the stale hash should show the current plan: %v", err)
+			}
+			requireNoStore()
+
+			phase = "removed"
+			f.cfg.Pool.Hosts = []string{"alpha"}
+			if err := invoke(LaunchOptions{Expect: planPath}); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "no longer in the selected pool") {
+				t.Fatalf("the removed planned host should produce a pre-admission mismatch: %v", err)
+			}
+			requireNoStore()
+			f.cfg.Pool.Hosts = []string{"alpha", "beta"}
+
+			phase = "busy"
+			var busy *Deferred
+			if err := invoke(LaunchOptions{Expect: planPath}); !errors.As(err, &busy) {
+				t.Fatalf("a busy planned host must defer without falling back: %v", err)
+			}
 
 			phase = "race"
 			var deferred *Deferred
@@ -475,12 +510,23 @@ func TestRemoteLaunchPlanWithPool(t *testing.T) {
 				t.Fatalf("expected one run bound to the planned host: %s", f.errOut.String())
 			}
 
+			phase = "ranking"
+			for i, expectation := range []string{planPath, plan.PlanID} {
+				f.errOut.Reset()
+				if err := invoke(LaunchOptions{Expect: expectation, Receipt: true}); err != nil {
+					t.Fatal(err)
+				}
+				if receipt := readReceipt(); receipt.Host != "beta" || *receipt.PlanID != plan.PlanID || submissions != i+2 {
+					t.Fatalf("higher-ranked alpha displaced the planned beta: %s", f.errOut.String())
+				}
+			}
+
 			phase = "admitted"
 			f.errOut.Reset()
 			if err := invoke(LaunchOptions{Receipt: true}); err != nil {
 				t.Fatal(err)
 			}
-			if receipt := readReceipt(); receipt.Host != "alpha" || *receipt.PlanID == plan.PlanID || submissions != 2 {
+			if receipt := readReceipt(); receipt.Host != "alpha" || *receipt.PlanID == plan.PlanID || submissions != 4 {
 				t.Fatalf("receipt did not identify the actual admitted host: %s", f.errOut.String())
 			}
 		})

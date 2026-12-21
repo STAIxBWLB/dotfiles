@@ -288,3 +288,54 @@ func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkou
 	}
 	return poolCandidate{}, poolRefusal(checkout, reports)
 }
+
+// resolvePoolPlan resolves the expected host independently of current
+// ranking. A plan file names it directly. A hash can match any configured
+// host's current plan, including a host with no spare capacity.
+func (d Deps) resolvePoolPlan(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings, expected planExpectation, resolve func(Host, poolImage) (LaunchPlan, error)) (poolCandidate, LaunchPlan, error) {
+	defer timing.begin(phaseLoad)()
+	if expected.file != nil {
+		i := slices.IndexFunc(hosts, func(host Host) bool { return host.Name == expected.file.Host })
+		if i < 0 {
+			return poolCandidate{}, LaunchPlan{}, &PlanMismatch{message: fmt.Sprintf("remote launch plan changed: host %q is no longer in the selected pool. Regenerate the launch plan", expected.file.Host)}
+		}
+		hosts = hosts[i : i+1]
+	}
+	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
+	if err != nil {
+		return poolCandidate{}, LaunchPlan{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return poolCandidate{}, LaunchPlan{}, err
+	}
+
+	// In the hash-only mismatch diagnostic, prefer the same current plan
+	// an ordinary preview would show. Unranked reports are still checked
+	// for a matching identity before reporting a mismatch.
+	ranked := poolRank(reports, verify)
+	var candidate poolCandidate
+	var current LaunchPlan
+	unresolved := false
+	for _, report := range reports {
+		if report.image.id == "" {
+			unresolved = true
+			continue
+		}
+		plan, err := resolve(report.host, report.image)
+		if err != nil {
+			return report, LaunchPlan{}, err
+		}
+		if expected.file != nil || plan.PlanID == expected.id {
+			return report, plan, nil
+		}
+		if current.PlanID == "" || len(ranked) > 0 && report.Host == ranked[0].Host {
+			candidate, current = report, plan
+		}
+	}
+	if unresolved {
+		// Without an image proof we cannot tell a stale hash from a
+		// temporarily unreachable planned host.
+		return poolCandidate{}, LaunchPlan{}, deferFor(PathScope(checkout), "cannot resolve every candidate needed for the expected plan; check dot remote status", 2*time.Second)
+	}
+	return candidate, current, nil
+}

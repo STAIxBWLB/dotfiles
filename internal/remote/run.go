@@ -110,7 +110,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 		return err
 	}
 	var candidate poolCandidate
-	if len(pool) > 0 && (opts.DryRun || opts.Launch.Plan || expect.id != "") {
+	if len(pool) > 0 && expect.id == "" && (opts.DryRun || opts.Launch.Plan) {
 		candidate, err = d.previewPool(ctx, cfg, pool, path, rel, false, timing)
 		if err != nil {
 			return err
@@ -118,21 +118,27 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 		h = candidate.host
 	}
 	attempt.host(h)
-	resolvePlan := func() (LaunchPlan, error) {
+	resolvePlan := func(h Host, image poolImage) (LaunchPlan, error) {
 		settings := effectiveLaunchSettings(h, opts.Wait, opts.Ignore, opts.Inputs)
 		settings.Ports = opts.Ports
 		settings.Cgroup = opts.Cgroup
-		return d.resolveLaunchPlan(ctx, h, candidate.image, "run", opts.Launch.Version, baseRef{}, "", settings)
+		return d.resolveLaunchPlan(ctx, h, image, "run", opts.Launch.Version, baseRef{}, "", settings)
 	}
 	var plan LaunchPlan
 	if opts.Launch.Plan || expect.id != "" {
-		plan, err = resolvePlan()
+		if len(pool) > 0 && expect.id != "" {
+			candidate, plan, err = d.resolvePoolPlan(ctx, cfg, pool, path, rel, false, timing, expect, resolvePlan)
+			h = candidate.host
+		} else {
+			plan, err = resolvePlan(h, candidate.image)
+		}
 		if err != nil {
 			return err
 		}
 		if opts.Launch.Plan {
 			return plan.write(d.out())
 		}
+		attempt.host(h)
 		attempt.resolved(plan)
 		if err := expect.compare(plan); err != nil {
 			return err
@@ -175,7 +181,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	mirror, container := h.MirrorDir(rel), h.ContainerName(rel)
 
 	if plan.PlanID == "" && attempt != nil {
-		plan, err = resolvePlan()
+		plan, err = resolvePlan(h, candidate.image)
 		if err != nil {
 			return err
 		}

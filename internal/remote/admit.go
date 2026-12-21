@@ -192,6 +192,9 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 
 func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool, self admission.Lease, leases *Leases, opts admitOptions) (poolCandidate, []poolCandidate, error) {
 	timing := opts.Timing
+	if opts.PlannedHost != nil {
+		hosts = []Host{opts.PlannedHost.host}
+	}
 	stop := timing.begin(phaseLoad)
 	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
 	stop()
@@ -200,18 +203,7 @@ func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel st
 	}
 	reference := reports[0].image
 	if planned := opts.PlannedHost; planned != nil {
-		var selected []poolCandidate
-		for _, report := range reports {
-			if report.Host == planned.Host {
-				report.requirePlannedImage(planned.image)
-				selected = []poolCandidate{report}
-				break
-			}
-		}
-		if len(selected) == 0 {
-			return poolCandidate{}, nil, fmt.Errorf("the planned host is no longer configured in the pool; regenerate the launch plan")
-		}
-		reports = selected
+		reports[0].requirePlannedImage(planned.image)
 	}
 	for _, candidate := range poolRank(reports, verify) {
 		if ctx.Err() != nil {

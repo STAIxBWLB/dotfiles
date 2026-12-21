@@ -308,10 +308,10 @@ current plan before taking an admission lease. A mismatch exits **78**. A
 saved plan lets dot show each differing field's expected and current values.
 With only the ID, dot prints the current plan and explains how to get the
 field diff. Dot keeps no saved plan state. It uses the resolved local image ID
-for execution and sends the resolved base commit for verify. If the pool host
-that matched the plan loses eligibility during admission, dot defers instead
-of submitting to another host. With `--expect-plan`, exit 78 is reserved for
-the mismatch. A container that exits 78 produces dot exit 1 and still records
+for execution and sends the resolved base commit for verify. A matching pool
+plan stays on its host even when another host has more spare slots. If the
+planned host is busy, dot defers with exit 75. With `--expect-plan`, exit 78
+is reserved for the mismatch. A container that exits 78 produces dot exit 1 and still records
 78 as the container status in its JSON receipt. Without an expectation, dot
 passes through the container's exit 78.
 
