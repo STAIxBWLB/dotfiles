@@ -615,11 +615,7 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 		targets[i] = "combo:" + target
 	}
 	if _, ok := combo.raw["allowedProviders"]; ok {
-		r, err := m.Routes(ctx, t)
-		if err != nil {
-			return res, err
-		}
-		if w := allowlistWidened(combo.raw, existing, targets, r.Nodes, r.aliases, r.providers); w != "" {
+		if w := allowlistWidened(combo.raw, comboModels(combo.raw["models"], targets)); w != "" {
 			return res, fmt.Errorf("combo %s limits providers with allowedProviders, and adding %s could widen that list. Add the provider to the combo's allowed providers in the OmniRoute dashboard first, or edit the combo there", key, w)
 		}
 	}
@@ -903,12 +899,13 @@ func (m *Manager) runningVersion(ctx context.Context, t Target) (string, error) 
 
 var semverCore = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
-// allowlistWidened reports the first new target whose provider is not in
-// the combo's nonempty allowedProviders. OmniRoute 3.8.55
-// (app/api/combos/[id]/route.js, PATCH) can append the providers of the
-// submitted models to that list, so dot refuses such a change up front.
-// A bare alias is resolved through the catalog first.
-func allowlistWidened(raw map[string]any, existing map[string]bool, targets []string, nodes []Node, aliases, providers map[string]string) string {
+// allowlistWidened reports the first step whose provider ID is not in the
+// combo's nonempty allowedProviders. OmniRoute 3.8.55 normalizes every
+// submitted step (chunks/6724.js) with providerId, else provider, else the
+// literal target prefix, and app/api/combos/[id]/route.js unions those IDs
+// into the allowlist on a models PATCH. Retained steps count too. A bare
+// name or combo reference adds nothing.
+func allowlistWidened(raw map[string]any, steps []any) string {
 	allowed := map[string]bool{}
 	for _, p := range anyList(raw["allowedProviders"]) {
 		if s, ok := p.(string); ok {
@@ -918,21 +915,25 @@ func allowlistWidened(raw map[string]any, existing map[string]bool, targets []st
 	if len(allowed) == 0 {
 		return ""
 	}
-	for _, target := range targets {
-		if existing[target] || strings.HasPrefix(target, "combo:") {
+	for _, step := range steps {
+		target := targetOf(step)
+		if strings.HasPrefix(target, "combo:") {
 			continue
 		}
-		if full, ok := aliases[target]; ok {
-			target = full
+		id := ""
+		if row, ok := step.(map[string]any); ok {
+			id = str(row, "providerId", "provider")
 		}
-		prefix, _, _ := strings.Cut(target, "/")
-		if allowed[prefix] || allowed[providers[target]] && providers[target] != "" {
-			continue
+		if id == "" {
+			prefix, _, ok := strings.Cut(target, "/")
+			if !ok {
+				continue
+			}
+			id = prefix
 		}
-		if n, ok := nodeForTarget(nodes, target); ok && (allowed[n.ID] || allowed[n.Prefix]) {
-			continue
+		if !allowed[id] {
+			return target
 		}
-		return target
 	}
 	return ""
 }

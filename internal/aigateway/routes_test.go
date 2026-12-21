@@ -1375,7 +1375,7 @@ func TestNodeSetURLHeaderGuardVersionEvidence(t *testing.T) {
 func TestComboSetRefusesAllowlistWidening(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	combos := load(t, filepath.Join(f.dir, "combos.json"))
-	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1"],`, 1), 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["g1","g2"],`, 1), 0600)
 	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "g2/qwen", "openai/gpt-x"}, false); err == nil || !strings.Contains(err.Error(), "allowedProviders") || strings.Contains(f.requests(t), "PATCH ") {
 		t.Fatalf("a new provider outside the allowlist must be refused before the PATCH: %v", err)
 	}
@@ -1430,7 +1430,7 @@ func TestComboSetAllowsAliasOfAllowedProvider(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"openai","model":"gpt-x","fullModel":"openai/gpt-x","alias":"quick"}]`, 0600)
 	combos := load(t, filepath.Join(f.dir, "combos.json"))
-	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1","openai"],`, 1), 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["g1","openai"],`, 1), 0600)
 	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "quick"}, true); err != nil {
 		t.Fatalf("alias quick resolves to allowed provider openai: %v", err)
 	}
@@ -1439,5 +1439,14 @@ func TestComboSetAllowsAliasOfAllowedProvider(t *testing.T) {
 func TestDoctorStoredActiveWithoutTestTimeIsUntested(t *testing.T) {
 	if got, _ := storedResult([]connection{{ID: "a", Provider: "p", Active: true, Test: "active"}}, "p", nil); got == "ok" {
 		t.Fatal("active without a recorded test time is not a passed test")
+	}
+}
+
+func TestComboSetRefusesPrefixOutsideNodeIDAllowlist(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	combos := load(t, filepath.Join(f.dir, "combos.json"))
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(combos, `"name":"coding",`, `"name":"coding","allowedProviders":["gpu1","gpu2"],`, 1), 0600)
+	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "g2/qwen"}, true); err == nil || !strings.Contains(err.Error(), "allowedProviders") {
+		t.Fatalf("the server adds the literal prefix g1, which a node-ID allowlist lacks: %v", err)
 	}
 }

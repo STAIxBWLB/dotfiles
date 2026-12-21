@@ -335,6 +335,10 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	if findings == nil {
 		findings = []aigateway.Finding{}
 	}
+	// A gateway that is not serving fails doctor; status stays report-only.
+	if status.Health != "healthy" {
+		findings = append(findings, aigateway.Finding{Check: "health", Detail: "gateway health is " + status.Health + " (service " + status.Service + "). Start it with dot ai gateway start or check dot ai gateway logs", Fails: true})
+	}
 	status.Checks = findings
 	failed := 0
 	for _, f := range findings {

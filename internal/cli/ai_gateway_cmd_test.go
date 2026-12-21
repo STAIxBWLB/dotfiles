@@ -154,9 +154,18 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
 		t.Fatalf("read-only commands wrote state: %v", err)
 	}
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
+	writeCLITestFile(t, filepath.Join(bin, "unhealthy"), "")
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "health") {
+		t.Fatalf("doctor must exit 1 on an unhealthy gateway: %v %s %s", err, out, diag)
+	}
+	if _, _, err := runDotForTest("ai", "gateway", "status"); err != nil {
+		t.Fatalf("status stays report-only: %v", err)
+	}
+	os.Remove(filepath.Join(bin, "unhealthy"))
 	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
-	if _, _, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 {
-		t.Fatalf("doctor must exit 1 on a stored failed test: %v", err)
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "coding") {
+		t.Fatalf("doctor must exit 1 with the combo finding on a stored failed test: %v %s %s", err, out, diag)
 	}
 	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
 		t.Fatalf("doctor and status must send no write to the gateway: %s", data)
@@ -196,6 +205,14 @@ func installFakeGateway(t *testing.T, bin string) string {
 	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
 	node := `{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/monitoring/health" {
+			if _, err := os.Stat(filepath.Join(bin, "unhealthy")); err == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"status":"healthy"}`)
+			return
+		}
 		if r.Method != http.MethodGet {
 			f, _ := os.OpenFile(filepath.Join(bin, "writes.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 			fmt.Fprintf(f, "%s %s\n", r.Method, r.URL.Path)
