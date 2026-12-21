@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	osexec "os/exec"
 )
@@ -41,17 +43,73 @@ type sshReuse struct {
 	// sets ControlMaster or ControlPath; dot adds nothing for them, so no
 	// master nests inside the user's.
 	external map[string]bool
+	// hosts are the configured ssh destinations reuse applies to.
+	hosts map[string]bool
+	// probe reports a destination's own multiplexing (ssh -G); start opens
+	// the detached master. Both run at most once per destination, on its
+	// first command, so a command that touches no host costs nothing.
+	probe func(ctx context.Context, dest string) bool
+	start func(ctx context.Context, argv []string) bool
+	mu    sync.Mutex
+	ready map[string]bool
 }
 
 // options are the ssh -o settings that turn reuse on. %C is OpenSSH's hash
 // of local host, remote host, port, user and jump: one socket per effective
 // destination, a fixed short length whatever the alias.
 func (s *sshReuse) options() []string {
+	// Commands only join a master (ControlMaster=no). They never become one:
+	// a master forked by a captured command could keep its output pipe open
+	// on older OpenSSH, so the master is started separately with no pipes.
+	// With no usable socket, ssh connects directly.
 	return []string{
-		"-o", "ControlMaster=auto",
+		"-o", "ControlMaster=no",
 		"-o", "ControlPath=" + filepath.Join(s.dir, "%C"),
-		"-o", "ControlPersist=" + sshReusePersist,
 	}
+}
+
+// masterArgv opens a detached master for dest: authenticated, then
+// backgrounded (-f -N), idle-bounded by ControlPersist.
+func (s *sshReuse) masterArgv(dest string) []string {
+	return []string{"ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=yes",
+		"-o", "ControlPath=" + filepath.Join(s.dir, "%C"), "-o", "ControlPersist=" + sshReusePersist,
+		"-f", "-N", dest}
+}
+
+// ensure starts dest's master once. false means leave this command alone:
+// the destination multiplexes on its own, or no master could start, so the
+// command runs as ordinary ssh.
+func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ok, seen := s.ready[dest]; seen {
+		return ok
+	}
+	ok := true
+	if s.probe != nil && s.probe(ctx, dest) {
+		s.external[dest] = true
+		ok = false
+	} else if s.start != nil {
+		// A concurrent dot may hold the socket already; its master serves
+		// this command too, and a failed start only means direct ssh.
+		s.start(ctx, s.masterArgv(dest))
+	}
+	s.ready[dest] = ok
+	return ok
+}
+
+// destOf returns the configured destination argv talks to, or "".
+func (s *sshReuse) destOf(argv []string) string {
+	for _, a := range argv {
+		host, _, _ := strings.Cut(a, ":")
+		if s.hosts[a] {
+			return a
+		}
+		if strings.Contains(a, ":") && s.hosts[host] {
+			return host
+		}
+	}
+	return ""
 }
 
 // newSSHReuse prepares the socket directory, or returns nil with the reason
@@ -75,7 +133,7 @@ func newSSHReuse(base string, uid int) (*sshReuse, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o700 || !ok || int(st.Uid) != uid {
 		return nil, fmt.Errorf("ssh reuse is off: %s is not a directory private to this user", dir)
 	}
-	return &sshReuse{dir: dir, external: map[string]bool{}}, nil
+	return &sshReuse{dir: dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]bool{}}, nil
 }
 
 // apply returns argv with the reuse options for the three transports dot
@@ -131,15 +189,18 @@ func (s *sshReuse) namesExternal(argv []string) bool {
 // reuseExecer wraps an Execer so every command it starts goes through apply.
 func reuseExecer(s *sshReuse, next Execer) Execer {
 	return func(ctx context.Context, argv []string, in io.Reader, out, errOut io.Writer) (int, syscall.Signal, error) {
-		return next(ctx, s.apply(argv), in, out, errOut)
+		if dest := s.destOf(argv); dest != "" && s.ensure(ctx, dest) {
+			argv = s.apply(argv)
+		}
+		return next(ctx, argv, in, out, errOut)
 	}
 }
 
 // EnableSSHReuse turns connection reuse on for these deps when the config
-// opts in. probe reports whether a destination's own OpenSSH configuration
-// multiplexes already (ssh -G); those destinations are left alone. The
-// returned note says why reuse stayed off, for the caller to show.
-func (d *Deps) EnableSSHReuse(cfg Config, probe func(dest string) bool) string {
+// opts in. Nothing runs here: each destination is probed (ssh -G) and its
+// master started on its first command. The returned note says why reuse
+// stayed off, for the caller to show.
+func (d *Deps) EnableSSHReuse(cfg Config) string {
 	if !cfg.SSHReuse {
 		return ""
 	}
@@ -148,17 +209,27 @@ func (d *Deps) EnableSSHReuse(cfg Config, probe func(dest string) bool) string {
 		return err.Error() + ". Commands use ordinary ssh"
 	}
 	for _, h := range cfg.Hosts {
-		if probe != nil && probe(h.SSH) {
-			s.external[h.SSH] = true
-		}
+		s.hosts[h.SSH] = true
 	}
+	s.probe = ExternalMultiplexing
+	s.start = startDetached
 	d.reuse = s
 	return ""
+}
+
+// startDetached runs argv with no pipes, so a backgrounded master holds
+// nothing dot waits on, and bounds it to the master's own setup.
+func startDetached(ctx context.Context, argv []string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return osexec.CommandContext(ctx, argv[0], argv[1:]...).Run() == nil // #nosec G204 -- dot's own ssh argv
 }
 
 // ExternalMultiplexing reports whether `ssh -G dest` shows a ControlMaster or
 // ControlPath the user configured, so dot does not nest a master in it.
 func ExternalMultiplexing(ctx context.Context, dest string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	out, err := osexec.CommandContext(ctx, "ssh", "-G", dest).Output() // #nosec G204 -- dest is a configured ssh destination
 	if err != nil {
 		return false

@@ -30,7 +30,7 @@ func TestSSHReuseMatchesAcrossTransports(t *testing.T) {
 	s := testReuse(t)
 	opts := strings.Join(s.options(), " ")
 	sshArgv := s.apply(SSHArgv("lab", "true"))
-	if !slices.Equal(sshArgv[:7], append([]string{"ssh"}, s.options()...)) || !slices.Contains(sshArgv, "BatchMode=yes") {
+	if !slices.Equal(sshArgv[:5], append([]string{"ssh"}, s.options()...)) || !slices.Contains(sshArgv, "BatchMode=yes") {
 		t.Fatalf("ssh argv: %v", sshArgv)
 	}
 	sync := s.apply([]string{"/opt/homebrew/bin/rsync", "-a", "-s", "src/", "lab:dst/"})
@@ -69,7 +69,7 @@ func TestSSHReuseOffAndExternalLeaveArgvAlone(t *testing.T) {
 	if got := s.apply([]string{"rsync", "-a", "x/", "lab:y/"}); slices.Contains(got, "-e") {
 		t.Fatalf("rsync to an externally multiplexed host: %v", got)
 	}
-	if got := s.apply(SSHArgv("other", "true")); !slices.Contains(got, "ControlMaster=auto") {
+	if got := s.apply(SSHArgv("other", "true")); !slices.Contains(got, "ControlMaster=no") {
 		t.Fatalf("other destinations still reuse: %v", got)
 	}
 }
@@ -102,15 +102,49 @@ func TestDepsApplyReuseToEveryCommand(t *testing.T) {
 		return 0, 0, nil
 	}}
 	d.capture(context.Background(), SSHArgv("lab", "true"), nil)
-	if slices.Contains(seen[0], "ControlMaster=auto") {
+	if slices.Contains(seen[0], "ControlMaster=no") {
 		t.Fatal("reuse is opt-in")
 	}
-	if note := d.EnableSSHReuse(Config{SSHReuse: true, Hosts: map[string]Host{"lab": {SSH: "lab"}}}, func(string) bool { return false }); note != "" {
+	if note := d.EnableSSHReuse(Config{SSHReuse: true, Hosts: map[string]Host{"lab": {SSH: "lab"}}}); note != "" {
 		t.Skip("reuse unavailable here: " + note)
 	}
+	var probed, started []string
+	d.reuse.probe = func(_ context.Context, dest string) bool { probed = append(probed, dest); return false }
+	d.reuse.start = func(_ context.Context, argv []string) bool {
+		started = append(started, strings.Join(argv, " "))
+		return true
+	}
+	d.capture(context.Background(), []string{"git", "status"}, nil)
+	if len(probed) != 0 {
+		t.Fatal("a command that touches no host must not probe")
+	}
+	for range 3 {
+		d.capture(context.Background(), SSHArgv("lab", "true"), nil)
+	}
+	if !slices.Contains(seen[len(seen)-1], "ControlMaster=no") || len(probed) != 1 || len(started) != 1 ||
+		!strings.Contains(started[0], "ControlMaster=yes") || !strings.Contains(started[0], "-f -N lab") {
+		t.Fatalf("one probe and one detached master per destination: probed=%v started=%v last=%v", probed, started, seen[len(seen)-1])
+	}
+}
+
+func TestSSHReuseExternalProbeLeavesDestination(t *testing.T) {
+	d := Deps{Exec: func(_ context.Context, argv []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		return 0, 0, nil
+	}}
+	if note := d.EnableSSHReuse(Config{SSHReuse: true, Hosts: map[string]Host{"lab": {SSH: "lab"}}}); note != "" {
+		t.Skip(note)
+	}
+	started := 0
+	d.reuse.probe = func(context.Context, string) bool { return true }
+	d.reuse.start = func(context.Context, []string) bool { started++; return true }
+	var got []string
+	d.Exec = func(_ context.Context, argv []string, _ io.Reader, _, _ io.Writer) (int, syscall.Signal, error) {
+		got = argv
+		return 0, 0, nil
+	}
 	d.capture(context.Background(), SSHArgv("lab", "true"), nil)
-	if !slices.Contains(seen[1], "ControlMaster=auto") {
-		t.Fatalf("enabled reuse must reach the executor: %v", seen[1])
+	if started != 0 || slices.Contains(got, "ControlMaster=no") {
+		t.Fatalf("a destination with its own multiplexing gets no master and no options: %v", got)
 	}
 }
 

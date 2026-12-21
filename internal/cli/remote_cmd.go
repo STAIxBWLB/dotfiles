@@ -105,7 +105,7 @@ func remoteBase(cmd *cobra.Command) (remote.Config, remote.Deps, error) {
 	}
 	deps := remote.DefaultDeps(watchdogRunner(false))
 	deps.In, deps.Out, deps.Err = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-	if note := deps.EnableSSHReuse(cfg, func(dest string) bool { return remote.ExternalMultiplexing(cmd.Context(), dest) }); note != "" {
+	if note := deps.EnableSSHReuse(cfg); note != "" {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), note)
 	}
 	return cfg, deps, nil

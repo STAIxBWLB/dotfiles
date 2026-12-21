@@ -384,8 +384,10 @@ remote:
 
 With it on, every ssh dot starts for remote work, the remote shell rsync uses
 and the ssh `git push` uses for `dot remote verify` carry the same OpenSSH
-options: `ControlMaster=auto`, `ControlPath=/tmp/dot-ssh-<uid>/%C` and
-`ControlPersist=60s`. `%C` is OpenSSH's hash of the effective destination, so
+options: `ControlMaster=no` and `ControlPath=/tmp/dot-ssh-<uid>/%C`. On the
+first command for a host dot starts one detached master
+(`ssh -o ControlMaster=yes -o ControlPersist=60s -f -N <host>`) with no pipes
+attached, and every command joins it. `%C` is OpenSSH's hash of the effective destination, so
 each host, user, port and jump gets its own socket. An idle master closes 60
 seconds after its last session.
 
@@ -399,8 +401,9 @@ seconds after its last session.
   so on stderr and uses ordinary ssh.
 - A run with `--port` forwards opens its own connection: a forward opened
   through a master would outlive the run.
-- When the master refuses another session (the server's `MaxSessions`, 10 by
-  default), that ssh exits 255 and dot reports it like any connection failure.
+- When a master cannot start or refuses another session (the server's
+  `MaxSessions`, 10 by default), OpenSSH falls back to a direct connection
+  before the command runs, so parallel commands still run once each.
 - A command is never sent twice. If a multiplexed session fails after the
   command was dispatched (exit 255), dot reports the failure as it would
   without reuse; rerun the command after checking the host.
