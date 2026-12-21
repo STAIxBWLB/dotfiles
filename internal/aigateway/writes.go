@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const backupDir = stateDir + "/backups"
@@ -324,14 +325,14 @@ func changedKeys(a, b map[string]any, skip ...string) []string {
 // ComboSet replaces a combo's ordered targets and keeps its other fields.
 func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool) (WriteResult, error) {
 	res := WriteResult{Change: "combo-set-" + key, DryRun: dryRun}
-	if err := validID("combo", key); err != nil {
-		return res, err
+	if !validName(key) {
+		return res, errors.New("invalid combo name. Use a combo shown by dot ai gateway routes")
 	}
 	if len(targets) == 0 {
 		return res, errors.New("combo set needs at least one target. Pass the ordered targets")
 	}
 	for _, target := range targets {
-		if !safeTarget.MatchString(target) {
+		if !validName(target) {
 			return res, errors.New("invalid combo target. Use a target shown by dot ai gateway routes")
 		}
 	}
@@ -388,8 +389,12 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	return res, nil
 }
 
-// safeTarget also admits combo:<name> references and provider wildcards.
-var safeTarget = regexp.MustCompile(`^[A-Za-z0-9*][A-Za-z0-9._:/@*-]{0,199}$`)
+// validName admits the combo names and targets OmniRoute accepts, including
+// spaces and brackets. They travel only in a JSON body or an escaped path.
+func validName(name string) bool {
+	return name != "" && len(name) <= 200 && strings.TrimSpace(name) == name &&
+		!strings.ContainsFunc(name, unicode.IsControl)
+}
 
 // comboModels builds the complete ordered models array. Existing entries keep
 // their object form and fields; new entries follow the combo's form.

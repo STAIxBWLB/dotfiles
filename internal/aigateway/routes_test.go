@@ -570,3 +570,9 @@ func TestEveryAppliedWriteSaysLastWriterWins(t *testing.T) {
 		}
 	}
 }
+
+func TestComboNamesWithSpacesAndBrackets(t *testing.T) {
+	if !validName("Coding [GPU] fast") || !validName("combo:my combo") || validName(" lead") || validName("a\nb") {
+		t.Fatal("combo name validation")
+	}
+}
