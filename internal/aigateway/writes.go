@@ -279,7 +279,7 @@ func (m *Manager) NodeSetURL(ctx context.Context, t Target, id, raw string, dryR
 		return WriteResult{}, err
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return WriteResult{}, errors.New("invalid node url. Pass an absolute HTTP(S) URL without credentials, query or fragment")
 	}
 	return m.nodeWrite(ctx, t, id, "node-set-url-"+id, dryRun, raw, func(Node) bool { return true })
@@ -524,6 +524,18 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	}
 	if !ok {
 		return res, fmt.Errorf("gateway has no combo %s. Check the name with dot ai gateway routes", key)
+	}
+	// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
+	// combo reference (chunks/6724.js), so normalize it the same way before
+	// planning and verifying.
+	targets = slices.Clone(targets)
+	for i, target := range targets {
+		if strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
+			continue
+		}
+		if slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
+			targets[i] = "combo:" + target
+		}
 	}
 	models := comboModels(combo.raw["models"], targets)
 	for _, step := range models {

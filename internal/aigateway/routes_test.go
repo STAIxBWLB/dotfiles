@@ -1154,3 +1154,29 @@ func TestComboSelectorAmbiguity(t *testing.T) {
 		t.Fatalf("an unambiguous name resolves: %v", err)
 	}
 }
+
+func TestLabelFindingHidesURLCredentials(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	key := "http://user:" + routeSecret + "@10.9.9.9:8000/v1?key=" + routeSecret
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{key}})
+	data, _ := json.Marshal(got)
+	if strings.Contains(string(data), routeSecret) || !hasFinding(got, "labels", "http://10.9.9.9:8000/v1") {
+		t.Fatalf("label findings must hide URL credentials: %s", data)
+	}
+}
+
+func TestComboSetNormalizesComboNameTarget(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
+	res, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/qwen", "fast"}, false)
+	if err != nil || !slices.Equal(res.After.([]string), []string{"g1/qwen", "combo:fast"}) {
+		t.Fatalf("a bare combo name must be written and verified as a combo reference: %+v %v", res, err)
+	}
+}
+
+func TestNodeSetURLNeedsHostname(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://:8000/v1", true); err == nil {
+		t.Fatal("a URL without a host name must be refused")
+	}
+}

@@ -241,10 +241,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if known[key] || known[normalURL(key)] {
 			continue
 		}
+		// Compare with the raw key, but print a URL key without credentials.
+		shown := labelShown(key)
 		if len(unchecked) > 0 {
-			add("labels", key, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
+			add("labels", shown, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
 		} else {
-			add("labels", key, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
+			add("labels", shown, "location map key matches no node, model or gateway. Remove it with dot ai models labels unset", true)
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Finding) int { return strings.Compare(a.Check, b.Check) })
@@ -271,6 +273,17 @@ func bridgeFlag(settings map[string]any, primary, legacy string) bool {
 	// enables both bridges by default (chunks 33170 and 11072), so an absent
 	// flag counts as enabled.
 	return true
+}
+
+// labelShown hides userinfo, query and fragment of a URL-shaped label key.
+func labelShown(key string) string {
+	if !strings.Contains(key, "://") {
+		return key
+	}
+	if shown := redactURL(key); shown != "" {
+		return shown
+	}
+	return "(unparseable URL key)"
 }
 
 func normalURL(raw string) string {
