@@ -235,6 +235,39 @@ mounted as for a run. `verify` and `run` of one checkout hold the same path
 lease, so they exclude each other; the host's `max_runs` and load check apply
 as for a run.
 
+### Compare remote phase timings
+
+Add `--timings` to `dot remote run` or `dot remote verify` to get one
+`dot.remote.timings/v1` JSON line on stderr after the job and its cleanup.
+Stdout and the exit status follow the usual command behavior. The timing line
+contains only the operation, outcome, elapsed milliseconds and cleanup failure
+count. Other stderr messages still provide the usual details.
+
+| Field in `phases_ms` | Measured work |
+| --- | --- |
+| `path_wait`, `host_wait` | Acquiring the checkout and host leases, including retries |
+| `load_probe`, `readiness` | Host load probe and remote preparation, including mirror claims, container checks and bare repo initialization as applicable |
+| `listing`, `snapshot` | Local input listing and checks, or Git ref resolution and snapshot creation |
+| `sync`, `push`, `artifact_transfer` | Mirror reconciliation and rsync, Git push, or supplemental artifact upload |
+| `execution` | The container's SSH invocation. For verify this includes its fresh checkout and the command |
+| `cleanup` | Teardown such as leases, claims, temporary refs, staged artifacts and explicit container removal |
+
+`total_ms` measures from command handler entry through cleanup, including local
+setup. A phase that did not run is `null`. A measured phase can round down to
+zero. The outcome is `succeeded`, `deferred`, `failed`, `canceled`, or
+`cleanup_failed`. The last outcome means the job succeeded and cleanup
+reported a failure. `cleanup_failures` also counts failures when the job itself
+failed or was canceled.
+
+For a paired comparison, use the same checkout, host, command and input state.
+Record whether the host caches and mirror were warm. Compare `total_ms` and the
+individual phases to see where the time changed. Use the shell's `time` command
+to measure install, build and test separately inside the container.
+
+```bash
+dot remote verify --timings -- 'time make install && time make build && time make test'
+```
+
 ### Cache exclusions and supplemental inputs
 
 For Git checkouts, `run` and `verify --dirty` skip untracked subtrees marked

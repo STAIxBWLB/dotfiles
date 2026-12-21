@@ -213,7 +213,7 @@ func TestArtifactTransferChecksBytesAndCleansFailures(t *testing.T) {
 		t.Run(fail, func(t *testing.T) {
 			f := &artifactRemoteFixture{t: t, root: t.TempDir(), fail: fail}
 			d := Deps{Exec: f.transfer}
-			mount, cleanup, err := d.stageArtifacts(t.Context(), testHost(), repo, files)
+			mount, cleanup, err := d.stageArtifacts(t.Context(), testHost(), repo, files, nil)
 			if fail == "" {
 				if err != nil || mount.single != "/dot-artifacts/target/app" {
 					t.Fatalf("transfer = %+v, %v", mount, err)
@@ -246,7 +246,7 @@ func TestArtifactTransferChecksBytesAndCleansFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &artifactRemoteFixture{t: t, root: t.TempDir()}
-	if _, _, err := (Deps{Exec: f.transfer}).stageArtifacts(t.Context(), testHost(), repo, files); err == nil || f.staged != 0 {
+	if _, _, err := (Deps{Exec: f.transfer}).stageArtifacts(t.Context(), testHost(), repo, files, nil); err == nil || f.staged != 0 {
 		t.Fatalf("symlink swap reached the transport: %v, %d", err, f.staged)
 	}
 }

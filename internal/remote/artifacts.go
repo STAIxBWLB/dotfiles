@@ -264,7 +264,7 @@ func (a artifactMountSpec) environment(argv []string) []string {
 
 // stageArtifacts uploads a private archive independently of command stdin.
 // SSH has to finish extraction and verify every digest before dispatch.
-func (d Deps) stageArtifacts(ctx context.Context, h Host, root string, files artifactSet) (artifactMountSpec, func(), error) {
+func (d Deps) stageArtifacts(ctx context.Context, h Host, root string, files artifactSet, timing *Timings) (artifactMountSpec, func(), error) {
 	noop := func() {}
 	if len(files) == 0 {
 		return artifactMountSpec{}, noop, nil
@@ -306,9 +306,11 @@ func (d Deps) stageArtifacts(ctx context.Context, h Host, root string, files art
 		mount.single = artifactMount + "/" + files[0].name
 	}
 	cleanup := func() {
+		defer timing.begin(phaseCleanup)()
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 		if _, err := d.capture(cleanupCtx, SSHArgv(h.SSH, "rm -rf -- "+dir), nil); err != nil {
+			timing.noteCleanup(1)
 			fmt.Fprintln(d.errOut(), "dot remote: could not remove the private artifact staging directory; check SSH access and staging permissions in the remote home")
 		}
 	}
@@ -316,7 +318,12 @@ func (d Deps) stageArtifacts(ctx context.Context, h Host, root string, files art
 		"\ntrap " + ShellQuote("status=$?; if [ \"$status\" -ne 0 ]; then rm -rf -- "+dir+"; fi") + " EXIT" +
 		"\ntrap 'exit 1' HUP INT TERM\ncd " + dir +
 		"\ntar -xpf - --no-same-owner\n" + checks.String()
+	stop := timing.begin(phaseArtifacts)
 	exit, sig, err := d.ex()(ctx, SSHArgv(h.SSH, script), tmp, io.Discard, io.Discard)
+	stop()
+	if sig != 0 {
+		timing.markInterrupted()
+	}
 	if err != nil || sig != 0 || exit != 0 || ctx.Err() != nil {
 		cleanup()
 		return artifactMountSpec{}, noop, fmt.Errorf("private artifact transfer or validation failed; check SSH, free space in the remote home, tar and sha256sum before retrying")

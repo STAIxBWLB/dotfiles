@@ -234,13 +234,19 @@ cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.`,
 		SilenceUsage: true,
 	}
 	cmd.Flags().Bool("json", false, "print the defer record as JSON")
+	cmd.Flags().Bool("timings", false, "emit one JSON phase timing record to stderr")
 	cmd.Flags().IntSliceP("port", "p", nil, "publish PORT on the host loopback and forward it to local 127.0.0.1:PORT (repeatable)")
 	cmd.Flags().Bool("cgroup", false, "delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)")
 	addRemoteInputFlags(cmd)
 	return cmd
 }
 
-func runRemoteRun(cmd *cobra.Command, _ []string) error {
+func runRemoteRun(cmd *cobra.Command, _ []string) (err error) {
+	timing := remoteTimings(cmd, false)
+	var jobErr error
+	if timing != nil {
+		defer func() { timing.Finish(cmd.Context(), cmd.ErrOrStderr(), errors.Join(jobErr, err)) }()
+	}
 	p := printerFrom(cmd)
 	path, command, err := splitRemoteArgs(cmd)
 	if err != nil {
@@ -276,7 +282,7 @@ func runRemoteRun(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	cgroup, _ := cmd.Flags().GetBool("cgroup")
-	err = deps.Run(cmd.Context(), cfg, remote.RunOptions{
+	jobErr = deps.Run(cmd.Context(), cfg, remote.RunOptions{
 		Path:      checkout,
 		HostName:  hostName,
 		Command:   command,
@@ -288,13 +294,9 @@ func runRemoteRun(cmd *cobra.Command, _ []string) error {
 		Ports:     ports,
 		Cgroup:    cgroup,
 		Inputs:    remoteInputFlags(cmd),
+		Timing:    timing,
 	})
-	var deferred *remote.Deferred
-	if errors.As(err, &deferred) {
-		asJSON, _ := cmd.Flags().GetBool("json")
-		return remoteDeferExit(p, deferred, asJSON)
-	}
-	return err
+	return remoteDeferred(cmd, p, jobErr)
 }
 
 func newRemoteHoldCmd() *cobra.Command {
@@ -377,11 +379,17 @@ deleted when the job ends. verify and run of one checkout exclude each other.`,
 	}
 	cmd.Flags().Bool("dirty", false, "verify the working tree as it is, not HEAD (index and refs untouched)")
 	cmd.Flags().Bool("json", false, "print the defer record as JSON")
+	cmd.Flags().Bool("timings", false, "emit one JSON phase timing record to stderr")
 	addRemoteInputFlags(cmd)
 	return cmd
 }
 
-func runRemoteVerify(cmd *cobra.Command, _ []string) error {
+func runRemoteVerify(cmd *cobra.Command, _ []string) (err error) {
+	timing := remoteTimings(cmd, true)
+	var jobErr error
+	if timing != nil {
+		defer func() { timing.Finish(cmd.Context(), cmd.ErrOrStderr(), errors.Join(jobErr, err)) }()
+	}
 	p := printerFrom(cmd)
 	args := cmd.Flags().Args()
 	dash := cmd.ArgsLenAtDash()
@@ -415,7 +423,17 @@ func runRemoteVerify(cmd *cobra.Command, _ []string) error {
 	dirty, _ := cmd.Flags().GetBool("dirty")
 	opts.Path, opts.Command, opts.Dirty, opts.Home = checkout, command, dirty, homeFor(cmd)
 	opts.Inputs = remoteInputFlags(cmd)
-	return remoteDeferred(cmd, p, deps.Verify(cmd.Context(), cfg, opts))
+	opts.Timing = timing
+	jobErr = deps.Verify(cmd.Context(), cfg, opts)
+	return remoteDeferred(cmd, p, jobErr)
+}
+
+func remoteTimings(cmd *cobra.Command, verify bool) *remote.Timings {
+	enabled, _ := cmd.Flags().GetBool("timings")
+	if !enabled {
+		return nil
+	}
+	return remote.NewTimings(verify, nil)
 }
 
 func addRemoteInputFlags(cmd *cobra.Command) {

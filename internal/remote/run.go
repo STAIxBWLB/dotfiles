@@ -45,6 +45,7 @@ type RunOptions struct {
 	// Cgroup delegates a writable cgroup v2 subtree to the command.
 	Cgroup bool
 	Inputs InputOptions
+	Timing *Timings
 }
 
 // Extras are the run options that change the container and the ssh argv.
@@ -82,6 +83,7 @@ const sshFailureStatus = 255
 // name, then sync, then run. Every defer releases what it already holds, and
 // nothing but the command's own output comes back.
 func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
+	timing := opts.Timing
 	path, err := d.checkoutPath(ctx, opts.Path)
 	if err != nil {
 		return err
@@ -105,7 +107,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	}
 	if opts.DryRun {
 		if opts.Inputs.used() {
+			stop := timing.begin(phaseListing)
 			_, _, files, budget, err := d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
+			stop()
 			if err != nil {
 				return err
 			}
@@ -131,13 +135,17 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	// No bypass here on purpose: `--ignore slot` relaxes the host's max_runs,
 	// not this, because a second run would delete files inside a mirror that is
 	// in use.
+	stop := timing.begin(phasePathWait)
 	pathSlot, err := AcquirePath(ctx, d.Store, self, h, path, opts.Wait)
+	stop()
 	if err != nil {
 		return err
 	}
 	leases := &Leases{Path: pathSlot}
-	defer leases.Release()
+	defer timing.release(leases)
+	stop = timing.begin(phaseHostWait)
 	hostSlot, err := AcquireHost(ctx, d.Store, self, h, opts.Wait, opts.Ignore.Slot)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -148,7 +156,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	// The host's own load, and only when the host sets a limit: a host with no
 	// max_load_ratio has no gate to read for.
 	if h.MaxLoadRatio > 0 {
+		stop := timing.begin(phaseLoad)
 		load := d.ProbeLoad(ctx, h)
+		stop()
 		if reason := h.LoadDefer(load, false); reason != "" {
 			if !opts.Ignore.RemoteLoad {
 				return deferFor(HostScope(h.Name), reason, time.Minute)
@@ -166,7 +176,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	var files artifactSet
 	if opts.Inputs.used() {
 		var budget inputBudget
+		stop := timing.begin(phaseListing)
 		listing, policy, files, budget, err = d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
+		stop()
 		if err != nil {
 			return err
 		}
@@ -174,7 +186,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			files.describe(d.errOut(), budget)
 		}
 	}
+	stop = timing.begin(phaseReadiness)
 	seen, err := d.inspect(ctx, h, rel, path, container)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -201,7 +215,10 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			mirror, h.Name, seen.Detail, h.claimCommand("ls -la", rel)), time.Minute)
 	}
 	stale := seen.Claim == claimOurs
-	if err := d.claimMirror(ctx, h, rel, path, stale); err != nil {
+	stop = timing.begin(phaseReadiness)
+	err = d.claimMirror(ctx, h, rel, path, stale)
+	stop()
+	if err != nil {
 		return err
 	}
 	// Held from here to the end of the run, on every exit path - except one
@@ -213,14 +230,17 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 		if keepClaim {
 			return
 		}
-		d.releaseClaim(ctx, h, rel, path)
+		defer timing.begin(phaseCleanup)()
+		if !d.releaseClaim(ctx, h, rel, path) {
+			timing.noteCleanup(1)
+		}
 	}()
 	if stale {
 		// The claim was this machine's own leftover for this same checkout, and
 		// the local path lease this run holds proves the owner is dead - so
 		// whatever is still under this name belongs to that dead run.
 		fmt.Fprintf(d.errOut(), "dot remote: took over the claim an earlier run of %s left on %s\n", mirror, h.Name)
-		if err := d.removeContainerStrict(ctx, h, container); err != nil {
+		if err := d.removeTimedContainer(ctx, h, container, timing, phaseReadiness); err != nil {
 			keepClaim = true
 			return claimKept(err, mirror, h, rel, container)
 		}
@@ -235,7 +255,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			return deferFor(PathScope(path), fmt.Sprintf("a container for %s is already running on %s (%s) without a claim, so another machine is running this checkout; wait for it or remove it with `%s`",
 				mirror, h.Name, container, sshCommand(h, h.Runtime+" rm -f "+quotedWord(container))), time.Minute)
 		case containerStopped:
-			if err := d.removeContainerStrict(ctx, h, container); err != nil {
+			if err := d.removeTimedContainer(ctx, h, container, timing, phaseReadiness); err != nil {
 				keepClaim = true
 				return claimKept(err, mirror, h, rel, container)
 			}
@@ -251,24 +271,30 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	}
 
 	if !opts.Inputs.used() {
+		stop := timing.begin(phaseListing)
 		listing, policy, _, _, err = d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
+		stop()
 		if err != nil {
 			return err
 		}
 	}
-	artifactMount, cleanupArtifacts, err := d.stageArtifacts(ctx, h, path, files)
+	artifactMount, cleanupArtifacts, err := d.stageArtifacts(ctx, h, path, files, timing)
 	if err != nil {
 		return err
 	}
 	defer cleanupArtifacts()
+	stop = timing.begin(phaseSync)
 	decision := d.syncInput(ctx, h, mirror, rel, path, SyncInput{Excludes: cfg.Excludes(), Listing: listing})
 	if policy != nil {
 		decision.Input.Deletes = policy.filterTagged(decision.Input.Deletes)
 	}
 	if err := d.clearReplaced(ctx, h, mirror, d.sendable(ctx, rsyncPath, path, decision.Input.Excludes, decision.Replaced)); err != nil {
+		stop()
 		return err
 	}
-	if err := d.sync(ctx, h, mirror, rsyncPath, path, decision.Input); err != nil {
+	err = d.sync(ctx, h, mirror, rsyncPath, path, decision.Input)
+	stop()
+	if err != nil {
 		return err
 	}
 	// Recorded only after the mirror took the tree, and only when the decision
@@ -284,16 +310,19 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	}
 	extra := opts.Extras()
 	extra.artifacts = artifactMount
+	stop = timing.begin(phaseExecution)
 	exit, sig, runErr := d.ex()(ctx, RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, extra)), d.in(), d.out(), d.errOut())
+	stop()
 	if runErr != nil {
 		return runErr
 	}
 	if sig != 0 {
+		timing.markInterrupted()
 		// The interrupt cancels ctx; the removal still has to run, and it has to
 		// say whether it worked: "removed" over a container that is still there
 		// would leave the next machine locked out of nothing and this one
 		// believing its mirror clean.
-		if err := d.removeContainerStrict(ctx, h, container); err != nil {
+		if err := d.removeTimedContainer(ctx, h, container, timing, phaseCleanup); err != nil {
 			keepClaim = true
 			return &ExitCode{Code: 128 + int(sig), Err: fmt.Errorf("interrupted by signal %d; %w", int(sig), claimKept(err, mirror, h, rel, container))}
 		}
@@ -304,7 +333,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 		// a handled SIGINT both arrive - and it is also what a command that
 		// exits 255 reports, since the run is one ssh invocation. The container
 		// may still be running there.
-		if err := d.removeContainerStrict(ctx, h, container); err != nil {
+		if err := d.removeTimedContainer(ctx, h, container, timing, phaseCleanup); err != nil {
 			keepClaim = true
 			return &ExitCode{Code: exit, Err: fmt.Errorf("ssh or the command exited %d, so the run did not finish; %w", exit, claimKept(err, mirror, h, rel, container))}
 		}
@@ -1219,7 +1248,7 @@ func (d Deps) claimMirror(ctx context.Context, h Host, rel, path string, replace
 // a later run reads that as a claim it cannot read and defers instead of taking
 // it over, so promising a takeover here would be wrong for exactly the failure
 // this message is about.
-func (d Deps) releaseClaim(ctx context.Context, h Host, rel, path string) {
+func (d Deps) releaseClaim(ctx context.Context, h Host, rel, path string) bool {
 	script := releaseScript(h, rel, path, d)
 	out, err := d.capture(context.WithoutCancel(ctx), SSHArgv(h.SSH, script), nil)
 	detail, failed := parseReleaseAnswer(out)
@@ -1232,6 +1261,7 @@ func (d Deps) releaseClaim(ctx context.Context, h Host, rel, path string) {
 		ui.WriteWarning(d.errOut(), fmt.Sprintf("remote: could not release the claim on %s on %s (%s); it is at %s, so look at it with `%s` and clear it with `%s`",
 			rel, h.Name, detail, h.claimPath(rel), inspect, clear))
 	}
+	return err == nil && !failed
 }
 
 // parseClaimAnswer reads the state and detail a claim script printed.

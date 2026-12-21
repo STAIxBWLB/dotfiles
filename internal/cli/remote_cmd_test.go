@@ -280,7 +280,11 @@ func newRemoteCLIFixture(t *testing.T) remoteCLIFixture {
 		"ps":    "#!/bin/sh\necho 'Mon Jan  1 00:00:00 2024'\n",
 		// git names whichever checkout a run asks about, so the run resolves the
 		// tree without a real repository.
-		"git": "#!/bin/sh\ncase \"$*\" in\n  *--show-toplevel*) echo '__CHECKOUT__' ;;\n  *) printf 'docs/a.md\\000' ;;\nesac\n",
+		"git": "#!/bin/sh\ncase \"$*\" in\n" +
+			"  *--show-toplevel*) echo '__CHECKOUT__' ;;\n" +
+			"  *--git-common-dir*) echo '__CHECKOUT__/.git' ;;\n" +
+			"  *symbolic-ref*|*'rev-parse -q --verify'*) exit 1 ;;\n" +
+			"  *) printf 'docs/a.md\\000' ;;\nesac\n",
 	}
 	for name, body := range stubs {
 		body = strings.ReplaceAll(body, "__CHECKOUT__", checkout)
@@ -375,6 +379,58 @@ func TestRemoteRunTakesTheHostFromTheProjectEntryOfTheDefaultCheckout(t *testing
 	}
 	if !strings.Contains(out, "projbox-alias:"+remote.DefaultRoot+"/repo") {
 		t.Errorf("the dry run did not target the project's host:\n%s", out)
+	}
+}
+
+func TestRemoteTimingsAreOptInOnStderr(t *testing.T) {
+	f := newRemoteCLIFixture(t)
+	f.writeConfig(t, "remote:\n"+
+		"  local_root: "+filepath.Join(f.home, "workspace")+"\n"+
+		"  default: buildbox\n"+
+		"  hosts:\n"+
+		"    buildbox:\n"+
+		"      ssh: fixture-alias\n"+
+		"      image:\n"+
+		"        ref: example.invalid/dev:1\n")
+	const recordStart = "\n{\"schema\":\"dot.remote.timings/v1\""
+	for _, operation := range []string{"run", "verify"} {
+		for _, fail := range []bool{false, true} {
+			args := []string{"remote", operation, "--dry-run"}
+			wantOutcome := "succeeded"
+			if fail {
+				args = append(args, "--config", filepath.Join(f.home, "config-not-for-remote.yaml"))
+				wantOutcome = "failed"
+			}
+			t.Run(operation+"/"+wantOutcome, func(t *testing.T) {
+				invoke := func(timing bool) (string, string, error) {
+					flags := append([]string{}, args...)
+					if timing {
+						flags = append(flags, "--timings")
+					}
+					return runDotForTest(append(flags, f.checkout, "--", "fixture-command")...)
+				}
+				stdout, stderr, err := invoke(false)
+				withStdout, withStderr, withErr := invoke(true)
+				before, after, ok := strings.Cut(withStderr, recordStart)
+				if !ok || stdout != withStdout || stderr != before || strings.Contains(stderr, "dot.remote.timings/v1") {
+					t.Fatalf("timings changed the existing streams: stdout %q vs %q, stderr %q vs %q", stdout, withStdout, stderr, withStderr)
+				}
+				if fail {
+					if err == nil || withErr == nil || err.Error() != withErr.Error() {
+						t.Fatalf("timings changed the error: %v vs %v", err, withErr)
+					}
+				} else if err != nil || withErr != nil {
+					t.Fatalf("dry run failed: %v, %v", err, withErr)
+				}
+				var record struct{ Operation, Outcome string }
+				if err := json.Unmarshal([]byte(recordStart+after), &record); err != nil || record.Operation != operation || record.Outcome != wantOutcome {
+					t.Fatalf("unexpected timing record: %s (%v)", after, err)
+				}
+				if strings.Contains(after, f.checkout) || strings.Contains(after, "fixture-command") || strings.Contains(after, "fixture-alias") {
+					t.Fatalf("timing record exposes the request: %s", after)
+				}
+			})
+		}
 	}
 }
 
