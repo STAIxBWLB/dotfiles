@@ -379,6 +379,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		shown := labelShown(key)
 		if len(unchecked) > 0 {
 			add("labels", shown, "location map key matches no checked gateway, but gateway "+strings.Join(unchecked, ", ")+" could not be read. Check it before removing the key", false)
+		} else if len(in.InputErrors) > 0 {
+			// An unreadable agent config hides the routes it names, so a key
+			// only that agent uses would look unused.
+			add("labels", shown, "location map key matches no agent that could be read, but some agent configs could not be read (see the input findings). Fix them before removing the key", false)
 		} else {
 			// Spec #665 "Next steps": name the command and flags, show the
 			// key on its own (the finding subject), never build a command

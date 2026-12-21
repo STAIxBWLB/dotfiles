@@ -424,11 +424,17 @@ func printGatewayFindings(p *Printer, findings []aigateway.Finding) {
 		if f.Subject != "" {
 			subject += " " + f.Subject
 		}
+		shownSubject, shownDetail := modelCell(subject), modelCell(f.Detail)
+		// Spec #665: a value shown altered says so, so two names that render
+		// alike are not taken for one.
+		if shownSubject != subject || shownDetail != f.Detail {
+			shownDetail += " (shown altered: tabs, line breaks or line separators replaced by spaces)"
+		}
 		// Only a failing finding is a warning; the rest are report rows.
 		if f.Fails {
-			p.Warn("%s: %s", modelCell(subject), modelCell(f.Detail))
+			p.Warn("%s: %s", shownSubject, shownDetail)
 		} else {
-			p.Line("%s: %s", modelCell(subject), modelCell(f.Detail))
+			p.Line("%s: %s", shownSubject, shownDetail)
 		}
 	}
 }

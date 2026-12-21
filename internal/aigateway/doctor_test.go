@@ -305,3 +305,27 @@ func TestAlteredNoteFlagsLineSeparators(t *testing.T) {
 		t.Error("a plain key needs no note")
 	}
 }
+
+func TestDoctorRefusesDuplicateConnectionIDsBeforeTesting(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "test-status-500"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if hasFinding(got, "tests", "conn1") {
+		t.Fatalf("duplicate connection ids must stop doctor before any POST: %+v", got)
+	}
+	if _, err := f.m.connections(context.Background(), f.t); err == nil || !strings.Contains(err.Error(), "one id") {
+		t.Fatalf("duplicate ids must be refused: %v", err)
+	}
+}
+
+func TestDoctorWithholdsLabelRemovalWhenAgentDiscoveryFailed(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"vendor/model-b"}, InputErrors: []string{"jcode config could not be read"}})
+	held := slices.ContainsFunc(got, func(f Finding) bool {
+		return f.Check == "labels" && f.Subject == "vendor/model-b" && !f.Fails && strings.Contains(f.Detail, "could not be read")
+	})
+	if hasFailing(got, "labels", "vendor/model-b", "") || !held {
+		t.Fatalf("an unread agent config must withhold removal advice: %+v", got)
+	}
+}

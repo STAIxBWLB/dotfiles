@@ -395,10 +395,18 @@ func (m *Manager) connectionRows(ctx context.Context, t Target) ([]map[string]an
 	}
 	// A row without id or provider cannot be matched to a node, so it would
 	// drop out of snapshots, scope checks and doctor unnoticed.
+	// A repeated id would make doctor --test POST one connection twice
+	// and snapshots ambiguous, so the inventory is refused before any write.
+	seen := map[string]bool{}
 	for _, row := range rows {
-		if str(row, "id") == "" || str(row, "provider") == "" {
+		id := str(row, "id")
+		if id == "" || str(row, "provider") == "" {
 			return nil, errors.New("gateway returned a provider connection without an id or provider. Check the gateway version and retry")
 		}
+		if seen[id] {
+			return nil, errors.New("gateway returned two provider connections with one id. Check the gateway version and its provider list in OmniRoute, then retry")
+		}
+		seen[id] = true
 	}
 	return rows, nil
 }
