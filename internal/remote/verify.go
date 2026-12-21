@@ -18,6 +18,7 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/admission"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
+	"golang.org/x/text/unicode/norm"
 )
 
 // VerifyOptions is one `dot remote verify` request.
@@ -164,10 +165,10 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 				if caseNames == nil {
 					caseNames = make(map[string]bool, len(current))
 					for name := range current {
-						caseNames[strings.ToLower(name)] = true
+						caseNames[aliasKey(name)] = true
 					}
 				}
-				if caseNames[strings.ToLower(rel)] {
+				if caseNames[aliasKey(rel)] {
 					exact, err := matchesCheckoutSpelling(checkout, rel)
 					if err != nil {
 						return result, fmt.Errorf("cannot check the spelling of dirty input %q; check the checkout permissions: %w", rel, err)
@@ -212,6 +213,13 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 
 // For a path reported only by HEAD, stat may find a differently spelled
 // path on a case-insensitive filesystem. Check the real directory entries.
+// aliasKey folds the spellings a case-insensitive, normalization-insensitive
+// filesystem treats as one name: letter case, and NFC versus NFD (which
+// Git keeps apart when core.precomposeunicode=false).
+func aliasKey(name string) string {
+	return strings.ToLower(norm.NFC.String(name))
+}
+
 func matchesCheckoutSpelling(checkout, rel string) (bool, error) {
 	for _, component := range strings.Split(rel, "/") {
 		entries, err := os.ReadDir(checkout)
