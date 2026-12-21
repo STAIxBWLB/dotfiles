@@ -200,7 +200,8 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			emit(map[string]any{"tokens": []any{}})
+			// Not JSON, with a marker: the probe must not read or print it.
+			fmt.Fprint(w, "TOKEN-LIST-MARKER not json")
 		case r.Method == "GET" && path == "/api/settings":
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":
@@ -937,5 +938,18 @@ func TestDoctorKnowsGatewayOriginLabel(t *testing.T) {
 	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
 	if got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{origin}}); hasFinding(got, "labels", origin) {
 		t.Fatalf("a gateway origin label is in use: %+v", got)
+	}
+}
+
+func TestScopeProbeDiscardsBody(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if err := f.m.checkTestScope(context.Background(), f.t); err != nil {
+		t.Fatalf("a non-JSON probe body must not be parsed: %v", err)
+	}
+	res, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	data, _ := json.Marshal([]any{res, got, fmt.Sprint(err)})
+	if err != nil || strings.Contains(string(data), "TOKEN-LIST-MARKER") {
+		t.Fatalf("probe body leaked or write failed: %v %s", err, data)
 	}
 }

@@ -241,10 +241,11 @@ const adminScopeProbe = "/api/cli/tokens"
 // needs.
 var ErrScopeRefused = errors.New("admin scope refused")
 
-// checkTestScope confirms the token may run connection tests. The response
-// body is discarded.
+// checkTestScope confirms the token may run connection tests. Only the
+// status is used: the response lists tokens, so its body is closed unread
+// and nothing from it is printed.
 func (m *Manager) checkTestScope(ctx context.Context, t Target) error {
-	_, err := m.api(ctx, t, http.MethodGet, adminScopeProbe, nil)
+	_, err := m.request(ctx, t, http.MethodGet, adminScopeProbe, nil, true)
 	var he *HTTPError
 	if errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
 		return fmt.Errorf("%w: the token in %s cannot run connection tests (GET %s returned HTTP %d). Use a token with the admin scope", ErrScopeRefused, t.Entry.TokenEnv, adminScopeProbe, he.Status)

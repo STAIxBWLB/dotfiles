@@ -79,6 +79,13 @@ const maxResponse = 8 << 20
 // api sends one management request to the gateway origin with the token from
 // token_env and decodes the JSON response. It never runs the OmniRoute CLI.
 func (m *Manager) api(ctx context.Context, t Target, method, path string, body any) (any, error) {
+	return m.request(ctx, t, method, path, body, false)
+}
+
+// request sends one management request. With discard it checks only the
+// status and closes the body unread, for probes whose content dot must not
+// see or print.
+func (m *Manager) request(ctx context.Context, t Target, method, path string, body any, discard bool) (any, error) {
 	if t.Entry.TokenEnv == "" {
 		return nil, fmt.Errorf("gateway %s has no token_env. Set ai.gateways.%s.token_env to the variable holding a scoped OmniRoute token", t.Name, t.Name)
 	}
@@ -133,6 +140,9 @@ func (m *Manager) api(ctx context.Context, t Target, method, path string, body a
 			hint = "Check the ID with dot ai gateway routes"
 		}
 		return nil, &HTTPError{Method: method, Path: pathOnly(path), Status: res.StatusCode, hint: hint}
+	}
+	if discard {
+		return nil, nil
 	}
 	var v any
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
