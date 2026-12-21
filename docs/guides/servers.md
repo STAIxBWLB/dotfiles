@@ -219,7 +219,7 @@ your index, branches and refs are not touched. The snapshot tree excludes the
 same built-in secret, build and runtime paths as `run` (with `.env.example`
 allowed), even when tracked. Existing history still travels with the commit,
 so this does not scrub secrets already committed. Ignored files are never
-added. Only commits travel; nothing else of the checkout is copied.
+added during `--dirty` unless already tracked.
 
 The container starts as root only to make the checkout and hand it to your host
 UID and GID, then drops to that user with no capabilities before the command
@@ -232,6 +232,39 @@ The bare repository is mounted read-only, and the host's caches are
 mounted as for a run. `verify` and `run` of one checkout hold the same path
 lease, so they exclude each other; the host's `max_runs` and load check apply
 as for a run.
+
+### Cache exclusions and supplemental inputs
+
+For Git checkouts, `run` and `verify --dirty` skip untracked subtrees marked
+with a regular `CACHEDIR.TAG` containing the standard signature. This covers
+alternate build paths such as a custom Cargo target directory. Tracked files
+under the marker still follow Git and the ordinary exclusions. The dirty
+snapshot filters paths before staging, so skipped cache blobs never enter its
+Git object store. Mirror reconciliation leaves tagged cache paths on the host.
+
+`--max-input-bytes N` sets an invocation-only limit for the estimated bytes
+of eligible checkout files and selected artifacts. The estimate uses file
+sizes before staging or sync. Git compression and rsync deltas affect actual
+transfers. Use `--allow-large-input` for an explicit one-off override.
+
+Pass `--artifact FILE` to send one regular, untracked checkout-relative file
+from a build or tagged cache directory, including a Git-ignored output.
+Repeat it for multiple files. Dry-run lists each path and size. The selected paths are
+verified and exposed under `DOT_ARTIFACT_DIR` in a private read-only mount,
+with `DOT_ARTIFACT` pointing to the file for a single selection. The host
+needs `tar` and `sha256sum`. The mount is removed after the invocation, and its
+files stay outside the checkout, Git snapshot and persistent caches.
+
+```bash
+dot remote run --artifact 'target/release/my app' -- 'exec "$DOT_ARTIFACT"'
+dot remote verify --dirty --artifact target/release/checker --artifact dist/report.json -- \
+  '"$DOT_ARTIFACT_DIR/target/release/checker" "$DOT_ARTIFACT_DIR/dist/report.json"'
+```
+
+Native executables must match the container's operating system and
+architecture. Use a normal target-container build when the artifact is
+unavailable. Omit the flags to return to the default input selection. Clean
+`verify` accepts only its exact commit.
 
 ### Third-party source
 

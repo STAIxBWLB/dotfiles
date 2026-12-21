@@ -44,6 +44,7 @@ type RunOptions struct {
 	Ports []int
 	// Cgroup delegates a writable cgroup v2 subtree to the command.
 	Cgroup bool
+	Inputs InputOptions
 }
 
 // Extras are the run options that change the container and the ssh argv.
@@ -103,6 +104,13 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 		return err
 	}
 	if opts.DryRun {
+		if opts.Inputs.used() {
+			_, _, files, budget, err := d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
+			if err != nil {
+				return err
+			}
+			files.describe(d.out(), budget)
+		}
 		d.describe(opts, h, path, rel, mirror, container)
 		return nil
 	}
@@ -153,6 +161,19 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 		}
 	}
 
+	var listing []byte
+	var policy *inputPolicy
+	var files artifactSet
+	if opts.Inputs.used() {
+		var budget inputBudget
+		listing, policy, files, budget, err = d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
+		if err != nil {
+			return err
+		}
+		if opts.Inputs.MaxBytes > 0 {
+			files.describe(d.errOut(), budget)
+		}
+	}
 	seen, err := d.inspect(ctx, h, rel, path, container)
 	if err != nil {
 		return err
@@ -229,21 +250,21 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 			h.Name, h.Image(), mirror)
 	}
 
-	listing, isCheckout, err := d.gitListing(ctx, path)
-	if err != nil {
-		return err
-	}
-	if isCheckout {
-		// git lists a file wherever it is tracked or simply not ignored, and a
-		// file list makes rsync test only the listed name, so a file under a
-		// directory the exclude list names (.maru, node_modules, target) would
-		// travel. Those directories never leave this machine, tracked or not.
-		listing, err = d.withoutExcludedParents(ctx, rsyncPath, path, cfg.Excludes(), listing)
+	if !opts.Inputs.used() {
+		listing, policy, _, _, err = d.runInputs(ctx, cfg, path, rsyncPath, opts.Inputs)
 		if err != nil {
 			return err
 		}
 	}
+	artifactMount, cleanupArtifacts, err := d.stageArtifacts(ctx, h, path, files)
+	if err != nil {
+		return err
+	}
+	defer cleanupArtifacts()
 	decision := d.syncInput(ctx, h, mirror, rel, path, SyncInput{Excludes: cfg.Excludes(), Listing: listing})
+	if policy != nil {
+		decision.Input.Deletes = policy.filterTagged(decision.Input.Deletes)
+	}
 	if err := d.clearReplaced(ctx, h, mirror, d.sendable(ctx, rsyncPath, path, decision.Input.Excludes, decision.Replaced)); err != nil {
 		return err
 	}
@@ -254,11 +275,16 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) error {
 	// was reached: a listing saved for a sync that failed, or for a reconcile
 	// that did not complete, would let the next run subtract from a record that
 	// never described what is on the mirror.
-	if isCheckout && decision.Record {
+	if policy != nil && decision.Record {
 		d.recordSent(h, mirror, rel, path, listing)
 	}
 	fmt.Fprintf(d.errOut(), "dot remote: running in %s on %s (mirror %s)\n", container, h.Name, mirror)
-	exit, sig, runErr := d.ex()(ctx, RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, opts.Extras())), d.in(), d.out(), d.errOut())
+	if len(files) != 0 {
+		fmt.Fprintln(d.errOut(), "dot remote: using supplemental inputs")
+	}
+	extra := opts.Extras()
+	extra.artifacts = artifactMount
+	exit, sig, runErr := d.ex()(ctx, RunSSHArgv(h, opts.Ports, RunCommandWith(h, container, rel, opts.Command, extra)), d.in(), d.out(), d.errOut())
 	if runErr != nil {
 		return runErr
 	}
@@ -824,6 +850,60 @@ func (d Deps) gitListing(ctx context.Context, path string) ([]byte, bool, error)
 		return nil, false, fmt.Errorf("checking whether %s is a git checkout: %w", path, ierr)
 	}
 	return nil, false, nil
+}
+
+func (d Deps) runInputs(ctx context.Context, cfg Config, checkout, rsync string, opts InputOptions) ([]byte, *inputPolicy, artifactSet, inputBudget, error) {
+	budget := inputBudget{options: opts}
+	listing, isCheckout, err := d.gitListing(ctx, checkout)
+	if err != nil {
+		return nil, nil, nil, budget, err
+	}
+	if !isCheckout {
+		if opts.used() {
+			return nil, nil, nil, budget, errors.New("input budgeting and artifacts require a Git checkout; change the path or omit the input flags")
+		}
+		return nil, nil, nil, budget, nil
+	}
+	tracked, err := d.git(ctx, checkout, "ls-files", "--cached", "-z")
+	if err != nil {
+		return nil, nil, nil, budget, fmt.Errorf("could not identify tracked inputs: %w", err)
+	}
+	deleted, err := d.git(ctx, checkout, "diff", "--cached", "--no-renames", "--name-only", "--diff-filter=D", "-z")
+	if err != nil {
+		return nil, nil, nil, budget, fmt.Errorf("could not identify staged deletions: %w", err)
+	}
+	policy := newInputPolicy(checkout, nulUnion(tracked, deleted))
+	listing = policy.filterTagged(listing)
+	listing, err = d.withoutExcludedParents(ctx, rsync, checkout, cfg.Excludes(), listing)
+	if err != nil {
+		return nil, nil, nil, budget, err
+	}
+	if opts.MaxBytes < 0 {
+		return nil, nil, nil, budget, fmt.Errorf("--max-input-bytes must be zero for unlimited input or a positive byte count")
+	}
+	files, err := policy.artifacts(&budget)
+	if err != nil {
+		return nil, nil, nil, budget, err
+	}
+	listing = files.omitFrom(listing)
+	var estimated []byte
+	if opts.MaxBytes > 0 {
+		present := shipListing(checkout, listing)
+		kept, err := d.rsyncKeeps(ctx, rsync, checkout, cfg.Excludes(), present)
+		if err != nil {
+			return nil, nil, nil, budget, fmt.Errorf("cannot estimate eligible rsync inputs; check the local rsync and checkout permissions: %w", err)
+		}
+		for rel := range strings.SplitSeq(string(present), "\x00") {
+			if kept[rel] {
+				estimated = append(estimated, rel...)
+				estimated = append(estimated, 0)
+			}
+		}
+	}
+	if err := budget.countListing(checkout, estimated); err != nil {
+		return nil, nil, nil, budget, err
+	}
+	return listing, policy, files, budget, nil
 }
 
 // notARepository reports the one git failure that means "there is no repository

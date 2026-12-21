@@ -30,9 +30,12 @@ dot remote verify [<path>] [--dirty] [-- <command> [<arg>...]] [flags]
 ### Options
 
 ```
-      --dirty[=true|false]   verify the working tree as it is, not HEAD (index and refs untouched)
-  -h, --help[=true|false]    help for verify
-      --json[=true|false]    print the defer record as JSON
+      --allow-large-input[=true|false]   allow this invocation to exceed --max-input-bytes
+      --artifact stringArray             send one build artifact separately from the checkout (repeatable; verify requires --dirty)
+      --dirty[=true|false]               verify the working tree as it is, not HEAD (index and refs untouched)
+  -h, --help[=true|false]                help for verify
+      --json[=true|false]                print the defer record as JSON
+      --max-input-bytes int              limit estimated checkout and artifact bytes (0 means unlimited)
 ```
 
 ### Options inherited from parent commands

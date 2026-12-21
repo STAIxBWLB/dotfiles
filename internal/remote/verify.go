@@ -34,6 +34,7 @@ type VerifyOptions struct {
 	IgnoreSrc string
 	DryRun    bool
 	Home      string
+	Inputs    InputOptions
 }
 
 // verifyAuthor names the throwaway commit --dirty writes, so it needs no git
@@ -56,33 +57,100 @@ func SnapshotCommit(ctx context.Context, checkout string, dirty bool) (string, e
 	if !dirty {
 		return head, nil
 	}
+	files, err := dirtyInputs(ctx, checkout, head)
+	if err != nil {
+		return "", err
+	}
+	return files.commit(ctx, checkout)
+}
+
+type dirtyInput struct {
+	head   string
+	files  []byte
+	remove []byte
+	policy *inputPolicy
+}
+
+// Compute the exact staging list before opening the temporary index. Git's
+// own listing still decides what is ignored, and HEAD supplies staged deletes.
+func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error) {
+	result := dirtyInput{head: head}
+	headTree, err := gitInInput(ctx, checkout, nil, nil, "ls-tree", "-r", "-z", head)
+	if err != nil {
+		return result, err
+	}
+	tracked, err := gitInInput(ctx, checkout, nil, nil, "ls-files", "--cached", "-z")
+	if err != nil {
+		return result, err
+	}
+	listing, err := gitInInput(ctx, checkout, nil, nil, gitListArgs()...)
+	if err != nil {
+		return result, err
+	}
+	gitlinks := make(map[string]bool)
+	var headPaths []byte
+	for record := range strings.SplitSeq(string(headTree), "\x00") {
+		meta, rel, ok := strings.Cut(record, "\t")
+		if ok {
+			headPaths = append(headPaths, rel...)
+			headPaths = append(headPaths, 0)
+			gitlinks[rel] = strings.HasPrefix(meta, "160000 ")
+		}
+	}
+	result.policy = newInputPolicy(checkout, nulUnion(tracked, headPaths))
+	for rel := range strings.SplitSeq(string(nulUnion(listing, headPaths)), "\x00") {
+		if rel == "" {
+			continue
+		}
+		nested := strings.HasSuffix(rel, "/")
+		rel = strings.TrimSuffix(rel, "/")
+		remove := snapshotExcluded(rel) || (!result.policy.tracked[rel] && result.policy.taggedInput(rel)) ||
+			blockedByNonDirectory(checkout, rel)
+		if !remove {
+			info, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(rel)))
+			switch {
+			case os.IsNotExist(err):
+				remove = true
+			case err != nil:
+				return result, fmt.Errorf("cannot inspect dirty input %q; check the checkout permissions", rel)
+			case info.IsDir():
+				if gitlinks[rel] || nested {
+					if _, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(rel), ".git")); os.IsNotExist(err) && gitlinks[rel] {
+						continue // An uninitialized submodule keeps HEAD's gitlink.
+					}
+				} else {
+					remove = true
+				}
+			}
+		}
+		if remove {
+			result.remove = append(result.remove, rel...)
+			result.remove = append(result.remove, 0)
+		} else {
+			result.files = append(result.files, rel...)
+			result.files = append(result.files, 0)
+		}
+	}
+	return result, nil
+}
+
+func (files dirtyInput) commit(ctx context.Context, checkout string) (string, error) {
 	tmp, err := os.MkdirTemp("", "dot-remote-verify-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
 	env := append([]string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}, verifyAuthor...)
-	if _, err := gitIn(ctx, checkout, env, "read-tree", head); err != nil {
+	if _, err := gitIn(ctx, checkout, env, "read-tree", files.head); err != nil {
 		return "", err
 	}
-	if _, err := gitIn(ctx, checkout, env, "add", "-A"); err != nil {
-		return "", err
-	}
-	// Filter the throwaway index, including tracked paths. Excluded blobs staged
-	// above are unreachable from this commit and are never pushed with it.
-	listing, err := gitInInput(ctx, checkout, env, nil, "ls-files", "-z")
-	if err != nil {
-		return "", err
-	}
-	var excluded []byte
-	for _, rel := range strings.Split(string(listing), "\x00") {
-		if snapshotExcluded(rel) {
-			excluded = append(excluded, rel...)
-			excluded = append(excluded, 0)
+	if len(files.remove) > 0 {
+		if _, err := gitInInput(ctx, checkout, env, files.remove, "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+			return "", err
 		}
 	}
-	if len(excluded) > 0 {
-		if _, err := gitInInput(ctx, checkout, env, excluded, "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+	if len(files.files) > 0 {
+		if _, err := gitInInput(ctx, checkout, env, files.files, "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
 			return "", err
 		}
 	}
@@ -90,7 +158,7 @@ func SnapshotCommit(ctx context.Context, checkout string, dirty bool) (string, e
 	if err != nil {
 		return "", err
 	}
-	return gitIn(ctx, checkout, env, "commit-tree", tree, "-p", head, "-m", "dot remote verify: working tree")
+	return gitIn(ctx, checkout, env, "commit-tree", tree, "-p", files.head, "-m", "dot remote verify: working tree")
 }
 
 // gitIn runs one git command in dir with extra environment and returns its
@@ -238,10 +306,10 @@ func verifyInner(ref string, base baseRef, command []string) string {
 // VerifyCommand is the remote shell command a verify sends: the host user's
 // ids, then the container with the bare repo mounted read-only.
 func VerifyCommand(h Host, container, bare, ref string, base baseRef, command []string) string {
-	return verifyCommand(h, container, bare, ref, base, command, "")
+	return verifyCommand(h, container, bare, ref, base, command, "", artifactMountSpec{})
 }
 
-func verifyCommand(h Host, container, bare, ref string, base baseRef, command []string, owner string) string {
+func verifyCommand(h Host, container, bare, ref string, base baseRef, command []string, owner string, artifacts artifactMountSpec) string {
 	argv := []string{"--init", "--user", "0", "-i", "--name", container}
 	if owner != "" {
 		argv = append(argv, "--label", "net.staix.dot.remote-owner="+owner)
@@ -256,8 +324,9 @@ func verifyCommand(h Host, container, bare, ref string, base baseRef, command []
 	for _, pair := range h.EnvPairs() {
 		argv = append(argv, "-e", pair.Key+"="+pair.Value)
 	}
+	argv = artifacts.environment(argv)
 	argv = append(argv, h.Image(), "bash", "-c", verifyCheckout(ref, base, command))
-	mount := `-v "$HOME"/` + ShellQuote(path.Join(h.GitRoot, bare)) + ":/git/repo.git:ro"
+	mount := `-v "$HOME"/` + ShellQuote(path.Join(h.GitRoot, bare)) + ":/git/repo.git:ro" + artifacts.mount()
 	return `U=$(id -u) G=$(id -g); ` + h.Runtime + ` run --rm -e U="$U" -e G="$G" ` + mount + " " + ShellJoin(argv)
 }
 
@@ -272,6 +341,9 @@ func bareInitScript(h Host, bare string) string {
 // host, checks it out fresh in a container beside the base branch and runs CMD
 // there. The ref is deleted afterwards on every path that pushed it.
 func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error {
+	if !opts.Dirty && opts.Inputs.used() {
+		return fmt.Errorf("input budgeting and --artifact require verify --dirty; clean verify uses only HEAD")
+	}
 	checkout, err := d.checkoutPath(ctx, opts.Path)
 	if err != nil {
 		return err
@@ -300,6 +372,13 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	// takes its leases and reads the host's load first, as a run does, so a
 	// busy path or a loaded host defers without touching git.
 	if opts.DryRun {
+		if opts.Inputs.used() {
+			_, artifacts, budget, err := prepareDirtyInputs(ctx, checkout, opts.Inputs)
+			if err != nil {
+				return err
+			}
+			artifacts.describe(d.out(), budget)
+		}
 		bare, base, err := verifyTarget(ctx, checkout, project.Base)
 		if err != nil {
 			return err
@@ -323,6 +402,18 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		return err
 	}
 	defer leases.Release()
+	var files dirtyInput
+	var artifacts artifactSet
+	if opts.Dirty {
+		var budget inputBudget
+		files, artifacts, budget, err = prepareDirtyInputs(ctx, checkout, opts.Inputs)
+		if err != nil {
+			return err
+		}
+		if opts.Inputs.MaxBytes > 0 {
+			artifacts.describe(d.errOut(), budget)
+		}
+	}
 	bare, base, err := verifyTarget(ctx, checkout, project.Base)
 	if err != nil {
 		return err
@@ -331,12 +422,22 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 		return err
 	}
 
-	sha, err := SnapshotCommit(ctx, checkout, opts.Dirty)
+	var sha string
+	if opts.Dirty {
+		sha, err = files.commit(ctx, checkout)
+	} else {
+		sha, err = SnapshotCommit(ctx, checkout, false)
+	}
 	if err != nil {
 		return err
 	}
+	artifactMount, cleanupArtifacts, err := d.stageArtifacts(ctx, h, checkout, artifacts)
+	if err != nil {
+		return err
+	}
+	defer cleanupArtifacts()
 	ref := VerifyRef(rel, sha, d.nonce())
-	remoteCommand := verifyCommand(h, container, bare, ref, base, command, d.containerOwner(PathScope(checkout)))
+	remoteCommand := verifyCommand(h, container, bare, ref, base, command, d.containerOwner(PathScope(checkout)), artifactMount)
 	if _, err := d.capture(ctx, SSHArgv(h.SSH, bareInitScript(h, bare)), nil); err != nil {
 		return fmt.Errorf("creating the bare repo %s on %s: %w", path.Join(h.GitRoot, bare), h.Name, err)
 	}
@@ -363,11 +464,38 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) error 
 	if opts.Dirty {
 		what = ", working tree"
 	}
+	if len(artifacts) != 0 {
+		what += ", supplemental inputs"
+	}
 	fmt.Fprintf(d.errOut(), "dot remote: verifying %s at %s%s in %s on %s\n", rel, shortSHA(sha), what, container, h.Name)
 	started := d.now()
 	runErr := d.runContainer(ctx, h, container, remoteCommand)
 	fmt.Fprintf(d.errOut(), "dot remote: verify %s %s finished in %s\n", rel, shortSHA(sha), d.now().Sub(started).Round(time.Second))
 	return runErr
+}
+
+func prepareDirtyInputs(ctx context.Context, checkout string, options InputOptions) (dirtyInput, artifactSet, inputBudget, error) {
+	budget := inputBudget{options: options}
+	head, err := gitIn(ctx, checkout, nil, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return dirtyInput{}, nil, budget, fmt.Errorf("%s has no commit to verify: %w", checkout, err)
+	}
+	files, err := dirtyInputs(ctx, checkout, head)
+	if err != nil {
+		return files, nil, budget, err
+	}
+	if options.MaxBytes < 0 {
+		return files, nil, budget, fmt.Errorf("--max-input-bytes must be zero for unlimited input or a positive byte count")
+	}
+	artifacts, err := files.policy.artifacts(&budget)
+	if err != nil {
+		return files, nil, budget, err
+	}
+	files.files = artifacts.omitFrom(files.files)
+	if err := budget.countListing(checkout, files.files); err != nil {
+		return files, nil, budget, err
+	}
+	return files, artifacts, budget, nil
 }
 
 // verifyTarget reads the bare repo name and the base a checkout's verify uses.

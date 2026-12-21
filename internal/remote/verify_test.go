@@ -58,6 +58,33 @@ func TestSnapshotCommitWithoutDirtyIsHEAD(t *testing.T) {
 	}
 }
 
+func TestDirtySnapshotSkipsTaggedCacheBeforeCreatingObjects(t *testing.T) {
+	repo := newRepo(t, t.TempDir(), "r")
+	write(t, filepath.Join(repo, "other target", "tracked.txt"), "tracked")
+	gitRun(t, repo, "add", "other target/tracked.txt")
+	gitRun(t, repo, "commit", "-qm", "track a file under the cache path")
+	cache := filepath.Join(repo, "other target", "nested", "cache with space\nand newline")
+	write(t, cache, "untracked cache payload")
+	blob := gitRun(t, repo, "hash-object", cache)
+	write(t, filepath.Join(repo, "other target", "CACHEDIR.TAG"), cacheTagSignature)
+	write(t, filepath.Join(repo, ".env.example"), "KEY=")
+	write(t, filepath.Join(repo, ".env"), "test-only-value")
+	if err := os.Remove(filepath.Join(repo, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	sha, err := SnapshotCommit(t.Context(), repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ".env.example\n.gitignore\nother target/tracked.txt"
+	if got := gitRun(t, repo, "ls-tree", "-r", "--name-only", sha); got != want {
+		t.Fatalf("snapshot files = %q; want %q", got, want)
+	}
+	if err := osexec.Command("git", "-C", repo, "cat-file", "-e", blob).Run(); err == nil {
+		t.Fatal("cache was written to the Git object store")
+	}
+}
+
 // --dirty sends the working tree as it is - a modified tracked file, a new
 // untracked one, a deletion - but leaves the index, HEAD and every ref alone,
 // and never includes an ignored file.

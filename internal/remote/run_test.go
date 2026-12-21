@@ -344,6 +344,8 @@ func (f *runFixture) deps() Deps {
 				return f.gitData, nil
 			}
 			switch strings.Join(args, " ") {
+			case "diff --cached --no-renames --name-only --diff-filter=D -z":
+				return nil, nil
 			case "rev-parse --is-inside-work-tree":
 				if f.gitInsideErr != nil {
 					return nil, f.gitInsideErr

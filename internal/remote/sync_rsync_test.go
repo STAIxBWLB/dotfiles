@@ -75,6 +75,48 @@ func newSyncFixture(t *testing.T) *syncFixture {
 	return f
 }
 
+func TestTaggedCacheIsNotShippedAndMirrorOutputsSurvive(t *testing.T) {
+	f := newSyncFixture(t)
+	f.gitInit()
+	f.sourceFile("alternate build/source.txt", "tracked")
+	f.gitRun("add", "alternate build/source.txt")
+	f.sourceFile("alternate build/CACHEDIR.TAG", cacheTagSignature+"\n")
+	f.sourceFile("alternate build/deep/cache.bin", "local cache")
+	f.sourceFile("bad/CACHEDIR.TAG", "invalid")
+	f.sourceFile("bad/input.txt", "input")
+	f.sourceFile("linked/input.txt", "input")
+	if err := os.Symlink("../alternate build/CACHEDIR.TAG", filepath.Join(f.source, "linked/CACHEDIR.TAG")); err != nil {
+		t.Fatal(err)
+	}
+	f.sourceFile("untagged/input.txt", "input")
+	f.destFile("alternate build/deep/cache.bin", "remote cache")
+	f.destFile("alternate build/remote.bin", "remote build")
+	// Simulate a previous release recording cache files before tags were filtered.
+	f.deps.recordSent(f.host, f.dest, f.rel, f.source, []byte("alternate build/remote.bin\x00"))
+	for range 2 {
+		ctx := context.Background()
+		listing, policy, _, _, err := f.deps.runInputs(ctx, Config{}, f.source, f.rsync, InputOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision := f.deps.syncInput(ctx, f.host, f.dest, f.rel, f.source, SyncInput{Listing: listing, Excludes: BuiltinExcludes()})
+		decision.Input.Deletes = policy.filterTagged(decision.Input.Deletes)
+		f.runPlan(decision.Input)
+		f.deps.recordSent(f.host, f.dest, f.rel, f.source, listing)
+	}
+	if f.read("alternate build/source.txt") != "tracked" ||
+		f.read("alternate build/deep/cache.bin") != "remote cache" ||
+		f.read("alternate build/remote.bin") != "remote build" {
+		t.Fatal("tracked source or remote build products changed incorrectly")
+	}
+	f.missing("alternate build/CACHEDIR.TAG")
+	for _, rel := range []string{"bad/input.txt", "linked/input.txt", "untagged/input.txt"} {
+		if f.read(rel) != "input" {
+			t.Fatalf("unsafe or absent tag hid %q", rel)
+		}
+	}
+}
+
 // pinGitEnv keeps the real git calls inside the fixture's own configuration.
 func (f *syncFixture) pinGitEnv() {
 	f.t.Helper()
