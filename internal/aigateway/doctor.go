@@ -2,6 +2,7 @@ package aigateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -83,7 +84,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	var fresh map[string]string
 	if in.RunTests {
 		fresh = map[string]string{}
-		if all, err := m.connections(ctx, t); err != nil {
+		if err := m.checkTestScope(ctx, t); err != nil {
+			add("tests", "", "connection tests were refused: "+err.Error(), errors.Is(err, ErrScopeRefused))
+		} else if all, err := m.connections(ctx, t); err != nil {
 			add("tests", "", "connection tests could not run: "+err.Error(), false)
 		} else {
 			for _, c := range all {
@@ -91,6 +94,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					continue
 				}
 				raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
+				if isRefused(err) {
+					// A refusal is a failed check, not a test that could not run.
+					fresh[c.ID] = "refused"
+					add("tests", c.ID, "the test of connection "+c.ID+" was refused: "+err.Error(), true)
+					continue
+				}
 				if err != nil {
 					fresh[c.ID] = "unavailable"
 					add("tests", c.ID, "the test of connection "+c.ID+" could not run: "+err.Error(), false)
@@ -182,6 +191,14 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	}
 	for url := range urls {
 		known[url] = true
+	}
+	// Model labels key endpoints by scheme and host, so a gateway's origin
+	// is a valid label too.
+	for _, g := range in.Gateways.Entries {
+		if origin, err := gatewayOrigin(g.URL); err == nil {
+			known[origin] = true
+			known[normalURL(origin)] = true
+		}
 	}
 	var unchecked []string
 	if len(in.UnusedLabels) > 0 {

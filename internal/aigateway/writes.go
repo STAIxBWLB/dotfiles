@@ -39,7 +39,7 @@ type WriteResult struct {
 // lastWriterWins is reported on every applied write: the management API has
 // no compare-and-set, so an edit made between dot's re-check and its write
 // is overwritten. The snapshot is the recovery path.
-const lastWriterWins = "last writer wins: an edit made on the gateway between dot's re-check and this write was overwritten; restore it from the snapshot"
+const lastWriterWins = "last writer wins: an edit made on the gateway between dot's re-check and this write, if any, was overwritten; the snapshot holds the state dot read"
 
 // ReadBackError reports a write whose read-back differs from the intent.
 // Cause, when set, is the read request that failed: a non-2xx read-back
@@ -229,6 +229,35 @@ func testOutcome(v map[string]any) string {
 	return "unavailable"
 }
 
+// adminScopeProbe is a read-only GET the pinned release reserves for the
+// admin scope. In omniroute 3.8.55, dist/.build/next/server/middleware.js
+// (the scope classifier) returns "admin" for every method under
+// /api/cli/tokens, and app/api/cli/tokens/route.js GET only lists tokens.
+// The same classifier requires admin for any non-GET under /api/providers,
+// so POST /api/providers/{id}/test needs admin while a node PUT needs write.
+const adminScopeProbe = "/api/cli/tokens"
+
+// ErrScopeRefused reports a token without the admin scope a connection test
+// needs.
+var ErrScopeRefused = errors.New("admin scope refused")
+
+// checkTestScope confirms the token may run connection tests. The response
+// body is discarded.
+func (m *Manager) checkTestScope(ctx context.Context, t Target) error {
+	_, err := m.api(ctx, t, http.MethodGet, adminScopeProbe, nil)
+	var he *HTTPError
+	if errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
+		return fmt.Errorf("%w: the token in %s cannot run connection tests (GET %s returned HTTP %d). Use a token with the admin scope", ErrScopeRefused, t.Entry.TokenEnv, adminScopeProbe, he.Status)
+	}
+	return err
+}
+
+// isRefused reports a 401 or 403 response.
+func isRefused(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
+}
+
 // nodeUpdateFields are the fields 3.8.53's PUT /api/provider-nodes/{id}
 // replaces. Each is copied from the stored node so the update keeps them.
 var nodeUpdateFields = []string{"name", "prefix", "apiType", "baseUrl", "chatPath", "modelsPath", "customHeaders", "iconUrl", "dailyQuotaResetTimezone", "dailyQuotaResetHour"}
@@ -290,6 +319,14 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	res.Plan = []string{fmt.Sprintf("PUT /api/provider-nodes/%s baseUrl=%s (stored as %s)", id, redactURL(baseURL), redactURL(stored))}
 	if len(res.Connections) > 0 {
 		res.Plan = append(res.Plan, "also sets providerSpecificData.baseUrl on connections "+strings.Join(res.Connections, ", "))
+	}
+	// The connection test after the PUT needs admin scope; check it before
+	// anything is written so a write-scoped token cannot leave a half-done
+	// change behind.
+	if !dryRun && slices.ContainsFunc(conns, func(c connection) bool { return c.Provider == id && c.Active }) {
+		if err := m.checkTestScope(ctx, t); err != nil {
+			return res, fmt.Errorf("node %s was not changed: %w", id, err)
+		}
 	}
 	if dryRun {
 		// The dry run shows the URL the server will store.

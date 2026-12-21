@@ -168,6 +168,15 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(bin, "writes.log")); err == nil {
 		t.Fatal("a refused doctor --test --dry-run sent a write")
 	}
+	writeCLITestFile(t, filepath.Join(bin, "scope-refused"), "")
+	os.Remove(filepath.Join(bin, "fail-test"))
+	if _, _, err := runDotForTest("ai", "gateway", "doctor", "--test"); ErrorExitCode(err) != 1 {
+		t.Fatalf("doctor --test must exit 1 on a refused scope check: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
+		t.Fatalf("a refused scope check must send no test: %s", data)
+	}
+	os.Remove(filepath.Join(bin, "scope-refused"))
 	runDotForTest("ai", "gateway", "doctor", "--test")
 	if data, _ := os.ReadFile(filepath.Join(bin, "writes.log")); !strings.Contains(string(data), "POST /api/providers/conn1/test") {
 		t.Fatalf("doctor --test must run the connection test: %s", data)
@@ -218,6 +227,12 @@ func installFakeGateway(t *testing.T, bin string) string {
 			fmt.Fprint(w, `{"models":[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true}]}`)
 		case "/api/provider-models":
 			fmt.Fprint(w, `{"models":[]}`)
+		case "/api/cli/tokens":
+			if _, err := os.Stat(filepath.Join(bin, "scope-refused")); err == nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"tokens":[]}`)
 		case "/api/settings":
 			data, _ := os.ReadFile(filepath.Join(bin, "settings.json"))
 			w.Write(data)

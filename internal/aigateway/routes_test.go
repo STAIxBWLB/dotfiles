@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -193,6 +194,13 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			emit(map[string]any{"ok": true})
 		case r.Method == "GET" && path == "/api/models":
 			emit(map[string]any{"models": read("models.json")})
+		case r.Method == "GET" && path == "/api/cli/tokens":
+			// 3.8.55 reserves this route for the admin scope.
+			if _, err := os.Stat(filepath.Join(dir, "scope-refused")); err == nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			emit(map[string]any{"tokens": []any{}})
 		case r.Method == "GET" && path == "/api/settings":
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":
@@ -867,5 +875,67 @@ func TestRedactStripsRelativeEndpointQuery(t *testing.T) {
 	got := redact(map[string]any{"chatPath": "/chat?key=" + routeSecret, "modelsPath": "models#frag", "name": "a?b"}).(map[string]any)
 	if got["chatPath"] != "/chat" || got["modelsPath"] != "models" || got["name"] != "a?b" {
 		t.Fatalf("endpoint queries must be stripped: %v", got)
+	}
+}
+
+// recordingTransport records request URLs and answers 200 with an empty
+// node list, so the transport guard can be tested on any origin.
+type recordingTransport struct{ urls *[]string }
+
+func (r recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	*r.urls = append(*r.urls, req.URL.String())
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"nodes":[],"total":0}`)), Header: http.Header{}, Request: req}, nil
+}
+
+func TestTokenTransportGuard(t *testing.T) {
+	t.Setenv("OMNIROUTE_LAB_TOKEN", routeSecret)
+	var urls []string
+	m := New(t.TempDir(), "linux", true)
+	m.mgmtClient = &http.Client{Transport: recordingTransport{&urls}}
+	target := func(raw string, allow bool) Target {
+		return Target{Name: "lab", Entry: config.GatewayConfig{URL: raw, TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.55", AllowHTTP: allow}}
+	}
+	if _, err := m.nodeRows(context.Background(), target("http://10.0.0.5:20128/v1", false)); err == nil || !strings.Contains(err.Error(), "allow_http") || len(urls) != 0 {
+		t.Fatalf("non-loopback http without allow_http must refuse before any request: %v %v", err, urls)
+	}
+	for _, c := range []struct {
+		raw   string
+		allow bool
+	}{{"http://10.0.0.5:20128/v1", true}, {"http://127.0.0.1:20128/v1", false}, {"http://localhost:20128/v1", false}, {"http://[::1]:20128/v1", false}, {"https://gw.example:443/v1", false}} {
+		before := len(urls)
+		if _, err := m.nodeRows(context.Background(), target(c.raw, c.allow)); err != nil || len(urls) == before {
+			t.Fatalf("%s (allow_http=%v) must send: %v", c.raw, c.allow, err)
+		}
+	}
+}
+
+func TestRefusedScopeBlocksWriteAndFailsDoctorTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
+	before := load(t, filepath.Join(f.dir, "nodes.json"))
+	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err == nil || !errors.Is(err, ErrScopeRefused) || strings.Contains(f.requests(t), "PUT ") || load(t, filepath.Join(f.dir, "nodes.json")) != before {
+		t.Fatalf("a refused scope check must write nothing: %v %s", err, f.requests(t))
+	}
+	if _, err := os.Stat(filepath.Join(f.home, backupDir)); err == nil {
+		t.Fatal("a refused scope check must leave no snapshot")
+	}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !hasFinding(got, "tests", "") || strings.Contains(f.requests(t), "/test") {
+		t.Fatalf("doctor --test must fail on a refused scope and run no test: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "scope-refused"))
+	put(t, filepath.Join(f.dir, "refuse-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn1") {
+		t.Fatalf("a test refused with 403 must fail doctor --test: %+v", got)
+	}
+}
+
+func TestDoctorKnowsGatewayOriginLabel(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	origin, _ := gatewayOrigin(f.t.Entry.URL)
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{origin}}); hasFinding(got, "labels", origin) {
+		t.Fatalf("a gateway origin label is in use: %+v", got)
 	}
 }

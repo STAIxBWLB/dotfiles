@@ -27,6 +27,9 @@ type GatewayConfig struct {
 	TokenEnv string `yaml:"token_env,omitempty"`
 	Version  string `yaml:"version"`
 	DataDir  string `yaml:"data_dir,omitempty"`
+	// AllowHTTP lets dot send the management token over plain HTTP to a
+	// non-loopback gateway. Loopback HTTP and HTTPS need no setting.
+	AllowHTTP bool `yaml:"allow_http,omitempty"`
 }
 
 var gatewayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)

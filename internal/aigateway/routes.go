@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -89,6 +90,9 @@ func (m *Manager) api(ctx context.Context, t Target, method, path string, body a
 	if err != nil {
 		return nil, err
 	}
+	if err := tokenTransportAllowed(t); err != nil {
+		return nil, err
+	}
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -142,6 +146,28 @@ func (m *Manager) api(ctx context.Context, t Target, method, path string, body a
 		return nil, fmt.Errorf("gateway response to %s %s is not JSON. Check the gateway version and retry", method, pathOnly(path))
 	}
 	return v, nil
+}
+
+// tokenTransportAllowed refuses, before any request, to send the bearer
+// token in cleartext: it goes only to a loopback origin, an https origin, or
+// a non-loopback http origin whose gateway sets allow_http: true.
+func tokenTransportAllowed(t Target) error {
+	u, err := url.Parse(t.Entry.URL)
+	if err != nil {
+		return errors.New("invalid gateway url. Check ai.gateways and retry")
+	}
+	if u.Scheme == "https" || t.Entry.AllowHTTP || isLoopbackHost(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("gateway %s uses plain HTTP to a non-loopback host, which would send the management token in cleartext. Use an https URL, or set ai.gateways.%s.allow_http: true to accept that risk", t.Name, t.Name)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }
 
 // HTTPError is a non-2xx management response. It names no header or body.
