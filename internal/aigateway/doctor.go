@@ -161,7 +161,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					fresh[c.ID] = "error"
 					// The gateway may have stored a result before the response
 					// was lost, so the outcome is unknown, not a failed run.
-					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Check its stored status by rerunning this command as dot ai gateway status before testing again", true)
+					add("tests", c.ID, "the test of connection "+c.ID+" has an unknown outcome: "+err.Error()+". Run dot ai gateway status with the same --gateway, --config and --home as this command (without --test) and check this connection's stored status before testing again: a repeated test can change routing again", true)
 					continue
 				}
 				v, _ := raw.(map[string]any)
@@ -254,7 +254,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		case !c.Active:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+"). Reactivate it in OmniRoute or remove it", true)
 		case failingStatus(c.Test):
-			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then rerun this command with --test", true)
+			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command", true)
 		default:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+")", false)
 		}
@@ -473,12 +473,18 @@ func failingStatus(status string) bool {
 
 // alteredNote says when the key as displayed differs from the stored key:
 // credentials are redacted, and tabs or line breaks are shown as spaces.
+// rendersAsSpace matches the runes the table cell renders as a space:
+// control characters and the Unicode line and paragraph separators.
+func rendersAsSpace(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+}
+
 func alteredNote(key, shown string) string {
 	switch {
 	case shown != key:
 		return "The key is shown with its credentials removed; find the entry in the location map by its host"
-	case strings.ContainsFunc(key, unicode.IsControl):
-		return "The key is shown altered: it contains tabs or line breaks, shown as spaces"
+	case strings.ContainsFunc(key, rendersAsSpace):
+		return "The key is shown altered: it contains tabs, line breaks or line separators, shown as spaces"
 	}
 	return ""
 }

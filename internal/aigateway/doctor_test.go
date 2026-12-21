@@ -240,7 +240,7 @@ func TestDoctorLostTestResponseIsUnknown(t *testing.T) {
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
 	put(t, filepath.Join(f.dir, "test-status-500"), "", 0600)
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
-	if !hasFailing(got, "tests", "conn1", "unknown outcome") || !hasFailing(got, "tests", "conn1", "rerunning this command as dot ai gateway status") {
+	if !hasFailing(got, "tests", "conn1", "unknown outcome") || !hasFailing(got, "tests", "conn1", "Run dot ai gateway status with the same --gateway, --config and --home as this command (without --test)") {
 		t.Fatalf("a lost test response is an unknown outcome with a status re-check: %+v", got)
 	}
 }
@@ -290,7 +290,18 @@ func TestNextStepsNeverEmbedConfiguredValues(t *testing.T) {
 	if !hasFailing(got, "labels", key, "dot ai models labels unset") || !hasFailing(got, "labels", key, "shown altered") {
 		t.Fatalf("the label step names the command and says the key is shown altered: %+v", got)
 	}
-	if !hasFailing(got, "connection", "conn1", "rerun this command with --test") {
+	if !hasFailing(got, "connection", "conn1", "run dot ai gateway doctor --test with the same --gateway, --config and --home") {
 		t.Fatalf("the --test step is text, not a rebuilt command: %+v", got)
+	}
+}
+
+func TestAlteredNoteFlagsLineSeparators(t *testing.T) {
+	for _, key := range []string{"a\u2028b", "a\u2029b", "a\tb"} {
+		if alteredNote(key, key) == "" {
+			t.Errorf("%q renders as a space-separated key and must carry the altered note", key)
+		}
+	}
+	if alteredNote("a b", "a b") != "" {
+		t.Error("a plain key needs no note")
 	}
 }

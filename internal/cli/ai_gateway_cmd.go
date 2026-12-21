@@ -407,9 +407,10 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 		printGatewayStatus(printerFrom(cmd), status)
 	}
 	if failed > 0 {
-		// Name the same invocation: dropping --gateway, --home or --test
-		// would check, or test, a different target.
-		return &ExitCodeError{Code: 1, Err: fmt.Errorf("gateway doctor found %d problem(s). Fix the items above and rerun the same dot ai gateway doctor command with the same flags", failed)}
+		// Name the same target: dropping --gateway, --config or --home would
+		// check a different gateway. --test is not repeated blindly, since a
+		// lost test response must be checked in status first.
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("gateway doctor found %d problem(s). Fix the items above, then rerun dot ai gateway doctor with the same --gateway, --config and --home; add --test only after any unknown test outcome is checked in dot ai gateway status", failed)}
 	}
 	return nil
 }
