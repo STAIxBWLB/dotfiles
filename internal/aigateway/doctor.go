@@ -62,7 +62,7 @@ func agentOnDefinedGateway(in DoctorInput, t Target, a AgentRoute) bool {
 // onGateway reports whether url is the gateway's primary URL or one of its
 // alt_urls, which gateway use keeps as valid agent endpoints.
 func onGateway(g config.GatewayConfig, url string) bool {
-	return slices.ContainsFunc(gatewayURLs(g), func(u string) bool { return u != "" && normalURL(u) == normalURL(url) })
+	return slices.ContainsFunc(memberURLs(g), func(u string) bool { return u != "" && normalURL(u) == normalURL(url) })
 }
 
 func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Finding {
@@ -287,7 +287,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	}
 	urls := map[string]string{}
 	for name, g := range in.Gateways.Entries {
-		for _, u := range gatewayURLs(g) {
+		for _, u := range memberURLs(g) {
 			if u != "" {
 				urls[normalURL(u)] = name
 			}

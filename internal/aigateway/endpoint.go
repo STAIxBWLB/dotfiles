@@ -54,6 +54,22 @@ func gatewayURLs(entry config.GatewayConfig) []string {
 	return append([]string{entry.URL}, entry.AltURLs...)
 }
 
+// inferenceURL is the inference base planEndpoint publishes for a configured
+// URL: the URL with a single trailing /v1.
+func inferenceURL(configured string) string {
+	return strings.TrimSuffix(strings.TrimRight(configured, "/"), "/v1") + "/v1"
+}
+
+// memberURLs are the URLs an agent may name for g: the configured URL, the
+// published inference URL and the alternates.
+func memberURLs(g config.GatewayConfig) []string {
+	urls := gatewayURLs(g)
+	if g.URL != "" {
+		urls = append(urls, inferenceURL(g.URL))
+	}
+	return urls
+}
+
 func planEndpoint(settings config.GatewaysConfig, target Target) (EndpointRecord, error) {
 	record := EndpointRecord{Schema: endpointSchema, Gateway: target.Name}
 	entries := []config.GatewayConfig{target.Entry}
@@ -73,7 +89,7 @@ func planEndpoint(settings config.GatewaysConfig, target Target) (EndpointRecord
 	for _, entry := range entries {
 		// Keep the configured URL for exact-match edits. Publish the
 		// inference base with a single trailing /v1 for consumers.
-		primary := strings.TrimSuffix(strings.TrimRight(entry.URL, "/"), "/v1") + "/v1"
+		primary := inferenceURL(entry.URL)
 		for _, value := range append([]string{primary}, entry.AltURLs...) {
 			if err := config.ValidateGatewayEndpointURL(value); err != nil {
 				return EndpointRecord{}, err

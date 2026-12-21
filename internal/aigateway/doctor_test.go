@@ -339,3 +339,26 @@ func TestDoctorFreshFailureNamesARecoveryThatClearsIt(t *testing.T) {
 		t.Fatalf("deactivation is containment; the recovery must clear the finding: %+v", got)
 	}
 }
+
+func TestDoctorAcceptsPublishedInferenceURLForBareOrigin(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	f.t.Entry.URL = strings.TrimSuffix(strings.TrimRight(f.t.Entry.URL, "/"), "/v1")
+	f.t.Entry.AltURLs = nil
+	published := f.t.Entry.URL + "/v1"
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"listed", published, "g1/qwen"}, {"unlisted", published, "gone-model"}}})
+	if hasFinding(got, "agent", "listed") {
+		t.Fatalf("the published /v1 URL of a bare-origin gateway is the gateway: %+v", got)
+	}
+	if !hasFailing(got, "agent", "unlisted", "not listed by the gateway") {
+		t.Fatalf("the published URL gets the catalog check: %+v", got)
+	}
+	// A failed route read must not drop membership either.
+	put(t, filepath.Join(f.dir, "combos-fail"), "", 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"listed", published, "g1/qwen"}}})
+	if slices.ContainsFunc(got, func(x Finding) bool {
+		return x.Check == "agent" && x.Subject == "listed" && strings.Contains(x.Detail, "matches no gateway")
+	}) {
+		t.Fatalf("with routes unreadable the published URL is still the gateway: %+v", got)
+	}
+}
