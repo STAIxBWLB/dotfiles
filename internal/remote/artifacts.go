@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -53,6 +54,11 @@ func (p *inputPolicy) artifacts(b *inputBudget) (artifactSet, error) {
 			return nil, fmt.Errorf("invalid or duplicate --artifact %q; select an individual checkout-relative file", rel)
 		}
 		seen[rel] = true
+		// Exclusion rules match case-sensitively, so a spelling that only
+		// resolves on a case-insensitive filesystem would slip past them.
+		if canonical, ok := onDiskSpelling(p.root, rel); ok && canonical != rel {
+			return nil, fmt.Errorf("--artifact %q differs in letter case from the file on disk; pass %q", rel, canonical)
+		}
 		if p.tracked[rel] {
 			return nil, fmt.Errorf("--artifact %q is tracked by Git; select generated output instead", rel)
 		}
@@ -140,6 +146,36 @@ func (d Deps) checkExtraArtifactExcludes(ctx context.Context, cfg Config, rsync,
 		}
 	}
 	return nil
+}
+
+// onDiskSpelling resolves rel one component at a time against directory
+// listings. ok is false when a component has no entry with that spelling or
+// one differing only in case; the open that follows then reports the error.
+func onDiskSpelling(root, rel string) (string, bool) {
+	dir := root
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return "", false
+		}
+		match := ""
+		for _, e := range entries {
+			if e.Name() == part {
+				match = part
+				break
+			}
+			if match == "" && strings.EqualFold(e.Name(), part) {
+				match = e.Name()
+			}
+		}
+		if match == "" {
+			return "", false
+		}
+		parts[i] = match
+		dir = filepath.Join(dir, match)
+	}
+	return strings.Join(parts, "/"), true
 }
 
 func artifactExcludedPath(rel string) bool {

@@ -333,3 +333,54 @@ func TestRemoteArtifactsReachOnlyTheSelectedInvocation(t *testing.T) {
 		})
 	}
 }
+
+// On a case-insensitive filesystem (macOS by default) a differently cased
+// --artifact opened the real file while the case-sensitive rsync filters
+// checked the typed spelling, so an excluded file reached staging.
+func TestArtifactRefusesCaseVariantSpelling(t *testing.T) {
+	probe := t.TempDir()
+	write(t, filepath.Join(probe, "Case"), "x")
+	if _, err := os.Stat(filepath.Join(probe, "case")); err != nil {
+		t.Skip("filesystem is case-sensitive; a case variant cannot open the file")
+	}
+	rsync := newSyncFixture(t).rsync
+	f, repo := verifyFixture(t)
+	d := f.verifyDeps()
+	d.LocalRsync = rsync
+	f.cfg.Default = f.host.Name
+	f.cfg.ExcludeExtra = []string{"/target/private/"}
+	fake := d.Exec
+	d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
+		if argv[0] == rsync {
+			return (Deps{}).ex()(ctx, argv, stdin, stdout, stderr)
+		}
+		return fake(ctx, argv, stdin, stdout, stderr)
+	}
+	write(t, filepath.Join(repo, "target", "private", "fixture"), "fixture")
+	for _, verify := range []bool{false, true} {
+		options := InputOptions{Artifacts: []string{"target/PRIVATE/fixture"}, AllowLarge: true}
+		var err error
+		if verify {
+			err = d.Verify(t.Context(), f.cfg, VerifyOptions{Path: repo, Dirty: true, DryRun: true, Inputs: options})
+		} else {
+			err = d.Run(t.Context(), f.cfg, RunOptions{Path: repo, DryRun: true, Inputs: options})
+		}
+		if err == nil || !strings.Contains(err.Error(), `"target/private/fixture"`) {
+			t.Fatalf("verify=%t: a case variant of an excluded artifact must be refused naming the on-disk spelling, got %v", verify, err)
+		}
+	}
+}
+
+func TestOnDiskSpelling(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "Build", "Out.bin"), "x")
+	if got, ok := onDiskSpelling(root, "Build/Out.bin"); !ok || got != "Build/Out.bin" {
+		t.Fatalf("exact spelling: %q %v", got, ok)
+	}
+	if got, ok := onDiskSpelling(root, "build/out.bin"); !ok || got != "Build/Out.bin" {
+		t.Fatalf("case variant must resolve to the on-disk name: %q %v", got, ok)
+	}
+	if _, ok := onDiskSpelling(root, "Build/missing"); ok {
+		t.Fatal("a missing file has no spelling")
+	}
+}
