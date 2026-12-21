@@ -223,10 +223,12 @@ func TestOpenCodeMarkdownLoadingRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	links := map[string]string{
-		"agents/ignored.txt": externalFile,
-		"agents/linked.md":   externalFile,
-		"agents/upper.MD":    externalFile,
-		"commands":           external,
+		"agents/ignored.txt":  externalFile,
+		"agents/linked.md":    externalFile,
+		"agents/nested":       external,
+		"agents/upper-dir.MD": external,
+		"agents/upper.MD":     externalFile,
+		"commands":            external,
 	}
 	for rel, target := range links {
 		if err := os.Symlink(target, filepath.Join(dir, rel)); err != nil {
@@ -237,12 +239,14 @@ func TestOpenCodeMarkdownLoadingRules(t *testing.T) {
 		{File: filepath.Join(dir, "agent/tagged.md"), Field: "model"},
 		{File: filepath.Join(dir, "agent/yaml-uppercase.md"), Field: "model"},
 		{File: filepath.Join(dir, "agents/linked.md"), UnscannedSymlink: true},
+		{File: filepath.Join(dir, "agents/nested"), UnscannedSymlink: true},
+		{File: filepath.Join(dir, "agents/upper-dir.MD"), UnscannedSymlink: true},
 		{File: filepath.Join(dir, "command/tagged.md"), Field: "model"},
 		{File: filepath.Join(dir, "command/yml-mixed.md"), Field: "model"},
 		{File: filepath.Join(dir, "command/yml.md"), Field: "model"},
 		{File: filepath.Join(dir, "commands"), UnscannedSymlink: true},
 	}
-	wantFolded := slices.Insert(slices.Clone(wantLowercase), 3, ProviderMarkdownMatch{File: filepath.Join(dir, "agents/upper.MD"), UnscannedSymlink: true})
+	wantFolded := slices.Insert(slices.Clone(wantLowercase), 5, ProviderMarkdownMatch{File: filepath.Join(dir, "agents/upper.MD"), UnscannedSymlink: true})
 	wantFolded = slices.Insert(wantFolded, 1, ProviderMarkdownMatch{File: filepath.Join(dir, "agent/uppercase.MD"), Field: "model"})
 	for _, tc := range []struct {
 		platform string

@@ -304,10 +304,20 @@ func walkOpenCodeProviderFiles(dir, kind string, subdirs []string, include func(
 				return nil
 			}
 			symlink := entry.Type()&fs.ModeSymlink != 0
-			// A symlink at the scan root can hide the whole directory.
-			symlinkedRoot := symlink && path == root
-			if include != nil && !symlinkedRoot && !include(path) {
-				return nil
+			if include != nil && !include(path) {
+				if !symlink {
+					return nil
+				}
+				if path != root {
+					// Check only the target type. WalkDir never enters the link.
+					info, err := os.Stat(path)
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						warn(path)
+					}
+					if err != nil || !info.IsDir() {
+						return nil
+					}
+				}
 			}
 			var data []byte
 			if !symlink {
