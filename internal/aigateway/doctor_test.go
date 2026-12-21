@@ -1,0 +1,229 @@
+package aigateway
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+)
+
+func TestDoctorNamesRefusedConnectionsAfterInventoryError(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
+	put(t, filepath.Join(f.dir, "providers-fail-once"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	for _, id := range []string{"conn1", "conn2"} {
+		if !hasFailing(got, "tests", id, "refused") {
+			t.Fatalf("connection %s must be named as refused after a later read recovers: %+v", id, got)
+		}
+	}
+}
+
+func TestDoctorRefusalKeepsRecoveredInventory(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
+	// The early read fails, the read inside Routes succeeds, combos fail,
+	// and every later providers read fails.
+	put(t, filepath.Join(f.dir, "providers-fail-pattern"), "10111111", 0600)
+	put(t, filepath.Join(f.dir, "combos-fail"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !hasFailing(got, "tests", "conn1", "refused") {
+		t.Fatalf("a recovered inventory names the refused connection: %+v", got)
+	}
+}
+
+func TestDoctorTestNamesRefusedConnections(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if strings.Contains(f.requests(t), "/test") {
+		t.Fatalf("a refused probe must send no test: %s", f.requests(t))
+	}
+	for _, id := range []string{"conn1", "conn2"} {
+		if !hasFailing(got, "tests", id, "refused") {
+			t.Fatalf("connection %s must be named as refused: %+v", id, got)
+		}
+	}
+}
+
+func TestHealthUsesGatewayOrigin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != healthPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Write([]byte(`{"status":"healthy"}`))
+	}))
+	defer srv.Close()
+	m := New(t.TempDir(), "linux", true)
+	if !m.healthy(context.Background(), config.GatewayConfig{URL: srv.URL + "/custom/v1"}, hostState{}) {
+		t.Fatal("a /custom/v1 gateway URL must probe health at the origin")
+	}
+}
+
+func hasFailing(got []Finding, check, subject, text string) bool {
+	for _, f := range got {
+		if f.Check == check && f.Subject == subject && f.Fails && strings.Contains(f.Detail, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHealthOriginIsTheAuthority(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/custom"+healthPath {
+			w.Write([]byte(`{"status":"healthy"}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	m := New(t.TempDir(), "linux", true)
+	if m.healthy(context.Background(), config.GatewayConfig{URL: srv.URL + "/custom/v1"}, hostState{}) {
+		t.Fatal("a healthy prefixed answer must not mask an unhealthy origin")
+	}
+}
+
+func TestVisionModeIgnoresLegacyKey(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "settings.json"), `{"modalityBridgeVisionEnabled":true,"visionBridgeMode":"describe"}`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFailing(got, "bridges", "vision", "mode auto") || hasFailing(got, "bridges", "vision", "describe") {
+		t.Fatalf("3.8.55 runs auto when the primary mode is unset: %+v", got)
+	}
+}
+
+func TestDoctorTestUnexpectedAnswerFails(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "odd-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFailing(got, "tests", "conn1", "no result") {
+		t.Fatalf("an answer without a result or skip must fail doctor --test: %+v", got)
+	}
+}
+
+func TestDoctorKeepsAgentURLCheckWhenRoutesFail(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `not json`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{Agents: []AgentRoute{{"qwen", "http://elsewhere.invalid:9/v1", "g1/qwen"}}})
+	if !hasFailing(got, "agent", "qwen", "matches no gateway") {
+		t.Fatalf("a management read failure must not hide the base URL check: %+v", got)
+	}
+}
+
+func TestDoctorTestReportsSkippedConnection(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn9","provider":"gpu2","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "skip-conn9"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !slices.ContainsFunc(got, func(x Finding) bool {
+		return x.Check == "tests" && x.Subject == "conn9" && !x.Fails && strings.Contains(x.Detail, "skipped")
+	}) {
+		t.Fatalf("a skipped test is reported without failing: %+v", got)
+	}
+}
+
+func TestStatusHealthUsesOriginNotListener(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer origin.Close()
+	m := New(t.TempDir(), "linux", true)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"healthy"}`)) }))
+	defer listener.Close()
+	if !m.healthy(context.Background(), config.GatewayConfig{URL: origin.URL + "/v1"}, hostState{RunsHere: true, Scheme: "http", Listen: "127.0.0.1", Port: strings.TrimPrefix(listener.URL, "http://127.0.0.1:")}) {
+		t.Skip("listener probe is the lifecycle path")
+	}
+	if m.healthy(context.Background(), config.GatewayConfig{URL: origin.URL + "/v1"}, hostState{}) {
+		t.Fatal("status reads the configured origin, which is unhealthy")
+	}
+}
+
+func TestEnrolledStatusReadsConfiguredOrigin(t *testing.T) {
+	m, entry, calls := fixture(t, "darwin")
+	if _, err := m.Setup(t.Context(), "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	put(t, calls, "", 0600)
+	if _, err := m.Status(t.Context(), "lab", entry); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, calls); !strings.Contains(got, "health http://example.invalid:20128/api/monitoring/health") || strings.Contains(got, "health http://127.0.0.1") {
+		t.Fatalf("status must probe the configured origin, not the saved listener: %q", got)
+	}
+}
+
+func TestDoctorReportsStoredStatusWhenLaterRouteReadFails(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos-fail"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFailing(got, "connection", "conn1", "last tested 2026-12-20T10:00:00Z") {
+		t.Fatalf("a recovered inventory reports stored status despite a later route error: %+v", got)
+	}
+}
+
+func TestDoctorAcceptsProviderIDLabel(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"o1","provider":"openai","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"openai"}}); hasFinding(got, "labels", "openai") {
+		t.Fatalf("a provider ID is a valid location key: %+v", got)
+	}
+}
+
+func TestDoctorListsCombosDespiteCatalogError(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "models.json"), `not json`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "combo" && x.Subject == "coding" }) || !hasFinding(got, "routes", "") {
+		t.Fatalf("combos read before a catalog error are still listed: %+v", got)
+	}
+}
+
+func TestStoredFailureAdviceNamesGateway(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFailing(got, "connection", "conn1", "--gateway "+f.t.Name+" --test") {
+		t.Fatalf("the --test advice must name the checked gateway: %+v", got)
+	}
+}
+
+func TestLabelShownRedactsNetworkPathKeys(t *testing.T) {
+	if got := labelShown("//user:secret@host:1/v1?k=v"); strings.Contains(got, "secret") || strings.Contains(got, "k=v") {
+		t.Fatalf("a network-path key must be redacted: %q", got)
+	}
+}
+
+func TestLabelShownRedactsSpacePrefixedKeys(t *testing.T) {
+	for _, key := range []string{" //user:secret@host:1/v1?k=v", "\thttp://user:secret@host:1/v1?k=v"} {
+		if got := labelShown(key); strings.Contains(got, "secret") || strings.Contains(got, "k=v") {
+			t.Fatalf("a space-prefixed URL key must be redacted: %q", got)
+		}
+	}
+}
+
+func TestDoctorTestFlagsConnectionActivatedDuringRun(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	// The first providers read lists conn2 inactive; later reads show it active.
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
+	put(t, filepath.Join(f.dir, "activate-after-first-read"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if strings.Contains(f.requests(t), "POST /api/providers/conn2/test") || !hasFailing(got, "tests", "conn2", "no fresh result") {
+		t.Fatalf("a connection activated mid-run fails with no fresh result and no extra POST: %+v", got)
+	}
+}
+
+func TestInactiveConnectionShowsStoredStatus(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn2","provider":"gpu2","isActive":false,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFailing(got, "connection", "conn2", "inactive with stored status error") {
+		t.Fatalf("an inactive connection keeps its stored status: %+v", got)
+	}
+}

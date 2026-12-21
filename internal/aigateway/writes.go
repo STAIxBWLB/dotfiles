@@ -274,6 +274,12 @@ func (m *Manager) checkTestScope(ctx context.Context, t Target) error {
 	return err
 }
 
+// isRefused reports a 401 or 403 response.
+func isRefused(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
+}
+
 // nodeUpdateFields are the fields 3.8.53's PUT /api/provider-nodes/{id}
 // replaces. Each is copied from the stored node so the update keeps them.
 //

@@ -2,6 +2,7 @@ package aigateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -344,7 +345,7 @@ func TestPublicGatewayHealthUsesAnonymousReadOnlyRequest(t *testing.T) {
 	default:
 	}
 	if err != nil || report.Health != "healthy" || report.Version != "" || report.RunsHere ||
-		request != "GET /gateway/api/monitoring/health" || load(t, calls) != "" {
+		request != "GET /api/monitoring/health" || load(t, calls) != "" {
 		t.Fatalf("unexpected anonymous probe: %+v, %v, request %q", report, err, request)
 	}
 	if _, err := os.Stat(filepath.Join(m.home, stateFile)); !os.IsNotExist(err) {
@@ -496,5 +497,21 @@ func TestUpgradeBacksUpDatabaseFromServiceDataDirectory(t *testing.T) {
 				t.Fatalf("backup did not use %s: %+v, %v", wantDir, result, err)
 			}
 		})
+	}
+}
+
+func TestStatusProbesOriginWhenSupervisorUnavailable(t *testing.T) {
+	m, entry, calls := fixture(t, "darwin")
+	if _, err := m.Setup(t.Context(), "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	m.serviceHome = func() (string, error) { return "", errors.New("enrolled for another user") }
+	put(t, calls, "", 0600)
+	report, err := m.Status(t.Context(), "lab", entry)
+	if err != nil || report.Service != "unavailable" {
+		t.Fatalf("service must be unavailable: %+v %v", report, err)
+	}
+	if !strings.Contains(load(t, calls), "health http://example.invalid:20128/api/monitoring/health") || report.Health == "unknown" {
+		t.Fatalf("the origin is probed whatever the supervisor says: %+v %q", report, load(t, calls))
 	}
 }

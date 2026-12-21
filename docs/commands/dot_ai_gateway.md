@@ -15,7 +15,7 @@ dot ai gateway status
 ### Options
 
 ```
-      --gateway string      gateway name (service commands prefer local enrollment; other commands prefer the host choice)
+      --gateway string      gateway name (defaults to ai.gateways.default; start, stop, restart and logs use the gateway enrolled on this machine)
   -h, --help[=true|false]   help for gateway
 ```
 
@@ -35,7 +35,7 @@ dot ai gateway status
 
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
 * [dot ai gateway combo](dot_ai_gateway_combo.md)	 - Change a gateway combo
-* [dot ai gateway endpoint](dot_ai_gateway_endpoint.md)	 - Show the machine gateway endpoint record
+* [dot ai gateway doctor](dot_ai_gateway_doctor.md)	 - Check gateway routes, bridges and agent configs
 * [dot ai gateway install](dot_ai_gateway_install.md)	 - Install or upgrade the selected OmniRoute release
 * [dot ai gateway logs](dot_ai_gateway_logs.md)	 - Show gateway lifecycle events and raw log locations
 * [dot ai gateway model](dot_ai_gateway_model.md)	 - Change gateway models
@@ -49,5 +49,4 @@ dot ai gateway status
 * [dot ai gateway start](dot_ai_gateway_start.md)	 - Start the enrolled gateway service
 * [dot ai gateway status](dot_ai_gateway_status.md)	 - Show the version pin, service bind and health
 * [dot ai gateway stop](dot_ai_gateway_stop.md)	 - Stop the enrolled gateway service
-* [dot ai gateway use](dot_ai_gateway_use.md)	 - Switch this host's agents to a configured gateway
 

@@ -49,6 +49,9 @@ type Routes struct {
 	Models  []string `json:"models"`
 	// aliases maps a configured catalog alias to its provider/model ID.
 	aliases map[string]string
+	// conns is the connection inventory read with the nodes. It is kept even
+	// when a later route read fails, so doctor can still name connections.
+	conns []connection
 	// providers maps a listed provider/model ID to the catalog's provider
 	// ID, which can differ from the target prefix (friendli vs friendliai).
 	providers map[string]string
@@ -236,6 +239,15 @@ func gatewayOrigin(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// object requires a JSON object response.
+func object(v any, what string) (map[string]any, error) {
+	row, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("gateway returned an unexpected %s response. Check the gateway version and retry", what)
+	}
+	return row, nil
+}
+
 // collection requires an array, or an object wrapping one under a known key.
 // A row that is not an object is refused, so a malformed inventory is never
 // read as a smaller one; an empty array stays valid.
@@ -412,7 +424,9 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 	for _, row := range rows {
 		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
 			Active: boolField(row, true, "isActive", "is_active"), Test: str(row, "testStatus", "test_status"),
-			Tested: str(row, "lastTested", "lastTestedAt", "last_tested", "lastHealthCheckAt")})
+			// lastHealthCheckAt is a health check, not a test (3.8.55
+			// chunks/85809.js); manual tests set lastTested (chunks/81901.js).
+			Tested: str(row, "lastTested", "lastTestedAt", "last_tested"), Checked: str(row, "lastHealthCheckAt")})
 	}
 	return out, nil
 }
@@ -421,17 +435,22 @@ type connection struct {
 	ID, Provider, Test string
 	// Tested is when the stored test result was recorded (lastTested).
 	Tested string
-	Active bool
+	// Checked is the last scheduled health check (lastHealthCheckAt), which
+	// can rewrite testStatus without a test.
+	Checked string
+	Active  bool
 }
 
-func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
+// nodesWithConns returns the nodes and the connection inventory they were
+// derived from.
+func (m *Manager) nodesWithConns(ctx context.Context, t Target) ([]Node, []connection, error) {
 	rows, err := m.nodeRows(ctx, t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var nodes []Node
 	for _, row := range rows {
@@ -439,7 +458,7 @@ func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
 			nodes = append(nodes, n)
 		}
 	}
-	return nodes, nil
+	return nodes, conns, nil
 }
 
 func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
@@ -525,21 +544,23 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 // Routes reads nodes, combos and served model IDs.
 func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	r := Routes{Schema: RoutesSchema, Gateway: t.Name, Nodes: []Node{}, Combos: []Combo{}, Models: []string{}}
-	nodes, err := m.nodes(ctx, t)
+	nodes, conns, err := m.nodesWithConns(ctx, t)
 	if err != nil {
 		return r, err
 	}
+	r.conns = conns
 	combos, err := m.combos(ctx, t)
 	if err != nil {
 		return r, err
 	}
+	// Combos read before a catalog failure are kept for the caller.
+	r.Combos = append(r.Combos, combos...)
 	models, aliases, providers, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
 	r.aliases, r.providers = aliases, providers
 	r.Nodes = append(r.Nodes, nodes...)
-	r.Combos = append(r.Combos, combos...)
 	r.Models = append(r.Models, models...)
 	return r, nil
 }
@@ -580,18 +601,4 @@ func comboByID(combos []Combo, id string) (Combo, bool) {
 		}
 	}
 	return Combo{}, false
-}
-
-// comboByName resolves a stored combo reference, which names a unique combo.
-func comboByName(combos []Combo, name string) (Combo, bool) {
-	var found []Combo
-	for _, c := range combos {
-		if c.Name == name {
-			found = append(found, c)
-		}
-	}
-	if len(found) != 1 {
-		return Combo{}, false
-	}
-	return found[0], true
 }

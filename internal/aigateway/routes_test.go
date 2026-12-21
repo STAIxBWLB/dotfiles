@@ -197,13 +197,40 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			write("nodes.json", nodes)
 			emit(map[string]any{"ok": true})
 		case r.Method == "GET" && path == "/api/providers" && func() bool {
+			// providers-fail-pattern holds one character per GET: 1 fails it.
+			data, err := os.ReadFile(filepath.Join(dir, "providers-fail-pattern"))
+			if err != nil || len(data) == 0 {
+				return false
+			}
+			os.WriteFile(filepath.Join(dir, "providers-fail-pattern"), data[1:], 0600)
+			return data[0] == '1'
+		}():
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == "GET" && path == "/api/combos" && func() bool {
+			_, err := os.Stat(filepath.Join(dir, "combos-fail"))
+			return err == nil
+		}():
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == "GET" && path == "/api/providers" && func() bool {
 			_, err := os.Stat(filepath.Join(dir, "providers-fail-once"))
 			return err == nil
 		}():
 			os.Remove(filepath.Join(dir, "providers-fail-once"))
 			w.WriteHeader(http.StatusInternalServerError)
 		case r.Method == "GET" && path == "/api/providers":
-			emit(map[string]any{"connections": read("connections.json")})
+			conns := read("connections.json")
+			// activate-after-first-read: the first read is as stored, and
+			// every later read shows all connections active.
+			if _, err := os.Stat(filepath.Join(dir, "activate-after-first-read")); err == nil {
+				if _, err := os.Stat(filepath.Join(dir, "first-read-done")); err == nil {
+					for _, c := range conns.([]any) {
+						c.(map[string]any)["isActive"] = true
+					}
+				} else {
+					os.WriteFile(filepath.Join(dir, "first-read-done"), nil, 0600)
+				}
+			}
+			emit(map[string]any{"connections": conns})
 		case r.Method == "POST" && strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/test"):
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/providers/"), "/test")
 			if _, err := os.Stat(filepath.Join(dir, "refuse-"+id)); err == nil {
@@ -214,6 +241,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			status := "active"
 			if _, err := os.Stat(filepath.Join(dir, "test-status-500")); err == nil {
 				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if _, err := os.Stat(filepath.Join(dir, "odd-"+id)); err == nil {
+				emit(map[string]any{})
 				return
 			}
 			if _, err := os.Stat(filepath.Join(dir, "skip-"+id)); err == nil {
@@ -488,6 +519,68 @@ func TestNodeWritesSnapshotApplyAndTest(t *testing.T) {
 	}
 }
 
+func TestNoSecretInArgvOutputOrBackups(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	var outputs []any
+	r, _ := f.m.Routes(ctx, f.t)
+	outputs = append(outputs, r)
+	for _, write := range []func() (WriteResult, error){
+		func() (WriteResult, error) { return f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.9:8000/v1", false) },
+		func() (WriteResult, error) { return f.m.ComboSet(ctx, f.t, "fast", []string{"g1/qwen"}, false) },
+		func() (WriteResult, error) { return f.m.ModelAdd(ctx, f.t, "gpu1", "m2", 0, false) },
+	} {
+		res, err := write()
+		if err != nil {
+			t.Fatal(err)
+		}
+		outputs = append(outputs, res)
+	}
+	outputs = append(outputs, f.m.Checks(ctx, f.t, DoctorInput{}))
+	data, _ := json.Marshal(outputs)
+	if strings.Contains(string(data), routeSecret) || strings.Contains(f.requests(t), routeSecret) {
+		t.Fatal("credential leaked into output or a request URL")
+	}
+	filepath.WalkDir(filepath.Join(f.home, stateDir), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.Contains(load(t, path), routeSecret) {
+			t.Fatalf("credential leaked into %s", path)
+		}
+		return nil
+	})
+}
+
+func hasFinding(fs []Finding, check, subject string) bool {
+	return slices.ContainsFunc(fs, func(f Finding) bool { return f.Check == check && f.Subject == subject && f.Fails })
+}
+
+func TestDoctorFindings(t *testing.T) {
+	f := newRouteFixture(t, "darwin")
+	ctx := context.Background()
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	// Inactive connections fail doctor; the clean gateway has none.
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"},{"id":"conn2","provider":"gpu2","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	clean := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "g1/qwen"}}})
+	if slices.ContainsFunc(clean, func(x Finding) bool { return x.Fails }) {
+		t.Fatalf("clean gateway reported %+v", clean)
+	}
+	put(t, filepath.Join(f.dir, "settings.json"), `{"visionBridgeEnabled":true,"modalityBridgeVisionMode":"auto","modalityBridgeAudioEnabled":true}`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"},{"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c3","name":"slow","models":["g2/qwen","g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"0.0.0.0","port":"20128"}`, 0600)
+	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{
+		{"qwen", f.t.Entry.URL, "gone-model"},
+		{"pi", "http://elsewhere:1/v1", "x"},
+	}, UnusedLabels: []string{"g1", "stale-key"}})
+	for _, want := range [][2]string{{"bridges", "vision"}, {"bridges", "audio"}, {"bind", "0.0.0.0"}, {"connection", "conn1"}, {"connection", "conn2"}, {"agent", "qwen"}, {"agent", "pi"}, {"labels", "stale-key"}} {
+		if !hasFinding(got, want[0], want[1]) {
+			t.Errorf("missing finding %v in %+v", want, got)
+		}
+	}
+	if hasFinding(got, "labels", "g1") {
+		t.Error("a label keyed by a node prefix is in use")
+	}
+}
+
 func TestComboModelsKeepsStepIdentity(t *testing.T) {
 	current := []any{
 		map[string]any{"model": "g1/qwen", "connectionId": "a"},
@@ -503,6 +596,32 @@ func TestComboModelsKeepsStepIdentity(t *testing.T) {
 	}
 	if c := comboFrom(map[string]any{"id": "x", "models": current}); !slices.Equal(c.Targets, []string{"g1/qwen", "g1/qwen", "combo:fallback", "g2/*"}) {
 		t.Fatalf("targets: %v", c.Targets)
+	}
+}
+
+func TestTransportFailures(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	for _, code := range []string{"302", "403", "500"} {
+		put(t, filepath.Join(f.dir, "status"), code, 0600)
+		_, err := f.m.Routes(ctx, f.t)
+		var he *HTTPError
+		if !errors.As(err, &he) || !strings.Contains(err.Error(), "GET /api/provider-nodes returned HTTP "+code) || strings.Contains(err.Error(), "elsewhere") {
+			t.Fatalf("status %s: %v", code, err)
+		}
+	}
+	os.Remove(filepath.Join(f.dir, "status"))
+	put(t, filepath.Join(f.dir, "settings.json"), `"denied"`, 0600)
+	if got := f.m.Checks(ctx, f.t, DoctorInput{}); !hasFinding(got, "bridges", "") {
+		t.Fatalf("an unreadable settings response must fail the bridge check: %+v", got)
+	}
+	before := load(t, filepath.Join(f.dir, "requests.log"))
+	t.Setenv("OMNIROUTE_LAB_TOKEN", "")
+	if _, err := f.m.Routes(ctx, f.t); err == nil || !strings.Contains(err.Error(), "OMNIROUTE_LAB_TOKEN is empty") {
+		t.Fatalf("empty token: %v", err)
+	}
+	if load(t, filepath.Join(f.dir, "requests.log")) != before {
+		t.Fatal("an empty token must send no request")
 	}
 }
 
@@ -522,6 +641,70 @@ func TestSnapshotNameIsBounded(t *testing.T) {
 	path, err := f.m.snapshot(f.t, "model-add-"+long+"-"+long, map[string]any{"id": long})
 	if err != nil || len(filepath.Base(path)) > 200 || !strings.Contains(load(t, path), long) {
 		t.Fatalf("snapshot name not bounded: %s %v", path, err)
+	}
+}
+
+func TestDoctorLabelsCheckOtherGateways(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	ctx := context.Background()
+	other := newRouteFixture(t, "linux")
+	put(t, filepath.Join(other.dir, "nodes.json"), `[{"id":"far","prefix":"farp","baseUrl":"http://10.9.9.9/v1"}]`, 0600)
+	gateways := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "remote": other.t.Entry}}
+	got := f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"farp", "stale"}})
+	if hasFinding(got, "labels", "farp") || !hasFinding(got, "labels", "stale") {
+		t.Fatalf("labels across gateways: %+v", got)
+	}
+	gateways.Entries["broken"] = config.GatewayConfig{URL: other.t.Entry.URL, Version: "3.8.53"}
+	got = f.m.Checks(ctx, f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}, InputErrors: []string{"bad.json unreadable"}})
+	if hasFinding(got, "labels", "stale") || !slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "labels" && !x.Fails }) || !hasFinding(got, "inputs", "") {
+		t.Fatalf("unreadable gateway must downgrade, input errors must fail: %+v", got)
+	}
+}
+
+func TestStatusChecksRunNoConnectionTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if strings.Contains(f.requests(t), "/test") || hasFinding(got, "connection", "conn1") {
+		t.Fatalf("status checks must read stored state only: %+v %s", got, f.requests(t))
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T09:00:00Z"}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFinding(got, "connection", "conn1") {
+		t.Fatalf("a failing stored status must be reported: %+v", got)
+	}
+}
+
+func TestDoctorTestFlagRunsFreshTests(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); hasFinding(got, "connection", "conn1") {
+		t.Fatalf("without --test the stored status counts: %+v", got)
+	}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !strings.Contains(f.requests(t), "POST /api/providers/conn1/test") || !hasFinding(got, "tests", "conn1") {
+		t.Fatalf("--test must run the test and judge the fresh result: %+v %s", got, f.requests(t))
+	}
+	if strings.Contains(f.requests(t), "POST /api/providers/conn2/test") {
+		t.Fatal("--test must skip inactive connections")
+	}
+}
+
+func TestDoctorSendsNoWriteAndReportsStoredTime(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFinding(got, "connection", "conn1") || !slices.ContainsFunc(got, func(x Finding) bool { return strings.Contains(x.Detail, "last tested 2026-12-20T10:00:00Z") }) {
+		t.Fatalf("doctor must fail on the stored status and say when it was last tested: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if hasFinding(got, "connection", "conn1") || slices.ContainsFunc(got, func(x Finding) bool { return strings.Contains(x.Detail, "passed") }) {
+		t.Fatalf("a good stored status is current status, never a passed test: %+v", got)
+	}
+	for _, line := range strings.Split(f.requests(t), "\n") {
+		if line != "" && !strings.HasPrefix(line, "GET ") {
+			t.Fatalf("doctor sent a non-GET request: %s", line)
+		}
 	}
 }
 
@@ -658,6 +841,19 @@ func TestSnapshotHoldsNoFixtureSecret(t *testing.T) {
 	}
 }
 
+func TestRoutesListManualModels(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "manual.json"), `[{"id":"hand","provider":"gpu1"}]`, 0600)
+	r, err := f.m.Routes(context.Background(), f.t)
+	if err != nil || !slices.Contains(r.Models, "g1/hand") || !slices.Contains(r.Models, "gpu1/hand") || slices.Contains(r.Models, "g2/hand") {
+		t.Fatalf("manual models must be listed: %v %v", r.Models, err)
+	}
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "g1/hand"}}}); hasFinding(got, "agent", "qwen") {
+		t.Fatalf("an agent on a manual model is routed: %+v", got)
+	}
+}
+
 func TestWritesRefuseDriftAfterSnapshot(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	ctx := context.Background()
@@ -733,6 +929,15 @@ func TestNodeWriteRefusedTestExitsNonzero(t *testing.T) {
 	}
 }
 
+func TestBadSecondaryGatewayIsUnchecked(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	gateways := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "bad": {URL: "ftp://x", TokenEnv: "OMNIROUTE_LAB_TOKEN", Version: "3.8.53"}}}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{"stale"}})
+	if hasFinding(got, "labels", "stale") {
+		t.Fatalf("an invalid secondary gateway must leave labels unchecked: %+v", got)
+	}
+}
+
 func TestRedactTypedRowsAndExactURLAndStringMirror(t *testing.T) {
 	data, _ := json.Marshal(redact([]map[string]any{{"id": "m", "apiKey": routeSecret, "headers": map[string]any{"x": routeSecret}}}))
 	if strings.Contains(string(data), routeSecret) || !strings.Contains(string(data), `"id":"m"`) {
@@ -749,6 +954,55 @@ func TestRedactTypedRowsAndExactURLAndStringMirror(t *testing.T) {
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":"http://10.0.0.9:8000/v1/"}}]`, 0600)
 	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false); err == nil {
 		t.Fatal("a connection URL differing by a trailing slash must fail read-back")
+	}
+}
+
+func TestDoctorModelCheckWithSharedGatewayURL(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry, "alias": f.t.Entry, "zz": f.t.Entry}}
+	for i := 0; i < 5; i++ {
+		got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, Agents: []AgentRoute{{"qwen", f.t.Entry.URL, "gone-model"}}})
+		if !hasFinding(got, "agent", "qwen") {
+			t.Fatalf("a missing model must be reported whichever entry shares the URL: %+v", got)
+		}
+	}
+}
+
+func TestDoctorJudgesFreshOutcomeNotStoredStatus(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T09:00:00Z"}]`, 0600)
+	put(t, filepath.Join(f.dir, "skip-conn1"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if slices.ContainsFunc(got, func(x Finding) bool { return x.Subject == "conn1" && x.Fails }) {
+		t.Fatalf("a skipped fresh test must not fail on an old stored error: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "skip-conn1"))
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !slices.ContainsFunc(got, func(x Finding) bool {
+		return x.Check == "tests" && x.Subject == "conn1" && !x.Fails && strings.Contains(x.Detail, "passed its fresh test")
+	}) {
+		t.Fatalf("only --test reports a passed test: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !slices.ContainsFunc(got, func(x Finding) bool {
+		return !x.Fails && strings.Contains(x.Detail, "current status active") && strings.Contains(x.Detail, "last tested 2026-12-20T10:00:00Z")
+	}) {
+		t.Fatalf("a stored status is shown as current status with its time: %+v", got)
+	}
+}
+
+func TestDoctorFailsInactiveConnectionAndListsCombos(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"},{"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFailing(got, "connection", "conn2", "inactive") {
+		t.Fatalf("an inactive connection fails doctor: %+v", got)
+	}
+	if slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "combo" && x.Fails }) || !slices.ContainsFunc(got, func(x Finding) bool {
+		return x.Check == "combo" && x.Subject == "coding" && strings.Contains(x.Detail, "g1/qwen, g2/qwen")
+	}) {
+		t.Fatalf("combos are listed with their targets and never fail: %+v", got)
 	}
 }
 
@@ -790,6 +1044,69 @@ func TestTokenTransportGuard(t *testing.T) {
 	}
 }
 
+func TestRefusedScopeBlocksWriteAndFailsDoctorTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
+	before := load(t, filepath.Join(f.dir, "nodes.json"))
+	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	if err == nil || !errors.Is(err, ErrScopeRefused) || strings.Contains(f.requests(t), "PUT ") || load(t, filepath.Join(f.dir, "nodes.json")) != before {
+		t.Fatalf("a refused scope check must write nothing: %v %s", err, f.requests(t))
+	}
+	if _, err := os.Stat(filepath.Join(f.home, backupDir)); err == nil {
+		t.Fatal("a refused scope check must leave no snapshot")
+	}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if !hasFinding(got, "tests", "") || strings.Contains(f.requests(t), "/test") {
+		t.Fatalf("doctor --test must fail on a refused scope and run no test: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "scope-refused"))
+	put(t, filepath.Join(f.dir, "refuse-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn1") {
+		t.Fatalf("a test refused with 403 must fail doctor --test: %+v", got)
+	}
+}
+
+func TestDoctorKnowsGatewayOriginLabel(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	origin, _ := gatewayOrigin(f.t.Entry.URL)
+	gateways := config.GatewaysConfig{Default: "lab", Entries: map[string]config.GatewayConfig{"lab": f.t.Entry}}
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{Gateways: gateways, UnusedLabels: []string{origin}}); hasFinding(got, "labels", origin) {
+		t.Fatalf("a gateway origin label is in use: %+v", got)
+	}
+}
+
+func TestScopeProbeDiscardsBody(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	if err := f.m.checkTestScope(context.Background(), f.t); err != nil {
+		t.Fatalf("a non-JSON probe body must not be parsed: %v", err)
+	}
+	res, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	data, _ := json.Marshal([]any{res, got, fmt.Sprint(err)})
+	if err != nil || strings.Contains(string(data), "TOKEN-LIST-MARKER") {
+		t.Fatalf("probe body leaked or write failed: %v %s", err, data)
+	}
+}
+
+func TestDoctorTestHTTPFailuresFail(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]`, 0600)
+	put(t, filepath.Join(f.dir, "test-status-500"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn1") {
+		t.Fatalf("a test POST with HTTP 500 must fail doctor --test: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "test-status-500"))
+	put(t, filepath.Join(f.dir, "probe-503"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "") {
+		t.Fatalf("a probe with HTTP 503 must fail doctor --test: %+v", got)
+	}
+	os.Remove(filepath.Join(f.dir, "probe-503"))
+	put(t, filepath.Join(f.dir, "skip-conn1"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); slices.ContainsFunc(got, func(x Finding) bool { return x.Fails }) {
+		t.Fatalf("an explicit skipped response stays non-failing: %+v", got)
+	}
+}
+
 func TestNodeWriteRefusesActivationDrift(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":false,"providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1"}}]`, 0600)
@@ -826,6 +1143,27 @@ func TestStatusRefusesDisallowedTransportBeforeHealth(t *testing.T) {
 	}
 }
 
+func TestBridgesDefaultEnabledWhenUnset(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "settings.json"), `{}`, 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	if !hasFinding(got, "bridges", "vision") || !hasFinding(got, "bridges", "audio") {
+		t.Fatalf("unset bridge flags are enabled by default in 3.8.55: %+v", got)
+	}
+	put(t, filepath.Join(f.dir, "settings.json"), `{"visionBridgeEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); hasFinding(got, "bridges", "vision") || hasFinding(got, "bridges", "audio") {
+		t.Fatalf("explicit false and the legacy vision flag must be honored: %+v", got)
+	}
+}
+
+func TestDoctorTestEnumerationFailureFails(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "providers-fail-once"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "") {
+		t.Fatalf("a failed connection listing must fail doctor --test: %+v", got)
+	}
+}
+
 func TestAmbiguousMutationErrorSaysCompare(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "patch-status"), "500", 0600)
@@ -836,6 +1174,16 @@ func TestAmbiguousMutationErrorSaysCompare(t *testing.T) {
 	put(t, filepath.Join(f.dir, "patch-status"), "400", 0600)
 	if _, err = f.m.ComboSet(context.Background(), f.t, "fast", []string{"g1/qwen"}, false); err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
 		t.Fatalf("a 4xx write is a definite refusal: %v", err)
+	}
+}
+
+func TestDoctorReportsEveryFreshFailure(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "fail-conn2"), "", 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}); !hasFinding(got, "tests", "conn2") {
+		t.Fatalf("a failed test outside first targets must fail doctor --test: %+v", got)
 	}
 }
 
@@ -865,6 +1213,16 @@ func TestComboSelectorAmbiguity(t *testing.T) {
 	}
 	if _, err := f.m.ComboSet(context.Background(), f.t, "coding", []string{"g1/small"}, true); err != nil {
 		t.Fatalf("an unambiguous name resolves: %v", err)
+	}
+}
+
+func TestLabelFindingHidesURLCredentials(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	key := "http://user:" + routeSecret + "@10.9.9.9:8000/v1?key=" + routeSecret
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{key}})
+	data, _ := json.Marshal(got)
+	if strings.Contains(string(data), routeSecret) || !hasFinding(got, "labels", "http://10.9.9.9:8000/v1") {
+		t.Fatalf("label findings must hide URL credentials: %s", data)
 	}
 }
 
@@ -935,6 +1293,9 @@ func TestPreflightGuardsPlainHTTPWithOrWithoutToken(t *testing.T) {
 	m := New(t.TempDir(), "linux", true)
 	if _, err := m.Status(context.Background(), "lab", plain.Entry); err == nil || !strings.Contains(err.Error(), "allow_http") {
 		t.Fatalf("status must refuse before the health probe: %v", err)
+	}
+	if got := m.Checks(context.Background(), plain, DoctorInput{}); !slices.ContainsFunc(got, func(x Finding) bool { return x.Fails }) {
+		t.Fatalf("doctor checks must fail without sending a request: %+v", got)
 	}
 	allowed := plain
 	allowed.Entry.AllowHTTP = true
@@ -1106,91 +1467,6 @@ func TestNodeSetURLReadsVersionWithScopedToken(t *testing.T) {
 	put(t, filepath.Join(f.dir, "health-version-missing"), "", 0600)
 	if _, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", true); err == nil || !strings.Contains(err.Error(), "cannot read the running OmniRoute version") {
 		t.Fatalf("with neither route giving a version the update must stop: %v", err)
-	}
-}
-
-func TestNoSecretInArgvOutputOrBackups(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	ctx := context.Background()
-	var outputs []any
-	r, _ := f.m.Routes(ctx, f.t)
-	outputs = append(outputs, r)
-	for _, write := range []func() (WriteResult, error){
-		func() (WriteResult, error) { return f.m.NodeSetURL(ctx, f.t, "gpu1", "http://10.0.0.9:8000/v1", false) },
-		func() (WriteResult, error) { return f.m.ComboSet(ctx, f.t, "fast", []string{"g1/qwen"}, false) },
-		func() (WriteResult, error) { return f.m.ModelAdd(ctx, f.t, "gpu1", "m2", 0, false) },
-	} {
-		res, err := write()
-		if err != nil {
-			t.Fatal(err)
-		}
-		outputs = append(outputs, res)
-	}
-	data, _ := json.Marshal(outputs)
-	if strings.Contains(string(data), routeSecret) || strings.Contains(f.requests(t), routeSecret) {
-		t.Fatal("credential leaked into output or a request URL")
-	}
-	filepath.WalkDir(filepath.Join(f.home, stateDir), func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.Contains(load(t, path), routeSecret) {
-			t.Fatalf("credential leaked into %s", path)
-		}
-		return nil
-	})
-}
-
-func TestTransportFailures(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	ctx := context.Background()
-	for _, code := range []string{"302", "403", "500"} {
-		put(t, filepath.Join(f.dir, "status"), code, 0600)
-		_, err := f.m.Routes(ctx, f.t)
-		var he *HTTPError
-		if !errors.As(err, &he) || !strings.Contains(err.Error(), "GET /api/provider-nodes returned HTTP "+code) || strings.Contains(err.Error(), "elsewhere") {
-			t.Fatalf("status %s: %v", code, err)
-		}
-	}
-	os.Remove(filepath.Join(f.dir, "status"))
-	before := load(t, filepath.Join(f.dir, "requests.log"))
-	t.Setenv("OMNIROUTE_LAB_TOKEN", "")
-	if _, err := f.m.Routes(ctx, f.t); err == nil || !strings.Contains(err.Error(), "OMNIROUTE_LAB_TOKEN is empty") {
-		t.Fatalf("empty token: %v", err)
-	}
-	if load(t, filepath.Join(f.dir, "requests.log")) != before {
-		t.Fatal("an empty token must send no request")
-	}
-}
-
-func TestRoutesListManualModels(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	put(t, filepath.Join(f.dir, "manual.json"), `[{"id":"hand","provider":"gpu1"}]`, 0600)
-	r, err := f.m.Routes(context.Background(), f.t)
-	if err != nil || !slices.Contains(r.Models, "g1/hand") || !slices.Contains(r.Models, "gpu1/hand") || slices.Contains(r.Models, "g2/hand") {
-		t.Fatalf("manual models must be listed: %v %v", r.Models, err)
-	}
-}
-
-func TestRefusedScopeBlocksWrite(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
-	before := load(t, filepath.Join(f.dir, "nodes.json"))
-	_, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
-	if err == nil || !errors.Is(err, ErrScopeRefused) || strings.Contains(f.requests(t), "PUT ") || load(t, filepath.Join(f.dir, "nodes.json")) != before {
-		t.Fatalf("a refused scope check must write nothing: %v %s", err, f.requests(t))
-	}
-	if _, err := os.Stat(filepath.Join(f.home, backupDir)); err == nil {
-		t.Fatal("a refused scope check must leave no snapshot")
-	}
-}
-
-func TestScopeProbeDiscardsBody(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	if err := f.m.checkTestScope(context.Background(), f.t); err != nil {
-		t.Fatalf("a non-JSON probe body must not be parsed: %v", err)
-	}
-	res, err := f.m.NodeSetURL(context.Background(), f.t, "gpu1", "http://10.0.0.9:8000/v1", false)
-	data, _ := json.Marshal([]any{res, fmt.Sprint(err)})
-	if err != nil || strings.Contains(string(data), "TOKEN-LIST-MARKER") {
-		t.Fatalf("probe body leaked or write failed: %v %s", err, data)
 	}
 }
 
