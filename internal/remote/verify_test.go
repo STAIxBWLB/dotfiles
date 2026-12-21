@@ -85,6 +85,64 @@ func TestDirtySnapshotSkipsTaggedCacheBeforeCreatingObjects(t *testing.T) {
 	}
 }
 
+func TestDirtySnapshotStagesEmbeddedRepositoryAsGitlink(t *testing.T) {
+	repo := newRepo(t, t.TempDir(), "r")
+	nested := newRepo(t, repo, "nested repo")
+	oid := gitRun(t, nested, "rev-parse", "HEAD")
+	write(t, filepath.Join(nested, "untracked-secret"), "fixture payload")
+	for _, staged := range []bool{false, true} {
+		if staged {
+			gitRun(t, repo, "add", "--", "nested repo")
+		}
+		link, err := SnapshotCommit(t.Context(), repo, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := gitRun(t, repo, "ls-tree", link, "--", "nested repo"); got != "160000 commit "+oid+"\tnested repo" {
+			t.Errorf("staged=%t: embedded checkout entry = %q", staged, got)
+		}
+	}
+}
+
+func TestDirtySnapshotKeepsOnlyNewSpellingOfCaseRename(t *testing.T) {
+	repo := newRepo(t, t.TempDir(), "r")
+	write(t, filepath.Join(repo, "Original", "tracked"), "renamed")
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-qm", "add source for rename")
+	gitRun(t, repo, "mv", "Original", "intermediate")
+	gitRun(t, repo, "mv", "intermediate", "original")
+	sha, err := SnapshotCommit(t.Context(), repo, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ".gitignore\na.txt\noriginal/tracked"
+	if got := gitRun(t, repo, "ls-tree", "-r", "--name-only", sha); got != want {
+		t.Fatalf("case rename snapshot = %q, want %q", got, want)
+	}
+}
+
+func TestSparseDirtyInputBudgetCountsRetainedHEADBlobs(t *testing.T) {
+	repo := newRepo(t, t.TempDir(), "r")
+	write(t, filepath.Join(repo, "hidden dir", "payload"), strings.Repeat("p", 128))
+	write(t, filepath.Join(repo, "hidden dir", ".env"), strings.Repeat("s", 512))
+	gitRun(t, repo, "add", "-A")
+	gitRun(t, repo, "commit", "-qm", "add sparse payload")
+	gitRun(t, repo, "sparse-checkout", "set", "--cone", "--sparse-index", "visible")
+	d := Deps{}
+	before := gitRun(t, repo, "count-objects", "-v")
+	_, _, _, err := d.prepareDirtyInputs(t.Context(), Config{}, repo, InputOptions{MaxBytes: 127})
+	if err == nil || !strings.Contains(err.Error(), "exceeds --max-input-bytes") || !strings.Contains(err.Error(), "hidden dir/payload") {
+		t.Fatalf("sparse payload budget = %v", err)
+	}
+	if after := gitRun(t, repo, "count-objects", "-v"); after != before {
+		t.Fatalf("budget check changed Git objects: %q -> %q", before, after)
+	}
+	_, _, budget, err := d.prepareDirtyInputs(t.Context(), Config{}, repo, InputOptions{MaxBytes: 127, AllowLarge: true})
+	if err != nil || budget.total != int64(len("build/\n")+len("one\n")+128) {
+		t.Fatalf("override estimate = %d, %v", budget.total, err)
+	}
+}
+
 func TestDirtySnapshotPreservesSparseTrackedFiles(t *testing.T) {
 	repo := newRepo(t, t.TempDir(), "r")
 	write(t, filepath.Join(repo, "visible", "remove"), "delete")

@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,11 +65,18 @@ func SnapshotCommit(ctx context.Context, checkout string, dirty bool) (string, e
 	return files.commit(ctx, checkout)
 }
 
+type retainedBlob struct {
+	path string
+	oid  string
+}
+
 type dirtyInput struct {
-	head   string
-	files  []byte
-	remove []byte
-	policy *inputPolicy
+	head     string
+	files    []byte
+	remove   []byte
+	gitlinks []byte
+	retained []retainedBlob
+	policy   *inputPolicy
 }
 
 // Compute the exact staging list before opening the temporary index. Git's
@@ -87,14 +95,22 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 	if err != nil {
 		return result, err
 	}
-	gitlinks := make(map[string]bool)
+	headLinks := make(map[string]bool)
+	headBlobs := make(map[string]string)
 	var headPaths []byte
 	for record := range strings.SplitSeq(string(headTree), "\x00") {
 		meta, rel, ok := strings.Cut(record, "\t")
 		if ok {
 			headPaths = append(headPaths, rel...)
 			headPaths = append(headPaths, 0)
-			gitlinks[rel] = strings.HasPrefix(meta, "160000 ")
+			_, kindAndOID, _ := strings.Cut(meta, " ")
+			kind, oid, _ := strings.Cut(kindAndOID, " ")
+			switch kind {
+			case "commit":
+				headLinks[rel] = true
+			case "blob":
+				headBlobs[rel] = oid
+			}
 		}
 	}
 	var tracked []byte
@@ -111,31 +127,75 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 		}
 	}
 	result.policy = newInputPolicy(checkout, nulUnion(tracked, headPaths))
-	for rel := range strings.SplitSeq(string(nulUnion(listing, headPaths)), "\x00") {
+	// Git reports untracked embedded repositories with a trailing slash.
+	// Normalize the names before comparing the current listing with HEAD.
+	var inputs []byte
+	current := make(map[string]bool)
+	var caseNames map[string]bool
+	for listed := range strings.SplitSeq(string(listing), "\x00") {
+		rel := strings.TrimSuffix(listed, "/")
+		if rel != "" {
+			current[rel] = true
+			inputs = append(inputs, rel...)
+			inputs = append(inputs, 0)
+		}
+	}
+	for rel := range strings.SplitSeq(string(nulUnion(inputs, headPaths)), "\x00") {
 		if rel == "" {
 			continue
 		}
-		nested := strings.HasSuffix(rel, "/")
-		rel = strings.TrimSuffix(rel, "/")
+		abs := filepath.Join(checkout, filepath.FromSlash(rel))
 		remove := snapshotExcluded(rel) || (!result.policy.tracked[rel] && result.policy.taggedInput(rel)) ||
 			blockedByNonDirectory(checkout, rel)
 		if !remove {
-			info, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(rel)))
+			info, err := os.Lstat(abs)
 			switch {
 			case os.IsNotExist(err):
 				if skipWorktree[rel] {
-					continue // The checkout omitted it, so leave the HEAD entry in the temporary index.
+					if oid := headBlobs[rel]; oid != "" {
+						result.retained = append(result.retained, retainedBlob{path: rel, oid: oid})
+					}
+					continue // Preserve an entry omitted by the sparse checkout.
 				}
 				remove = true
 			case err != nil:
 				return result, fmt.Errorf("cannot inspect dirty input %q; check the checkout permissions", rel)
-			case info.IsDir():
-				if gitlinks[rel] || nested {
-					if _, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(rel), ".git")); os.IsNotExist(err) && gitlinks[rel] {
+			case !current[rel]:
+				if caseNames == nil {
+					caseNames = make(map[string]bool, len(current))
+					for name := range current {
+						caseNames[strings.ToLower(name)] = true
+					}
+				}
+				if caseNames[strings.ToLower(rel)] {
+					exact, err := matchesCheckoutSpelling(checkout, rel)
+					if err != nil {
+						return result, fmt.Errorf("cannot check the spelling of dirty input %q; check the checkout permissions: %w", rel, err)
+					}
+					remove = !exact
+				}
+			}
+			if !remove && info.IsDir() {
+				_, err := os.Lstat(filepath.Join(abs, ".git"))
+				switch {
+				case os.IsNotExist(err):
+					if headLinks[rel] {
 						continue // An uninitialized submodule keeps HEAD's gitlink.
 					}
-				} else {
 					remove = true
+				case err != nil:
+					return result, fmt.Errorf("cannot inspect the embedded repository %q; check the checkout permissions: %w", rel, err)
+				default:
+					if !result.policy.tracked[rel] && result.policy.taggedInput(rel+"/") {
+						continue
+					}
+					oid, err := gitIn(ctx, abs, nil, "--git-dir=.git", "rev-parse", "--verify", "HEAD^{commit}")
+					if err != nil {
+						return result, fmt.Errorf("cannot snapshot embedded repository %q; check that it has a commit: %w", rel, err)
+					}
+					result.gitlinks = append(result.gitlinks, "160000 "+oid+"\t"+rel...)
+					result.gitlinks = append(result.gitlinks, 0)
+					continue
 				}
 			}
 		}
@@ -148,6 +208,58 @@ func dirtyInputs(ctx context.Context, checkout, head string) (dirtyInput, error)
 		}
 	}
 	return result, nil
+}
+
+// For a path reported only by HEAD, stat may find a differently spelled
+// path on a case-insensitive filesystem. Check the real directory entries.
+func matchesCheckoutSpelling(checkout, rel string) (bool, error) {
+	for _, component := range strings.Split(rel, "/") {
+		entries, err := os.ReadDir(checkout)
+		if err != nil {
+			return false, err
+		}
+		found := false
+		for _, entry := range entries {
+			if entry.Name() == component {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, nil
+		}
+		checkout = filepath.Join(checkout, component)
+	}
+	return true, nil
+}
+
+func (files dirtyInput) countRetained(ctx context.Context, checkout string, budget *inputBudget) error {
+	if budget.options.MaxBytes == 0 || len(files.retained) == 0 {
+		return nil
+	}
+	var input strings.Builder
+	for _, blob := range files.retained {
+		input.WriteString(blob.oid)
+		input.WriteByte('\n')
+	}
+	out, err := gitInInput(ctx, checkout, nil, []byte(input.String()), "cat-file", "--batch-check=%(objectsize)")
+	if err != nil {
+		return fmt.Errorf("cannot estimate retained sparse files; check the local Git objects: %w", err)
+	}
+	sizes := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(sizes) != len(files.retained) {
+		return fmt.Errorf("could not read all retained sparse file sizes; check the local Git objects")
+	}
+	for i, blob := range files.retained {
+		size, err := strconv.ParseInt(sizes[i], 10, 64)
+		if err != nil || size < 0 {
+			return fmt.Errorf("cannot estimate retained sparse input %q; check the local Git objects", blob.path)
+		}
+		if err := budget.add(blob.path, size); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (files dirtyInput) commit(ctx context.Context, checkout string) (string, error) {
@@ -167,6 +279,11 @@ func (files dirtyInput) commit(ctx context.Context, checkout string) (string, er
 	}
 	if len(files.files) > 0 {
 		if _, err := gitInInput(ctx, checkout, env, files.files, "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
+			return "", err
+		}
+	}
+	if len(files.gitlinks) > 0 {
+		if _, err := gitInInput(ctx, checkout, env, files.gitlinks, "update-index", "-z", "--index-info"); err != nil {
 			return "", err
 		}
 	}
@@ -511,6 +628,9 @@ func (d Deps) prepareDirtyInputs(ctx context.Context, cfg Config, checkout strin
 		return files, nil, budget, err
 	}
 	files.files = artifacts.omitFrom(files.files)
+	if err := files.countRetained(ctx, checkout, &budget); err != nil {
+		return files, nil, budget, err
+	}
 	if err := budget.countListing(checkout, files.files); err != nil {
 		return files, nil, budget, err
 	}

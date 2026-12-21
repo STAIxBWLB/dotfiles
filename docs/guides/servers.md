@@ -246,7 +246,8 @@ Git object store. Mirror reconciliation leaves tagged cache paths on the host.
 
 `--max-input-bytes N` sets an invocation-only limit for the estimated bytes
 of eligible checkout files and selected artifacts. The estimate uses file
-sizes before staging or sync. Git compression and rsync deltas affect actual
+sizes before staging or sync, including the sizes of HEAD blobs retained in a
+sparse dirty snapshot. Git compression and rsync deltas affect actual
 transfers. Use `--allow-large-input` for an explicit one-off override.
 
 Pass `--artifact FILE` to send one regular, untracked checkout-relative file
