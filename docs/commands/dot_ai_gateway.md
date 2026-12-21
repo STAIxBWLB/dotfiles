@@ -38,7 +38,10 @@ dot ai gateway status
 * [dot ai gateway install](dot_ai_gateway_install.md)	 - Install or upgrade the selected OmniRoute release
 * [dot ai gateway logs](dot_ai_gateway_logs.md)	 - Show gateway lifecycle events and raw log locations
 * [dot ai gateway model](dot_ai_gateway_model.md)	 - Change gateway models
+* [dot ai gateway move](dot_ai_gateway_move.md)	 - Move a gateway URL and its client references
 * [dot ai gateway node](dot_ai_gateway_node.md)	 - Change a gateway provider node
+* [dot ai gateway replace-model](dot_ai_gateway_replace-model.md)	 - Replace a model in combos and agent configs
+* [dot ai gateway replace-server](dot_ai_gateway_replace-server.md)	 - Change a node URL or drop its targets from combos
 * [dot ai gateway restart](dot_ai_gateway_restart.md)	 - Restart the enrolled gateway service
 * [dot ai gateway routes](dot_ai_gateway_routes.md)	 - List gateway nodes, combos and listed models
 * [dot ai gateway setup](dot_ai_gateway_setup.md)	 - Enroll this host and start OmniRoute

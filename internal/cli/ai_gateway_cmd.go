@@ -36,6 +36,7 @@ func newAIGatewayCmd() *cobra.Command {
 		group.AddCommand(&cobra.Command{Use: item.action, Short: item.help, Example: "dot ai gateway " + item.action, Args: cobra.NoArgs, RunE: runAIGateway})
 	}
 	addAIGatewayRouteCmds(group)
+	addAIGatewayReplacementCmds(group)
 	return group
 }
 

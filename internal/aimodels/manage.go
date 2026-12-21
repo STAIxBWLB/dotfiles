@@ -553,12 +553,20 @@ func labelTarget(file string) (string, error) {
 	}
 }
 
-func (m *locationMap) save(file, target string) error {
+func (m *locationMap) encode(file string) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := yaml.NewEncoder(&buf)
 	encoder.SetIndent(2)
 	if err := errors.Join(encoder.Encode(m.doc), encoder.Close()); err != nil || decodeLocations(buf.Bytes()) == nil {
-		return fmt.Errorf("edit would produce an invalid location map %s. Check the YAML anchors and aliases, then retry", file)
+		return nil, fmt.Errorf("edit would produce an invalid location map %s. Check the YAML anchors and aliases, then retry", file)
+	}
+	return buf.Bytes(), nil
+}
+
+func (m *locationMap) save(file, target string) error {
+	data, err := m.encode(file)
+	if err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".dot-labels-*")
 	if err != nil {
@@ -567,7 +575,7 @@ func (m *locationMap) save(file, target string) error {
 	defer os.Remove(tmp.Name())
 	err = tmp.Chmod(0600)
 	if err == nil {
-		_, err = tmp.Write(buf.Bytes())
+		_, err = tmp.Write(data)
 	}
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return labelWriteError(target, err)
