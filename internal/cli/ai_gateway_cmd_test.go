@@ -118,6 +118,9 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("DOTFILES_HOME", home)
 	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
 	url := installFakeGateway(t, bin)
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
   gateways:
@@ -176,7 +179,11 @@ func installFakeGateway(t *testing.T, bin string) string {
 		case "/api/providers":
 			fmt.Fprint(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]}`)
 		case "/api/providers/conn1/test":
-			fmt.Fprint(w, `{"valid":true}`)
+			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
+				fmt.Fprint(w, `{"valid":false,"error":"connection refused"}`)
+			} else {
+				fmt.Fprint(w, `{"valid":true}`)
+			}
 		case "/api/combos":
 			fmt.Fprint(w, `{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}`)
 		case "/api/models":

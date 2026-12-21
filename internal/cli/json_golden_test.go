@@ -313,9 +313,16 @@ func goldenAIGatewayFixture(t *testing.T) (home, root string) {
 
 func goldenAIGatewayRoutesFixture(t *testing.T) (home, root string) {
 	home, root = goldenAIFixture(t)
+	// Agent discovery honors these; keep the caller's agent configs out.
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":/bin:/usr/bin")
 	url := installFakeGateway(t, bin)
+	// The first combo target's connection test runs and fails, so doctor
+	// has a real exit-1 finding on every host.
+	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
   gateways:
     default: lab
