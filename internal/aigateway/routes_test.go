@@ -1242,10 +1242,22 @@ func TestDoctorResolvesAliasFirstTarget(t *testing.T) {
 	}
 }
 
-func TestPreflightOnlyGuardsTokenTransport(t *testing.T) {
+func TestPreflightGuardsPlainHTTPWithOrWithoutToken(t *testing.T) {
 	plain := Target{Name: "lab", Entry: config.GatewayConfig{URL: "http://10.9.9.9:20128/v1", Version: "3.8.55"}}
-	if err := Preflight(plain); err != nil {
-		t.Fatalf("no token_env means no token is sent, so plain HTTP is allowed: %v", err)
+	if err := Preflight(plain); err == nil || !strings.Contains(err.Error(), "allow_http") {
+		t.Fatalf("plain non-loopback HTTP needs allow_http even without a token: %v", err)
+	}
+	m := New(t.TempDir(), "linux", true)
+	if _, err := m.Status(context.Background(), "lab", plain.Entry); err == nil || !strings.Contains(err.Error(), "allow_http") {
+		t.Fatalf("status must refuse before the health probe: %v", err)
+	}
+	if got := m.Checks(context.Background(), plain, DoctorInput{}); !slices.ContainsFunc(got, func(x Finding) bool { return x.Fails }) {
+		t.Fatalf("doctor checks must fail without sending a request: %+v", got)
+	}
+	allowed := plain
+	allowed.Entry.AllowHTTP = true
+	if err := Preflight(allowed); err != nil {
+		t.Fatalf("allow_http admits plain HTTP: %v", err)
 	}
 	t.Setenv("OMNIROUTE_LAB_TOKEN", routeSecret)
 	withToken := plain

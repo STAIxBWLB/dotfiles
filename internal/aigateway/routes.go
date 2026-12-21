@@ -165,12 +165,9 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 
 // Preflight validates the transport and, when token_env is set, that the
 // token is present, before status or doctor send any request.
-// The transport rule limits where the token goes, so an entry without
-// token_env (no token is ever attached) needs no allow_http.
+// Cleartext HTTP to a non-loopback gateway needs allow_http whether or not
+// a token is attached (#665), so the anonymous health probe is covered too.
 func Preflight(t Target) error {
-	if t.Entry.TokenEnv == "" {
-		return nil
-	}
 	if err := tokenTransportAllowed(t); err != nil {
 		return err
 	}
