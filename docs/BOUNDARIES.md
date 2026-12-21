@@ -209,6 +209,16 @@ Dot-owned state trees:
   and provider-filter entries. Each changed file is replaced atomically
   through any symlink and backed up beside its target. The location map
   and plugin directories are read-only for this command.
+- `dot ai gateway replace-model` can update Qwen `model.name` and
+  `modelProviders` entry IDs, pi `settings.json`'s `defaultModel` and
+  `models.json` IDs, jcode provider `default_model` fields and model IDs,
+  and V1 OpenCode model references. `dot ai gateway move` can update Qwen
+  `model.baseUrl` and entry `baseUrl`, pi provider/model `baseUrl`, jcode
+  provider `base_url`, V1 OpenCode provider `options.baseURL`, and the
+  selected `ai.gateways.<name>.url` in dotfiles config. These changes use
+  atomic writes and owner-only backups beside the targets. The replacement
+  flows can also update the selected location-map entries and run a model
+  probe after successful writes.
 - `~/.local/share/dotfiles/ai/models.json` is the only state file written
   by `dot ai models --probe`. It stores machine-local observations and
   the last 50 changes, outside the AI backup and sync sets. It contains
@@ -259,6 +269,8 @@ Dot-owned state trees:
   OmniRoute state under `DATA_DIR`. Snapshots drop every field whose
   name can carry a credential (keys, tokens, headers, passwords) and the
   userinfo and query of URLs. Dot never restores a snapshot on its own.
+  Replacement receipts under `changes/<id>.json` list the operations
+  and backup paths without storing the config bytes or credentials.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local
   installation receipts: adopted provider/path/version/status/check time.
   Native provider files remain native-installer owned.

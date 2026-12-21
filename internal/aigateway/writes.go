@@ -576,6 +576,10 @@ func changedKeys(a, b map[string]any, skip ...string) []string {
 
 // ComboSet replaces a combo's ordered targets and keeps its other fields.
 func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool) (WriteResult, error) {
+	return m.comboSet(ctx, t, key, targets, dryRun, nil)
+}
+
+func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any) (WriteResult, error) {
 	res := WriteResult{Change: "combo-set-" + key, DryRun: dryRun}
 	if !validName(key) {
 		return res, errors.New("invalid combo name. Use a combo shown by dot ai gateway routes")
@@ -598,6 +602,9 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	}
 	if !ok {
 		return res, fmt.Errorf("gateway has no combo %s. Check the name with dot ai gateway routes", key)
+	}
+	if expected != nil && !reflect.DeepEqual(combo.raw, expected) {
+		return res, fmt.Errorf("combo %s changed after planning. Rerun the replacement to review its current steps", key)
 	}
 	// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
 	// combo reference (chunks/6724.js), so normalize it the same way before
