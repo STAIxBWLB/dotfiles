@@ -155,8 +155,49 @@ func TestAIEvalCompare(t *testing.T) {
 			t.Fatalf("%v: err = %v, want exit 1", args, err)
 		}
 	}
-	entries, err := os.ReadDir(home)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("compare touched the home: %v, %v", entries, err)
+	before := snapshotTree(t, home)
+	if _, _, err := run("compare", "lab-cold", "lab-warm"); err != nil {
+		t.Fatal(err)
+	}
+	if after := snapshotTree(t, home); before != after {
+		t.Fatalf("compare changed the home:\nbefore: %s\nafter: %s", before, after)
+	}
+}
+
+func TestAIEvalCompareTextGolden(t *testing.T) {
+	home, _ := goldenEvalCompareFixture(t)
+	out, _, err := runDotForTest("--home", home, "ai", "eval", "compare", "lab-cold", "lab-warm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/golden/ai-eval-compare.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != string(want) {
+		t.Fatalf("text compare drifted from golden:\ngot:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+func TestAIEvalCompareOmitsPrivateContent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	input := filepath.Join(t.TempDir(), "private-compare.json")
+	writeCLITestFile(t, input, `{"schema":"dot.ai.eval/v1","runs":[
+		{"id":"priv-a","cache_state":"cold","cases":[{"id":"x","kind":"service","status":"pass","private":{"prompt":"secret prompt","output":"secret output","patch":"secret patch"}}]},
+		{"id":"priv-b","cache_state":"cold","cases":[{"id":"x","kind":"service","status":"pass","private":{"prompt":"secret prompt","output":"secret output","patch":"secret patch"}}]}
+	]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotTree(t, home)
+	for _, args := range [][]string{{"compare", "priv-a", "priv-b"}, {"compare", "priv-a", "priv-b", "--json"}} {
+		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "eval"}, args...)...)
+		if err != nil || strings.Contains(out, "secret") {
+			t.Fatalf("%v: private content leaked or error: %s, %v", args, out, err)
+		}
+	}
+	if after := snapshotTree(t, home); before != after {
+		t.Fatalf("compare changed the home:\nbefore: %s\nafter: %s", before, after)
 	}
 }

@@ -1,6 +1,7 @@
 package aieval
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -274,6 +275,16 @@ func TestComparePairingReasons(t *testing.T) {
 	if byKind["service"].Pairs != 1 {
 		t.Fatalf("service pairs: %+v", byKind["service"])
 	}
+	// k5 is service in the baseline and load in the candidate, k6 the
+	// reverse: each surfaces once as kind-differs under the kind it has
+	// in the baseline, never as only-* plus only-*.
+	loadReasons := map[string]string{}
+	for _, u := range byKind["load"].Unpaired {
+		loadReasons[u.ID+":"+u.Run] = u.Reason
+	}
+	if reasons["k5"] != "kind-differs" || loadReasons["k6:baseline"] != "kind-differs" || len(loadReasons) != 1 || reasons["k6"] != "" {
+		t.Fatalf("kind-differs reasons: service=%v load=%v", reasons, loadReasons)
+	}
 	if !warningCodes(report)["not-paired"] {
 		t.Fatalf("not-paired warning missing: %+v", report.Warnings)
 	}
@@ -307,6 +318,24 @@ func TestCompareAggregateTotalsOnly(t *testing.T) {
 	k := Compare(b, c).Kinds[0]
 	if k.Pairs != 0 || k.Baseline.Cases != 0 || len(k.BaselineAggregate) != 1 || len(k.CandidateAggregate) != 1 {
 		t.Fatalf("aggregate-only kind: %+v", k)
+	}
+}
+
+func TestCompareWarningsEmptyJSON(t *testing.T) {
+	// Identical known cache state, budget and served model, all cases
+	// paired: the warnings field must serialize as [], never null.
+	b, c := baseRun(), candRun()
+	c.Cases = []Case{
+		{ID: "a", Kind: "service", Status: "pass", WallSeconds: decp(2.0), InputTokens: intp(12)},
+		{ID: "b", Kind: "service", Status: "pass", WallSeconds: decp(9.0)},
+		{ID: "c", Kind: "service", Status: "pass"},
+	}
+	data, err := json.Marshal(Compare(b, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"warnings":[]`) {
+		t.Fatalf("empty warnings must encode as []: %s", data)
 	}
 }
 

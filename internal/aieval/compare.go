@@ -134,14 +134,11 @@ func (s Store) Compare(baselineID, candidateID string) (CompareReport, error) {
 	if baselineID == candidateID {
 		return CompareReport{}, errors.New("evaluation comparison needs two different run IDs. Give a baseline and a candidate")
 	}
-	accepted, err := s.loadSet(false)
+	all, err := s.load()
 	if err != nil {
 		return CompareReport{}, err
 	}
-	quarantined, err := s.loadSet(true)
-	if err != nil {
-		return CompareReport{}, err
-	}
+	accepted, quarantined := all.accepted, all.quarantined
 	baseline, err := compareSelect(accepted, quarantined, baselineID, "baseline")
 	if err != nil {
 		return CompareReport{}, err
@@ -259,6 +256,14 @@ func compareConfiguration(baseline, candidate Run) []ConfigDifference {
 	bVals, cVals := baseline.Config.fieldValues(), candidate.Config.fieldValues()
 	var diffs []ConfigDifference
 	add := func(field string, b, c any) {
+		if field == "cache_state" {
+			if s, _ := b.(string); s == "unknown" {
+				b = ""
+			}
+			if s, _ := c.(string); s == "unknown" {
+				c = ""
+			}
+		}
 		bKnown, cKnown := known(b), known(c)
 		switch {
 		case bKnown && cKnown && valuesEqual(b, c):
@@ -309,7 +314,7 @@ func configStr(r Run, pick func(*Config) string) string {
 }
 
 func compareWarnings(baseline, candidate Run, kinds []KindComparison) []CompareWarning {
-	var warnings []CompareWarning
+	warnings := []CompareWarning{}
 	add := func(code, run, detail string) {
 		warnings = append(warnings, CompareWarning{Code: code, Run: run, Detail: detail})
 	}
@@ -394,7 +399,6 @@ func compareWarnings(baseline, candidate Run, kinds []KindComparison) []CompareW
 		for _, kind := range kinds {
 			if hasFirstOutput(baseline, kind.Kind) && hasFirstOutput(candidate, kind.Kind) {
 				add("first-output-definition", "both", "first_output_definition differs or is missing on one side, so first output times are not compared for "+kind.Kind)
-				break
 			}
 		}
 	}
@@ -435,7 +439,7 @@ func compareKind(baseline, candidate Run, kind string, diffs []ConfigDifference)
 			kc.CandidateAggregate = append(kc.CandidateAggregate, total)
 		}
 	}
-	pairs, unpaired := pairCases(bCases, cCases)
+	pairs, unpaired := pairCases(bCases, cCases, baseline.Cases, candidate.Cases)
 	kc.Pairs = len(pairs)
 	kc.Unpaired = unpaired
 	for _, pair := range pairs {
@@ -521,10 +525,18 @@ func runCounts(cases []Case) RunCounts {
 
 type casePair struct{ baseline, candidate Case }
 
-func pairCases(baseline, candidate []Case) ([]casePair, []UnpairedCase) {
+func pairCases(baseline, candidate []Case, allBaseline, allCandidate []Case) ([]casePair, []UnpairedCase) {
 	byID := make(map[string]Case, len(candidate))
 	for _, c := range candidate {
 		byID[c.ID] = c
+	}
+	otherByID := make(map[string]Case, len(allCandidate))
+	for _, c := range allCandidate {
+		otherByID[c.ID] = c
+	}
+	baselineByID := make(map[string]Case, len(allBaseline))
+	for _, c := range allBaseline {
+		baselineByID[c.ID] = c
 	}
 	var pairs []casePair
 	var unpaired []UnpairedCase
@@ -532,6 +544,10 @@ func pairCases(baseline, candidate []Case) ([]casePair, []UnpairedCase) {
 	for _, b := range baseline {
 		c, found := byID[b.ID]
 		if !found {
+			if _, ok := otherByID[b.ID]; ok {
+				unpaired = append(unpaired, UnpairedCase{ID: b.ID, Run: "baseline", Reason: "kind-differs"})
+				continue
+			}
 			unpaired = append(unpaired, UnpairedCase{ID: b.ID, Run: "baseline", Reason: "only-baseline"})
 			continue
 		}
@@ -544,11 +560,11 @@ func pairCases(baseline, candidate []Case) ([]casePair, []UnpairedCase) {
 	}
 	for _, c := range candidate {
 		if !matched[c.ID] {
-			if _, claimed := byID[c.ID]; claimed {
-				// Already reported on the baseline side with a blocker reason.
-				if hasUnpaired(unpaired, c.ID) {
-					continue
-				}
+			if hasUnpaired(unpaired, c.ID) {
+				continue
+			}
+			if other, ok := baselineByID[c.ID]; ok && other.Kind != c.Kind {
+				continue // Already reported as kind-differs under the baseline kind.
 			}
 			unpaired = append(unpaired, UnpairedCase{ID: c.ID, Run: "candidate", Reason: "only-candidate"})
 		}

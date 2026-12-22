@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -227,12 +228,14 @@ func runAIEvalCompare(cmd *cobra.Command, args []string) error {
 
 func printEvalCompare(w io.Writer, report aieval.CompareReport) error {
 	fmt.Fprintf(w, "compare %s vs %s\n", evalCell(report.Baseline.ID), evalCell(report.Candidate.ID))
-	if _, err := fmt.Fprintf(w, "baseline: checksum %s, cache %s, incomplete %t\n",
-		evalCell(report.Baseline.Checksum), evalCell(report.Baseline.CacheState), report.Baseline.Incomplete); err != nil {
+	if _, err := fmt.Fprintf(w, "baseline: checksum %s, rerun_of %s, started_at %s, cache %s, incomplete %t\n",
+		evalCell(report.Baseline.Checksum), evalCell(report.Baseline.RerunOf), evalCell(report.Baseline.StartedAt),
+		evalCell(report.Baseline.CacheState), report.Baseline.Incomplete); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "candidate: checksum %s, cache %s, incomplete %t\n",
-		evalCell(report.Candidate.Checksum), evalCell(report.Candidate.CacheState), report.Candidate.Incomplete); err != nil {
+	if _, err := fmt.Fprintf(w, "candidate: checksum %s, rerun_of %s, started_at %s, cache %s, incomplete %t\n",
+		evalCell(report.Candidate.Checksum), evalCell(report.Candidate.RerunOf), evalCell(report.Candidate.StartedAt),
+		evalCell(report.Candidate.CacheState), report.Candidate.Incomplete); err != nil {
 		return err
 	}
 	if len(report.Warnings) > 0 {
@@ -272,14 +275,29 @@ func printEvalCompare(w io.Writer, report aieval.CompareReport) error {
 			kind.Pairs, kind.BothPass, kind.OnlyBaselinePass, kind.OnlyCandidatePass, kind.NeitherPass); err != nil {
 			return err
 		}
+		if _, err := fmt.Fprintf(w, "  requests baseline %s (%d rows missing), candidate %s (%d rows missing)\n",
+			intPtrText(kind.Baseline.Requests), kind.Baseline.RequestsMissing,
+			intPtrText(kind.Candidate.Requests), kind.Candidate.RequestsMissing); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "  failed_requests baseline %s (%d rows missing), candidate %s (%d rows missing)\n",
+			intPtrText(kind.Baseline.FailedRequests), kind.Baseline.FailedMissing,
+			intPtrText(kind.Candidate.FailedRequests), kind.Candidate.FailedMissing); err != nil {
+			return err
+		}
 		for _, u := range kind.Unpaired {
 			if _, err := fmt.Fprintf(w, "  unpaired %s (%s): %s\n", evalCell(u.ID), evalCell(u.Run), u.Reason); err != nil {
 				return err
 			}
 		}
-		for _, totals := range [][]aieval.Total{kind.BaselineAggregate, kind.CandidateAggregate} {
-			for _, total := range totals {
-				if _, err := fmt.Fprintf(w, "  aggregate history %s %s\n", total.Kind, evalCell(total.Category)); err != nil {
+		for _, group := range []struct {
+			run    string
+			totals []aieval.Total
+		}{{"baseline", kind.BaselineAggregate}, {"candidate", kind.CandidateAggregate}} {
+			for _, total := range group.totals {
+				if _, err := fmt.Fprintf(w, "  aggregate history %s %s category %s cases %s passed %s median_wall_seconds %s\n",
+					group.run, total.Kind, evalCell(total.Category), intPtrText(total.Cases),
+					intPtrText(total.Passed), decimalPtrText(total.MedianWallSeconds)); err != nil {
 					return err
 				}
 			}
@@ -305,6 +323,20 @@ func evalValueText(raw json.RawMessage) string {
 		return text
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+func intPtrText(value *int64) string {
+	if value == nil {
+		return "missing"
+	}
+	return strconv.FormatInt(*value, 10)
+}
+
+func decimalPtrText(value *aieval.Decimal) string {
+	if value == nil {
+		return "missing"
+	}
+	return value.String()
 }
 
 func decimalText(value *aieval.Decimal) string {
