@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
@@ -132,7 +133,7 @@ func (c Catalog) Import(path string, dryRun bool) (result ImportResult, err erro
 		} else {
 			if p.Provenance == nil {
 				p.Provenance = &Provenance{
-					SourceName: result.File, SourceSHA256: fileDigest(data),
+					SourceName: result.File, SourceSHA256: aieval.FileDigest(data),
 					ImportedAt: time.Now().UTC().Format(time.RFC3339Nano),
 				}
 			}
@@ -164,6 +165,9 @@ func (c Catalog) Import(path string, dryRun bool) (result ImportResult, err erro
 }
 
 func (c Catalog) load() ([]Profile, error) {
+	if err := c.checkDir(c.dir); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	info, err := os.Lstat(c.path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -179,7 +183,7 @@ func (c Catalog) load() ([]Profile, error) {
 		return nil, errors.New("cannot read the model profile catalog. Check its permissions")
 	}
 	doc, err := Decode(data)
-	if err != nil {
+	if err != nil || checkCrossCatalog(doc.Profiles) != nil {
 		return nil, errors.New("model profile catalog is invalid. Restore it from an export")
 	}
 	for _, p := range doc.Profiles {
@@ -247,7 +251,7 @@ func (c Catalog) checkDir(path string) error {
 
 func (c Catalog) save(profiles []Profile) error {
 	sortProfiles(profiles)
-	data, err := canonicalJSON(Document{Schema: Schema, Profiles: profiles}, true)
+	data, err := aieval.CanonicalJSON(Document{Schema: Schema, Profiles: profiles}, true)
 	if err != nil {
 		return errors.New("cannot encode the model profile catalog. Check the profile values and retry")
 	}
@@ -324,7 +328,7 @@ func (c Catalog) encode(profiles []Profile) ([]byte, error) {
 	if profiles == nil {
 		profiles = []Profile{}
 	}
-	data, err := canonicalJSON(Document{Schema: Schema, Profiles: profiles}, true)
+	data, err := aieval.CanonicalJSON(Document{Schema: Schema, Profiles: profiles}, true)
 	if err != nil {
 		return nil, errors.New("cannot encode the model profile export. Check the catalog records")
 	}

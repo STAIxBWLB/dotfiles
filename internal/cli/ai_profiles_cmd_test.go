@@ -291,17 +291,22 @@ func TestAIModelProfilesMissingValues(t *testing.T) {
 	t.Setenv("HOME", home)
 	input := filepath.Join(t.TempDir(), "profiles.json")
 	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[
-		{"id":"bare","model":"lab/model","declared":{},"variant":{}}]}`)
+		{"id":"bare","model":"lab/model","declared":{},"variant":{}},
+		{"id":"partial","model":"lab/other","declared":{"streaming":false}}]}`)
 	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "bare")
-	if err != nil || !strings.Contains(out, "locality missing") || !strings.Contains(out, "tools missing") {
+	if err != nil || !strings.Contains(out, "declared: missing") || !strings.Contains(out, "variant: missing") {
+		t.Fatalf("empty sections in text show: %s, %v", out, err)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "models", "profiles", "show", "partial")
+	if err != nil || !strings.Contains(out, "locality missing") || !strings.Contains(out, "tools missing") || !strings.Contains(out, "streaming false") {
 		t.Fatalf("missing values in text show: %s, %v", out, err)
 	}
 	jsonOut, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "bare", "--json")
-	if err != nil || strings.Contains(jsonOut, `"variant":`) {
-		t.Fatalf("empty variant should be absent in JSON: %s, %v", jsonOut, err)
+	if err != nil || strings.Contains(jsonOut, `"variant":`) || strings.Contains(jsonOut, `"declared":`) {
+		t.Fatalf("empty sections should be absent in JSON: %s, %v", jsonOut, err)
 	}
 }
 

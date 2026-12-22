@@ -96,7 +96,7 @@ func TestCanonicalExchange(t *testing.T) {
 	}
 	run := doc.Runs[0]
 	public, count := run.withoutPrivate()
-	got, err := canonicalJSON(public, false)
+	got, err := CanonicalJSON(public, false)
 	want := `{"cases":[{"category":"fix","id":"a","kind":"repository","status":"fail","wall_seconds":1.5},{"id":"b","kind":"load","status":"missing"}],"config":{"requested_model":"lab/alias","seed":0,"served_model":"lab/revision"},"id":"trial"}`
 	if err != nil || count != 1 || string(got) != want || !run.Incomplete() {
 		t.Fatalf("canonical = %s, omitted = %d, error = %v", got, count, err)
@@ -165,7 +165,7 @@ func TestPublishedExamples(t *testing.T) {
 
 func TestCanonicalDecimalRoundTrip(t *testing.T) {
 	const canonical = `{"cases":[{"first_output_seconds":0,"id":"c","kind":"load","latency_seconds":1e-6,"output_tokens_per_second":1e5,"status":"pass","wall_seconds":1e20}],"config":{"seed":9223372036854775807},"id":"r"}`
-	raw := evalJSON(`{"id":"r","checksum":"` + fileDigest([]byte(canonical)) + `","config":{"seed":9223372036854775807},"cases":[{"id":"c","kind":"load","status":"pass","first_output_seconds":-0,"wall_seconds":100000000000000000000,"latency_seconds":0.000001,"output_tokens_per_second":100000}]}`)
+	raw := evalJSON(`{"id":"r","checksum":"` + FileDigest([]byte(canonical)) + `","config":{"seed":9223372036854775807},"cases":[{"id":"c","kind":"load","status":"pass","first_output_seconds":-0,"wall_seconds":100000000000000000000,"latency_seconds":0.000001,"output_tokens_per_second":100000}]}`)
 	store := NewStore(t.TempDir())
 	path := fixtureFile(t, t.TempDir(), "numbers.json", raw)
 	summary, err := store.Import([]string{path}, false)
@@ -181,7 +181,7 @@ func TestCanonicalDecimalRoundTrip(t *testing.T) {
 		t.Fatalf("decode export = %+v, %v", doc, err)
 	}
 	digest, err := doc.Runs[0].publicDigest()
-	if err != nil || digest != fileDigest([]byte(canonical)) {
+	if err != nil || digest != FileDigest([]byte(canonical)) {
 		t.Fatalf("exported digest = %s, %v", digest, err)
 	}
 }

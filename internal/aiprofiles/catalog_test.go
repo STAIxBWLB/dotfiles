@@ -363,3 +363,72 @@ func TestConflictRollsBackEarlierRows(t *testing.T) {
 		t.Fatal("refused file reported a stored profile")
 	}
 }
+
+func TestProfileURLRefusal(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	for _, mark := range []string{"#", "/", "^", "|", "[", "]", "%"} {
+		value := "see https://fixture:mock" + mark + "part@example.test/model"
+		res, err := c.Import(writeInput(t, "input.json", profileJSON(t, "fixture", value)), false)
+		if err == nil || !strings.Contains(res.Reason, "field model") || strings.Contains(res.Reason, "mock") {
+			t.Errorf("expected a redacted URL refusal for delimiter %q", mark)
+		}
+	}
+	if !textHoldsBadURL("see https://example.test/bad%?q=mock") {
+		t.Error("malformed path hid a query")
+	}
+	for _, text := range []string{"Does it stream? Yes", "see https://example.test/a", "https://example.test/@team"} {
+		if textHoldsBadURL(text) {
+			t.Error("ordinary prose or public path refused")
+		}
+	}
+}
+
+func TestProfileSubsetReimport(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	data := []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m"},{"id":"b","model":"m","supersedes":"a"},{"id":"c","model":"m","supersedes":"b"}]}`)
+	if _, err := c.Import(writeInput(t, "all.json", data), false); err != nil {
+		t.Fatal(err)
+	}
+	part, err := c.Export([]string{"a", "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Import(writeInput(t, "part.json", part), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.path, part, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.List(); err == nil {
+		t.Fatal("accepted invalid catalog")
+	}
+}
+
+func TestProfileSharedPathCheck(t *testing.T) {
+	home := t.TempDir()
+	c := NewCatalog(home)
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, ".local")); err != nil {
+		t.Fatal(err)
+	}
+	input := writeInput(t, "input.json", profileJSON(t, "a", "m"))
+	for _, dry := range []bool{true, false} {
+		if _, err := c.Import(input, dry); err == nil {
+			t.Errorf("accepted symlink with dry-run=%t", dry)
+		}
+	}
+	if _, err := c.List(); err == nil {
+		t.Error("read through symlink")
+	}
+}
+
+func TestProfileAbsentFields(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	data := []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","aliases":[null,""],"declared":{"locality":"","reasoning_controls":[null,""]},"provenance":{"imported_at":null}}]}`)
+	if _, err := c.Import(writeInput(t, "input.json", data), false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Import(writeInput(t, "plain.json", profileJSON(t, "a", "m")), false)
+	if err != nil || len(res.Profiles) != 1 || res.Profiles[0].Outcome != "already imported" {
+		t.Fatal("absent fields changed the profile")
+	}
+}

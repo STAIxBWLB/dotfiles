@@ -1,7 +1,6 @@
 package aiprofiles
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -70,15 +68,15 @@ type Judgment struct {
 }
 
 type Observation struct {
-	Metric      string     `json:"metric"`
-	Value       *decimal   `json:"value,omitempty"`
-	Cases       *int64     `json:"cases,omitempty"`
-	Passed      *int64     `json:"passed,omitempty"`
-	Concurrency *int64     `json:"concurrency,omitempty"`
-	Scope       string     `json:"scope,omitempty"`
-	State       string     `json:"state"`
-	ObservedAt  string     `json:"observed_at,omitempty"`
-	Evidence    []Evidence `json:"evidence,omitempty"`
+	Metric      string          `json:"metric"`
+	Value       *aieval.Decimal `json:"value,omitempty"`
+	Cases       *int64          `json:"cases,omitempty"`
+	Passed      *int64          `json:"passed,omitempty"`
+	Concurrency *int64          `json:"concurrency,omitempty"`
+	Scope       string          `json:"scope,omitempty"`
+	State       string          `json:"state"`
+	ObservedAt  string          `json:"observed_at,omitempty"`
+	Evidence    []Evidence      `json:"evidence,omitempty"`
 }
 
 type Limitation struct {
@@ -97,27 +95,6 @@ type Provenance struct {
 	SourceName   string `json:"source_name,omitempty"`
 	SourceSHA256 string `json:"source_sha256,omitempty"`
 	ImportedAt   string `json:"imported_at,omitempty"`
-}
-
-// decimal mirrors aieval's shortest round-trip JSON number spelling.
-type decimal float64
-
-func (n decimal) MarshalJSON() ([]byte, error) {
-	if n == 0 {
-		return []byte("0"), nil
-	}
-	fixed := strconv.FormatFloat(float64(n), 'f', -1, 64)
-	mantissa, exponent, ok := strings.Cut(strconv.FormatFloat(float64(n), 'e', -1, 64), "e")
-	if !ok {
-		return nil, errors.New("cannot encode a non-finite profile number. Use a finite decimal value")
-	}
-	scientific := mantissa + "e" + strings.TrimPrefix(exponent, "+")
-	scientific = strings.Replace(scientific, "e-0", "e-", 1)
-	scientific = strings.Replace(scientific, "e0", "e", 1)
-	if len(scientific) < len(fixed) {
-		return []byte(scientific), nil
-	}
-	return []byte(fixed), nil
 }
 
 var (
@@ -146,7 +123,7 @@ func Decode(data []byte) (Document, error) {
 	if !json.Valid(data) {
 		return doc, errors.New("malformed model profile JSON. Check the file syntax and retry")
 	}
-	if !validSurrogates(data) {
+	if !aieval.ValidJSONSurrogates(data) {
 		return doc, errors.New("model profile JSON contains an unpaired UTF-16 surrogate escape. Correct the affected string and retry")
 	}
 	if err := aieval.CheckJSON(data, reflect.TypeFor[Document](), "model profile", Schema); err != nil {
@@ -164,6 +141,7 @@ func Decode(data []byte) (Document, error) {
 	seen := make(map[string]bool, len(doc.Profiles))
 	for i := range doc.Profiles {
 		p := &doc.Profiles[i]
+		p.normalize()
 		if err := p.validate(); err != nil {
 			return doc, fmt.Errorf("profile %d: %w", i+1, err)
 		}
@@ -171,42 +149,9 @@ func Decode(data []byte) (Document, error) {
 			return doc, fmt.Errorf("duplicate profile ID %s. Give each profile in a file a unique ID", p.ID)
 		}
 		seen[p.ID] = true
-		p.normalize()
-	}
-	if err := checkCrossCatalog(doc.Profiles); err != nil {
-		return doc, err
 	}
 	return doc, nil
 }
-
-func validSurrogates(data []byte) bool {
-	const lowStart, lowEnd = 0xdc00, 0xdfff
-	for i := 0; i < len(data); i++ {
-		if data[i] != '\\' {
-			continue
-		}
-		i++
-		if data[i] != 'u' {
-			continue
-		}
-		unit, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
-		i += 4
-		if !isSurrogate(unit) {
-			continue
-		}
-		if unit >= lowStart || i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
-			return false
-		}
-		low, _ := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
-		if low < lowStart || low > lowEnd {
-			return false
-		}
-		i += 6
-	}
-	return true
-}
-
-func isSurrogate(unit uint64) bool { return unit >= 0xd800 && unit <= 0xdfff }
 
 func (p Profile) validate() error {
 	if looksLikeCredential(p.ID) {
@@ -217,11 +162,6 @@ func (p Profile) validate() error {
 	}
 	if p.Model == "" {
 		return errors.New("profile " + p.ID + " has no model. Set model and retry")
-	}
-	for _, a := range p.Aliases {
-		if a == "" {
-			return fmt.Errorf("profile %s has an empty alias. Remove empty aliases", p.ID)
-		}
 	}
 	if dup := firstDuplicate(p.Aliases); dup != "" {
 		return fmt.Errorf("profile %s repeats an alias. List each alias once", p.ID)
@@ -453,18 +393,26 @@ func scanText(id, field string, values ...string) error {
 
 var embeddedURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'{}]+`)
 
-// textHoldsBadURL finds URLs embedded in prose, not only whole-field
-// URLs, and reports any carrying userinfo or a query. Candidate tokens
-// must parse and carry a host; bare words such as "Does it stream? Yes"
-// never match the scheme:// shape.
+// Malformed userinfo can make Parse fail or end the authority early,
+// leaving part of a credential in the path or fragment.
 func textHoldsBadURL(value string) bool {
 	for _, token := range embeddedURL.FindAllString(value, -1) {
-		u, err := url.Parse(strings.TrimRight(token, ".,;:!"))
+		u, err := url.Parse(token)
 		if err != nil || u.Host == "" {
+			if strings.ContainsAny(token, "@?") {
+				return true
+			}
 			continue
 		}
 		if u.User != nil || u.RawQuery != "" || u.ForceQuery {
 			return true
+		}
+		_, rest, _ := strings.Cut(token, "://")
+		if prefix, _, found := strings.Cut(rest, "@"); found {
+			authority, _, _ := strings.Cut(prefix, "/")
+			if strings.Contains(authority, ":") && !strings.HasPrefix(authority, "[") {
+				return true
+			}
 		}
 	}
 	return false
@@ -566,15 +514,32 @@ func variantDigest(v *Variant) string {
 	return string(sum[:])
 }
 
+func nonempty(values []string) []string {
+	values = slices.DeleteFunc(values, func(s string) bool { return s == "" })
+	if len(values) == 0 {
+		return nil
+	}
+	return values
+}
+
 func (p *Profile) normalize() {
+	p.Aliases = nonempty(p.Aliases)
 	if p.Variant != nil {
-		p.Variant.Devices = slices.DeleteFunc(p.Variant.Devices, func(s string) bool { return s == "" })
-		if len(p.Variant.Devices) == 0 {
-			p.Variant.Devices = nil
-		}
+		p.Variant.Devices = nonempty(p.Variant.Devices)
 		if reflect.ValueOf(*p.Variant).IsZero() {
 			p.Variant = nil
 		}
+	}
+	if d := p.Declared; d != nil {
+		d.InputModalities = nonempty(d.InputModalities)
+		d.OutputModalities = nonempty(d.OutputModalities)
+		d.ReasoningControls = nonempty(d.ReasoningControls)
+		if reflect.ValueOf(*d).IsZero() {
+			p.Declared = nil
+		}
+	}
+	if p.Provenance != nil && *p.Provenance == (Provenance{}) {
+		p.Provenance = nil
 	}
 }
 
@@ -585,37 +550,7 @@ func contentDigest(p Profile) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(data)), nil
-}
-
-func fileDigest(data []byte) string {
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(data))
-}
-
-func canonicalJSON(value any, indent bool) ([]byte, error) {
-	wire, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	d := json.NewDecoder(bytes.NewReader(wire))
-	d.UseNumber()
-	var normalized any
-	if err := d.Decode(&normalized); err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	e := json.NewEncoder(&out)
-	e.SetEscapeHTML(false)
-	if indent {
-		e.SetIndent("", "  ")
-	}
-	if err := e.Encode(normalized); err != nil {
-		return nil, err
-	}
-	if !indent {
-		return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
-	}
-	return out.Bytes(), nil
+	return aieval.FileDigest(data), nil
 }
 
 func sortProfiles(ps []Profile) {

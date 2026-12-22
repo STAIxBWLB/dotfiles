@@ -145,7 +145,7 @@ func Decode(data []byte, csv bool) (Document, error) {
 		if !json.Valid(data) {
 			return doc, errors.New("malformed evaluation JSON. Check the file syntax and retry")
 		}
-		if !validJSONSurrogates(data) {
+		if !ValidJSONSurrogates(data) {
 			return doc, errors.New("evaluation JSON contains an unpaired UTF-16 surrogate escape. Correct the affected string and retry")
 		}
 		if err := checkJSON(data, reflect.TypeFor[Document]()); err != nil {
@@ -176,11 +176,11 @@ func Decode(data []byte, csv bool) (Document, error) {
 	return doc, nil
 }
 
-// Valid JSON syntax still permits an unpaired surrogate escape. Check the
+// ValidJSONSurrogates rejects unpaired surrogate escapes. Check the
 // original bytes before encoding/json replaces it with U+FFFD. The caller
 // has already validated the syntax, so every backslash begins a complete
 // string escape, including in object keys.
-func validJSONSurrogates(data []byte) bool {
+func ValidJSONSurrogates(data []byte) bool {
 	const lowStart, lowEnd = 0xdc00, 0xdfff
 	for i := 0; i < len(data); i++ {
 		if data[i] != '\\' {
@@ -449,20 +449,21 @@ func (r Run) privateDigest() (string, error) {
 }
 
 func contentDigest(value any) (string, error) {
-	data, err := canonicalJSON(value, false)
+	data, err := CanonicalJSON(value, false)
 	if err != nil {
 		return "", err
 	}
-	return fileDigest(data), nil
+	return FileDigest(data), nil
 }
 
-func fileDigest(data []byte) string {
+// FileDigest returns the SHA-256 digest used in import provenance.
+func FileDigest(data []byte) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 }
 
-// Marshal through ordered JSON objects instead of Go struct field order.
+// CanonicalJSON marshals ordered objects independently of Go struct field order.
 // UseNumber preserves integer precision in the second encoding pass.
-func canonicalJSON(value any, indent bool) ([]byte, error) {
+func CanonicalJSON(value any, indent bool) ([]byte, error) {
 	wire, err := json.Marshal(value)
 	if err != nil {
 		return nil, err

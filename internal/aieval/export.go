@@ -80,7 +80,7 @@ func (s Store) Export(ids []string, quarantined, includePrivate bool) ([]byte, i
 	if len(refused) > 0 {
 		return nil, 0, fmt.Errorf("cannot preserve private-checksum quarantine for %s without private content. Add --include-private", strings.Join(refused, ", "))
 	}
-	data, err := canonicalJSON(doc, true)
+	data, err := CanonicalJSON(doc, true)
 	if err != nil {
 		return nil, 0, errors.New("cannot encode the evaluation export. Check the evaluation store records")
 	}
