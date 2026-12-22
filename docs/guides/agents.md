@@ -691,9 +691,9 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   a one-token message billed to the key. For OpenAI it lists models, so it
   cannot see an empty balance. A failed test exits nonzero and leaves the
   connection stored. Fix the cause and run `rotate` to test again.
-- `add` refuses a gateway that dot cannot show to be bound to loopback. Set
-  `shared: true` on the entry only if every client of that gateway may spend
-  the key's credits.
+- `add` and `rotate` refuse a gateway that dot cannot show to be bound to
+  loopback. Set `shared: true` on the entry only if every client of that
+  gateway may spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
   provider share the label, so entries for one provider must agree.
 - `combo set` refuses Anthropic and OpenAI targets in the combos named by

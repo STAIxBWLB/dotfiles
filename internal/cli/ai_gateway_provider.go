@@ -39,6 +39,7 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 	opts, _ := aiModelOptions(cmd)
 	key := aigateway.ProviderLabelKey(entry.Provider)
 	labeled := cmd.Name() == "add" && entry.Location != "" && key != ""
+	status := func() (aigateway.Report, error) { return m.Status(ctx, target.Name, target.Entry) }
 	var result aigateway.WriteResult
 	switch cmd.Name() {
 	case "add":
@@ -47,10 +48,9 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
-		status := func() (aigateway.Report, error) { return m.Status(ctx, target.Name, target.Entry) }
 		result, err = m.ProviderAdd(ctx, target, name, status, dry)
 	case "rotate":
-		result, err = m.ProviderRotate(ctx, target, name, dry)
+		result, err = m.ProviderRotate(ctx, target, name, status, dry)
 	case "remove":
 		result, err = m.ProviderRemove(ctx, target, name, dry)
 	}

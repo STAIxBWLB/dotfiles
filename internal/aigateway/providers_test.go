@@ -73,7 +73,7 @@ func TestProviderAddRotateRemove(t *testing.T) {
 		t.Fatalf("an existing name must point at rotate: %v", err)
 	}
 	put(t, filepath.Join(f.home, "key"), providerSecret+"-2", 0600)
-	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", false); err != nil {
+	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), providerSecret+"-2") {
@@ -118,7 +118,7 @@ func TestProviderWritesSurviveBodyEcho(t *testing.T) {
 		put(t, filepath.Join(f.dir, "echo-status"), code, 0600)
 		_, addErr := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
 		put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`, 0600)
-		_, rotateErr := f.m.ProviderRotate(t.Context(), f.t, "credits", false)
+		_, rotateErr := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
 		for _, err := range []error{addErr, rotateErr} {
 			if err == nil || strings.Contains(err.Error(), providerSecret) || !strings.Contains(err.Error(), code) {
 				t.Fatalf("HTTP %s must fail without the echoed body: %v", code, err)
@@ -151,7 +151,7 @@ func TestProviderDryRunWritesNothingAndReadsNoKey(t *testing.T) {
 		t.Fatalf("a dry run must not need the key: %v", err)
 	}
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`, 0600)
-	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", true); err != nil {
+	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", true); err != nil {
@@ -178,11 +178,42 @@ func TestProviderFailedTests(t *testing.T) {
 	}
 }
 
-func TestProviderRotateRefusesRemoteWithoutShared(t *testing.T) {
-	f, _ := providerFixture(t, `[]`)
-	f.t.Entry.URL = "https://gateway.example/v1"
-	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", false); err == nil || !strings.Contains(err.Error(), "shared: true") {
-		t.Fatalf("rotate must not send a key to a remote gateway: %v", err)
+func TestProviderRotateRefusesUnprovenBind(t *testing.T) {
+	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
+	outside := false
+	for name, tc := range map[string]struct {
+		url    string
+		report Report
+		want   string
+	}{
+		"remote":     {"https://gateway.example/v1", Report{}, "URL is not loopback"},
+		"unenrolled": {"", Report{}, "could not read the bind address"},
+		"wildcard":   {"", Report{Listen: "0.0.0.0", BindLoopback: &outside}, "bound to 0.0.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := providerFixture(t, conns)
+			if tc.url != "" {
+				f.t.Entry.URL = tc.url
+			}
+			put(t, filepath.Join(f.dir, "requests.log"), "", 0600)
+			// A read of the key source would now fail with its own message.
+			if err := os.Remove(filepath.Join(f.home, "key")); err != nil {
+				t.Fatal(err)
+			}
+			status := func() (Report, error) { return tc.report, nil }
+			_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "shared: true") || f.requests(t) != "" {
+				t.Fatalf("rotate must refuse before the key and any request: %v", err)
+			}
+			if tc.url != "" {
+				return
+			}
+			put(t, filepath.Join(f.home, "key"), providerSecret, 0600)
+			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: true}}
+			if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false); err != nil {
+				t.Fatalf("shared: true must go on: %v", err)
+			}
+		})
 	}
 }
 
@@ -250,6 +281,79 @@ func TestComboSetRefusesCloudTargetOnPrem(t *testing.T) {
 	}
 	if _, err := f.m.ComboSet(t.Context(), f.t, "cloud", []string{"anthropic/claude-x"}, false); err != nil {
 		t.Errorf("a combo outside onprem_combos may go to the cloud: %v", err)
+	}
+}
+
+// The aliases and stripped prefixes here follow the pinned release's routing,
+// and doctor and combo set judge the same target.
+func TestOnPremGuardFollowsAliasRouting(t *testing.T) {
+	const wild = `"wildcardAliases":[{"pattern":"team-a*","target":"g1/qwen"},{"pattern":"team-?","target":"openai/gpt-4o"},{"pattern":"tie-a*","target":"openai/gpt-4o"},{"pattern":"tie-*b","target":"g1/qwen"},{"pattern":"eit-*b","target":"g1/qwen"},{"pattern":"eit-a*","target":"openai/gpt-4o"}]`
+	const alias = `"modelAliases":{"smart":"openai/gpt-4o","safe":"g1/qwen","qwen":"openai/gpt-4o"}`
+	for _, tc := range []struct {
+		name, settings, target string
+		cloud                  bool
+	}{
+		{"one-character pattern beats a longer star", wild, "team-a", true},
+		{"star pattern where only it matches", wild, "team-ab", false},
+		{"first of two equal patterns, cloud", wild, "tie-ab", true},
+		{"first of two equal patterns, node", wild, "eit-ab", false},
+		{"stripped prefix, cloud alias", alias + `,"stripModelPrefix":true`, "legacy/smart", true},
+		{"stripped prefix, cloud model", alias + `,"stripModelPrefix":true`, "legacy/openai/gpt-4o", true},
+		{"stripped prefix, node alias", alias + `,"stripModelPrefix":true`, "legacy/safe", false},
+		{"node prefix is matched before stripping", alias + `,"stripModelPrefix":true`, "g2/qwen", false},
+		{"node ID is matched before stripping", alias + `,"stripModelPrefix":true`, "gpu2/qwen", false},
+		{"stripping off", alias, "legacy/smart", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true}]`)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "settings.json"), `{`+tc.settings+`}`, 0600)
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]}]`, 0600)
+			_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", tc.target}, true)
+			if refused := err != nil && strings.Contains(err.Error(), "onprem_combos"); refused != tc.cloud || !tc.cloud && err != nil {
+				t.Errorf("combo set: cloud %v, got %v", tc.cloud, err)
+			}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","`+tc.target+`"]}]`, 0600)
+			if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); (len(got) == 1) != tc.cloud {
+				t.Errorf("doctor: cloud %v, got %+v", tc.cloud, got)
+			}
+		})
+	}
+}
+
+// The key source is read between the two inventory reads, so a fake security
+// can change the gateway in that window.
+func TestProviderAddRefusesChangedInventory(t *testing.T) {
+	const old = `{"id":"old1","provider":"anthropic","name":"earlier","authType":"apikey","isActive":true,"apiKey":"x"}`
+	for name, tc := range map[string]struct {
+		later string
+		ok    bool
+	}{
+		"created":   {`[` + old + `,{"id":"old2","provider":"anthropic","name":"other","authType":"apikey","isActive":true,"apiKey":"y"}]`, false},
+		"renamed":   {`[` + strings.Replace(old, "earlier", "renamed", 1) + `]`, false},
+		"tested":    {`[` + strings.Replace(old, `"apiKey"`, `"testStatus":"active","lastTested":"2026-12-21T00:00:00Z","apiKey"`, 1) + `]`, true},
+		"unrelated": {`[` + old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true,"apiKey":"y"}]`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, status := providerFixture(t, `[`+old+`]`)
+			bin := t.TempDir()
+			t.Setenv("PATH", bin+":/bin:/usr/bin")
+			put(t, filepath.Join(bin, "later"), tc.later, 0600)
+			put(t, filepath.Join(bin, "security"), "#!/bin/sh\ncat \""+bin+"/later\" > \""+f.dir+"/connections.json\"\necho "+providerSecret+"\n", 0700)
+			f.m.platform = "darwin"
+			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyKeychain: "svc"}}
+			_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("a change outside the snapshot's names must pass: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "changed while") || strings.Contains(f.requests(t), "POST") {
+				t.Fatalf("a stale snapshot must stop the create request: %v", err)
+			}
+		})
 	}
 }
 

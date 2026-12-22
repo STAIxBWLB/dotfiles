@@ -162,25 +162,49 @@ func providerMetadata(rows []map[string]any) []any {
 	return out
 }
 
+func providerRows(rows []map[string]any, provider string) []map[string]any {
+	return slices.DeleteFunc(slices.Clone(rows), func(row map[string]any) bool { return str(row, "provider") != provider })
+}
+
+// connectionNames maps each connection ID to its name.
+func connectionNames(rows []map[string]any) map[string]string {
+	names := map[string]string{}
+	for _, row := range rows {
+		names[str(row, "id")] = str(row, "name")
+	}
+	return names
+}
+
+// checkProviderBind refuses to send a key to a gateway that dot cannot show to
+// be bound to loopback, unless the entry is shared. status reads the report the
+// bind is judged from; a remote URL settles the question without it.
+func checkProviderBind(t Target, p config.GatewayProvider, name string, status func() (Report, error)) error {
+	if p.Shared {
+		return nil
+	}
+	var report Report
+	if remoteURL(t.Entry) == "" {
+		var err error
+		if report, err = status(); err != nil {
+			return err
+		}
+	}
+	if problem := providerBindProblem(t.Entry, report); problem != "" {
+		return fmt.Errorf("the key of provider %s was not sent: %s. %s", name, problem, sharedNext)
+	}
+	return nil
+}
+
 // ProviderAdd registers a configured provider. The key goes only into the
-// body of the create request. status reads the report the bind is judged from;
-// a remote URL or shared: true settles the question without it.
+// body of the create request. See checkProviderBind for status.
 func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status func() (Report, error), dryRun bool) (WriteResult, error) {
 	res := WriteResult{Change: "provider-add-" + name, DryRun: dryRun}
 	p, err := providerEntry(t, name)
 	if err != nil {
 		return res, err
 	}
-	if !p.Shared {
-		var report Report
-		if remoteURL(t.Entry) == "" {
-			if report, err = status(); err != nil {
-				return res, err
-			}
-		}
-		if problem := providerBindProblem(t.Entry, report); problem != "" {
-			return res, fmt.Errorf("provider %s was not added: %s. %s", name, problem, sharedNext)
-		}
+	if err := checkProviderBind(t, p, name, status); err != nil {
+		return res, err
 	}
 	before, err := m.connectionRows(ctx, t)
 	if err != nil {
@@ -205,7 +229,7 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if err != nil {
 		return res, err
 	}
-	same := slices.DeleteFunc(slices.Clone(before), func(row map[string]any) bool { return str(row, "provider") != p.Provider })
+	same := providerRows(before, p.Provider)
 	if res.Snapshot, err = m.snapshot(t, res.Change, map[string]any{"connections": providerMetadata(same)}); err != nil {
 		return res, err
 	}
@@ -216,6 +240,11 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	}
 	if slices.ContainsFunc(now, named) {
 		return res, exists
+	}
+	// The gateway may rename a connection that holds the same key, so the
+	// snapshot must still name every connection of this provider.
+	if !maps.Equal(connectionNames(same), connectionNames(providerRows(now, p.Provider))) {
+		return res, fmt.Errorf("the %s connections changed while dot was preparing the request, so nothing was sent. Rerun the command to use their current state", p.Provider)
 	}
 	raw, err := m.api(ctx, t, http.MethodPost, "/api/providers", map[string]any{"provider": p.Provider, "name": name, "apiKey": key})
 	if err != nil {
@@ -236,16 +265,16 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	return res, err
 }
 
-// ProviderRotate replaces the key of a registered provider.
-func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, dryRun bool) (WriteResult, error) {
+// ProviderRotate replaces the key of a registered provider. The bind may have
+// changed since add, so it is checked again before the new key is read.
+func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, status func() (Report, error), dryRun bool) (WriteResult, error) {
 	res := WriteResult{Change: "provider-rotate-" + name, DryRun: dryRun}
 	p, err := providerEntry(t, name)
 	if err != nil {
 		return res, err
 	}
-	// A key goes to a non-loopback gateway only with shared: true (#665 Secrets).
-	if remote := remoteURL(t.Entry); remote != "" && !p.Shared {
-		return res, fmt.Errorf("the key of provider %s was not rotated: %s. Set shared: true on the entry if every client of that gateway may spend the key's credits", name, remote)
+	if err := checkProviderBind(t, p, name, status); err != nil {
+		return res, err
 	}
 	row, err := m.providerRow(ctx, t, name, []string{p.Provider})
 	if err != nil {
@@ -520,7 +549,37 @@ func (j targetJudge) steps(steps []any, seen map[string]bool) (target, provider 
 	return "", "", nil
 }
 
+// provider follows getModelInfo: nodes come first, then stripModelPrefix drops
+// a prefix no node matched and resolves the rest again.
 func (j targetJudge) provider(id string) (string, error) {
+	prefix, rest, ok := strings.Cut(id, "/")
+	if !ok {
+		return j.core(id)
+	}
+	// A cloud prefix stays refused even where stripping could lead elsewhere.
+	if p := j.qualified(id); p != "" || j.onNode(strings.TrimSpace(prefix)) {
+		return p, nil
+	}
+	settings, err := j.settings()
+	if err != nil {
+		return "", err
+	}
+	if strip, _ := settings["stripModelPrefix"].(bool); strip {
+		return j.core(rest)
+	}
+	return "", nil
+}
+
+// onNode reports whether a prefix selects a node. A node ID always does. A
+// node prefix does not while a built-in provider of that name is active.
+func (j targetJudge) onNode(prefix string) bool {
+	return slices.ContainsFunc(j.r.Nodes, func(n Node) bool {
+		return n.ID == prefix || n.Prefix == prefix && !j.active(prefix)
+	})
+}
+
+// core follows getModelInfoCore, which knows neither nodes nor stripping.
+func (j targetJudge) core(id string) (string, error) {
 	if strings.Contains(id, "/") {
 		return j.qualified(id), nil
 	}
@@ -590,15 +649,29 @@ func settingsAlias(settings map[string]any, id string) string {
 			return p + "/" + model
 		}
 	}
-	// The longest matching pattern stands for the most specific one.
-	best, target := "", ""
+	// The highest score wins, and the first entry wins a tie (3.8.55,
+	// open-sse/services/wildcardRouter.ts resolveWildcardAlias).
+	target, best, found := "", 0, false
 	for _, item := range anyList(settings["wildcardAliases"]) {
 		row, _ := item.(map[string]any)
-		raw := str(row, "pattern", "alias", "from")
+		raw, to := str(row, "pattern", "alias", "from"), str(row, "target", "model", "to")
+		if raw == "" || to == "" {
+			continue
+		}
 		pattern := strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(raw))
-		if re, err := regexp.Compile("(?i)^" + pattern + "$"); err == nil && len(raw) > len(best) && re.MatchString(id) {
-			best, target = raw, str(row, "target", "model", "to")
+		if re, err := regexp.Compile("(?i)^" + pattern + "$"); err == nil && re.MatchString(id) {
+			if score := wildcardScore(raw); !found || score > best {
+				target, best, found = to, score, true
+			}
 		}
 	}
 	return target
+}
+
+// wildcardScore follows getSpecificity in wildcardRouter.ts.
+func wildcardScore(pattern string) int {
+	length := len([]rune(pattern))
+	stars, marks := strings.Count(pattern, "*"), strings.Count(pattern, "?")
+	literal := length - stars - marks - strings.Count(pattern, "/")
+	return literal*10 - stars*50 - marks*5 + length
 }
