@@ -1,0 +1,499 @@
+package aieval
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const maxReplyBytes = 8 << 20
+
+const firstOutputDefinition = "first non-empty content, reasoning or tool-call fragment on a streamed reply"
+
+// RunOptions controls a run --send. Out receives the summary; Version is
+// the harness version the plan must bind to.
+type RunOptions struct {
+	KeepPrivate bool
+	JSON        bool
+	Out         io.Writer
+	Version     string
+	// Resolve re-resolves a gateway name to its inference URL at run
+	// time; supplied by the CLI, which owns gateway config access.
+	Resolve func(name string) (string, error)
+}
+
+type chatMessage struct {
+	Role       string        `json:"role"`
+	Content    any           `json:"content,omitempty"`
+	ToolCallID string        `json:"tool_call_id,omitempty"`
+	ToolCalls  []toolCallOut `json:"tool_calls,omitempty"`
+	Name       string        `json:"name,omitempty"`
+}
+
+type toolCallOut struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function functionCall `json:"function"`
+}
+
+type functionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type chatRequest struct {
+	Model           string        `json:"model"`
+	Messages        []chatMessage `json:"messages"`
+	Stream          bool          `json:"stream,omitempty"`
+	Seed            *int64        `json:"seed,omitempty"`
+	MaxTokens       *int64        `json:"max_tokens,omitempty"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
+	Tools           []toolSpec    `json:"tools,omitempty"`
+	ToolChoice      any           `json:"tool_choice,omitempty"`
+}
+
+type toolSpec struct {
+	Type     string       `json:"type"`
+	Function toolFunction `json:"function"`
+}
+
+type toolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+type chatReply struct {
+	Model   string `json:"model"`
+	Choices []struct {
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
+			Role      string `json:"role"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage *chatReplyUsage `json:"usage"`
+}
+
+type streamChunk struct {
+	Model   string `json:"model"`
+	Choices []struct {
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
+			Role      string `json:"role"`
+			Content   string `json:"content"`
+			Reasoning string `json:"reasoning_content"`
+			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+	} `json:"choices"`
+	Usage *chatReplyUsage `json:"usage"`
+}
+
+type chatReplyUsage struct {
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	TotalTokens         int64 `json:"total_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+}
+
+// replyOutcome is one request's classified result.
+type replyOutcome struct {
+	status       string // pass, fail, or error
+	failureType  string
+	finishReason string
+	model        string // served model reported by the reply, if any
+	gatewayModel string // X-Omniroute-Model header on a gateway route
+	content      string
+	toolCalls    []toolCallOut
+	inputTokens  *int64
+	outputTokens *int64
+	reasoning    *int64
+	cached       *int64
+	firstOutput  *decimal
+	wallSeconds  decimal
+}
+
+type executor struct {
+	client       *http.Client
+	url          string
+	key          string
+	timeout      time.Duration
+	plan         Plan
+	keepPrivate  bool
+	started      time.Time
+	totalCtx     context.Context
+	servedModels []string
+}
+
+// RunPlan executes a plan: checks it, acquires the run lock, writes the
+// journal, runs cases serially, stores the run, and removes the journal.
+// It returns nil only when every case has a result and the run stored.
+func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error {
+	store := NewStore(home)
+	if err := store.checkHome(); err != nil {
+		return err
+	}
+	if plan.Harness != opts.Version {
+		return fmt.Errorf("plan was made by harness %s but this dot is %s. Run dot ai eval plan again", plan.Harness, opts.Version)
+	}
+	if plan.KeyEnv != "" {
+		if !IsLoopback(plan.URL) && SchemeIsHTTP(plan.URL) && !plan.AllowHTTP {
+			return errors.New("plain HTTP to a non-loopback endpoint with a key requires allow_http. Set allow_http in the trial endpoint")
+		}
+	}
+	key := ""
+	if plan.KeyEnv != "" {
+		key = os.Getenv(plan.KeyEnv)
+		if key == "" {
+			return fmt.Errorf("key variable %s is not set. Set %s and retry run --send", plan.KeyEnv, plan.KeyEnv)
+		}
+	}
+	// A gateway route re-checks the name still resolves to the planned URL.
+	if err := store.checkPlanGateway(plan, opts.Resolve); err != nil {
+		return err
+	}
+	// Refuse a run ID that is stored or journaled, before any request.
+	if err := store.refuseDuplicate(plan.Trial.ID); err != nil {
+		return err
+	}
+	totalCtx, cancel := context.WithTimeout(ctx, time.Duration(*plan.Trial.TotalTimeoutSecs)*time.Second)
+	defer cancel()
+	ex := &executor{
+		client: &http.Client{Timeout: time.Duration(*plan.Trial.RequestTimeoutSecs) * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
+		url:         plan.URL,
+		key:         key,
+		timeout:     time.Duration(*plan.Trial.RequestTimeoutSecs) * time.Second,
+		plan:        plan,
+		keepPrivate: opts.KeepPrivate,
+		started:     time.Now().UTC(),
+		totalCtx:    totalCtx,
+	}
+	trialErr := store.runTrial(totalCtx, plan, ex)
+	summary, err := store.runSummary(plan.Trial.ID)
+	if err != nil {
+		if trialErr != nil {
+			return trialErr
+		}
+		return err
+	}
+	if printErr := printRunSummary(opts.Out, opts.JSON, summary); printErr != nil {
+		return printErr
+	}
+	// Exit 0 when every case has a result and the run is stored; failed
+	// cases still count as results.
+	if trialErr != nil || summary.Counts["missing"] > 0 {
+		return errors.New("trial incomplete: some cases have no result. The run is stored; check dot ai eval show")
+	}
+	return nil
+}
+
+// Preview prints what run --send would do, without making requests.
+func Preview(plan Plan, w io.Writer, asJSON bool) error {
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(PlanSummary{
+			Schema:      "dot.ai.eval.preview/v1",
+			ID:          plan.Trial.ID,
+			Route:       plan.Route,
+			Gateway:     plan.Gateway,
+			URL:         plan.URL,
+			Model:       plan.Trial.Model,
+			Harness:     plan.Harness,
+			Requests:    plan.Requests,
+			TokenBudget: plan.TokenBudget,
+			Checksum:    plan.Checksum,
+			KeyEnv:      plan.KeyEnv,
+			KeySet:      plan.KeyEnv != "" && os.Getenv(plan.KeyEnv) != "",
+		})
+	}
+	if _, err := fmt.Fprintf(w, "dry run: %d requests, %d output tokens maximum, url %s, model %s\n",
+		plan.Requests, plan.TokenBudget, plan.URL, plan.Trial.Model); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan."); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (replyOutcome, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return replyOutcome{}, errors.New("cannot encode the request")
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return replyOutcome{}, errors.New("cannot build the request")
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if e.key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+e.key)
+	}
+	start := time.Now()
+	resp, err := e.client.Do(httpReq)
+	out := replyOutcome{wallSeconds: decimal(time.Since(start).Seconds())}
+	if err != nil {
+		if isTimeoutErr(err) {
+			out.status, out.failureType = "error", "timeout"
+		} else {
+			out.status, out.failureType = "error", "connection"
+		}
+		return out, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxReplyBytes))
+		out.status, out.failureType = "error", "http-"+strconv.Itoa(resp.StatusCode)
+		return out, nil
+	}
+	if stream {
+		return e.readStream(resp, start)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))
+	if err != nil {
+		out.status, out.failureType = "error", "connection"
+		return out, nil
+	}
+	if len(data) > maxReplyBytes {
+		out.status, out.failureType = "error", "reply-too-large"
+		return out, nil
+	}
+	var reply chatReply
+	if json.Unmarshal(data, &reply) != nil || len(reply.Choices) == 0 {
+		out.status, out.failureType = "error", "invalid-reply"
+		return out, nil
+	}
+	out.finishReason = reply.Choices[0].FinishReason
+	out.model = reply.Model
+	out.gatewayModel = resp.Header.Get("X-Omniroute-Model")
+	out.content = reply.Choices[0].Message.Content
+	for _, call := range reply.Choices[0].Message.ToolCalls {
+		out.toolCalls = append(out.toolCalls, toolCallOut{
+			ID: call.ID, Type: call.Type,
+			Function: functionCall{Name: call.Function.Name, Arguments: call.Function.Arguments},
+		})
+	}
+	applyUsage(&out, reply.Usage)
+	return out, nil
+}
+
+func applyUsage(out *replyOutcome, u *chatReplyUsage) {
+	if u == nil {
+		return
+	}
+	out.inputTokens = &u.PromptTokens
+	out.outputTokens = &u.CompletionTokens
+	if u.PromptTokensDetails != nil {
+		out.cached = &u.PromptTokensDetails.CachedTokens
+	}
+	if u.CompletionTokensDetails != nil {
+		out.reasoning = &u.CompletionTokensDetails.ReasoningTokens
+	}
+}
+
+func (e *executor) readStream(resp *http.Response, start time.Time) (replyOutcome, error) {
+	out := replyOutcome{wallSeconds: decimal(time.Since(start).Seconds()), gatewayModel: resp.Header.Get("X-Omniroute-Model")}
+	tools := map[int]*toolCallOut{}
+	var content strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxReplyBytes)
+	seenFirst := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "[DONE]" {
+			break
+		}
+		var chunk streamChunk
+		if json.Unmarshal([]byte(payload), &chunk) != nil {
+			continue
+		}
+		if chunk.Model != "" {
+			out.model = chunk.Model
+		}
+		if chunk.Usage != nil {
+			applyUsage(&out, chunk.Usage)
+		}
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				out.finishReason = choice.FinishReason
+			}
+			d := choice.Delta
+			if d.Content != "" || d.Reasoning != "" || len(d.ToolCalls) > 0 {
+				if !seenFirst {
+					seenFirst = true
+					fo := decimal(time.Since(start).Seconds())
+					out.firstOutput = &fo
+				}
+			}
+			content.WriteString(d.Content)
+			for _, call := range d.ToolCalls {
+				entry, ok := tools[call.Index]
+				if !ok {
+					entry = &toolCallOut{Type: "function"}
+					tools[call.Index] = entry
+				}
+				if call.ID != "" {
+					entry.ID = call.ID
+				}
+				if call.Function.Name != "" {
+					entry.Function.Name = call.Function.Name
+				}
+				entry.Function.Arguments += call.Function.Arguments
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		out.status, out.failureType = "error", "connection"
+		return out, nil
+	}
+	if out.finishReason == "" && out.model == "" && content.Len() == 0 && len(tools) == 0 {
+		out.status, out.failureType = "error", "invalid-reply"
+		return out, nil
+	}
+	out.content = content.String()
+	indices := make([]int, 0, len(tools))
+	for i := range tools {
+		indices = append(indices, i)
+	}
+	sort.Ints(indices)
+	for _, i := range indices {
+		out.toolCalls = append(out.toolCalls, *tools[i])
+	}
+	return out, nil
+}
+
+func isTimeoutErr(err error) bool {
+	var netErr interface{ Timeout() bool }
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+func (e *executor) redact(text string) string {
+	if e.key == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, e.key, "[key redacted]")
+}
+
+// caseResult builds the stored Case for one trial case.
+func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcome) Case {
+	c := Case{
+		ID: tc.ID, Kind: "service", Category: tc.Category,
+		FinishReason: lastFinish(outs), Requests: ptrInt64(int64(len(outs))),
+	}
+	if len(outs) == 1 {
+		applyOutcome(&c, outs[0])
+	} else if len(outs) == 2 {
+		// Tool case: one row, requests 2, summed tokens and wall time.
+		c.WallSeconds = ptrDecimal(decimal(0))
+		for _, o := range outs {
+			*c.WallSeconds += o.wallSeconds
+			if o.status == "error" {
+				c.Status, c.FailureType = "error", o.failureType
+			}
+		}
+		if c.Status == "" {
+			c.Status = "pass"
+		}
+		sumInt := func(f func(replyOutcome) *int64) *int64 {
+			var total int64
+			seen := false
+			for _, o := range outs {
+				if v := f(o); v != nil {
+					total += *v
+					seen = true
+				}
+			}
+			if !seen {
+				return nil
+			}
+			return &total
+		}
+		c.InputTokens = sumInt(func(o replyOutcome) *int64 { return o.inputTokens })
+		c.OutputTokens = sumInt(func(o replyOutcome) *int64 { return o.outputTokens })
+		c.ReasoningTokens = sumInt(func(o replyOutcome) *int64 { return o.reasoning })
+		c.CachedTokens = sumInt(func(o replyOutcome) *int64 { return o.cached })
+	}
+	if e.keepPrivate && len(prompts) > 0 {
+		c.Private = &Private{Prompt: e.redact(prompts[len(prompts)-1])}
+	}
+	return c
+}
+
+func applyOutcome(c *Case, o replyOutcome) {
+	c.Status = o.status
+	c.FailureType = o.failureType
+	c.WallSeconds = ptrDecimal(o.wallSeconds)
+	c.InputTokens, c.OutputTokens = o.inputTokens, o.outputTokens
+	c.ReasoningTokens, c.CachedTokens = o.reasoning, o.cached
+	c.FirstOutputSeconds = o.firstOutput
+}
+
+func lastFinish(outs []replyOutcome) string {
+	if len(outs) == 0 {
+		return ""
+	}
+	return outs[len(outs)-1].finishReason
+}
+
+func ptrInt64(v int64) *int64 { return &v }
+
+func ptrDecimal(v decimal) *decimal { return &v }
+
+func containsAll(text string, needles []string) bool {
+	for _, n := range needles {
+		if !strings.Contains(text, n) {
+			return false
+		}
+	}
+	return true
+}
+
+func jsonEqual(a, b json.RawMessage) bool {
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return false
+	}
+	return reflect.DeepEqual(av, bv)
+}

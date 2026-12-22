@@ -254,6 +254,11 @@ func CheckJSON(raw json.RawMessage, schema reflect.Type, noun, schemaName string
 			}
 		}
 	case reflect.Slice:
+		if schema.Elem().Kind() == reflect.Uint8 {
+			// json.RawMessage: any JSON value is structurally valid;
+			// the field's own validation decides what it may hold.
+			return nil
+		}
 		var list []json.RawMessage
 		if err := json.Unmarshal(raw, &list); err != nil {
 			return errors.New(noun + " JSON expected an array. Check the " + schemaName + " field types")

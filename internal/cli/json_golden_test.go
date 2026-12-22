@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -37,6 +38,7 @@ import (
 //	@HOME@    the fixture's temp HOME prefix
 //	@ROOT@    the fixture's temp workspace-root prefix
 //	@MACHINE@ the whole machineNames array, collapsed to one element
+//	@CHECKSUM@ the plan checksum value, bound to the plan's random token
 //
 // @MACHINE@ is a concession, not a preference. syncer.MachineNames() reads
 // os.Hostname() and, on darwin, shells out to scutil, so both its values and
@@ -115,6 +117,9 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval import", args: []string{"ai", "eval", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenEvalInputFixture},
 		{surface: "ai eval show", args: []string{"ai", "eval", "show", "fixture-run", "--json"}, fixture: goldenEvalStoreFixture},
 		{surface: "ai eval compare", args: []string{"ai", "eval", "compare", "lab-cold", "lab-warm", "--json"}, fixture: goldenEvalCompareFixture},
+		{surface: "ai eval plan", args: []string{"ai", "eval", "plan", "@ROOT@", "--output", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalTrialFixture},
+		{surface: "ai eval run", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalPlanFixture},
+		{surface: "ai eval status", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalTrialFixture},
 		{surface: "ai models profiles import", args: []string{"ai", "models", "profiles", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenProfilesInputFixture},
 		{surface: "ai models profiles list", args: []string{"ai", "models", "profiles", "list", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles show", args: []string{"ai", "models", "profiles", "show", "lab-a", "--json"}, fixture: goldenProfilesStoreFixture},
@@ -511,9 +516,7 @@ func TestJSONGoldens(t *testing.T) {
 			// the developer's project settings without changing the process cwd.
 			tc.args = append([]string{}, tc.args...)
 			for i, arg := range tc.args {
-				if arg == "@ROOT@" {
-					tc.args[i] = root
-				}
+				tc.args[i] = strings.ReplaceAll(arg, "@ROOT@", root)
 			}
 			out, errOut, err := runGoldenSurface(tc)
 			if tc.wantExit != 0 {
@@ -595,6 +598,13 @@ func normalizeGolden(raw, home, root string) string {
 		if p.path != "" {
 			raw = strings.ReplaceAll(raw, p.path, p.token)
 		}
+	}
+	// The plan checksum binds the plan's random prefix token, which has
+	// no seed seam; its format stays protected, its value does not. Only
+	// plan summary and preview documents carry that checksum; run checksums
+	// computed at import stay fully protected.
+	if strings.Contains(raw, `"dot.ai.eval.plan.summary/v1"`) || strings.Contains(raw, `"dot.ai.eval.preview/v1"`) {
+		raw = regexp.MustCompile(`"checksum":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"checksum":"@CHECKSUM@"`)
 	}
 	return normalizeMachineNames(raw)
 }

@@ -257,11 +257,13 @@ Dot-owned state trees:
   the command text and its output never reach the report, its JSON, the
   state or a log. The command never edits agent configs, or writes or
   backs up the map, env files or OpenCode key file.
-- `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records and
-  quarantine data outside the backup and sync sets, with owner-only files
-  and directories. Only `dot ai eval import` writes the store. Dry runs,
-  show, compare and export leave it untouched. Export writes only its explicit
-  `--output` file when supplied and omits private case content by default.
+- `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records,
+  run journals, and quarantine data outside the backup and sync sets, with
+  owner-only files and directories. `dot ai eval import` and `dot ai eval
+  run --send` (and its `--close` recovery) write the store. Dry runs,
+  plan, status, show, compare and export leave it untouched. Export writes
+  only its explicit `--output` file when supplied and omits private case
+  content by default.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only
   `dot ai models profiles import` writes the catalog. Dry runs, list, show

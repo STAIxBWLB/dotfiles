@@ -1,0 +1,280 @@
+package aieval
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// executeCase runs one trial case. The second return value reports a
+// served-identity stop: the trial must not send further requests.
+func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, bool) {
+	switch tc.Kind {
+	case "text":
+		return e.runTextLike(ctx, tc, false)
+	case "stream":
+		return e.runTextLike(ctx, tc, true)
+	case "structured":
+		return e.runStructured(ctx, tc)
+	case "tool":
+		return e.runTool(ctx, tc)
+	case "retrieval":
+		return e.runRetrieval(ctx, tc)
+	}
+	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "invalid-reply"}, false
+}
+
+func (e *executor) coldPrefix(caseID string) string {
+	return fmt.Sprintf("cold-%s-%s", e.plan.RandomToken, caseID)
+}
+
+func (e *executor) baseRequest(tc TrialCase, stream bool) chatRequest {
+	return chatRequest{
+		Model:           e.plan.Trial.Model,
+		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID) + "\n" + tc.Prompt}},
+		Stream:          stream,
+		Seed:            e.plan.Trial.Seed,
+		MaxTokens:       e.plan.Trial.MaxOutputTokens,
+		ReasoningEffort: e.plan.Trial.ReasoningEffort,
+	}
+}
+
+func (e *executor) checkIdentity(out *replyOutcome) bool {
+	// A reply reporting no model is unknown; one outside accept_served
+	// is not accepted. Both stop the trial. On a gateway route, a
+	// present X-Omniroute-Model header is checked the same way.
+	if out.status == "error" {
+		return false
+	}
+	if out.model != "" {
+		e.servedModels = append(e.servedModels, out.model)
+	}
+	for _, name := range []string{out.model, out.gatewayModel} {
+		if name == "" {
+			continue
+		}
+		accepted := false
+		for _, want := range e.plan.Trial.AcceptServed {
+			if want == name {
+				accepted = true
+			}
+		}
+		if !accepted {
+			out.status, out.failureType = "error", "served-not-accepted"
+			return true
+		}
+	}
+	if out.model == "" && out.gatewayModel == "" {
+		out.status, out.failureType = "error", "served-unknown"
+		return true
+	}
+	return false
+}
+
+func (e *executor) runTextLike(ctx context.Context, tc TrialCase, stream bool) (Case, bool) {
+	out, err := e.request(ctx, e.baseRequest(tc, stream), stream)
+	if err != nil {
+		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
+	}
+	if out.status == "error" {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), false
+	}
+	if bad := e.checkIdentity(&out); bad {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), true
+	}
+	if containsAll(out.content, tc.ExpectContains) {
+		out.status = "pass"
+	} else {
+		out.status = "fail"
+	}
+	c := e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out})
+	if e.keepPrivate {
+		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(out.content)}
+	}
+	return c, false
+}
+
+func (e *executor) runStructured(ctx context.Context, tc TrialCase) (Case, bool) {
+	out, err := e.request(ctx, e.baseRequest(tc, false), false)
+	if err != nil {
+		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
+	}
+	if out.status == "error" {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), false
+	}
+	if bad := e.checkIdentity(&out); bad {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), true
+	}
+	trimmed := strings.TrimSpace(out.content)
+	if !json.Valid([]byte(trimmed)) {
+		out.status, out.failureType = "fail", "invalid-reply"
+	} else if jsonEqual(json.RawMessage(trimmed), tc.ExpectJSON) {
+		out.status = "pass"
+	} else {
+		out.status = "fail"
+	}
+	c := e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out})
+	if e.keepPrivate {
+		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(out.content)}
+	}
+	return c, false
+}
+
+func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
+	req := e.baseRequest(tc, false)
+	req.Tools = []toolSpec{{
+		Type:     "function",
+		Function: toolFunction{Name: tc.Tool.Name, Description: tc.Tool.Description, Parameters: tc.Tool.Parameters},
+	}}
+	req.ToolChoice = map[string]any{"type": "function", "function": map[string]any{"name": tc.Tool.Name}}
+	first, err := e.request(ctx, req, false)
+	if err != nil {
+		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
+	}
+	if first.status == "error" {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
+	}
+	if bad := e.checkIdentity(&first); bad {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), true
+	}
+	if len(first.toolCalls) != 1 || first.toolCalls[0].Function.Name != tc.Tool.Name ||
+		!jsonEqual(json.RawMessage(first.toolCalls[0].Function.Arguments), tc.ExpectArgs) {
+		first.status = "fail"
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
+	}
+	// Second request: dot plays the tool host and reports the result.
+	call := first.toolCalls[0]
+	follow := chatRequest{
+		Model: e.plan.Trial.Model,
+		Messages: []chatMessage{
+			{Role: "user", Content: e.coldPrefix(tc.ID) + "\n" + tc.Prompt},
+			{Role: "assistant", ToolCalls: []toolCallOut{call}},
+			{Role: "tool", ToolCallID: call.ID, Name: tc.Tool.Name, Content: tc.ToolResult},
+		},
+		Seed:            e.plan.Trial.Seed,
+		MaxTokens:       e.plan.Trial.MaxOutputTokens,
+		ReasoningEffort: e.plan.Trial.ReasoningEffort,
+	}
+	second, err := e.request(ctx, follow, false)
+	if err != nil {
+		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
+	}
+	if second.status == "error" {
+		second.status = "error"
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), false
+	}
+	if bad := e.checkIdentity(&second); bad {
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), true
+	}
+	if containsAll(second.content, tc.ExpectContains) {
+		first.status, second.status = "pass", "pass"
+	} else {
+		first.status, second.status = "fail", "fail"
+	}
+	return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), false
+}
+
+var fillerWords = []string{
+	"alpha", "bravo", "cedar", "delta", "ember", "fable", "grove", "harbor", "iris", "juniper",
+	"kelp", "lumen", "maple", "nova", "onyx", "pilot", "quartz", "river", "solar", "tundra",
+	"urban", "velvet", "willow", "xenon", "yonder", "zephyr", "amber", "breeze", "copper", "drift",
+	"echo", "flint", "grain", "hollow", "ivory", "jasper", "karma", "lagoon", "meadow", "north",
+	"ocean", "prairie", "quartet", "ridge", "sable", "timber", "umber", "vapor", "walnut", "xenial",
+	"yield", "zenith", "anchor", "birch", "cliff", "dune", "elm", "fern", "glacier", "haven",
+}
+
+// retrievalPrompt builds a deterministic filler prompt with the needle
+// placed at depth_percent of the filler words.
+func retrievalPrompt(tc TrialCase) string {
+	total := int(*tc.FillerWords)
+	pos := int(float64(total) * float64(*tc.DepthPercent) / 100.0)
+	if pos > total {
+		pos = total
+	}
+	var b bytes.Buffer
+	for i := 0; i < total; i++ {
+		if i == pos {
+			b.WriteString(tc.Needle + " ")
+		}
+		b.WriteString(fillerWords[i%len(fillerWords)] + " ")
+	}
+	if pos == total {
+		b.WriteString(tc.Needle + " ")
+	}
+	return strings.TrimSpace(b.String()) + "\n" + tc.Question
+}
+
+func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, bool) {
+	prompt := retrievalPrompt(tc)
+	req := chatRequest{
+		Model:           e.plan.Trial.Model,
+		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID) + "\n" + prompt}},
+		Seed:            e.plan.Trial.Seed,
+		MaxTokens:       e.plan.Trial.MaxOutputTokens,
+		ReasoningEffort: e.plan.Trial.ReasoningEffort,
+	}
+	out, err := e.request(ctx, req, false)
+	if err != nil {
+		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
+	}
+	if out.status == "error" {
+		return e.caseResult(tc, []string{prompt}, []replyOutcome{out}), false
+	}
+	if bad := e.checkIdentity(&out); bad {
+		return e.caseResult(tc, []string{prompt}, []replyOutcome{out}), true
+	}
+	if containsAll(out.content, tc.ExpectContains) {
+		out.status = "pass"
+	} else {
+		out.status = "fail"
+	}
+	c := e.caseResult(tc, []string{prompt}, []replyOutcome{out})
+	if e.keepPrivate {
+		c.Private = &Private{Prompt: e.redact(prompt), Output: e.redact(out.content)}
+	}
+	return c, false
+}
+
+// runSummary prints a one-line outcome for a stored run after a run.
+func (s Store) runSummary(id string) (RunSummary, error) {
+	runs, err := s.Show(id, false)
+	if err != nil || len(runs) == 0 {
+		return RunSummary{}, errors.New("cannot read the stored run summary")
+	}
+	r := runs[0].Run
+	counts := map[string]int{}
+	for _, c := range r.Cases {
+		counts[c.Status]++
+	}
+	return RunSummary{ID: r.ID, Counts: counts, Cases: len(r.Cases)}, nil
+}
+
+type RunSummary struct {
+	ID     string
+	Counts map[string]int
+	Cases  int
+}
+
+func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
+	if asJSON {
+		type countsJSON struct {
+			Schema string         `json:"schema"`
+			ID     string         `json:"id"`
+			Counts map[string]int `json:"counts"`
+			Cases  int            `json:"cases"`
+		}
+		return json.NewEncoder(w).Encode(countsJSON{Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases})
+	}
+	parts := []string{}
+	for _, status := range []string{"pass", "fail", "error", "missing", "skipped"} {
+		if n := s.Counts[status]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", status, n))
+		}
+	}
+	_, err := fmt.Fprintf(w, "run %s: %s (%d cases)\n", s.ID, strings.Join(parts, ", "), s.Cases)
+	return err
+}

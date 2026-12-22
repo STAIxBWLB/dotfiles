@@ -1,0 +1,161 @@
+package cli
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
+)
+
+const goldenTrialJSON = `{
+  "schema": "dot.ai.eval.trial/v1",
+  "id": "golden-run",
+  "cache_state": "cold",
+  "endpoint": {"url": "http://127.0.0.1:9/v1"},
+  "model": "golden/model",
+  "accept_served": ["golden/model"],
+  "max_output_tokens": 64,
+  "seed": 1,
+  "request_timeout_seconds": 5,
+  "total_timeout_seconds": 30,
+  "cases": [
+    {"id": "echo", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}
+  ]
+}`
+
+func goldenEvalTrialFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	root = filepath.Join(t.TempDir(), "trial.json")
+	writeCLITestFile(t, root, goldenTrialJSON)
+	return home, root
+}
+
+func goldenEvalPlanFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalTrialFixture(t)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
+func TestAIEvalPlanStatusAndPreviewSendNothing(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"golden/model","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"hello"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	trialPath := filepath.Join(t.TempDir(), "trial.json")
+	trial := strings.Replace(goldenTrialJSON, "http://127.0.0.1:9/v1", srv.URL+"/v1", 1)
+	writeCLITestFile(t, trialPath, trial)
+	planPath := trialPath + "-plan.json"
+	out, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trialPath, "--output", planPath, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary aieval.PlanSummary
+	if err := json.Unmarshal([]byte(out), &summary); err != nil {
+		t.Fatalf("plan --json: %v\n%s", err, out)
+	}
+	if summary.Schema != "dot.ai.eval.plan.summary/v1" || summary.Requests != 1 || summary.TokenBudget != 64 || summary.URL != srv.URL+"/v1" {
+		t.Fatalf("plan summary = %+v", summary)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("plan made %d requests", hits.Load())
+	}
+	// run without --send previews and sends nothing.
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath); err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("preview made %d requests", hits.Load())
+	}
+	// status on a home with no journals is an empty list.
+	out, _, err = runDotForTest("--home", home, "ai", "eval", "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report aieval.StatusReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("status --json: %v\n%s", err, out)
+	}
+	if report.Schema != "dot.ai.eval.status/v1" || len(report.Entries) != 0 {
+		t.Fatalf("status report = %+v", report)
+	}
+	if _, err := os.Stat(planPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAIEvalRunSendStoresPass(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("no key_env in trial, but Authorization was sent")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"golden/model","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"hello there"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	trialPath := filepath.Join(t.TempDir(), "trial.json")
+	trial := strings.Replace(goldenTrialJSON, "http://127.0.0.1:9/v1", srv.URL+"/v1", 1)
+	writeCLITestFile(t, trialPath, trial)
+	planPath := trialPath + "-plan.json"
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trialPath, "--output", planPath); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath, "--send", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary struct {
+		Schema string         `json:"schema"`
+		ID     string         `json:"id"`
+		Counts map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal([]byte(out), &summary); err != nil {
+		t.Fatalf("run --json: %v\n%s", err, out)
+	}
+	if summary.Schema != "dot.ai.eval.run/v1" || summary.ID != "golden-run" || summary.Counts["pass"] != 1 {
+		t.Fatalf("run summary = %+v", summary)
+	}
+	// The stored run is visible via show and the journal is gone.
+	out, _, err = runDotForTest("--home", home, "ai", "eval", "show", "golden-run", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"golden-run"`) || !strings.Contains(out, `"pass"`) {
+		t.Fatalf("show output missing run:\n%s", out)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "eval", "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report aieval.StatusReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Entries) != 0 {
+		t.Fatalf("journal remains after a completed run: %+v", report.Entries)
+	}
+	// A second run of the same plan is refused.
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath, "--send"); err == nil {
+		t.Fatal("second run of the same plan was accepted")
+	}
+}

@@ -1,0 +1,347 @@
+package aieval
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
+)
+
+const journalDir = "journal"
+
+// journalState is the on-disk record of an in-flight run. It lives
+// outside the accepted and quarantined sets, owner-only, and is
+// written before the first request and after each case.
+type journalState struct {
+	PlanID      string    `json:"plan_id"`
+	Checksum    string    `json:"checksum"`
+	Harness     string    `json:"harness_version"`
+	StartedAt   time.Time `json:"started_at"`
+	Cases       []Case    `json:"cases"`
+	FinishedIDs []string  `json:"finished_ids"`
+	KeepPrivate bool      `json:"keep_private"`
+	Served      []string  `json:"served,omitempty"`
+	Plan        Plan      `json:"plan"`
+}
+
+func (s Store) journalPath(id string) string {
+	return filepath.Join(s.dir, journalDir, id+".json")
+}
+
+func (s Store) runLockDir(id string) string {
+	return filepath.Join(s.dir, journalDir, "."+id+".lock")
+}
+
+// RefuseDuplicate refuses a run ID that is already stored or journaled.
+func (s Store) RefuseDuplicate(id string) error { return s.refuseDuplicate(id) }
+
+// refuseDuplicate refuses a run ID that is already stored or journaled.
+func (s Store) refuseDuplicate(id string) error {
+	if _, err := os.Stat(s.journalPath(id)); err == nil {
+		return fmt.Errorf("run %s already has a journal. Run dot ai eval status and close it with run --close first", id)
+	}
+	loaded, err := s.load()
+	if err != nil {
+		return err
+	}
+	if _, ok := loaded.accepted[id]; ok {
+		return fmt.Errorf("run %s is already stored. A plan runs once; write a new trial with a new id and rerun_of if it repeats the original", id)
+	}
+	if _, ok := loaded.quarantined[id]; ok {
+		return fmt.Errorf("run %s is already stored (quarantined). Write a new trial with a new id", id)
+	}
+	return nil
+}
+
+// checkPlanGateway re-resolves the gateway name at run time through
+// the supplied resolver and refuses when the URL moved.
+func (s Store) checkPlanGateway(plan Plan, resolve func(name string) (string, error)) error {
+	if resolve == nil || plan.Route != "gateway" || plan.Gateway == "" {
+		return nil
+	}
+	url, err := resolve(plan.Gateway)
+	if err != nil {
+		return fmt.Errorf("gateway %s no longer resolves: %w", plan.Gateway, err)
+	}
+	if url != plan.URL {
+		return fmt.Errorf("gateway %s now resolves to %s, not the planned %s. Run dot ai eval plan again", plan.Gateway, url, plan.URL)
+	}
+	return nil
+}
+
+func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) error {
+	id := plan.Trial.ID
+	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
+		return err
+	}
+	release, err := fileutil.AcquirePIDLock(s.runLockDir(id), fileutil.LockOptions{Label: "another trial with this run id is running"})
+	if err != nil {
+		if errors.Is(err, fileutil.ErrLockHeld) {
+			return fmt.Errorf("run %s is already running. Wait for it to finish or use a new trial id", id)
+		}
+		return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
+	}
+	defer release()
+	state := journalState{
+		PlanID:      id,
+		Checksum:    plan.Checksum,
+		Harness:     plan.Harness,
+		StartedAt:   ex.started,
+		KeepPrivate: ex.keepPrivate,
+		Plan:        plan,
+	}
+	if err := s.writeJournal(state); err != nil {
+		return err
+	}
+	cases := make([]Case, 0, len(plan.Trial.Cases))
+	stopEarly := false
+	for _, tc := range plan.Trial.Cases {
+		if stopEarly || ctx.Err() != nil {
+			cases = append(cases, Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"})
+			state.FinishedIDs = append(state.FinishedIDs, tc.ID)
+			continue
+		}
+		result, identityBad := ex.executeCase(ctx, tc)
+		cases = append(cases, result)
+		state.Cases = append(state.Cases, result)
+		state.FinishedIDs = append(state.FinishedIDs, tc.ID)
+		state.Served = append([]string(nil), ex.servedModels...)
+		if err := s.writeJournal(state); err != nil {
+			return err
+		}
+		if identityBad {
+			stopEarly = true
+		}
+	}
+	run := buildRun(plan, state, cases)
+	if err := s.storeRun(plan, run); err != nil {
+		return err
+	}
+	_ = os.Remove(s.journalPath(id))
+	// A stop or a timeout still stores the run; the caller decides the
+	// exit code from the missing-case count.
+	_ = stopEarly
+	return nil
+}
+
+func buildRun(plan Plan, state journalState, cases []Case) Run {
+	trial := plan.Trial
+	resolved := ResolvedTrial{Trial: trial, Route: plan.Route, Target: plan.Gateway, URL: plan.URL}
+	run := Run{
+		ID:         trial.ID,
+		RerunOf:    trial.RerunOf,
+		CacheState: trial.CacheState,
+		StartedAt:  state.StartedAt.Format(time.RFC3339Nano),
+		Config:     resolved.ConfigForRun(plan.Harness),
+		Cases:      cases,
+	}
+	if run.Config != nil {
+		run.Config.FirstOutputDefinition = firstOutputDefinition
+		if len(state.Served) > 0 {
+			requests := int64(0)
+			for _, c := range cases {
+				if c.Requests != nil {
+					requests += *c.Requests
+				}
+			}
+			same := true
+			for _, m := range state.Served[1:] {
+				if m != state.Served[0] {
+					same = false
+				}
+			}
+			if same && int64(len(state.Served)) == requests {
+				run.Config.ServedModel = state.Served[0]
+			}
+		}
+	}
+	run.Totals = computeTotals(cases)
+	return run
+}
+
+func computeTotals(cases []Case) []Total {
+	groups := map[string]*int64{}
+	passed := map[string]*int64{}
+	for _, c := range cases {
+		key := "service\x00" + c.Category
+		if groups[key] == nil {
+			var n int64
+			groups[key] = &n
+			var p int64
+			passed[key] = &p
+		}
+		*groups[key]++
+		if c.Status == "pass" {
+			*passed[key]++
+		}
+	}
+	var totals []Total
+	for key := range groups {
+		_, category, _ := strings.Cut(key, "\x00")
+		totals = append(totals, Total{Kind: "service", Category: category, Cases: groups[key], Passed: passed[key]})
+	}
+	return totals
+}
+
+func (s Store) writeJournal(state journalState) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return errors.New("cannot encode the evaluation journal")
+	}
+	if err := os.WriteFile(s.journalPath(state.PlanID), append(data, '\n'), 0600); err != nil {
+		return errors.New("cannot write the evaluation journal. Check the evaluation store permissions")
+	}
+	return os.Chmod(s.journalPath(state.PlanID), 0600)
+}
+
+// storeRun stores the finished run as accepted via the import path,
+// with provenance naming the plan file and its checksum. The
+// provenance is preset so the import path keeps it as recorded.
+func (s Store) storeRun(plan Plan, run Run) error {
+	run.Provenance = &Provenance{SourceName: plan.ProvenanceName, SourceSHA256: plan.Checksum}
+	doc := Document{Schema: Schema, Runs: []Run{run}}
+	data, err := CanonicalJSON(doc, true)
+	if err != nil {
+		return errors.New("cannot encode the finished run")
+	}
+	// Import by value through a temp file so classification, checksum
+	// and quarantine rules stay single-sourced.
+	tmp, err := os.CreateTemp("", "dot-ai-eval-run-*.json")
+	if err != nil {
+		return errors.New("cannot stage the finished run for import")
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return errors.New("cannot stage the finished run for import")
+	}
+	if err := tmp.Close(); err != nil {
+		return errors.New("cannot stage the finished run for import")
+	}
+	summary, err := s.Import([]string{tmpPath}, false)
+	if err != nil || len(summary.Files) != 1 || summary.Files[0].Outcome != "applied" {
+		return errors.New("cannot store the finished run. Check dot ai eval status and retry")
+	}
+	return nil
+}
+
+type StatusEntry struct {
+	ID        string `json:"id"`
+	State     string `json:"state"` // "running" or "interrupted"
+	Finished  int    `json:"finished"`
+	Total     int    `json:"total"`
+	StartedAt string `json:"started_at"`
+}
+
+type StatusReport struct {
+	Schema  string        `json:"schema"`
+	Entries []StatusEntry `json:"entries"`
+}
+
+// Status lists journal entries. A journal whose lock is held is
+// running; one with no holder is interrupted.
+func (s Store) Status(id string) ([]StatusEntry, error) {
+	dir := filepath.Join(s.dir, journalDir)
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("cannot list evaluation journals. Check the evaluation store permissions")
+	}
+	var out []StatusEntry
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || !validID.MatchString(strings.TrimSuffix(name, ".json")) {
+			continue
+		}
+		runID := strings.TrimSuffix(name, ".json")
+		if id != "" && id != runID {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, errors.New("cannot read an evaluation journal. Check the evaluation store permissions")
+		}
+		var state journalState
+		if json.Unmarshal(data, &state) != nil {
+			return nil, errors.New("cannot read an evaluation journal. Check its contents")
+		}
+		running := lockHeld(s.runLockDir(runID))
+		st := "interrupted"
+		if running {
+			st = "running"
+		}
+		out = append(out, StatusEntry{
+			ID:        runID,
+			State:     st,
+			Finished:  len(state.FinishedIDs),
+			Total:     len(state.Plan.Trial.Cases),
+			StartedAt: state.StartedAt.Format(time.RFC3339Nano),
+		})
+	}
+	return out, nil
+}
+
+func lockHeld(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "lock.pid"))
+	return err == nil
+}
+
+// CloseRun finalizes an interrupted run from its journal without
+// sending anything: finished cases are kept, the rest are missing.
+// Idempotent: if the store already holds a run with the same
+// checksum, only the journal is removed.
+func (s Store) CloseRun(plan Plan) error {
+	id := plan.Trial.ID
+	data, err := os.ReadFile(s.journalPath(id))
+	if os.IsNotExist(err) {
+		return fmt.Errorf("no journal for run %s. Nothing to close", id)
+	}
+	if err != nil {
+		return errors.New("cannot read the evaluation journal. Check the evaluation store permissions")
+	}
+	var state journalState
+	if json.Unmarshal(data, &state) != nil || state.Checksum != plan.Checksum {
+		return errors.New("journal does not match the plan. Run dot ai eval plan again and close with the new plan")
+	}
+	loaded, err := s.load()
+	if err != nil {
+		return err
+	}
+	if existing, ok := loaded.accepted[id]; ok && existing.Checksum == state.Checksum {
+		_ = os.Remove(s.journalPath(id))
+		return nil
+	}
+	finished := make(map[string]bool, len(state.FinishedIDs))
+	for _, fid := range state.FinishedIDs {
+		finished[fid] = true
+	}
+	byID := make(map[string]Case, len(state.Cases))
+	for _, c := range state.Cases {
+		byID[c.ID] = c
+	}
+	cases := make([]Case, 0, len(plan.Trial.Cases))
+	for _, tc := range plan.Trial.Cases {
+		if finished[tc.ID] && byID[tc.ID].Status != "" {
+			cases = append(cases, byID[tc.ID])
+		} else {
+			cases = append(cases, Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"})
+		}
+	}
+	if err := s.storeRun(plan, buildRun(plan, state, cases)); err != nil {
+		return err
+	}
+	_ = os.Remove(s.journalPath(id))
+	return nil
+}
+
+var _ io.Writer

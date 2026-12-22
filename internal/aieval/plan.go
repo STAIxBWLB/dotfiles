@@ -1,0 +1,195 @@
+package aieval
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"unicode/utf8"
+)
+
+// PlanSchema is the exchange format for a reviewed plan. A plan binds a
+// trial to a resolved URL, the harness version, and a checksum, so a
+// run can refuse a plan that no longer describes what was reviewed.
+const PlanSchema = "dot.ai.eval.plan/v1"
+
+// Plan is what dot plan writes. It never carries a key value, only the
+// name of the environment variable that holds one.
+type Plan struct {
+	Schema      string `json:"schema"`
+	Harness     string `json:"harness_version"`
+	Checksum    string `json:"checksum"`
+	RandomToken string `json:"random_prefix_token"`
+	URL         string `json:"url"`
+	Route       string `json:"route"`
+	Gateway     string `json:"gateway,omitempty"`
+	Requests    int    `json:"requests"`
+	TokenBudget int64  `json:"token_budget"`
+	KeyEnv      string `json:"key_env,omitempty"`
+	AllowHTTP   bool   `json:"allow_http,omitempty"`
+	Trial       Trial  `json:"trial"`
+
+	// ProvenanceName records the plan file's base name for the stored
+	// run's provenance; it is set at load time, never serialized.
+	ProvenanceName string `json:"-"`
+}
+
+// NewPlan builds a plan from a resolved trial. The random prefix token
+// keeps every request's first line unique, so a cold trial cannot share
+// a prompt prefix with another request.
+func NewPlan(resolved ResolvedTrial, harnessVersion string) (Plan, error) {
+	if harnessVersion == "" {
+		return Plan{}, errors.New("harness version is missing. Run dot from a built binary")
+	}
+	var tokenBytes [16]byte
+	if _, err := rand.Read(tokenBytes[:]); err != nil {
+		return Plan{}, errors.New("cannot draw a random prefix token for the plan")
+	}
+	plan := Plan{
+		Schema:      PlanSchema,
+		Harness:     harnessVersion,
+		RandomToken: hex.EncodeToString(tokenBytes[:]),
+		URL:         resolved.URL,
+		Route:       resolved.Route,
+		Gateway:     resolved.Target,
+		Requests:    resolved.Requests(),
+		TokenBudget: resolved.TokenBudget(),
+		KeyEnv:      resolved.Endpoint.KeyEnv,
+		AllowHTTP:   resolved.Endpoint.AllowHTTP,
+		Trial:       resolved.Trial,
+	}
+	checksum, err := plan.checksum()
+	if err != nil {
+		return Plan{}, err
+	}
+	plan.Checksum = checksum
+	return plan, nil
+}
+
+// checksum covers every field except the checksum itself, so editing a
+// plan after review changes the digest run checks.
+func (p Plan) checksum() (string, error) {
+	p.Checksum = ""
+	data, err := CanonicalJSON(p, false)
+	if err != nil {
+		return "", err
+	}
+	return FileDigest(data), nil
+}
+
+// Verify reports whether the plan's checksum still matches its content.
+func (p Plan) Verify() error {
+	if p.Schema != PlanSchema {
+		return errors.New("unsupported plan schema. Run dot ai eval plan again")
+	}
+	want, err := p.checksum()
+	if err != nil || want != p.Checksum {
+		return errors.New("plan checksum mismatch. The plan changed after review; run dot ai eval plan again")
+	}
+	return nil
+}
+
+// DecodePlan parses a plan file strictly, as with trials.
+func DecodePlan(data []byte) (Plan, error) {
+	var plan Plan
+	if !utf8.Valid(data) {
+		return plan, errors.New("plan file is not UTF-8. Run dot ai eval plan again")
+	}
+	if !json.Valid(data) {
+		return plan, errors.New("malformed plan JSON. Run dot ai eval plan again")
+	}
+	if !ValidJSONSurrogates(data) {
+		return plan, errors.New("plan JSON contains an unpaired UTF-16 surrogate escape. Run dot ai eval plan again")
+	}
+	if err := CheckJSON(data, reflect.TypeFor[Plan](), "plan", PlanSchema); err != nil {
+		return plan, err
+	}
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return plan, errors.New("invalid plan JSON value. Run dot ai eval plan again")
+	}
+	if err := plan.Verify(); err != nil {
+		return plan, err
+	}
+	if err := plan.Trial.validate(); err != nil {
+		return plan, err
+	}
+	return plan, nil
+}
+
+// WritePlan writes the plan exclusively with owner-only permissions. An
+// existing file is refused: a plan is reviewed before it runs, and a
+// second plan for the same run must be written to a new path.
+func WritePlan(path string, plan Plan) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("plan output path is missing. Pass --output with a file path")
+	}
+	data, err := json.MarshalIndent(plan, "", "  ")
+	if err != nil {
+		return errors.New("cannot encode the plan. Retry the plan command")
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("cannot write plan %s exclusively. Choose a new --output path", path)
+	}
+	if _, writeErr := file.Write(append(data, '\n')); writeErr != nil {
+		_ = file.Close()
+		return errors.New("cannot write the plan file. Check the output directory and retry")
+	}
+	if err := file.Close(); err != nil {
+		return errors.New("cannot finish writing the plan file. Check the output directory and retry")
+	}
+	return nil
+}
+
+// ReadPlan loads a plan file.
+func ReadPlan(path string) (Plan, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Plan{}, errors.New("cannot read the plan file. Check its path and permissions")
+	}
+	plan, err := DecodePlan(data)
+	if err != nil {
+		return plan, err
+	}
+	plan.ProvenanceName = filepath.Base(path)
+	return plan, nil
+}
+
+// PlanSummary is the human and JSON view of a plan. It names the key
+// variable but never its value.
+type PlanSummary struct {
+	Schema      string `json:"schema"`
+	ID          string `json:"id"`
+	Route       string `json:"route"`
+	Gateway     string `json:"gateway,omitempty"`
+	URL         string `json:"url"`
+	Model       string `json:"model"`
+	Harness     string `json:"harness_version"`
+	Requests    int    `json:"requests"`
+	TokenBudget int64  `json:"token_budget"`
+	Checksum    string `json:"checksum"`
+	KeyEnv      string `json:"key_env,omitempty"`
+	KeySet      bool   `json:"key_set"`
+}
+
+func (p Plan) Summary(keySet bool) PlanSummary {
+	return PlanSummary{
+		Schema:      "dot.ai.eval.plan.summary/v1",
+		ID:          p.Trial.ID,
+		Route:       p.Route,
+		Gateway:     p.Gateway,
+		URL:         p.URL,
+		Model:       p.Trial.Model,
+		Harness:     p.Harness,
+		Requests:    p.Requests,
+		TokenBudget: p.TokenBudget,
+		Checksum:    p.Checksum,
+		KeyEnv:      p.KeyEnv,
+		KeySet:      keySet,
+	}
+}
