@@ -507,6 +507,169 @@ Restart OpenCode to use the new ID. The next probe uses the same
 configured model and server. LOCATION still follows the gateway provider,
 the resolved model and the server through the existing location map.
 
+## OmniRoute gateway
+
+Define each gateway in your dotfiles config. Use loopback for a gateway
+that serves agents on the same Mac. For a server gateway, use the inference
+base URL that its clients can reach.
+
+```yaml
+ai:
+  gateways:
+    default: local
+    local:
+      url: http://127.0.0.1:20128/v1
+      version: "3.8.55"
+      token_env: OMNIROUTE_LOCAL_TOKEN
+    lab:
+      url: https://gateway.example/v1
+      version: "3.8.55"
+      token_env: OMNIROUTE_LAB_TOKEN
+```
+
+Keep management tokens in the environment variables named by `token_env`.
+Give each token the scope required by the operation. Dot sends it to the
+gateway origin over HTTPS or loopback HTTP and refuses redirects. For a
+trusted private network that requires non-loopback HTTP, set
+`allow_http: true` on that gateway to allow the token to travel in cleartext.
+
+Synced configuration defines gateways. Run `dot ai gateway setup` on each
+host that will actually serve one. Service enrollment and the bind address
+live in that host's `~/.local/share/dotfiles/ai/gateway/state.json`.
+Use `--gateway <name>` to target a configured gateway explicitly. Without
+it, management commands use this host's choice from `dot ai gateway use`,
+then `ai.gateways.default`. Service lifecycle commands use the enrolled
+service. On a fresh host, `setup` and `install` use the configured default.
+
+### Install, adopt and upgrade
+
+Preview enrollment with `--dry-run`, then run the same command without it.
+A fresh Linux host needs an explicit bind address. Choose an address
+reachable by its intended clients.
+
+```bash
+dot ai gateway setup --gateway local --dry-run
+dot ai gateway setup --gateway local
+dot ai gateway setup --gateway lab --listen 192.0.2.10
+```
+
+On a host with a hand-installed OmniRoute, first pin the release you already
+run in `ai.gateways.<name>.version`. Set `data_dir` to the existing
+absolute data directory if your manual service uses a custom `DATA_DIR`.
+Stop the old service with its own manager so that the configured port is
+free, then run `dot ai gateway setup` for that gateway on the host. Dot
+leaves `DATA_DIR` unset unless you configure `data_dir`, so an existing
+default data directory stays in use.
+
+On macOS setup creates a LaunchAgent and binds it to `127.0.0.1` unless
+`--listen` specifies another IP address. On Linux it creates a systemd user
+unit and uses `--listen` or the previously enrolled address. Both set
+`OMNIROUTE_SERVER_HOST` before starting OmniRoute. If Linux setup flags
+that lingering is off, it prints the command for the operator to enable it.
+Use `dot ai gateway start`, `stop` or `restart` for the enrolled service.
+`dot ai gateway logs` shows lifecycle events and where to read the raw
+output in the macOS log files or Linux journal.
+
+Update the configured `version` pin and run `dot ai gateway install` on
+the enrolled host. Use `install --version X.Y.Z` for a one-time version
+selection. When an existing database needs a backup, dot requires a new
+OmniRoute backup before changing versions. It restarts the enrolled service
+and waits for health. If that step fails after the requested version was
+installed, retry the same command to reconcile the service. A downgrade
+requires `--allow-downgrade`, including when previewing with `--dry-run`.
+
+### Status and doctor
+
+`dot ai gateway status --gateway lab` reports the installed version against
+the pin, whether dot manages the binary, and the service state, bind address
+and health. It also reports the gateway and agent checks below. The health
+probe is anonymous and goes to the gateway origin. Status reports findings
+without failing on them. Its `--json` output includes them in `checks`.
+
+`dot ai gateway doctor --gateway lab` exits with code 1 when it finds a
+problem. Both commands use stored connection results by default.
+
+- An unhealthy gateway fails doctor. A macOS gateway enrolled on this host
+  also fails doctor if the bind address shown in the status report is
+  outside loopback.
+- Enabled vision and audio modality bridges can send user media to outside
+  services. The report shows the vision bridge mode. Disable bridges that
+  should stay off in OmniRoute settings.
+- An inactive connection or a failing connection status fails doctor. The
+  report shows the stored status and when the connection was last tested.
+  A `banned` status counts as failing. Combo targets are listed for
+  information.
+- Agent base URLs are checked against configured gateways, including
+  `alt_urls`. An agent using the selected gateway must name a listed model
+  or combo. The report flags unknown IDs.
+- The report lists location map keys marked unused by `dot ai models labels`
+  for information. If an agent config could not be read, the marking may
+  be wrong for keys that agent uses.
+
+Use `dot ai gateway doctor --gateway lab --test` to run fresh tests on active
+connections with an admin-scoped token. OmniRoute saves each result. A
+failure can start a routing cooldown, and a pass can clear it. A scope
+refusal fails the check. A response that OmniRoute's test format does not
+define is reported as an unknown outcome. Check status for the same gateway
+before retrying a test with an unknown outcome.
+
+### Inspect and change routes
+
+`dot ai gateway routes` lists nodes, ordered combo targets and the model
+IDs listed in the gateway's configured catalog. Use `--json` for
+`dot.ai.gateway.routes/v1`. The catalog does not confirm that a model can
+serve a request.
+
+```bash
+dot ai gateway node set-url gpu1 https://new-node.example/v1 --dry-run
+dot ai gateway combo set coding gpu2/qwen3 gpu1/qwen3 --dry-run
+dot ai gateway model add gpu1 qwen3-coder --context 131072 --dry-run
+```
+
+Give `combo set` the full ordered target list. When applying a write,
+dot snapshots affected objects under
+`~/.local/share/dotfiles/ai/gateway/backups/`, sends the change and compares
+the read-back with the plan. A mismatch reports the snapshot path. Node URL
+writes test active connections, which requires an admin-scoped token. The
+node preview shows the URL in the form OmniRoute stores it. A concurrent
+edit after dot's pre-write comparison can be overwritten. Keep the
+snapshot for recovery.
+
+### Replace a server, model or gateway URL
+
+```bash
+dot ai gateway replace-server gpu1 --url https://standby.example/v1 --location standby --dry-run
+dot ai gateway replace-model gpu1/old gpu1/new --name "New model" --dry-run
+dot ai gateway move lab --url https://new-gateway.example/v1 --dry-run
+```
+
+- Use `replace-server` when the node stays the same and its server URL
+  changes. Alternatively pass `--drop-from-combos` without `--url` to
+  remove that node's targets. If this would empty a combo, add a
+  replacement target with `combo set` first.
+- Use `replace-model` when the gateway lists the new model ID. It
+  updates combo targets and matching location and display-name entries.
+  It updates an agent model reference only if the agent's base URL exactly
+  matches the selected gateway's primary `url`. The plan lists same-ID
+  references using `alt_urls` or other endpoints as skipped.
+- Use `move` when the gateway address changes. It updates the gateway
+  definition, matching location entries and agent URLs equal to the old
+  URL. Longer URLs that share its prefix stay untouched. The plan names
+  key-reference fields to review, and leaves their values in place.
+
+Review the gateway operations and agent-config fields in the dry run before
+applying. A gateway write failure stops the flow before agent configs are
+edited. Supported Qwen, pi, jcode and OpenCode V1 config fields are edited
+with owner-only recovery copies alongside the changed files. The change
+record under `~/.local/share/dotfiles/ai/gateway/changes/` lists the backup
+paths. After the changes, dot probes the agents and reports model or
+location mismatches.
+
+Dot leaves OAuth and web-session provider logins, upstream model server
+operation, and OmniRoute's own `setup-*` and `configure` commands to the
+operator. For a container gateway, use the reporting commands and manage
+installation, upgrades and service control through your container tooling.
+
 ## Adaptive Work Policies
 
 `modules.ai.policy` describes validated operating choices separately from agent
