@@ -53,7 +53,16 @@ func TestKeySourceKeychain(t *testing.T) {
 	t.Setenv("OMNIROUTE_LAB_TOKEN", routeSecret)
 	put(t, filepath.Join(bin, "security"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/argv\"\nenv > \"$(dirname \"$0\")/env\"\n[ \"$4\" = svc ] || { echo "+providerSecret+" ; exit 44; }\necho "+providerSecret+"\n", 0700)
 	p := config.GatewayProvider{Provider: "openai", KeyKeychain: "svc"}
-	if got, err := New(t.TempDir(), "darwin", true).providerKey(t.Context(), p); err != nil || got != providerSecret {
+	// A home that is not the account's own never reaches security.
+	if _, err := New(t.TempDir(), "darwin", true).providerKey(t.Context(), p); err == nil || !strings.Contains(err.Error(), "key_file") {
+		t.Fatalf("a separate home must not read the login keychain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "argv")); !os.IsNotExist(err) {
+		t.Fatal("security ran for a separate home")
+	}
+	own := New(t.TempDir(), "darwin", false)
+	own.serviceHome = func() (string, error) { return own.home, nil }
+	if got, err := own.providerKey(t.Context(), p); err != nil || got != providerSecret {
 		t.Fatalf("the keychain key must be read: %v", err)
 	}
 	if argv := strings.Fields(load(t, filepath.Join(bin, "argv"))); !slices.Equal(argv, []string{"find-generic-password", "-w", "-s", "svc"}) {
@@ -63,7 +72,7 @@ func TestKeySourceKeychain(t *testing.T) {
 		t.Fatal("security must not receive the management token")
 	}
 	p.KeyKeychain = "other"
-	if _, err := New(t.TempDir(), "darwin", true).providerKey(t.Context(), p); err == nil || strings.Contains(err.Error(), providerSecret) {
+	if _, err := own.providerKey(t.Context(), p); err == nil || !strings.Contains(err.Error(), "Keychain item") || strings.Contains(err.Error(), providerSecret) {
 		t.Fatalf("a failed read must not print the output: %v", err)
 	}
 	if _, err := New(t.TempDir(), "linux", true).providerKey(t.Context(), p); err == nil || !strings.Contains(err.Error(), "only on macOS") {

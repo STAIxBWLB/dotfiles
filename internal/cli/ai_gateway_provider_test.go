@@ -85,10 +85,16 @@ func (g *providerGateway) configure(t *testing.T, home, url, extra string) {
 %s`, url, extra))
 }
 
+// enroll records a service on the fake's own port.
 func (g *providerGateway) enroll(t *testing.T, home, listen string) {
 	t.Helper()
+	g.enrollAt(t, home, listen, g.url[strings.LastIndex(g.url, ":")+1:])
+}
+
+func (g *providerGateway) enrollAt(t *testing.T, home, listen, port string) {
+	t.Helper()
 	writeCLITestFile(t, filepath.Join(home, ".local", "share", "dotfiles", "ai", "gateway", "state.json"),
-		`{"gateway":"lab","runs_here":true,"listen":"`+listen+`","port":"20128"}`)
+		`{"gateway":"lab","runs_here":true,"listen":"`+listen+`","port":"`+port+`"}`)
 }
 
 func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
@@ -367,9 +373,30 @@ func TestAIGatewayProviderKeychain(t *testing.T) {
 		}
 		return
 	}
-	argv, _ := os.ReadFile(called)
-	if err != nil || strings.TrimSpace(string(argv)) != "find-generic-password -w -s fixture-service" || strings.Contains(out, providerKeyFixture) {
-		t.Fatalf("security gets the service name only: %v %s %s", err, argv, out)
+	// The fixture home is not the account's own, so the login keychain stays
+	// unread (TestKeySourceKeychain covers the read).
+	if err == nil || !strings.Contains(out, "your own home") || len(g.writes()) != 0 {
+		t.Fatalf("a separate home must be refused: %v %s", err, out)
+	}
+	if _, err := os.Stat(called); err == nil {
+		t.Fatal("security ran for a separate home")
+	}
+}
+
+// A service enrolled on another loopback port proves nothing about the URL.
+func TestAIGatewayProviderRefusesOtherListener(t *testing.T) {
+	home := t.TempDir()
+	g := newProviderGateway(t, home, "")
+	g.conns = []map[string]any{{"id": "c1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true, "testStatus": "active", "apiKey": "x"}}
+	g.enrollAt(t, home, "127.0.0.1", "1")
+	for _, action := range []string{"add", "rotate"} {
+		if out, err := providerRun(action, "openai-credits"); err == nil || !strings.Contains(out, "listens on 127.0.0.1:1 instead") || len(g.writes()) != 0 {
+			t.Errorf("%s must refuse: %v %s", action, err, out)
+		}
+	}
+	out, diag, err := runDotForTest("ai", "gateway", "doctor")
+	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "listens on 127.0.0.1:1 instead") {
+		t.Errorf("doctor must fail: %v %s", err, out+diag)
 	}
 }
 

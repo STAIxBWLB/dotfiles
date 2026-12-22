@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -105,13 +106,32 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 		return remote
 	case r.BindLoopback == nil:
 		return "dot could not read the bind address, because the gateway is not enrolled as a service on this machine"
-	case *r.BindLoopback:
+	case *r.BindLoopback && atListener(entry.URL, r):
 		return ""
+	case *r.BindLoopback:
+		return "dot could not read the bind address of the gateway URL, because the service enrolled on this machine listens on " + net.JoinHostPort(r.Listen, r.port) + " instead. Set url to that address, or enroll the new one with dot ai gateway setup"
 	}
 	if _, err := netip.ParseAddr(r.Listen); err != nil {
 		return "the gateway's bind address is empty or cannot be parsed, which counts as outside loopback"
 	}
 	return "the gateway is bound to " + r.Listen + ", which is outside loopback"
+}
+
+// atListener reports whether a URL names exactly the enrolled address and port.
+// Another loopback port, or a name such as localhost that can resolve to
+// another address, may reach a tunnel instead.
+func atListener(raw string, r Report) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	host, hostErr := netip.ParseAddr(u.Hostname())
+	listen, listenErr := netip.ParseAddr(r.Listen)
+	return hostErr == nil && listenErr == nil && host == listen && port != "" && port == r.port
 }
 
 // remoteURL is the first bind case, which needs no status report.
@@ -472,12 +492,33 @@ func guarded(onprem []string, c Combo) bool {
 	return slices.Contains(onprem, c.Name) || slices.Contains(onprem, c.ID)
 }
 
+// comboReaches reports whether from leads to the combo named to, by a combo:
+// reference or by its bare name, as targetJudge.steps follows them.
+func comboReaches(combos []Combo, from Combo, to string, seen map[string]bool) bool {
+	if seen[from.ID] {
+		return false
+	}
+	seen[from.ID] = true
+	for _, step := range anyList(from.raw["models"]) {
+		name := strings.TrimPrefix(targetOf(step), "combo:")
+		if name == to {
+			return true
+		}
+		for _, c := range combos {
+			if c.Name == name && comboReaches(combos, c, to, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // onpremGuard refuses steps served by a cloud provider when the combo is in
 // onprem_combos or an on-premises combo reaches it by reference.
 func (m *Manager) onpremGuard(ctx context.Context, t Target, combos []Combo, combo Combo, models []any) error {
 	guard := ""
 	for _, c := range combos {
-		if guarded(t.Entry.OnpremCombos, c) && (c.ID == combo.ID || comboCycle(combos, combo.Name, []string{"combo:" + c.Name}) != "") {
+		if guarded(t.Entry.OnpremCombos, c) && (c.ID == combo.ID || comboReaches(combos, c, combo.Name, map[string]bool{})) {
 			guard = c.label()
 			break
 		}

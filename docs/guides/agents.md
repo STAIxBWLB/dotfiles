@@ -685,15 +685,17 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
 
 - Each entry names one key source, never the key. `key_file` must be a regular
   file you own with no group or other permission, such as mode 0600.
-  `key_keychain` names a generic password service in the macOS Keychain.
+  `key_keychain` names a generic password service in your macOS login
+  keychain and works only with your own home, not a separate `--home`.
 - These commands need an admin-scoped token. A dry run does not read the key.
 - `add` and `rotate` run OmniRoute's connection test. For Anthropic it sends
   a one-token message billed to the key. For OpenAI it lists models, so it
   cannot see an empty balance. A failed test exits nonzero and leaves the
   connection stored. Fix the cause and run `rotate` to test again.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
-  loopback. Set `shared: true` on the entry only if every client of that
-  gateway may spend the key's credits.
+  loopback. The address and port in `url` must be the enrolled ones, so use
+  `127.0.0.1` rather than `localhost`. Set `shared: true` on the entry only if
+  every client of that gateway may spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
   provider share the label, so entries for one provider must agree.
 - `combo set` refuses Anthropic and OpenAI targets in the combos named by

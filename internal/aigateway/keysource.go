@@ -80,9 +80,14 @@ func (m *Manager) keyFromKeychain(ctx context.Context, service string) (string, 
 	if m.platform != "darwin" {
 		return "", errors.New("key_keychain works only on macOS. Set key_file for this provider or run the command on a Mac")
 	}
+	// security reads the login keychain of the account that runs dot, whatever
+	// home is selected, so a separate home must not use it.
+	if err := m.checkServiceHome(); err != nil {
+		return "", errors.New("key_keychain reads your login keychain, so it works only with your own home. Set key_file for this provider, or remove --home or DOTFILES_HOME and retry")
+	}
 	// The child gets no management token. Its output is the key, so neither
 	// the output nor the error is passed on.
-	env := []string{"HOME=" + os.Getenv("HOME"), "USER=" + os.Getenv("USER"), "PATH=" + os.Getenv("PATH")}
+	env := []string{"HOME=" + m.home, "USER=" + os.Getenv("USER"), "PATH=" + os.Getenv("PATH")}
 	out, err := m.run(ctx, env, "security", "find-generic-password", "-w", "-s", service)
 	if err != nil {
 		return "", errors.New("cannot read the Keychain item named by key_keychain. Check that a generic password with that service name exists, unlock the login keychain, approve the prompt and retry")

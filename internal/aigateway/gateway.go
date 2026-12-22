@@ -60,6 +60,9 @@ type Report struct {
 	Health        string `json:"health"`
 	// Checks are the doctor findings; status only reports them.
 	Checks []Finding `json:"checks"`
+	// port is the enrolled port. With Listen it says which listener
+	// BindLoopback describes.
+	port string
 }
 
 type Manager struct {
@@ -496,7 +499,7 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 		report.VersionStatus = "mismatch"
 	}
 	if state.RunsHere && state.Gateway == name {
-		report.RunsHere, report.Listen = true, state.Listen
+		report.RunsHere, report.Listen, report.port = true, state.Listen, state.Port
 		listen, _ := netip.ParseAddr(state.Listen)
 		loopback := listen.IsLoopback()
 		report.BindLoopback = &loopback

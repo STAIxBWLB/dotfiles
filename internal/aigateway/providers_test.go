@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,12 @@ func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, 
 	put(t, filepath.Join(f.home, "key"), providerSecret+"\n", 0600)
 	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
 	loopback := true
+	u, err := url.Parse(f.t.Entry.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return f, func() (Report, error) {
-		return Report{RunsHere: true, Listen: "127.0.0.1", BindLoopback: &loopback}, nil
+		return Report{RunsHere: true, Listen: u.Hostname(), BindLoopback: &loopback, port: u.Port()}, nil
 	}
 }
 
@@ -246,7 +251,12 @@ func TestProviderBindProblem(t *testing.T) {
 		{local, Report{}, "could not read the bind address"},
 		{local, Report{Listen: "0.0.0.0", BindLoopback: &no}, "bound to 0.0.0.0"},
 		{local, Report{BindLoopback: &no}, "empty or cannot be parsed"},
-		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes}, ""},
+		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, ""},
+		{config.GatewayConfig{URL: "http://[::1]:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128"}, ""},
+		{config.GatewayConfig{URL: "http://127.0.0.1:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "listens on 127.0.0.1:20128 instead"},
+		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "could not read the bind address"},
+		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "could not read the bind address"},
+		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "Set url to that address"},
 	} {
 		if got := providerBindProblem(tc.entry, tc.r); !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
 			t.Errorf("got %q, want %q", got, tc.want)
@@ -276,6 +286,13 @@ func TestComboSetRefusesCloudTargetOnPrem(t *testing.T) {
 	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
 		t.Errorf("a combo an on-premises combo reaches must be guarded: %v", err)
 	}
+	// A stored bare name counts as a reference too.
+	refs := load(t, filepath.Join(f.dir, "combos.json"))
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(refs, "combo:inner", "inner", 1), 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
+		t.Errorf("a bare reference must be guarded: %v", err)
+	}
+	put(t, filepath.Join(f.dir, "combos.json"), refs, 0600)
 	if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g2/qwen"}, false); err != nil {
 		t.Errorf("a node target must pass: %v", err)
 	}
@@ -342,6 +359,7 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 			put(t, filepath.Join(bin, "later"), tc.later, 0600)
 			put(t, filepath.Join(bin, "security"), "#!/bin/sh\ncat \""+bin+"/later\" > \""+f.dir+"/connections.json\"\necho "+providerSecret+"\n", 0700)
 			f.m.platform = "darwin"
+			f.m.serviceHome = func() (string, error) { return f.home, nil }
 			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyKeychain: "svc"}}
 			_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
 			if tc.ok {
