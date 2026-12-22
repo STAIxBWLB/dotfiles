@@ -14,18 +14,38 @@ Run it by hand, never from make, CI or the dot binary:
 The package root is the installed `omniroute` directory whose
 `package.json` version is 3.8.55; a wrong version is refused. The
 scenario file and output file default to the two paths above and may be
-overridden as the second and third arguments.
+overridden as the second and third positional arguments.
+
+Each probe has 120000 ms to load the package and resolve one scenario.
+On a slower machine, pass `--timeout-ms 240000` before the package root.
+The value must be a decimal integer from 1 to 2147483647. A timeout stops
+generation, removes the temporary workspace and leaves the output untouched.
+Run the offline failure checks by hand with
+`node --test tools/combofixtures/generate.test.mjs`.
 
 Each scenario runs in a fresh temporary data directory and home that are
-removed afterwards, with an environment holding only what Node needs, and
-with network access blocked (an attempt fails the run). The output records,
+removed afterwards. The probe sets `NODE_TEST_CONTEXT` so the pinned
+release skips background version checks. It simulates an absent local
+tsx parent pipe without opening a socket. A blocked network call stops the
+probe even if the release catches exceptions. The guard covers the Node
+APIs used by this release. Use only a trusted package.
+
+The output records,
 per scenario, the release version, the sha256 of the scenario file, and
 either the first dispatched target (model, step id, provider, connection
 id and allowed connection ids) or the rejection (HTTP status and error
 code). Output is deterministic: two runs over the same scenario file
 produce identical bytes.
 
-To regenerate: edit the scenario file only, then run the generator.
+For a scenario change, edit the scenario file and rerun the generator.
+
+When moving the release pin, update `PINNED_VERSION` in `generate.mjs`
+alongside `providerAliasRelease` in `internal/aigateway/provideralias_gen.go`.
+Update the test package version in `generate.test.mjs` and the version
+references in this note and the usage comment. Pass the unpacked npm
+package for that new version to the generator. Run it twice, compare
+the output bytes, then run `go test ./internal/aigateway -run TestComboFixturesMatchDoctor`.
+
 Never hand-edit the fixture file or its checksum; the Go test
 (`internal/aigateway/combofixtures_test.go`) fails on a version mismatch,
 a checksum mismatch, or a missing result.

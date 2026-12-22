@@ -1,23 +1,30 @@
-// Network block for the fixture probe child. Any attempt throws, so the
-// parent treats the whole run as failed. Only loopback is allowed, for
-// the release's own local plumbing; provider calls are never loopback.
+// Preloaded in the disposable probe only. A thrown error can be caught
+// and mistaken for a release rejection. Exit before returning to the caller.
+import path from "node:path";
 import net from "node:net";
 import dns from "node:dns";
+import dgram from "node:dgram";
+import { syncBuiltinESMExports } from "node:module";
 
-function blocked(what) {
-  return () => {
-    throw new Error("combofixtures: network access blocked (" + what + ")");
-  };
+function blocked() {
+  process.exit(77); // Recognized by generate.mjs. Never report request data.
 }
-globalThis.fetch = blocked("fetch");
-net.Socket.prototype.connect = function (options, ...rest) {
-  const host = typeof options === "string" ? options : options?.host ?? options?.path ?? "";
-  if (host && host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
-    throw new Error("combofixtures: network access blocked (socket " + host + ")");
-  }
-  return net.Socket.prototype.connect.call(this, options, ...rest);
+
+globalThis.fetch = blocked;
+// tsx checks for its parent CLI's Unix pipe even when loaded directly.
+// Simulate the absent pipe without opening any socket.
+const parentPipe = path.join(process.env.TMPDIR, `tsx-${process.getuid()}`, `${process.ppid}.pipe`);
+net.Socket.prototype.connect = function (options) {
+  const target = Array.isArray(options) ? options[0] : options;
+  if (target?.path !== parentPipe || target.port != null) blocked();
+  process.nextTick(() => this.destroy(new Error("tsx parent pipe unavailable")));
+  return this;
 };
-dns.lookup = blocked("dns.lookup");
-dns.resolve = blocked("dns.resolve");
-dns.resolve4 = blocked("dns.resolve4");
-dns.resolve6 = blocked("dns.resolve6");
+dgram.Socket.prototype.connect = blocked;
+dgram.Socket.prototype.send = blocked;
+for (const api of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
+  for (const name of Object.getOwnPropertyNames(api)) {
+    if (/^(lookup|resolve|reverse)/.test(name)) api[name] = blocked;
+  }
+}
+syncBuiltinESMExports();

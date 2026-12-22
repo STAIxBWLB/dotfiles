@@ -4,7 +4,7 @@
 // combo entry point (handleComboChat in open-sse/services/combo.ts) for
 // each scenario in the hand-written scenario file, recording the first
 // dispatch or the rejection. It reimplements no resolution rule.
-// Usage: node tools/combofixtures/generate.mjs <package-root> [scenario-file] [output-file]
+// Usage: node tools/combofixtures/generate.mjs [--timeout-ms N] <package-root> [scenario-file] [output-file]
 //   <package-root>  the installed OmniRoute package directory (must be 3.8.55)
 //   scenario-file   default internal/aigateway/testdata/combo-scenarios.json
 //   output-file     default internal/aigateway/testdata/combo-fixtures.json
@@ -20,13 +20,24 @@ const PINNED_VERSION = "3.8.55";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../..");
 
-const pkgRoot = process.argv[2];
-if (!pkgRoot) {
-  console.error("usage: node tools/combofixtures/generate.mjs <package-root> [scenario-file] [output-file]");
+const args = process.argv.slice(2);
+let timeout = 120000;
+if (args[0] === "--timeout-ms") {
+  const value = args[1];
+  if (!/^[1-9][0-9]*$/.test(value) || Number(value) > 2147483647) {
+    console.error("--timeout-ms requires an integer from 1 to 2147483647.");
+    process.exit(2);
+  }
+  timeout = Number(value);
+  args.splice(0, 2);
+}
+if (!args[0] || args.length > 3) {
+  console.error("usage: node tools/combofixtures/generate.mjs [--timeout-ms N] <package-root> [scenario-file] [output-file]");
   process.exit(2);
 }
-const scenarioFile = process.argv[3] ?? path.join(REPO, "internal/aigateway/testdata/combo-scenarios.json");
-const outputFile = process.argv[4] ?? path.join(REPO, "internal/aigateway/testdata/combo-fixtures.json");
+const pkgRoot = path.resolve(args[0]);
+const scenarioFile = args[1] ?? path.join(REPO, "internal/aigateway/testdata/combo-scenarios.json");
+const outputFile = args[2] ?? path.join(REPO, "internal/aigateway/testdata/combo-fixtures.json");
 
 let pkgVersion;
 try {
@@ -63,18 +74,31 @@ for (const scenario of scenarios) {
         env: {
           PATH: process.env.PATH ?? "",
           HOME: home,
+          NODE_TEST_CONTEXT: "combofixtures", // Suppress release background version refreshes.
+          TMPDIR: work,
           DATA_DIR: data,
           OMNIROUTE_PKG: pkgRoot,
           SCENARIO_JSON: JSON.stringify(scenario),
         },
         encoding: "utf8",
-        timeout: 120000,
+        timeout,
+        killSignal: "SIGKILL",
       },
     );
-    if (child.status !== 0) {
-      console.error(`scenario ${scenario.name}: probe failed (status ${child.status})`);
-      console.error(child.stderr.slice(0, 2000));
-      process.exit(1);
+    if (child.error || child.status !== 0) {
+      let reason;
+      if (child.error?.code === "ETIMEDOUT") {
+        reason = `probe timed out after ${timeout} ms. Check the scenario or increase --timeout-ms.`;
+      } else if (child.status === 77) {
+        reason = "network access blocked. Check the release and scenario for unexpected requests.";
+      } else {
+        const cause = child.error?.code ?? child.signal ?? `status ${child.status}`;
+        reason = `probe failed (${cause}). Check the package and scenario inputs.`;
+      }
+      // The release may include sensitive request data in its stderr.
+      console.error(`scenario ${scenario.name}: ${reason}`);
+      process.exitCode = 1;
+      break;
     }
     const line = child.stdout.trim().split("\n").filter(Boolean).pop();
     const outcome = JSON.parse(line);
@@ -84,10 +108,12 @@ for (const scenario of scenarios) {
   }
 }
 
-const fixture = {
-  version: PINNED_VERSION,
-  scenarioChecksum: checksum,
-  scenarios: results,
-};
-writeFileSync(outputFile, JSON.stringify(fixture, null, 2) + "\n");
-console.log(`wrote ${outputFile} (${results.length} scenarios, version ${PINNED_VERSION})`);
+if (!process.exitCode) {
+  const fixture = {
+    version: PINNED_VERSION,
+    scenarioChecksum: checksum,
+    scenarios: results,
+  };
+  writeFileSync(outputFile, JSON.stringify(fixture, null, 2) + "\n");
+  console.log(`wrote ${outputFile} (${results.length} scenarios, version ${PINNED_VERSION})`);
+}
