@@ -24,12 +24,15 @@ const RoutesSchema = "dot.ai.gateway.routes/v1"
 
 // Node is one OmniRoute provider node. It never carries headers or keys.
 type Node struct {
-	ID       string `json:"id"`
-	Name     string `json:"name,omitempty"`
-	Prefix   string `json:"prefix,omitempty"`
-	BaseURL  string `json:"base_url,omitempty"`
-	Active   bool   `json:"active"`
-	LastTest string `json:"last_test"`
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Prefix       string `json:"prefix,omitempty"`
+	BaseURL      string `json:"base_url,omitempty"`
+	Active       bool   `json:"active"`
+	LastTest     string `json:"last_test"`
+	LastTestedAt string `json:"last_tested_at,omitempty"`
+	// HealthCheckAfterTest qualifies the stored status in text reports.
+	HealthCheckAfterTest bool `json:"-"`
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
@@ -304,26 +307,39 @@ func str(row map[string]any, keys ...string) string {
 
 // nodeFrom derives a node's state from its provider connections: 3.8.53
 // nodes carry no enabled flag, so a node is active when one of its
-// connections is, and its last test is the best active connection's status.
+// connections is. The report shows the stored status of the most recently
+// tested active connection, or considers all connections if none are active.
 func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
 		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
 	for _, c := range conns {
-		if c.Provider == n.ID && c.Malformed {
-			n.unknown = true
-		}
-		if c.Provider != n.ID || !c.Active {
+		if c.Provider != n.ID {
 			continue
 		}
-		n.Active = true
-		if c.Test != "" && (n.LastTest == "unknown" || c.Test == "active" || c.Test == "ok") {
-			n.LastTest = c.Test
-		}
+		n.unknown = n.unknown || c.Malformed
+		n.Active = n.Active || c.Active
 	}
 	if n.Active {
 		n.unknown = false
+	}
+	var latest time.Time
+	var latestID string
+	for _, c := range conns {
+		if c.Provider != n.ID || (n.Active && !c.Active) {
+			continue
+		}
+		tested, err := time.Parse(time.RFC3339Nano, c.Tested)
+		if err != nil || c.Test == "" {
+			continue
+		}
+		if n.LastTestedAt == "" || tested.After(latest) || (tested.Equal(latest) && c.ID < latestID) {
+			latest, latestID = tested, c.ID
+			n.LastTest, n.LastTestedAt = c.Test, c.Tested
+			checked, err := time.Parse(time.RFC3339Nano, c.Checked)
+			n.HealthCheckAfterTest = err == nil && checked.After(tested)
+		}
 	}
 	return n
 }
@@ -457,7 +473,7 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 
 type connection struct {
 	ID, Provider, Test string
-	// Tested is when the stored test result was recorded (lastTested).
+	// Tested is when the last connection test ran (lastTested).
 	Tested string
 	// Checked is the last scheduled health check (lastHealthCheckAt), which
 	// can rewrite testStatus without a test.
