@@ -38,6 +38,9 @@ type comboStep struct {
 	provider string
 	// pins are the step's connection allowlist (steps.ts implicitPinAllowlist).
 	pins []string
+	// explicit is the provider the step names in its own field, "" when it
+	// takes the provider from the model prefix.
+	explicit string
 }
 
 // comboFirst is the resolution of one combo.
@@ -56,6 +59,9 @@ type comboEnv struct {
 	listed       func(model string) bool
 	release      string
 	nodes        []Node
+	// stripPrefix is settings.stripModelPrefix; stripKnown is false when
+	// GET /api/settings failed.
+	stripPrefix, stripKnown bool
 	// contested are node prefixes dot cannot map to one node.
 	contested map[string]bool
 }
@@ -210,6 +216,9 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		return nil, "a step that names no provider"
 	}
 	step := &comboStep{id: id, model: model, provider: provider}
+	if m, ok := entry.(map[string]any); ok {
+		step.explicit = firstNonEmpty(trimmed(m, "providerId"), trimmed(m, "provider"))
+	}
 	if step.id == "" {
 		// buildStepId seeds a pinned step with model:connectionId (steps.ts:459).
 		seed := model
@@ -280,6 +289,9 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if env.contested[first.provider] {
 		return undetermined("prefix " + first.provider + " is shared by several nodes, and OmniRoute picks one by node type, which dot does not read")
 	}
+	if why := routingDoubt(first, env); why != "" {
+		return undetermined(why)
+	}
 	if env.hidden == nil {
 		return undetermined(env.hiddenReason)
 	}
@@ -290,6 +302,48 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		return undetermined("the gateway does not list " + first.model + ", so doctor cannot tell whether OmniRoute serves it for chat")
 	}
 	return comboFirst{outcome: comboResolved, step: first}
+}
+
+// routingDoubt names why doctor cannot tell which provider's connections
+// serve step, or returns "". Doctor ports none of these runtime rules; each
+// case is undetermined instead (spec #699: a rule that needs a table or logic
+// copied from the release leaves the combo undetermined).
+//   - src/sse/handlers/chat.ts keeps an explicit credential redirect when the
+//     model does not start with that provider and a slash.
+//   - A node whose prefix is also a provider id or alias may win or lose
+//     against the built-in (reservedProviderPrefixes.ts manual overrides,
+//     model.ts canGrandfatherProviderPrefix).
+//   - A prefix that is both a provider id and an alias of another provider
+//     is resolved by parseModel through resolveProviderAlias (model.ts).
+//   - With settings.stripModelPrefix, a prefix no node owns is stripped and
+//     the bare model resolved again (model.ts getModelInfo).
+func routingDoubt(step comboStep, env comboEnv) string {
+	prefix := providerOf(step.model)
+	if step.explicit != "" && step.explicit != prefix {
+		return "its first step names provider " + step.explicit + " for model " + step.model + ", and OmniRoute may route it with either provider's credentials"
+	}
+	onNode := false
+	for _, p := range []string{prefix, step.provider} {
+		for _, n := range env.nodes {
+			if n.Prefix != p && n.ID != p {
+				continue
+			}
+			onNode = true
+			if n.Prefix == p && (builtinProviderIDs[p] || providerAliasIDs[p] != "") {
+				return "node prefix " + p + " is also a built-in provider id or alias, and OmniRoute decides between them at runtime"
+			}
+		}
+		if builtinProviderIDs[p] && providerAliasIDs[p] != "" && providerAliasIDs[p] != p {
+			return "prefix " + p + " is both a provider id and an alias of " + providerAliasIDs[p]
+		}
+	}
+	if !onNode && (!env.stripKnown || env.stripPrefix) {
+		if !env.stripKnown {
+			return "the gateway settings could not be read, and with stripModelPrefix on OmniRoute may route " + step.model + " by its bare model name"
+		}
+		return "stripModelPrefix is on, and OmniRoute may route " + step.model + " by its bare model name"
+	}
+	return ""
 }
 
 // providerIdentities are the provider ids step could have: the provider as
@@ -386,7 +440,7 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target) (map[string]int, s
 // branch. settings is
 // GET /api/settings, nil when it failed. catalogErr is set when the node or
 // model catalog could not be read, which leaves no prefix or model to match.
-func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conns []connection, fresh map[string]string, catalogErr error, add func(check, subject, detail string, fails bool)) {
+func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conns []connection, fresh map[string]string, settings map[string]any, catalogErr error, add func(check, subject, detail string, fails bool)) {
 	add("combo", "", comboClaim, false)
 	if catalogErr != nil {
 		for _, c := range routes.Combos {
@@ -410,7 +464,9 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		release:      release,
 		nodes:        routes.Nodes,
 		contested:    contested,
+		stripKnown:   settings != nil,
 	}
+	env.stripPrefix, _ = settings["stripModelPrefix"].(bool)
 	canon := func(p string) string { return canonicalProvider(p, byPrefix) }
 	for _, c := range routes.Combos {
 		r := resolveComboFirst(c, routes.Combos, env)

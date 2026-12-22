@@ -113,7 +113,7 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	}
 	routes, _ := f.m.Routes(context.Background(), f.t)
 	conns, _ := f.m.connections(context.Background(), f.t)
-	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable"}, nil, add)
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable"}, map[string]any{}, nil, add)
 	x, _ := comboFinding(got, "x")
 	if !x.Fails || !strings.Contains(x.Detail, "stored status error") {
 		t.Fatalf("an unavailable test leaves the stored error in force: %+v", x)
@@ -121,7 +121,7 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
 	conns, _ = f.m.connections(context.Background(), f.t)
 	got = nil
-	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, nil, add)
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, map[string]any{}, nil, add)
 	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
 		t.Fatalf("a refused test does not read as health: %+v", x)
 	}
@@ -286,4 +286,46 @@ func TestComboFirstEmptyAndStrategyUndetermined(t *testing.T) {
 	undeterminedFor(t, "no entry", comboCase(t, `[{"id":"c","name":"x","models":[]}]`, firstFails, nil), "no entry in models")
 	undeterminedFor(t, "no models field", comboCase(t, `[{"id":"c","name":"x"}]`, firstFails, nil), "no entry in models")
 	undeterminedFor(t, "round-robin", comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen"]}]`, firstFails, nil), "round-robin")
+}
+
+// Which provider's connections serve the first step is left undetermined
+// whenever OmniRoute decides it by a runtime rule doctor does not port
+// (routingDoubt). Each case fails doctor before the rule existed.
+func TestComboFirstRoutingDoubtUndetermined(t *testing.T) {
+	gpu1Only := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]`
+	// An explicit provider other than the model prefix (chat.ts credential
+	// redirect).
+	undeterminedFor(t, "explicit provider", comboCase(t, `[{"id":"c","name":"x","models":[{"providerId":"gpu1","model":"deepseek/v3"}]}]`, gpu1Only, func(dir string) {
+		put(t, filepath.Join(dir, "models.json"), dsListed, 0600)
+	}), "names provider gpu1")
+	// A node whose prefix is also a provider alias.
+	undeterminedFor(t, "node prefix on an alias", comboCase(t, `[{"id":"c","name":"x","models":["ds/m"]}]`, gpu1Only, func(dir string) {
+		put(t, filepath.Join(dir, "nodes.json"), `[{"id":"gpu1","name":"GPU 1","prefix":"ds","baseUrl":"http://10.0.0.1:8000/v1"}]`, 0600)
+		put(t, filepath.Join(dir, "models.json"), `[{"provider":"gpu1","model":"m","fullModel":"ds/m"}]`, 0600)
+	}), "node prefix ds")
+	// A prefix that is a provider id and an alias of another provider.
+	if providerAliasIDs["agy"] == "" || !builtinProviderIDs["agy"] {
+		t.Fatal("the fixture needs agy as both a provider id and an alias")
+	}
+	undeterminedFor(t, "id and alias", comboCase(t, `[{"id":"c","name":"x","models":["agy/m"]}]`, `[{"id":"a1","provider":"antigravity","isActive":true,"testStatus":"active"}]`, func(dir string) {
+		put(t, filepath.Join(dir, "models.json"), `[{"provider":"agy","model":"m","fullModel":"agy/m"}]`, 0600)
+	}), "prefix agy is both")
+	// stripModelPrefix on, or settings unread, for a prefix no node owns.
+	strip := func(settings string) Finding {
+		return comboCase(t, `[{"id":"c","name":"x","models":["deepseek/v3"]}]`, deepseekFails, func(dir string) {
+			put(t, filepath.Join(dir, "models.json"), dsListed, 0600)
+			put(t, filepath.Join(dir, "settings.json"), settings, 0600)
+		})
+	}
+	undeterminedFor(t, "stripModelPrefix", strip(`{"stripModelPrefix":true}`), "stripModelPrefix is on")
+	undeterminedFor(t, "settings unread", strip(`"denied"`), "settings could not be read")
+	if x := strip(`{"stripModelPrefix":false}`); !x.Fails {
+		t.Errorf("with stripModelPrefix off a built-in step is judged: %+v", x)
+	}
+	// A node step is judged even with stripModelPrefix on.
+	if x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, firstFails, func(dir string) {
+		put(t, filepath.Join(dir, "settings.json"), `{"stripModelPrefix":true}`, 0600)
+	}); !x.Fails {
+		t.Errorf("a node step is judged with stripModelPrefix on: %+v", x)
+	}
 }

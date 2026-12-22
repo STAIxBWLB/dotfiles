@@ -615,8 +615,12 @@ problem. Both commands use stored connection results by default.
   reason, and does not change the result: another strategy, composite
   tiers, a nested combo, a provider wildcard or a schedule anywhere in its
   steps, no step at all, a first step the gateway does not list or that has
-  hidden entries under its provider, a step prefix shared by several nodes,
-  or a hidden-model list or model catalog that could not be read.
+  hidden entries under its provider, a first step whose provider OmniRoute
+  picks at runtime (a provider field other than the model prefix, a node
+  prefix that is also a provider id or alias, or a prefix no node owns
+  while `stripModelPrefix` is on or the settings could not be read), a step
+  prefix shared by several nodes, or a hidden-model list or model catalog
+  that could not be read.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
