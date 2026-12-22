@@ -275,18 +275,48 @@ func TestComparePairingReasons(t *testing.T) {
 	if byKind["service"].Pairs != 1 {
 		t.Fatalf("service pairs: %+v", byKind["service"])
 	}
-	// k5 is service in the baseline and load in the candidate, k6 the
-	// reverse: each surfaces once as kind-differs under the kind it has
-	// in the baseline, never as only-* plus only-*.
+	// Each changed kind has an entry on both sides of the comparison.
 	loadReasons := map[string]string{}
 	for _, u := range byKind["load"].Unpaired {
 		loadReasons[u.ID+":"+u.Run] = u.Reason
 	}
-	if reasons["k5"] != "kind-differs" || loadReasons["k6:baseline"] != "kind-differs" || len(loadReasons) != 1 || reasons["k6"] != "" {
+	if reasons["k5"] != "kind-differs" || reasons["k6"] != "kind-differs" ||
+		loadReasons["k6:baseline"] != "kind-differs" || loadReasons["k5:candidate"] != "kind-differs" || len(loadReasons) != 2 {
 		t.Fatalf("kind-differs reasons: service=%v load=%v", reasons, loadReasons)
 	}
-	if !warningCodes(report)["not-paired"] {
-		t.Fatalf("not-paired warning missing: %+v", report.Warnings)
+	// With only k5, load has no baseline row to trigger its warning.
+	b.Cases, c.Cases = b.Cases[4:5], c.Cases[4:5]
+	warnings := 0
+	for _, w := range Compare(b, c).Warnings {
+		if w.Code == "not-paired" {
+			warnings++
+		}
+	}
+	if warnings != 2 {
+		t.Fatalf("want a not-paired warning per kind, got %d", warnings)
+	}
+}
+
+func TestCompareMissingTiming(t *testing.T) {
+	b, c := baseRun(), candRun()
+	b.Cases, c.Cases = b.Cases[:2], c.Cases[:2]
+	c.Cases[1].Status, c.Cases[1].WallSeconds = "pass", nil
+	m := findMetric(t, Compare(b, c).Kinds[0], "wall_seconds")
+	if m.Used != 1 || m.LeftOut != 1 || *m.Baseline != 1 || *m.Candidate != 2 {
+		t.Fatalf("only the complete pair should contribute: %+v", m)
+	}
+}
+
+func TestCompareUnreadableQuarantine(t *testing.T) {
+	s := NewStore(t.TempDir())
+	requireOutcome(t, s, `{"id":"base","cases":[{"id":"a","kind":"service","status":"pass"}]}`, "stored")
+	requireOutcome(t, s, `{"id":"cand","cases":[{"id":"a","kind":"service","status":"fail"}]}`, "stored")
+	if err := os.MkdirAll(s.setPath(true), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixtureFile(t, s.setPath(true), "broken.json", "{")
+	if _, err := s.Compare("base", "cand"); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -260,7 +260,7 @@ Dot-owned state trees:
 - `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records and
   quarantine data outside the backup and sync sets, with owner-only files
   and directories. Only `dot ai eval import` writes the store. Dry runs,
-  show and export leave it untouched. Export writes only its explicit
+  show, compare and export leave it untouched. Export writes only its explicit
   `--output` file when supplied and omits private case content by default.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only

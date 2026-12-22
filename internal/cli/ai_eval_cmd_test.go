@@ -201,3 +201,14 @@ func TestAIEvalCompareOmitsPrivateContent(t *testing.T) {
 		t.Fatalf("compare changed the home:\nbefore: %s\nafter: %s", before, after)
 	}
 }
+
+func TestEvalValueTextList(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`["gpu0","gpu1"]`, "[gpu0, gpu1]"},
+		{`["first\tdevice","<gpu>&"]`, "[first device [shown altered], <gpu>&]"},
+	} {
+		if got := evalValueText([]byte(tc.raw)); got != tc.want {
+			t.Errorf("evalValueText(%s) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
