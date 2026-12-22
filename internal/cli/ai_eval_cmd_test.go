@@ -201,3 +201,10 @@ func TestAIEvalCompareOmitsPrivateContent(t *testing.T) {
 		t.Fatalf("compare changed the home:\nbefore: %s\nafter: %s", before, after)
 	}
 }
+
+func TestEvalValueTextList(t *testing.T) {
+	got := evalValueText([]byte(`["first\tdevice","<gpu>&"]`))
+	if got != `["first device [shown altered]","<gpu>&"]` {
+		t.Fatalf("device list display: %q", got)
+	}
+}

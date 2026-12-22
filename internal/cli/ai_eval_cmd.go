@@ -255,10 +255,10 @@ func printEvalCompare(w io.Writer, report aieval.CompareReport) error {
 		for _, diff := range report.Configuration {
 			line := fmt.Sprintf("  %s: %s", diff.Field, diff.State)
 			if len(diff.Baseline) > 0 {
-				line += " baseline " + evalCell(evalValueText(diff.Baseline))
+				line += " baseline " + evalValueText(diff.Baseline)
 			}
 			if len(diff.Candidate) > 0 {
-				line += " candidate " + evalCell(evalValueText(diff.Candidate))
+				line += " candidate " + evalValueText(diff.Candidate)
 			}
 			if _, err := fmt.Fprintln(w, line); err != nil {
 				return err
@@ -320,7 +320,14 @@ func printEvalCompare(w io.Writer, report aieval.CompareReport) error {
 func evalValueText(raw json.RawMessage) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		return text
+		return evalCell(text)
+	}
+	var values []string
+	if json.Unmarshal(raw, &values) == nil {
+		for i, value := range values {
+			values[i] = strconv.Quote(evalCell(value))
+		}
+		return "[" + strings.Join(values, ",") + "]"
 	}
 	return strings.TrimSpace(string(raw))
 }
