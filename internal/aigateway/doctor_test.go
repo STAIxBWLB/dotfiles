@@ -368,6 +368,34 @@ func TestDoctorListsUnusedLabelsForInformationOnly(t *testing.T) {
 	}
 }
 
+// Spec #665: doctor sends no request for the unused location map keys. The
+// selected gateway's request log (method and path, in order) is the same
+// with and without them, with the stored results and with fresh tests.
+func TestDoctorSendsSameRequestsWithUnusedLabels(t *testing.T) {
+	// Only the keys differ within a pair: RunTests and AgentsIncomplete stay fixed.
+	for _, runTests := range []bool{false, true} {
+		for _, agentsIncomplete := range []bool{false, true} {
+			f := newRouteFixture(t, "linux")
+			log := filepath.Join(f.dir, "requests.log")
+			requests := func(keys []string) string {
+				_ = os.Remove(log)
+				got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: keys, AgentsIncomplete: agentsIncomplete, RunTests: runTests})
+				for _, k := range keys {
+					if !hasLabelInfo(got, k, "marked unused") {
+						t.Fatalf("fixture must list key %q: %+v", k, got)
+					}
+				}
+				return load(t, log)
+			}
+			without := requests(nil)
+			with := requests([]string{"g1", "gpu1", "stale-key", "http://10.0.0.1:8000/v1"})
+			if without == "" || with != without {
+				t.Fatalf("RunTests=%v AgentsIncomplete=%v: unused keys changed the requests to the selected gateway:\nwithout:\n%swith:\n%s", runTests, agentsIncomplete, without, with)
+			}
+		}
+	}
+}
+
 func TestDoctorLabelsSayMarkingMayBeWrongWhenAgentUnread(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"k"}, AgentsIncomplete: true})
