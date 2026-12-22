@@ -184,6 +184,74 @@ func TestAIModelProfilesEvidenceStatusAvailable(t *testing.T) {
 	}
 }
 
+func TestAIModelProfilesEvidenceStatusChangedAndUnreadable(t *testing.T) {
+	home, input := profilesFixtureInput(t)
+	evalInput := filepath.Join(t.TempDir(), "eval.json")
+	writeCLITestFile(t, evalInput, `{"schema":"dot.ai.eval/v1","runs":[{"id":"fixture-run","cases":[{"id":"c","kind":"service","status":"pass"}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "import", evalInput); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture pins a checksum of all "a"s, which differs from the
+	// recorded one, so run evidence reports "changed".
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	statuses := func() []string {
+		out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "lab-a", "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Profiles []struct {
+				Judgments []struct {
+					Evidence []struct {
+						Status string `json:"status"`
+					} `json:"evidence"`
+				} `json:"judgments"`
+			} `json:"profiles"`
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || len(doc.Profiles) != 1 {
+			t.Fatalf("show: %s, %v", out, err)
+		}
+		ev := doc.Profiles[0].Judgments[0].Evidence
+		if len(ev) != 2 {
+			t.Fatalf("evidence shape: %s", out)
+		}
+		return []string{ev[0].Status, ev[1].Status}
+	}
+	if got := statuses(); got[0] != "changed" || got[1] != "" {
+		t.Fatalf("changed status: %v", got)
+	}
+	// A non-private accepted directory makes the eval store unreadable:
+	// run evidence reports "unreadable", reference evidence stays statusless.
+	accepted := filepath.Join(home, ".local", "share", "dotfiles", "ai", "eval", "accepted")
+	if err := os.Chmod(accepted, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses(); got[0] != "unreadable" || got[1] != "" {
+		t.Fatalf("unreadable status: %v", got)
+	}
+	if err := os.Chmod(accepted, 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAIModelProfilesUnreadableQuarantineRecordChangesNothing(t *testing.T) {
+	home, _ := profilesStoredFixture(t)
+	quarantine := filepath.Join(home, ".local", "share", "dotfiles", "ai", "eval", "quarantine")
+	if err := os.MkdirAll(quarantine, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(quarantine, "bad.json"), `not json`)
+	before := snapshotTree(t, home)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "lab-a", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	if snapshotTree(t, home) != before {
+		t.Fatal("corrupt quarantine record changed the home")
+	}
+}
+
 func TestAIModelProfilesReadOnlyHomeUnchanged(t *testing.T) {
 	home, _ := profilesStoredFixture(t)
 	before := snapshotTree(t, home)

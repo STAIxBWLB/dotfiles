@@ -29,7 +29,7 @@ type Profile struct {
 	ID           string        `json:"id"`
 	Model        string        `json:"model"`
 	Aliases      []string      `json:"aliases,omitempty"`
-	Supersedes   []string      `json:"supersedes,omitempty"`
+	Supersedes   string        `json:"supersedes,omitempty"`
 	Variant      *Variant      `json:"variant,omitempty"`
 	Declared     *Declared     `json:"declared,omitempty"`
 	Judgments    []Judgment    `json:"judgments,omitempty"`
@@ -124,6 +124,7 @@ var (
 	validID             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	validChecksum       = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	validSourceChecksum = regexp.MustCompile(`^(sha256:)?[a-f0-9]{64}$`)
+	bearerValue         = regexp.MustCompile(`(?i)\bBearer\s+\S`)
 	credentialToken     = regexp.MustCompile(`\b(sk-|ghp_|github_pat_|xoxb-|AKIA)[A-Za-z0-9_\-]{16,}`)
 )
 
@@ -148,7 +149,7 @@ func Decode(data []byte) (Document, error) {
 	if !validSurrogates(data) {
 		return doc, errors.New("model profile JSON contains an unpaired UTF-16 surrogate escape. Correct the affected string and retry")
 	}
-	if err := aieval.CheckJSON(data, reflect.TypeFor[Document](), "model profile"); err != nil {
+	if err := aieval.CheckJSON(data, reflect.TypeFor[Document](), "model profile", Schema); err != nil {
 		return doc, err
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -208,6 +209,9 @@ func validSurrogates(data []byte) bool {
 func isSurrogate(unit uint64) bool { return unit >= 0xd800 && unit <= 0xdfff }
 
 func (p Profile) validate() error {
+	if looksLikeCredential(p.ID) {
+		return errors.New("profile id looks like a credential. Replace the id and retry")
+	}
 	if !validID.MatchString(p.ID) {
 		return errors.New("invalid profile id. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit")
 	}
@@ -215,26 +219,26 @@ func (p Profile) validate() error {
 		return errors.New("profile " + p.ID + " has no model. Set model and retry")
 	}
 	for _, a := range p.Aliases {
-		if !validID.MatchString(a) {
-			return fmt.Errorf("profile %s has an invalid alias %s. Use the profile ID form", p.ID, a)
-		}
-		if a == p.ID {
-			return fmt.Errorf("profile %s lists itself as an alias. Remove the self alias", p.ID)
+		if a == "" {
+			return fmt.Errorf("profile %s has an empty alias. Remove empty aliases", p.ID)
 		}
 	}
 	if dup := firstDuplicate(p.Aliases); dup != "" {
-		return fmt.Errorf("profile %s repeats alias %s. List each alias once", p.ID, dup)
+		return fmt.Errorf("profile %s repeats an alias. List each alias once", p.ID)
 	}
-	for _, s := range p.Supersedes {
-		if !validID.MatchString(s) {
-			return fmt.Errorf("profile %s has an invalid supersedes entry %s. Use the profile ID form", p.ID, s)
+	if p.Supersedes != "" {
+		if !validID.MatchString(p.Supersedes) {
+			return fmt.Errorf("profile %s has an invalid supersedes value. Use a profile ID", p.ID)
 		}
-		if s == p.ID {
+		if p.Supersedes == p.ID {
 			return fmt.Errorf("profile %s supersedes itself. Remove the self reference", p.ID)
 		}
 	}
-	if dup := firstDuplicate(p.Supersedes); dup != "" {
-		return fmt.Errorf("profile %s repeats supersedes entry %s. List each entry once", p.ID, dup)
+	if err := scanText(p.ID, "aliases", p.Aliases...); err != nil {
+		return err
+	}
+	if err := scanText(p.ID, "supersedes", p.Supersedes); err != nil {
+		return err
 	}
 	if p.Variant != nil {
 		if err := nonnegativePointers(*p.Variant); err != nil {
@@ -243,11 +247,14 @@ func (p Profile) validate() error {
 		if err := scanText(p.ID, "variant", variantTexts(*p.Variant)...); err != nil {
 			return err
 		}
+		if err := scanText(p.ID, "variant devices", p.Variant.Devices...); err != nil {
+			return err
+		}
 	}
 	if p.Declared != nil {
 		d := p.Declared
 		if d.Locality != "" && !slices.Contains(localities, d.Locality) {
-			return fmt.Errorf("profile %s has invalid declared.locality %s. Use local or cloud", p.ID, d.Locality)
+			return fmt.Errorf("profile %s has an invalid declared.locality. Use local or cloud", p.ID)
 		}
 		for _, list := range []struct {
 			name string
@@ -255,7 +262,7 @@ func (p Profile) validate() error {
 		}{{"input_modalities", d.InputModalities}, {"output_modalities", d.OutputModalities}} {
 			for _, m := range list.v {
 				if !slices.Contains(modalities, m) {
-					return fmt.Errorf("profile %s has invalid declared.%s entry %s. Use text, image, audio or video", p.ID, list.name, m)
+					return fmt.Errorf("profile %s has an invalid declared.%s entry. Use text, image, audio or video", p.ID, list.name)
 				}
 			}
 		}
@@ -268,16 +275,16 @@ func (p Profile) validate() error {
 	}
 	for _, j := range p.Judgments {
 		if !slices.Contains(tasks, j.Task) {
-			return fmt.Errorf("profile %s has an invalid judgment task %s. Use coding, bug-fix, review, long-context or general", p.ID, j.Task)
+			return fmt.Errorf("profile %s has an invalid judgment task. Use coding, bug-fix, review, long-context or general", p.ID)
 		}
 		if !slices.Contains(fits, j.Fit) {
-			return fmt.Errorf("profile %s has an invalid judgment fit %s. Use preferred, suitable, limited or unsuitable", p.ID, j.Fit)
+			return fmt.Errorf("profile %s has an invalid judgment fit. Use preferred, suitable, limited or unsuitable", p.ID)
 		}
 		if j.Reason == "" {
-			return fmt.Errorf("profile %s has a judgment for %s without a reason. Add a reason and retry", p.ID, j.Task)
+			return fmt.Errorf("profile %s has a judgment without a reason. Add a reason and retry", p.ID)
 		}
 		if !validDate(j.Date) {
-			return fmt.Errorf("profile %s has an invalid judgment date %s. Use YYYY-MM-DD", p.ID, j.Date)
+			return fmt.Errorf("profile %s has an invalid judgment date. Use YYYY-MM-DD", p.ID)
 		}
 		if err := scanText(p.ID, "judgment reason", j.Reason); err != nil {
 			return err
@@ -288,16 +295,19 @@ func (p Profile) validate() error {
 	}
 	for _, o := range p.Observations {
 		if !slices.Contains(metrics, o.Metric) {
-			return fmt.Errorf("profile %s has an invalid observation metric %s. Use one of the documented metrics", p.ID, o.Metric)
+			return fmt.Errorf("profile %s has an invalid observation metric. Use one of the documented metrics", p.ID)
 		}
 		if !slices.Contains(states, o.State) {
-			return fmt.Errorf("profile %s has an invalid observation state %s. Use measured, simulated or unverified", p.ID, o.State)
+			return fmt.Errorf("profile %s has an invalid observation state. Use measured, simulated or unverified", p.ID)
 		}
 		if o.State == "measured" && !utcTime(o.ObservedAt) {
 			return fmt.Errorf("profile %s has a measured observation without an RFC 3339 UTC observed_at. Add observed_at and retry", p.ID)
 		}
 		if o.ObservedAt != "" && !utcTime(o.ObservedAt) {
-			return fmt.Errorf("profile %s has an invalid observed_at %s. Use an RFC 3339 UTC timestamp", p.ID, o.ObservedAt)
+			return fmt.Errorf("profile %s has an invalid observed_at. Use an RFC 3339 UTC timestamp", p.ID)
+		}
+		if (o.Cases != nil && *o.Cases < 0) || (o.Passed != nil && *o.Passed < 0) {
+			return fmt.Errorf("profile %s has a negative cases or passed count. Use non-negative counts", p.ID)
 		}
 		if o.Metric == "cases" {
 			if o.Cases == nil || o.Passed == nil {
@@ -306,18 +316,18 @@ func (p Profile) validate() error {
 			if o.Value != nil {
 				return fmt.Errorf("profile %s has a cases observation with a value. Use cases and passed only", p.ID)
 			}
-			if *o.Cases < 0 || *o.Passed < 0 || *o.Passed > *o.Cases {
+			if *o.Passed > *o.Cases {
 				return fmt.Errorf("profile %s has invalid cases or passed. Use non-negative counts with passed <= cases", p.ID)
 			}
 		} else {
 			if o.Value == nil {
-				return fmt.Errorf("profile %s has a %s observation without a value. Add value and retry", p.ID, o.Metric)
+				return fmt.Errorf("profile %s has an observation without a value. Add value and retry", p.ID)
 			}
 			if *o.Value < 0 {
-				return fmt.Errorf("profile %s has a negative %s value. Use a non-negative value", p.ID, o.Metric)
+				return fmt.Errorf("profile %s has a negative observation value. Use a non-negative value", p.ID)
 			}
 			if slices.Contains(integerMetrics, o.Metric) && float64(int64(*o.Value)) != float64(*o.Value) {
-				return fmt.Errorf("profile %s has a non-integer %s value. Use an integer", p.ID, o.Metric)
+				return fmt.Errorf("profile %s has a non-integer observation value. Use an integer", p.ID)
 			}
 		}
 		if o.Concurrency != nil && *o.Concurrency < 0 {
@@ -335,7 +345,7 @@ func (p Profile) validate() error {
 			return fmt.Errorf("profile %s has a limitation without text. Add text and retry", p.ID)
 		}
 		if l.Date != "" && !validDate(l.Date) {
-			return fmt.Errorf("profile %s has an invalid limitation date %s. Use YYYY-MM-DD", p.ID, l.Date)
+			return fmt.Errorf("profile %s has an invalid limitation date. Use YYYY-MM-DD", p.ID)
 		}
 		if err := scanText(p.ID, "limitation", l.Text); err != nil {
 			return err
@@ -405,12 +415,15 @@ func nonnegativePointers(v Variant) error {
 func scanEvidence(id string, list []Evidence) error {
 	for _, e := range list {
 		run, ref := e.Run != "", e.Reference != ""
-		if run == ref {
+		if run == ref || (ref && e.Checksum != "") {
 			return fmt.Errorf("profile %s has an evidence entry that is neither a run reference nor a text reference. Use run with checksum or reference", id)
 		}
 		if run {
 			if !validID.MatchString(e.Run) || !validChecksum.MatchString(e.Checksum) {
 				return fmt.Errorf("profile %s has an invalid run evidence entry. Use a valid run ID with a sha256: checksum", id)
+			}
+			if err := scanText(id, "evidence run", e.Run, e.Checksum); err != nil {
+				return err
 			}
 		} else if err := scanText(id, "evidence reference", e.Reference); err != nil {
 			return err
@@ -431,18 +444,37 @@ func scanText(id, field string, values ...string) error {
 		if looksLikeCredential(value) {
 			return fmt.Errorf("profile %s field %s looks like a credential. Remove it and retry", id, field)
 		}
-		if u, err := url.Parse(value); err == nil && (u.User != nil || u.RawQuery != "" || u.ForceQuery) {
+		if textHoldsBadURL(value) {
 			return fmt.Errorf("profile %s field %s holds a URL with user information or a query. Remove it and retry", id, field)
 		}
 	}
 	return nil
 }
 
+var embeddedURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'{}]+`)
+
+// textHoldsBadURL finds URLs embedded in prose, not only whole-field
+// URLs, and reports any carrying userinfo or a query. Candidate tokens
+// must parse and carry a host; bare words such as "Does it stream? Yes"
+// never match the scheme:// shape.
+func textHoldsBadURL(value string) bool {
+	for _, token := range embeddedURL.FindAllString(value, -1) {
+		u, err := url.Parse(strings.TrimRight(token, ".,;:!"))
+		if err != nil || u.Host == "" {
+			continue
+		}
+		if u.User != nil || u.RawQuery != "" || u.ForceQuery {
+			return true
+		}
+	}
+	return false
+}
+
 func looksLikeCredential(value string) bool {
 	if strings.Contains(value, "-----BEGIN") && strings.Contains(value, "PRIVATE KEY-----") {
 		return true
 	}
-	if strings.Contains(value, "Bearer ") {
+	if bearerValue.MatchString(value) {
 		return true
 	}
 	return credentialToken.MatchString(value)
@@ -461,8 +493,8 @@ func checkCrossCatalog(profiles []Profile) error {
 		current[p.ID] = true
 	}
 	for _, p := range profiles {
-		for _, s := range p.Supersedes {
-			delete(current, s)
+		if p.Supersedes != "" {
+			delete(current, p.Supersedes)
 		}
 	}
 	aliasOwner := map[string]string{}
@@ -472,7 +504,7 @@ func checkCrossCatalog(profiles []Profile) error {
 		}
 		for _, a := range p.Aliases {
 			if owner, ok := aliasOwner[a]; ok && owner != p.ID {
-				return fmt.Errorf("alias %s belongs to both %s and %s. Give the alias to one current profile or add supersedes", a, owner, p.ID)
+				return fmt.Errorf("an alias belongs to both %s and %s. Give the alias to one current profile or add supersedes", owner, p.ID)
 			}
 			aliasOwner[a] = p.ID
 		}
@@ -494,8 +526,8 @@ func checkCrossCatalog(profiles []Profile) error {
 	}
 	supersededBy := map[string][]string{}
 	for _, p := range profiles {
-		for _, s := range p.Supersedes {
-			supersededBy[s] = append(supersededBy[s], p.ID)
+		if p.Supersedes != "" {
+			supersededBy[p.Supersedes] = append(supersededBy[p.Supersedes], p.ID)
 		}
 	}
 	for id, by := range supersededBy {
@@ -511,7 +543,7 @@ func checkCrossCatalog(profiles []Profile) error {
 				return fmt.Errorf("supersedes links form a cycle involving %s. Remove the cycle", id)
 			}
 			visited[id] = true
-			for _, next := range byID[id].Supersedes {
+			if next := byID[id].Supersedes; next != "" {
 				if err := walk(next); err != nil {
 					return err
 				}

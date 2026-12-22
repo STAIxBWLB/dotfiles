@@ -53,8 +53,29 @@ type ProfileOutcome struct {
 
 var ErrRefused = errors.New("model profile file was refused. Check the import report and retry")
 
-func (c Catalog) Import(path string, dryRun bool) (ImportResult, error) {
-	result := ImportResult{Schema: "dot.ai.profiles.import/v1", DryRun: dryRun, File: filepath.Base(path), Profiles: []ProfileOutcome{}}
+// resetStored marks profile rows that were tentatively reported stored as
+// not applied when the file as a whole is refused.
+func resetStored(result *ImportResult) {
+	for i := range result.Profiles {
+		if result.Profiles[i].Outcome == "stored" {
+			result.Profiles[i].Outcome = "not applied"
+			result.Profiles[i].Reason = result.Reason
+		}
+	}
+}
+
+func (c Catalog) Import(path string, dryRun bool) (result ImportResult, err error) {
+	result = ImportResult{Schema: "dot.ai.profiles.import/v1", DryRun: dryRun, File: filepath.Base(path), Profiles: []ProfileOutcome{}}
+	defer func() {
+		if err != nil {
+			resetStored(&result)
+		}
+	}()
+	if looksLikeCredential(result.File) {
+		result.File = ""
+		result.Outcome, result.Reason = "refused", "provenance.source_name looks like a credential. Rename the input file and retry"
+		return result, ErrRefused
+	}
 	if err := c.checkHome(); err != nil {
 		result.Outcome, result.Reason = "refused", err.Error()
 		return result, err
@@ -126,6 +147,12 @@ func (c Catalog) Import(path string, dryRun bool) (ImportResult, error) {
 		result.Outcome, result.Reason = "refused", err.Error()
 		return result, ErrRefused
 	}
+	for _, p := range merged {
+		if err := p.validate(); err != nil {
+			result.Outcome, result.Reason = "refused", err.Error()
+			return result, ErrRefused
+		}
+	}
 	if changed && !dryRun {
 		if err := c.save(merged); err != nil {
 			result.Outcome, result.Reason = "refused", err.Error()
@@ -192,6 +219,10 @@ func (c Catalog) makePrivateDir(path string) error {
 	return c.checkDir(path)
 }
 
+// checkDir rejects symlinks and non-directories from the home down to
+// the catalog directory. Only the catalog file itself is owner-only;
+// the directory is shared with other dot state under
+// ~/.local/share/dotfiles/ai, so no mode is required on it.
 func (c Catalog) checkDir(path string) error {
 	relative, err := filepath.Rel(c.home, path)
 	if err != nil || !filepath.IsLocal(relative) {
@@ -209,9 +240,6 @@ func (c Catalog) checkDir(path string) error {
 		}
 		if !info.IsDir() {
 			return errors.New("model profile path contains a symlink or non-directory. Use real directories under the selected home")
-		}
-		if parent == c.dir && info.Mode().Perm() != 0700 {
-			return errors.New("model profile directory requires mode 0700. Set the directory to mode 0700")
 		}
 	}
 	return nil
@@ -246,7 +274,7 @@ func (c Catalog) Show(id string) ([]Profile, error) {
 	if err := c.checkHome(); err != nil {
 		return nil, err
 	}
-	if !validID.MatchString(id) {
+	if !validID.MatchString(id) || looksLikeCredential(id) {
 		return nil, errors.New("invalid profile ID. Use an ID listed by dot ai models profiles list")
 	}
 	profiles, err := c.load()
@@ -276,7 +304,7 @@ func (c Catalog) Export(ids []string) ([]byte, error) {
 	selected := make([]Profile, 0, len(ids))
 	seen := make(map[string]bool)
 	for _, id := range ids {
-		if !validID.MatchString(id) {
+		if !validID.MatchString(id) || looksLikeCredential(id) {
 			return nil, errors.New("invalid profile ID. Use an ID listed by dot ai models profiles list")
 		}
 		p, ok := byID[id]
@@ -320,8 +348,8 @@ func Report(profiles []Profile) []ReportedProfile {
 	}
 	by := map[string]string{}
 	for _, p := range profiles {
-		for _, s := range p.Supersedes {
-			by[s] = p.ID
+		if p.Supersedes != "" {
+			by[p.Supersedes] = p.ID
 		}
 	}
 	out := make([]ReportedProfile, 0, len(profiles))
@@ -330,10 +358,8 @@ func Report(profiles []Profile) []ReportedProfile {
 		if superseder, ok := by[p.ID]; ok {
 			r.SupersededBy = superseder
 		}
-		for _, s := range p.Supersedes {
-			if !ids[s] {
-				r.SupersedesUnresolved = append(r.SupersedesUnresolved, s)
-			}
+		if p.Supersedes != "" && !ids[p.Supersedes] {
+			r.SupersedesUnresolved = []string{p.Supersedes}
 		}
 		out = append(out, r)
 	}
@@ -350,7 +376,7 @@ func (c Catalog) ReportFor(ids []string) ([]ReportedProfile, error) {
 	}
 	want := map[string]bool{}
 	for _, id := range ids {
-		if !validID.MatchString(id) {
+		if !validID.MatchString(id) || looksLikeCredential(id) {
 			return nil, errors.New("invalid profile ID. Use an ID listed by dot ai models profiles list")
 		}
 		want[id] = true
@@ -385,10 +411,10 @@ func EvidenceStatuses(checksums map[string]string, readable bool, list []Evidenc
 	out := make([]EvidenceStatus, len(list))
 	for i, e := range list {
 		switch {
-		case !readable:
-			out[i] = StatusUnreadable
 		case e.Run == "":
 			out[i] = ""
+		case !readable:
+			out[i] = StatusUnreadable
 		case checksums[e.Run] == e.Checksum:
 			out[i] = StatusAvailable
 		case checksums[e.Run] != "":
@@ -442,7 +468,13 @@ func reportEvidence(list []Evidence, checksums map[string]string, readable bool)
 }
 
 func ReportWithEvidence(profiles []Profile, checksums map[string]string, readable bool) []ProfileReport {
-	reported := Report(profiles)
+	return ReportWithEvidenceFrom(Report(profiles), checksums, readable)
+}
+
+// ReportWithEvidenceFrom derives evidence statuses for already-reported
+// profiles, so callers that computed status over the whole catalog keep
+// it when selecting a subset.
+func ReportWithEvidenceFrom(reported []ReportedProfile, checksums map[string]string, readable bool) []ProfileReport {
 	out := make([]ProfileReport, 0, len(reported))
 	for _, r := range reported {
 		pr := ProfileReport{ReportedProfile: r}

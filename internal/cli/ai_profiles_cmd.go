@@ -88,6 +88,11 @@ func printAIModelProfileImport(w io.Writer, result aiprofiles.ImportResult) erro
 			return err
 		}
 	}
+	if result.Outcome == "refused" && result.Reason != "" {
+		if _, err := fmt.Fprintf(w, "refused: %s\n", evalCell(result.Reason)); err != nil {
+			return err
+		}
+	}
 	for _, p := range result.Profiles {
 		line := fmt.Sprintf("%s: %s", evalCell(p.ID), p.Outcome)
 		if p.Reason != "" {
@@ -102,30 +107,30 @@ func printAIModelProfileImport(w io.Writer, result aiprofiles.ImportResult) erro
 
 func runAIModelProfileList(cmd *cobra.Command, _ []string) error {
 	asJSON, _ := cmd.Flags().GetBool("json")
-	profiles, err := aiModelProfileCatalog(cmd).List()
+	reported, err := aiModelProfileCatalog(cmd).ReportFor(nil)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		return writeAIModelProfileJSON(cmd, profiles)
+		return writeAIModelProfileJSON(cmd, reported)
 	}
-	return printAIModelProfileList(cmd.OutOrStdout(), aiprofiles.Report(profiles))
+	return printAIModelProfileList(cmd.OutOrStdout(), reported)
 }
 
 func runAIModelProfileShow(cmd *cobra.Command, args []string) error {
 	asJSON, _ := cmd.Flags().GetBool("json")
-	profiles, err := aiModelProfileCatalog(cmd).Show(args[0])
+	reported, err := aiModelProfileCatalog(cmd).ReportFor([]string{args[0]})
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		return writeAIModelProfileJSON(cmd, profiles)
+		return writeAIModelProfileJSON(cmd, reported)
 	}
-	return printAIModelProfileShow(cmd.OutOrStdout(), aiprofiles.Report(profiles))
+	return printAIModelProfileShow(cmd.OutOrStdout(), reported)
 }
 
-func writeAIModelProfileJSON(cmd *cobra.Command, profiles []aiprofiles.Profile) error {
-	report, err := aiModelProfileReport(cmd, profiles)
+func writeAIModelProfileJSON(cmd *cobra.Command, reported []aiprofiles.ReportedProfile) error {
+	report, err := aiModelProfileReport(cmd, reported)
 	if err != nil {
 		return err
 	}
@@ -135,10 +140,10 @@ func writeAIModelProfileJSON(cmd *cobra.Command, profiles []aiprofiles.Profile) 
 	return nil
 }
 
-func aiModelProfileReport(cmd *cobra.Command, profiles []aiprofiles.Profile) (any, error) {
+func aiModelProfileReport(cmd *cobra.Command, reported []aiprofiles.ReportedProfile) (any, error) {
 	needsEvidence := false
-	for _, p := range profiles {
-		if hasRunEvidence(p) {
+	for _, p := range reported {
+		if hasRunEvidence(p.Profile) {
 			needsEvidence = true
 			break
 		}
@@ -155,7 +160,7 @@ func aiModelProfileReport(cmd *cobra.Command, profiles []aiprofiles.Profile) (an
 	return struct {
 		Schema   string                     `json:"schema"`
 		Profiles []aiprofiles.ProfileReport `json:"profiles"`
-	}{Schema: "dot.ai.models.profiles/v1", Profiles: aiprofiles.ReportWithEvidence(profiles, checksums, readable)}, nil
+	}{Schema: "dot.ai.models.profiles/v1", Profiles: aiprofiles.ReportWithEvidenceFrom(reported, checksums, readable)}, nil
 }
 
 func hasRunEvidence(p aiprofiles.Profile) bool {
@@ -203,9 +208,20 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if err := aieval.WriteExport(output, data); err != nil {
-		return errors.New("cannot write the model profile export. Check the output destination")
+		return fmt.Errorf("cannot write the model profile export: %w", err)
 	}
 	return nil
+}
+
+func profileListText(values []string) string {
+	if len(values) == 0 {
+		return "missing"
+	}
+	cells := make([]string, len(values))
+	for i, value := range values {
+		cells[i] = evalCell(value)
+	}
+	return strings.Join(cells, ", ")
 }
 
 func printAIModelProfileList(w io.Writer, reported []aiprofiles.ReportedProfile) error {
@@ -218,12 +234,8 @@ func printAIModelProfileList(w io.Writer, reported []aiprofiles.ReportedProfile)
 		if !p.Current {
 			status = "superseded"
 		}
-		aliases := "-"
-		if len(p.Aliases) > 0 {
-			aliases = strings.Join(p.Aliases, ",")
-		}
 		if _, err := fmt.Fprintf(w, "%s\tmodel %s\taliases %s\t%s\t%d judgments, %d observations\n",
-			evalCell(p.ID), evalCell(p.Model), evalCell(aliases), status, len(p.Judgments), len(p.Observations)); err != nil {
+			evalCell(p.ID), evalCell(p.Model), profileListText(p.Aliases), status, len(p.Judgments), len(p.Observations)); err != nil {
 			return err
 		}
 	}
@@ -239,28 +251,32 @@ func printAIModelProfileShow(w io.Writer, reported []aiprofiles.ReportedProfile)
 	fmt.Fprintf(w, "profile %s\n", evalCell(p.ID))
 	fmt.Fprintf(w, "  model: %s\n", evalCell(p.Model))
 	fmt.Fprintf(w, "  status: %s\n", status)
-	if len(p.Aliases) > 0 {
-		fmt.Fprintf(w, "  aliases: %s\n", evalCell(strings.Join(p.Aliases, ", ")))
-	}
-	if len(p.Supersedes) > 0 {
-		fmt.Fprintf(w, "  supersedes: %s\n", evalCell(strings.Join(p.Supersedes, ", ")))
-	}
+	fmt.Fprintf(w, "  aliases: %s\n", profileListText(p.Aliases))
+	fmt.Fprintf(w, "  supersedes: %s\n", evalCell(p.Supersedes))
 	if len(p.SupersedesUnresolved) > 0 {
-		fmt.Fprintf(w, "  supersedes unresolved: %s\n", evalCell(strings.Join(p.SupersedesUnresolved, ", ")))
+		fmt.Fprintf(w, "  supersedes unresolved: %s\n", profileListText(p.SupersedesUnresolved))
 	}
-	if p.Variant != nil {
-		fmt.Fprintf(w, "  variant: revision %s, runtime %s, quantization %s, cache %s, tensor_parallel %s, devices %s, placement %s, context_tokens %s, draft %s, reasoning %s\n",
+	variantLine := func() string {
+		if p.Variant == nil {
+			return "  variant: missing\n"
+		}
+		return fmt.Sprintf("  variant: revision %s, runtime %s, quantization %s, cache %s, tensor_parallel %s, devices %s, placement %s, context_tokens %s, draft %s, reasoning %s\n",
 			evalCell(p.Variant.Revision), evalCell(p.Variant.RuntimeDigest), evalCell(p.Variant.Quantization),
-			evalCell(p.Variant.CacheDtype), intPtrText(p.Variant.TensorParallel), evalCell(strings.Join(p.Variant.Devices, ", ")),
+			evalCell(p.Variant.CacheDtype), intPtrText(p.Variant.TensorParallel), profileListText(p.Variant.Devices),
 			evalCell(p.Variant.Placement), intPtrText(p.Variant.ContextTokens), evalCell(p.Variant.DraftModel), evalCell(p.Variant.Reasoning))
 	}
-	if p.Declared != nil {
-		fmt.Fprintf(w, "  declared: locality %s, input %s, output %s, tools %s, streaming %s, reasoning_controls %s, max_output_tokens %s\n",
-			evalCell(p.Declared.Locality), evalCell(strings.Join(p.Declared.InputModalities, ", ")),
-			evalCell(strings.Join(p.Declared.OutputModalities, ", ")), boolPtrText(p.Declared.Tools),
-			boolPtrText(p.Declared.Streaming), evalCell(strings.Join(p.Declared.ReasoningControls, ", ")),
+	declaredLine := func() string {
+		if p.Declared == nil {
+			return "  declared: missing\n"
+		}
+		return fmt.Sprintf("  declared: locality %s, input %s, output %s, tools %s, streaming %s, reasoning_controls %s, max_output_tokens %s\n",
+			evalCell(p.Declared.Locality), profileListText(p.Declared.InputModalities),
+			profileListText(p.Declared.OutputModalities), boolPtrText(p.Declared.Tools),
+			boolPtrText(p.Declared.Streaming), profileListText(p.Declared.ReasoningControls),
 			intPtrText(p.Declared.MaxOutputTokens))
 	}
+	fmt.Fprint(w, variantLine())
+	fmt.Fprint(w, declaredLine())
 	if len(p.Judgments) > 0 {
 		fmt.Fprintln(w, "judgments:")
 		for _, j := range p.Judgments {
@@ -273,17 +289,7 @@ func printAIModelProfileShow(w io.Writer, reported []aiprofiles.ReportedProfile)
 	if len(p.Observations) > 0 {
 		fmt.Fprintln(w, "observations:")
 		for _, o := range p.Observations {
-			fmt.Fprintf(w, "  %s: %s state %s", evalCell(o.Metric), observationValue(o), evalCell(o.State))
-			if o.ObservedAt != "" {
-				fmt.Fprintf(w, " observed_at %s", evalCell(o.ObservedAt))
-			}
-			if o.Concurrency != nil {
-				fmt.Fprintf(w, " concurrency %s", intPtrText(o.Concurrency))
-			}
-			if o.Scope != "" {
-				fmt.Fprintf(w, " scope %s", evalCell(o.Scope))
-			}
-			fmt.Fprintln(w)
+			fmt.Fprintf(w, "  %s: %s state %s observed_at %s concurrency %s scope %s\n", evalCell(o.Metric), observationValue(o), evalCell(o.State), evalCell(o.ObservedAt), intPtrText(o.Concurrency), evalCell(o.Scope))
 			for _, e := range o.Evidence {
 				fmt.Fprintf(w, "    evidence: %s\n", evidenceText(e))
 			}
@@ -321,7 +327,7 @@ func boolPtrText(v *bool) string {
 
 func observationValue(o aiprofiles.Observation) string {
 	if o.Metric == "cases" {
-		return fmt.Sprintf("%s/%s passed", intPtrText(o.Cases), intPtrText(o.Passed))
+		return fmt.Sprintf("%s of %s passed", intPtrText(o.Passed), intPtrText(o.Cases))
 	}
 	if o.Value == nil {
 		return "missing"

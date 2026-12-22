@@ -107,8 +107,26 @@ func TestImportRefusals(t *testing.T) {
 		"evidence bad checksum": `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"t","evidence":[{"run":"r1","checksum":"nope"}]}]}]}`,
 		"alias conflict":        `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1","aliases":["shared"]},{"id":"b","model":"m2","aliases":["shared"]}]}`,
 		"same variant":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m"},{"id":"b","model":"m"}]}`,
-		"two superseders":       `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1"},{"id":"b","model":"m2","supersedes":["a"]},{"id":"c","model":"m3","supersedes":["a"]}]}`,
-		"cycle":                 `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1","supersedes":["b"]},{"id":"b","model":"m2","supersedes":["a"]}]}`,
+		"two superseders":       `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1"},{"id":"b","model":"m2","supersedes":"a"},{"id":"c","model":"m3","supersedes":"a"}]}`,
+		"cycle":                 `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1","supersedes":"b"},{"id":"b","model":"m2","supersedes":"a"}]}`,
+		"embedded url":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"see https://user:pass@example.test/x for details"}]}]}`,
+		"embedded url query":    `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"see https://example.test/x?token=abc"}]}]}`,
+		"device credential":     `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","variant":{"devices":["sk-1234567890abcdef123456"]}}]}`,
+		"negative cases other":  `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","observations":[{"metric":"wall_seconds","value":1,"cases":-1,"state":"unverified"}]}]}`,
+		"negative passed other": `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","observations":[{"metric":"wall_seconds","value":1,"passed":-1,"state":"unverified"}]}]}`,
+	}
+	wantReasons := map[string]string{
+		"unknown field": "unknown", "missing model": "no model", "bad id": "invalid profile id",
+		"credential sk": "looks like a credential", "credential ghp": "looks like a credential",
+		"credential pat": "looks like a credential", "credential xoxb": "looks like a credential",
+		"credential akia": "looks like a credential", "credential bearer": "looks like a credential",
+		"credential pk": "looks like a credential",
+		"url userinfo":  "user information", "url query": "user information",
+		"embedded url": "user information", "embedded url query": "user information",
+		"device credential": "looks like a credential",
+		"alias conflict":    "alias", "same variant": "equal variant",
+		"two superseders": "superseded by both", "cycle": "cycle",
+		"negative cases other": "negative cases or passed", "negative passed other": "negative cases or passed",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -116,10 +134,72 @@ func TestImportRefusals(t *testing.T) {
 			if err == nil || res.Outcome != "refused" {
 				t.Fatalf("expected refusal: %+v err=%v", res, err)
 			}
-			if strings.Contains(res.Reason, "sk-1234567890abcdef") || strings.Contains(res.Reason, "ghp_1234567890abcdef") {
-				t.Fatalf("refusal leaked credential value: %s", res.Reason)
+			if want, ok := wantReasons[name]; ok && !strings.Contains(res.Reason, want) {
+				t.Fatalf("reason %q does not name %q", res.Reason, want)
+			}
+			for _, secret := range []string{"sk-1234567890abcdef", "ghp_1234567890abcdef", "github_pat_1234567890abcdef", "xoxb-1234567890abcdef", "AKIA1234567890ABCDEF", "Bearer abcdefghijklmnop", "user:pass"} {
+				if strings.Contains(res.Reason, secret) {
+					t.Fatalf("refusal leaked value %q in %s", secret, res.Reason)
+				}
 			}
 		})
+	}
+}
+
+func TestAliasTextFormsAccepted(t *testing.T) {
+	home := t.TempDir()
+	c := NewCatalog(home)
+	body := `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","aliases":["Vendor/Model-A","model:tag","UPPER"]}]}`
+	if _, err := c.Import(writeInput(t, "p.json", []byte(body)), false); err != nil {
+		t.Fatalf("text aliases refused: %v", err)
+	}
+}
+
+func TestRefusedImportReportsNothingStored(t *testing.T) {
+	home := t.TempDir()
+	c := NewCatalog(home)
+	if _, err := c.Import(writeInput(t, "p.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"x","model":"m0","aliases":["shared"]}]}`)), false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Import(writeInput(t, "p2.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1","aliases":["shared"]}]}`)), false)
+	if err == nil || res.Outcome != "refused" {
+		t.Fatalf("expected refusal: %+v err=%v", res, err)
+	}
+	if len(res.Profiles) != 1 || res.Profiles[0].Outcome != "not applied" {
+		t.Fatalf("refused import rows: %+v", res.Profiles)
+	}
+	profiles, err := c.List()
+	if err != nil || len(profiles) != 1 || profiles[0].ID != "x" {
+		t.Fatalf("catalog changed by refused import: %+v err=%v", profiles, err)
+	}
+}
+
+func TestSupersedingImportLeavesFirstExportByteIdentical(t *testing.T) {
+	home := t.TempDir()
+	c := NewCatalog(home)
+	if _, err := c.Import(writeInput(t, "p.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","aliases":["shared"]}]}`)), false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := c.Export([]string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Import(writeInput(t, "p2.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"b","model":"m","aliases":["shared"],"supersedes":"a"}]}`)), false); err != nil {
+		t.Fatalf("superseding import: %v", err)
+	}
+	after, err := c.Export([]string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("first profile export changed:\n%s\n---\n%s", before, after)
+	}
+	reported, err := c.ReportFor([]string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reported[0].Current || reported[0].SupersededBy != "b" {
+		t.Fatalf("show derivation for superseded profile: %+v", reported)
 	}
 }
 
@@ -128,7 +208,7 @@ func TestSupersededVariantAndAliasReuseAllowed(t *testing.T) {
 	c := NewCatalog(home)
 	body := `{"schema":"dot.ai.profiles/v1","profiles":[
 		{"id":"a","model":"m","aliases":["shared"]},
-		{"id":"b","model":"m","aliases":["shared"],"supersedes":["a"]}]}`
+		{"id":"b","model":"m","aliases":["shared"],"supersedes":"a"}]}`
 	if _, err := c.Import(writeInput(t, "p.json", []byte(body)), false); err != nil {
 		t.Fatalf("superseding import: %v", err)
 	}
@@ -185,6 +265,9 @@ func TestEvidenceStatuses(t *testing.T) {
 		if s != StatusUnreadable {
 			t.Fatalf("unreadable: %v", got)
 		}
+	}
+	if got[3] != "" {
+		t.Fatalf("reference evidence marked %s on unreadable store", got[3])
 	}
 }
 
