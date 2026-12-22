@@ -435,3 +435,72 @@ func TestAIModelProfileExportErrorNames(t *testing.T) {
 		t.Errorf("evaluation error changed: %v", err)
 	}
 }
+
+func TestAIModelProfileExactIntegerMetrics(t *testing.T) {
+	home, input := profilesFixtureInput(t)
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"exact","model":"fixture","observations":[
+	{"metric":"tested_context_tokens","value":200000,"state":"simulated"},
+	{"metric":"memory_available_bytes","value":100000000000,"state":"simulated"},
+	{"metric":"memory_available_bytes","value":9007199254740993,"state":"simulated"}]}]}`)
+	run := func(args ...string) string {
+		t.Helper()
+		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "models", "profiles"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	run("import", input)
+	catalog := filepath.Join(home, ".local", "share", "dotfiles", "ai", "model-profiles.json")
+	before, err := os.ReadFile(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{string(before), run("list", "--json"), run("show", "exact", "--json"), run("export")} {
+		var doc struct {
+			Profiles []struct{ Observations []struct{ Value int64 } }
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Profiles) != 1 || len(doc.Profiles[0].Observations) != 3 {
+			t.Fatal("missing observations")
+		}
+		for i, want := range []int64{200000, 100000000000, 9007199254740993} {
+			if doc.Profiles[0].Observations[i].Value != want {
+				t.Errorf("observation %d lost precision", i)
+			}
+		}
+	}
+	text := run("show", "exact")
+	for _, want := range []string{"200000", "100000000000", "9007199254740993"} {
+		if !strings.Contains(text, ": "+want+" state") {
+			t.Errorf("text missing %s", want)
+		}
+	}
+	if !strings.Contains(run("import", input), "already imported") {
+		t.Fatal("equal import not recognized")
+	}
+	if after, err := os.ReadFile(catalog); err != nil || string(before) != string(after) {
+		t.Fatal("reimport changed catalog")
+	}
+}
+
+func TestAIModelProfileMissingBlocks(t *testing.T) {
+	home, input := profilesFixtureInput(t)
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"bare","model":"m"},{"id":"limited","model":"n","limitations":[{"text":"known limit"}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	for id, lines := range map[string][]string{"bare": {"judgments: missing", "observations: missing", "limitations: missing"}, "limited": {"known limit (missing)"}} {
+		out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			if !strings.Contains(out, line) {
+				t.Errorf("show lacks %q", line)
+			}
+		}
+	}
+}

@@ -282,7 +282,9 @@ func printAIModelProfileShow(dst io.Writer, reported []aiprofiles.ReportedProfil
 	}
 	fmt.Fprint(w, variantLine())
 	fmt.Fprint(w, declaredLine())
-	if len(p.Judgments) > 0 {
+	if len(p.Judgments) == 0 {
+		fmt.Fprintln(w, "judgments: missing")
+	} else {
 		fmt.Fprintln(w, "judgments:")
 		for _, j := range p.Judgments {
 			fmt.Fprintf(w, "  %s: %s (%s) %s\n", evalCell(j.Task), evalCell(j.Fit), evalCell(j.Date), evalCell(j.Reason))
@@ -291,7 +293,9 @@ func printAIModelProfileShow(dst io.Writer, reported []aiprofiles.ReportedProfil
 			}
 		}
 	}
-	if len(p.Observations) > 0 {
+	if len(p.Observations) == 0 {
+		fmt.Fprintln(w, "observations: missing")
+	} else {
 		fmt.Fprintln(w, "observations:")
 		for _, o := range p.Observations {
 			fmt.Fprintf(w, "  %s: %s state %s observed_at %s concurrency %s scope %s\n", evalCell(o.Metric), observationValue(o), evalCell(o.State), evalCell(o.ObservedAt), intPtrText(o.Concurrency), evalCell(o.Scope))
@@ -300,14 +304,12 @@ func printAIModelProfileShow(dst io.Writer, reported []aiprofiles.ReportedProfil
 			}
 		}
 	}
-	if len(p.Limitations) > 0 {
+	if len(p.Limitations) == 0 {
+		fmt.Fprintln(w, "limitations: missing")
+	} else {
 		fmt.Fprintln(w, "limitations:")
 		for _, l := range p.Limitations {
-			fmt.Fprintf(w, "  %s", evalCell(l.Text))
-			if l.Date != "" {
-				fmt.Fprintf(w, " (%s)", evalCell(l.Date))
-			}
-			fmt.Fprintln(w)
+			fmt.Fprintf(w, "  %s (%s)\n", evalCell(l.Text), evalCell(l.Date))
 			for _, e := range l.Evidence {
 				fmt.Fprintf(w, "    evidence: %s\n", evidenceText(e))
 			}
@@ -340,7 +342,7 @@ func observationValue(o aiprofiles.Observation) string {
 	if o.Value == nil {
 		return "missing"
 	}
-	value := fmt.Sprintf("%v", *o.Value)
+	value := fmt.Sprint(o.Value)
 	if o.Cases != nil {
 		value += " cases " + intPtrText(o.Cases)
 	}

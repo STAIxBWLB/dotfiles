@@ -1,6 +1,7 @@
 package aiprofiles
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -68,15 +69,15 @@ type Judgment struct {
 }
 
 type Observation struct {
-	Metric      string          `json:"metric"`
-	Value       *aieval.Decimal `json:"value,omitempty"`
-	Cases       *int64          `json:"cases,omitempty"`
-	Passed      *int64          `json:"passed,omitempty"`
-	Concurrency *int64          `json:"concurrency,omitempty"`
-	Scope       string          `json:"scope,omitempty"`
-	State       string          `json:"state"`
-	ObservedAt  string          `json:"observed_at,omitempty"`
-	Evidence    []Evidence      `json:"evidence,omitempty"`
+	Metric      string     `json:"metric"`
+	Value       any        `json:"value,omitempty"` // int64 for integer metrics, aieval.Decimal otherwise
+	Cases       *int64     `json:"cases,omitempty"`
+	Passed      *int64     `json:"passed,omitempty"`
+	Concurrency *int64     `json:"concurrency,omitempty"`
+	Scope       string     `json:"scope,omitempty"`
+	State       string     `json:"state"`
+	ObservedAt  string     `json:"observed_at,omitempty"`
+	Evidence    []Evidence `json:"evidence,omitempty"`
 }
 
 type Limitation struct {
@@ -101,7 +102,7 @@ var (
 	validID             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	validChecksum       = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	validSourceChecksum = regexp.MustCompile(`^(sha256:)?[a-f0-9]{64}$`)
-	bearerValue         = regexp.MustCompile(`(?i)\bBearer\s+\S`)
+	bearerValue         = regexp.MustCompile(`(?i)\bBearer\s+[a-z0-9._~+/-]{16,}`)
 	credentialToken     = regexp.MustCompile(`\b(sk-|ghp_|github_pat_|xoxb-|AKIA)[A-Za-z0-9_\-]{16,}`)
 )
 
@@ -129,7 +130,10 @@ func Decode(data []byte) (Document, error) {
 	if err := aieval.CheckJSON(data, reflect.TypeFor[Document](), "model profile", Schema); err != nil {
 		return doc, err
 	}
-	if err := json.Unmarshal(data, &doc); err != nil {
+	// Keep observation numbers exact until the metric selects their type.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
 		return doc, errors.New("invalid model profile JSON value. Check the dot.ai.profiles/v1 field types and retry")
 	}
 	if doc.Schema != Schema {
@@ -235,7 +239,7 @@ func (p Profile) validate() error {
 	}
 	for _, o := range p.Observations {
 		if !slices.Contains(metrics, o.Metric) {
-			return fmt.Errorf("profile %s has an invalid observation metric. Use one of the documented metrics", p.ID)
+			return fmt.Errorf("profile %s has an invalid observation metric. Use one of %s", p.ID, strings.Join(metrics, ", "))
 		}
 		if !slices.Contains(states, o.State) {
 			return fmt.Errorf("profile %s has an invalid observation state. Use measured, simulated or unverified", p.ID)
@@ -263,11 +267,12 @@ func (p Profile) validate() error {
 			if o.Value == nil {
 				return fmt.Errorf("profile %s has an observation without a value. Add value and retry", p.ID)
 			}
-			if *o.Value < 0 {
-				return fmt.Errorf("profile %s has a negative observation value. Use a non-negative value", p.ID)
-			}
-			if slices.Contains(integerMetrics, o.Metric) && float64(int64(*o.Value)) != float64(*o.Value) {
-				return fmt.Errorf("profile %s has a non-integer observation value. Use an integer", p.ID)
+			if slices.Contains(integerMetrics, o.Metric) {
+				if n, ok := o.Value.(int64); !ok || n < 0 {
+					return fmt.Errorf("profile %s has an invalid %s value. Use a non-negative 64-bit integer", p.ID, o.Metric)
+				}
+			} else if n, ok := o.Value.(aieval.Decimal); !ok || n < 0 {
+				return fmt.Errorf("profile %s has an invalid observation value. Use a non-negative number", p.ID)
 			}
 		}
 		if o.Concurrency != nil && *o.Concurrency < 0 {
@@ -391,30 +396,19 @@ func scanText(id, field string, values ...string) error {
 	return nil
 }
 
-// Keep the whole non-space token: quotes and template delimiters may
-// precede credentials or a query, even when the URL cannot be parsed.
-var embeddedURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+`)
+var urlScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
 
 func textHoldsBadURL(value string) bool {
-	for _, token := range embeddedURL.FindAllString(value, -1) {
-		u, err := url.Parse(token)
-		if err != nil || u.Host == "" {
-			if strings.ContainsAny(token, "@?") {
-				return true
+	// Punctuation can be part of a URL. Split joined URLs only at the
+	// next scheme so a later authority cannot hide in an earlier path.
+	for token := range strings.FieldsSeq(value) {
+		starts := urlScheme.FindAllStringIndex(token, -1)
+		for i, start := range starts {
+			end := len(token)
+			if i+1 < len(starts) {
+				end = starts[i+1][0]
 			}
-			continue
-		}
-		if u.User != nil || u.RawQuery != "" || u.ForceQuery {
-			return true
-		}
-		// A port followed by a path such as /@team is not userinfo.
-		if u.Port() != "" {
-			continue
-		}
-		_, rest, _ := strings.Cut(token, "://")
-		if prefix, _, found := strings.Cut(rest, "@"); found {
-			authority, _, _ := strings.Cut(prefix, "/")
-			if strings.Contains(authority, ":") && !strings.HasPrefix(authority, "[") {
+			if badProfileURL(token[start[0]:end]) {
 				return true
 			}
 		}
@@ -422,8 +416,26 @@ func textHoldsBadURL(value string) bool {
 	return false
 }
 
+func badProfileURL(token string) bool {
+	u, err := url.Parse(token)
+	if err != nil || u.Host == "" {
+		return strings.ContainsAny(token, "@?")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery {
+		return true
+	}
+	// A port followed by a path such as /@team is not userinfo.
+	if u.Port() != "" {
+		return false
+	}
+	_, rest, _ := strings.Cut(token, "://")
+	prefix, _, found := strings.Cut(rest, "@")
+	authority, _, _ := strings.Cut(prefix, "/")
+	return found && strings.Contains(authority, ":") && !strings.HasPrefix(authority, "[")
+}
+
 func looksLikeCredential(value string) bool {
-	if strings.Contains(value, "-----BEGIN") && strings.Contains(value, "PRIVATE KEY-----") {
+	if strings.Contains(value, "-----BEGIN") && (strings.Contains(value, "PRIVATE KEY-----") || strings.Contains(value, "PRIVATE KEY BLOCK-----")) {
 		return true
 	}
 	if bearerValue.MatchString(value) {
@@ -527,6 +539,21 @@ func nonempty(values []string) []string {
 }
 
 func (p *Profile) normalize() {
+	for i := range p.Observations {
+		o := &p.Observations[i]
+		raw, ok := o.Value.(json.Number)
+		if !ok {
+			continue
+		}
+		// Leave conversion failures for validate to reject with field context.
+		if slices.Contains(integerMetrics, o.Metric) {
+			if n, err := raw.Int64(); err == nil {
+				o.Value = n
+			}
+		} else if n, err := raw.Float64(); err == nil {
+			o.Value = aieval.Decimal(n)
+		}
+	}
 	p.Aliases = nonempty(p.Aliases)
 	if p.Variant != nil {
 		p.Variant.Devices = nonempty(p.Variant.Devices)

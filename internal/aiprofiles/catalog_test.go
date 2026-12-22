@@ -79,6 +79,8 @@ func TestImportChangedContentUnderKnownIDRefused(t *testing.T) {
 	}
 }
 
+const profileURLWithUser = "https://" + "fixture:" + "mock" + "@example.test/x"
+
 func TestImportRefusals(t *testing.T) {
 	home := t.TempDir()
 	c := NewCatalog(home)
@@ -94,8 +96,9 @@ func TestImportRefusals(t *testing.T) {
 		"credential xoxb":       `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"xoxb-1234567890abcdef123456"}]}]}`,
 		"credential akia":       `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"AKIA1234567890ABCDEF"}]}]}`,
 		"credential bearer":     `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"Bearer abcdefghijklmnop"}]}]}`,
+		"credential pgp":        `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"` + "-----BEGIN PGP " + `PRIVATE KEY BLOCK-----"}]}`,
 		"credential pk":         `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"-----BEGIN PRIVATE KEY----- abc"}]}]}`,
-		"url userinfo":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"https://user:pass@example.test/x"}]}`,
+		"url userinfo":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"` + profileURLWithUser + `"}]}`,
 		"url query":             `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"https://example.test/x?token=abc"}]}`,
 		"dup alias":             `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","aliases":["x","x"]}]}`,
 		"cases value":           `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","observations":[{"metric":"cases","value":1,"cases":2,"passed":1,"state":"unverified"}]}]}`,
@@ -110,7 +113,7 @@ func TestImportRefusals(t *testing.T) {
 		"same variant":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m"},{"id":"b","model":"m"}]}`,
 		"two superseders":       `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1"},{"id":"b","model":"m2","supersedes":"a"},{"id":"c","model":"m3","supersedes":"a"}]}`,
 		"cycle":                 `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m1","supersedes":"b"},{"id":"b","model":"m2","supersedes":"a"}]}`,
-		"embedded url":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"see https://user:pass@example.test/x for details"}]}]}`,
+		"embedded url":          `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"see ` + profileURLWithUser + ` for details"}]}]}`,
 		"embedded url query":    `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","limitations":[{"text":"see https://example.test/x?token=abc"}]}]}`,
 		"device credential":     `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","variant":{"devices":["sk-1234567890abcdef123456"]}}]}`,
 		"negative cases other":  `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","observations":[{"metric":"wall_seconds","value":1,"cases":-1,"state":"unverified"}]}]}`,
@@ -126,8 +129,8 @@ func TestImportRefusals(t *testing.T) {
 		"credential sk": "looks like a credential", "credential ghp": "looks like a credential",
 		"credential pat": "looks like a credential", "credential xoxb": "looks like a credential",
 		"credential akia": "looks like a credential", "credential bearer": "looks like a credential",
-		"credential pk": "looks like a credential",
-		"url userinfo":  "user information", "url query": "user information",
+		"credential pk": "looks like a credential", "credential pgp": "looks like a credential",
+		"url userinfo": "user information", "url query": "user information",
 		"embedded url": "user information", "embedded url query": "user information",
 		"device credential": "looks like a credential",
 		"alias conflict":    "alias", "same variant": "equal variant",
@@ -368,7 +371,7 @@ func TestConflictRollsBackEarlierRows(t *testing.T) {
 func TestProfileURLRefusal(t *testing.T) {
 	c := NewCatalog(t.TempDir())
 	for _, mark := range []string{"#", "/", "^", "|", "[", "]", "%", "'", "\"", "{", "}", "<", ">"} {
-		values := []string{"see https://fixture:mock" + mark + "part@example.test/model"}
+		values := []string{"see https://" + "fixture:" + "mock" + mark + "part@example.test/model"}
 		if mark != "#" { // A question mark after a fragment delimiter is not a query.
 			values = append(values, "see https://example.test/"+mark+"model?key=mock")
 		}
@@ -383,6 +386,23 @@ func TestProfileURLRefusal(t *testing.T) {
 			}
 		}
 	}
+	checkJoined := func(label, joined string) {
+		t.Helper()
+		res, err := c.Import(writeInput(t, "joined.json", profileJSON(t, "fixture", joined)), true)
+		if err == nil || !strings.Contains(res.Reason, "field model") || strings.Contains(res.Reason, "mock") {
+			t.Errorf("expected redacted refusal for %s", label)
+		}
+	}
+	for _, clean := range []string{"https://example.test/model", "https://example.test:8080/@team"} {
+		checkJoined("Markdown target", "["+clean+"]("+profileURLWithUser+")")
+		for _, delimiter := range []string{",", ";"} {
+			checkJoined("first URL before "+delimiter, profileURLWithUser+delimiter+clean)
+			checkJoined("second URL after "+delimiter, clean+delimiter+profileURLWithUser)
+			if textHoldsBadURL(clean + delimiter + "https://other.test/@team") {
+				t.Errorf("clean joined URLs with %q refused", delimiter)
+			}
+		}
+	}
 	if !textHoldsBadURL("see https://example.test/bad%?q=mock") {
 		t.Error("malformed path hid a query")
 	}
@@ -390,6 +410,14 @@ func TestProfileURLRefusal(t *testing.T) {
 		if textHoldsBadURL(text) {
 			t.Error("ordinary prose or public path refused")
 		}
+	}
+}
+
+func TestProfileUnknownMetricMessage(t *testing.T) {
+	_, err := Decode([]byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"fixture","model":"m","observations":[{"metric":"unknown","state":"simulated","value":1}]}]}`))
+	const want = "cases, tested_context_tokens, first_output_seconds, wall_seconds, latency_seconds, output_tokens_per_second, memory_available_bytes"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatal("unknown metric refusal must list all seven supported metrics")
 	}
 }
 
@@ -454,5 +482,29 @@ func TestProfileCatalogRecoveryMessage(t *testing.T) {
 	_, err := c.List()
 	if err == nil || !strings.Contains(err.Error(), c.path) || !strings.Contains(err.Error(), "newer dot") || !strings.Contains(err.Error(), "move") {
 		t.Fatal("catalog error must name the file, reason and recovery step")
+	}
+}
+
+func TestProfileBearerBoundary(t *testing.T) {
+	for _, prose := range []string{"requires bearer authentication", "bearer tokens are not supported", "Bearer " + strings.Repeat("a", 15)} {
+		if looksLikeCredential(prose) {
+			t.Error("ordinary prose or short value refused")
+		}
+	}
+	for _, prefix := range []string{"Bearer ", "bearer ", "BEARER ", "bEaReR\t"} {
+		if !looksLikeCredential(prefix + strings.Repeat("a", 16)) {
+			t.Error("long bearer value accepted")
+		}
+	}
+}
+
+func TestProfileIntegerMetricRange(t *testing.T) {
+	for _, metric := range []string{"tested_context_tokens", "memory_available_bytes"} {
+		for _, value := range []string{"9223372036854775808", "-1", "1.5", `"200000"`} {
+			data := []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"fixture","model":"m","observations":[{"metric":"` + metric + `","state":"simulated","value":` + value + `}]}]}`)
+			if _, err := Decode(data); err == nil {
+				t.Errorf("%s accepted %s", metric, value)
+			}
+		}
 	}
 }
