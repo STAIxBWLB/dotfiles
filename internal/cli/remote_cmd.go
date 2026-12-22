@@ -448,6 +448,9 @@ func runRemoteVerify(cmd *cobra.Command, _ []string) (err error) {
 	var command []string
 	switch {
 	case dash < 0 && len(args) > 1:
+		if plan, _ := cmd.Flags().GetBool("plan"); plan {
+			return fmt.Errorf("--plan takes at most one PATH; put the command after --: dot remote verify --plan [PATH] -- COMMAND")
+		}
 		return fmt.Errorf("pass the command after --: dot remote verify [PATH] -- COMMAND")
 	case dash < 0 && len(args) == 1:
 		path = args[0]
@@ -602,6 +605,11 @@ func splitRemoteArgs(cmd *cobra.Command) (string, []string, error) {
 	if dash < 0 {
 		dash = 0
 		if plan {
+			// --plan takes no command, so without -- every argument would
+			// be read as PATH; say so instead of reporting extra PATHs.
+			if len(args) > 1 {
+				return "", nil, fmt.Errorf("--plan takes at most one PATH; put the command after --: dot remote run --plan [PATH] -- COMMAND")
+			}
 			dash = len(args)
 		}
 	}
