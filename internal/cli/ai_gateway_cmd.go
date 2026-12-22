@@ -258,7 +258,11 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 		if !n.Active {
 			active = "inactive"
 		}
-		p.Line("  %s  prefix %s  %s  %s  last test %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, n.LastTest)
+		lastTest := modelCell(n.LastTest)
+		if n.LastTestedAt != "" {
+			lastTest += " at " + n.LastTestedAt
+		}
+		p.Line("  %s  prefix %s  %s  %s  last test %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, lastTest)
 	}
 	p.Line("Combos:")
 	for _, c := range routes.Combos {

@@ -455,6 +455,28 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	}
 }
 
+func TestRoutesReportsLatestRecordedNodeTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	// Compare parsed times: the passing test looks later by lexical order.
+	put(t, filepath.Join(f.dir, "connections.json"), `[
+		{"id":"recent","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T09:30:00Z"},
+		{"id":"old","provider":"gpu1","isActive":true,"testStatus":"ok","lastTested":"2026-12-20T10:00:00+02:00"},
+		{"id":"untested","provider":"gpu2","isActive":true,"testStatus":"active"}
+	]`, 0600)
+	report, err := f.m.Routes(t.Context(), f.t)
+	if err != nil || len(report.Nodes) != 2 {
+		t.Fatalf("routes: %v", err)
+	}
+	if got := report.Nodes[0]; !got.Active || got.LastTest != "error" || got.LastTestedAt != "2026-12-20T09:30:00Z" {
+		t.Fatalf("latest test = %+v", got)
+	}
+	if got := report.Nodes[1]; !got.Active || got.LastTest != "unknown" || got.LastTestedAt != "" {
+		t.Fatalf("untested active node = %+v", got)
+	} else if data, err := json.Marshal(got); err != nil || strings.Contains(string(data), "last_tested_at") {
+		t.Fatalf("untested node has a timestamp: %s (%v)", data, err)
+	}
+}
+
 func TestComboSetSendsCompleteArrayAndKeepsFields(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	ctx := context.Background()

@@ -24,12 +24,13 @@ const RoutesSchema = "dot.ai.gateway.routes/v1"
 
 // Node is one OmniRoute provider node. It never carries headers or keys.
 type Node struct {
-	ID       string `json:"id"`
-	Name     string `json:"name,omitempty"`
-	Prefix   string `json:"prefix,omitempty"`
-	BaseURL  string `json:"base_url,omitempty"`
-	Active   bool   `json:"active"`
-	LastTest string `json:"last_test"`
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Prefix       string `json:"prefix,omitempty"`
+	BaseURL      string `json:"base_url,omitempty"`
+	Active       bool   `json:"active"`
+	LastTest     string `json:"last_test"`
+	LastTestedAt string `json:"last_tested_at,omitempty"`
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
@@ -310,16 +311,21 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
 		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
+	var latest time.Time
+	var latestID string
 	for _, c := range conns {
-		if c.Provider == n.ID && c.Malformed {
-			n.unknown = true
-		}
-		if c.Provider != n.ID || !c.Active {
+		if c.Provider != n.ID {
 			continue
 		}
-		n.Active = true
-		if c.Test != "" && (n.LastTest == "unknown" || c.Test == "active" || c.Test == "ok") {
-			n.LastTest = c.Test
+		n.unknown = n.unknown || c.Malformed
+		n.Active = n.Active || c.Active
+		tested, err := time.Parse(time.RFC3339Nano, c.Tested)
+		if err != nil || c.Test == "" {
+			continue
+		}
+		if n.LastTestedAt == "" || tested.After(latest) || (tested.Equal(latest) && c.ID < latestID) {
+			latest, latestID = tested, c.ID
+			n.LastTest, n.LastTestedAt = c.Test, c.Tested
 		}
 	}
 	if n.Active {

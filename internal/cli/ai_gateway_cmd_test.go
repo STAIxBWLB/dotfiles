@@ -251,6 +251,10 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &routes) != nil || routes.Schema != "dot.ai.gateway.routes/v1" || len(routes.Combos) != 1 {
 		t.Fatalf("routes: %v %s", err, out)
 	}
+	if out, _, err := runDotForTest("ai", "gateway", "routes"); err != nil ||
+		!strings.Contains(out, "last test active at 2026-12-20T10:00:00Z") {
+		t.Fatalf("routes text did not include the last-tested time: %v %s", err, out)
+	}
 	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil {
 		t.Fatalf("clean doctor failed: %v %s %s", err, out, diag)
 	}
