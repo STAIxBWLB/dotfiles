@@ -248,7 +248,10 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if env.hidden == nil {
 		return undetermined(env.hiddenReason)
 	}
-	if key := hiddenUnder(first, env); key != "" {
+	if key, found := hiddenUnder(first, env); found {
+		if key == "" {
+			key = "an empty provider key"
+		}
 		return undetermined("the hidden-model list has entries under " + key + ", a provider its first step " + first.model + " could be, and doctor does not match models against that list")
 	}
 	if !env.listed(first.model) {
@@ -356,10 +359,10 @@ func providerIdentities(step comboStep, nodes []Node) map[string]bool {
 }
 
 // hiddenUnder returns a hidden-list provider key with entries that the first
-// step's provider could be, or "" when there is none. On a release other than
-// the one the alias map was taken from, a step whose provider is no node doctor
-// read counts any entry.
-func hiddenUnder(step comboStep, env comboEnv) string {
+// step's provider could be, and whether there is one: a stored key can itself
+// be empty. On a release other than the one the alias map was taken from, a
+// step whose provider is no node doctor read counts any entry.
+func hiddenUnder(step comboStep, env comboEnv) (string, bool) {
 	// The expanded identity set is for hidden-key matching only. Whether the
 	// step is on a node comes from the prefix's own single reading.
 	ids := providerIdentities(step, env.nodes)
@@ -375,13 +378,13 @@ func hiddenUnder(step comboStep, env comboEnv) string {
 			continue
 		}
 		if ids[k] || ids[providerAliasIDs[k]] {
-			return k
+			return k, true
 		}
 		if env.release != providerAliasRelease && !onNode {
-			return k
+			return k, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // comboClaim is the request every combo verdict is about (spec #699).

@@ -263,21 +263,22 @@ func TestComboFirstHiddenListUndetermined(t *testing.T) {
 // read is undetermined once the list has any entry; the release is the one
 // the server reports, not the pin.
 func TestComboFirstOtherReleaseHiddenEntries(t *testing.T) {
-	run := func(step, conns, models string) Finding {
+	run := func(step, conns, models, hidden string) Finding {
 		f := newRouteFixture(t, "linux")
 		f.t.Entry.Version = "3.8.55"
 		put(t, filepath.Join(f.dir, "running-version"), "3.9.0", 0600)
 		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["`+step+`"]}]`, 0600)
 		put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
-		put(t, filepath.Join(f.dir, "hidden.json"), `{"openai":["m"]}`, 0600)
+		put(t, filepath.Join(f.dir, "hidden.json"), hidden, 0600)
 		if models != "" {
 			put(t, filepath.Join(f.dir, "models.json"), models, 0600)
 		}
 		x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{}), "x")
 		return x
 	}
-	undeterminedFor(t, "built-in step on another release", run("deepseek/v3", deepseekFails, dsListed), "entries under openai")
-	if x := run("g1/qwen", firstFails, ""); !x.Fails {
+	undeterminedFor(t, "built-in step on another release", run("deepseek/v3", deepseekFails, dsListed, `{"openai":["m"]}`), "entries under openai")
+	undeterminedFor(t, "entry under an empty provider key", run("deepseek/v3", deepseekFails, dsListed, `{"":["m"]}`), "entries under an empty provider key")
+	if x := run("g1/qwen", firstFails, "", `{"openai":["m"]}`); !x.Fails {
 		t.Errorf("a node step is judged on another release: %+v", x)
 	}
 }
