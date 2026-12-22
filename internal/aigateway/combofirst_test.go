@@ -156,7 +156,7 @@ func TestComboFirstUnjudgedShapesUndetermined(t *testing.T) {
 	cases := []struct {
 		name, combo, step, reason string
 	}{
-		{"composite tiers", `"config":{"compositeTiers":{"defaultTier":"a","tiers":{"a":{"stepId":"s"}}}},`, "", "composite tiers"},
+		{"composite tiers", `"config":{"compositeTiers":{"defaultTier":"a","tiers":{"a":{"stepId":"s"}}}},`, "", "compositeTiers"},
 		{"nested combo", "", `"inner"`, "nested combo"},
 		{"provider wildcard", "", `"g2/*"`, "provider wildcard"},
 		{"well-formed schedule", "", `{"model":"g2/qwen","schedule":` + sched + `}`, "schedule"},
@@ -445,5 +445,121 @@ func TestComboFirstNullConnectionIDJudged(t *testing.T) {
 	x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","connectionId":null,"allowedConnectionIds":null}]}]`, firstFails, nil)
 	if !x.Fails || !strings.Contains(x.Detail, "conn1") {
 		t.Fatalf("a null pin is judged: %+v", x)
+	}
+}
+
+// Any settings key doctor does not know leaves the combo undetermined, in the
+// combo's config and in comboDefaults. The keys the dashboard writes do not.
+func TestComboFirstSettingsRule(t *testing.T) {
+	const (
+		dashboard = `{"strategy":"priority","maxRetries":1,"retryDelayMs":2000,"fallbackDelayMs":0,"maxComboDepth":3,"trackMetrics":true,"reasoningTokenBufferEnabled":true,"handoffThreshold":0.85,"handoffModel":"","maxMessagesForSummary":30,"stickyRoundRobinLimit":3,"disableSessionStickiness":false,"resetAwareQuotaCacheTtlMs":0,"resetAwareQuotaCacheMaxStaleMs":0,"zeroLatencyOptimizationsEnabled":false}`
+		config    = "its config"
+		defaults  = "comboDefaults in the gateway settings"
+	)
+	ownKeys := strings.Replace(dashboard, `"strategy":"priority",`, "", 1)
+	for _, tc := range []struct {
+		name, config, settings string
+		want                   []string // nil when judged
+	}{
+		{"context size in config", `{"contextRequirements":{"preferLargeContext":true}}`, "", []string{config, "contextRequirements"}},
+		{"context size in comboDefaults", "", `"comboDefaults":{"contextRequirements":{"minContextWindow":9}}`, []string{defaults, "contextRequirements"}},
+		{"eval routing off", `{"evalRouting":{"enabled":false}}`, "", []string{config, "evalRouting"}},
+		{"eval routing in comboDefaults", "", `"comboDefaults":{"evalRouting":{"enabled":true}}`, []string{defaults, "evalRouting"}},
+		{"zero latency on", `{"zeroLatencyOptimizationsEnabled":true}`, "", []string{config, "zeroLatencyOptimizationsEnabled"}},
+		{"zero latency as a string", `{"zeroLatencyOptimizationsEnabled":"false"}`, "", []string{config, "zeroLatencyOptimizationsEnabled"}},
+		{"expansion in config", `{"connectionAwareExpansion":true}`, "", []string{config, "connectionAwareExpansion"}},
+		{"expansion at the top level", `{"connectionAwareExpansion":false}`, `"connectionAwareExpansion":true`, []string{"connectionAwareExpansion is on in the gateway settings"}},
+		{"tiers in config", `{"compositeTiers":{"tiers":{}}}`, "", []string{config, "compositeTiers"}},
+		{"strategy inside config", `{"strategy":"priority"}`, "", []string{config, "strategy"}},
+		{"unknown key", `{"futureKnob":0}`, "", []string{config, "futureKnob"}},
+		{"config that is a list", `[]`, "", []string{config, "not an object"}},
+		{"comboDefaults that is a string", "", `"comboDefaults":"x"`, []string{defaults, "not an object"}},
+		{"dashboard defaults in both", ownKeys, `"comboDefaults":` + dashboard, nil},
+		{"both absent", "", "", nil},
+		{"both null", "null", `"comboDefaults":null`, nil},
+		{"unlisted key that is null", `{"contextRequirements":null,"futureKnob":null}`, `"comboDefaults":{"evalRouting":null}`, nil},
+		{"values that pass", `{"connectionAwareExpansion":false,"compositeTiers":{}}`, `"connectionAwareExpansion":false`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := `"models":["g1/qwen","g2/qwen"]`
+			if tc.config != "" {
+				row += `,"config":` + tc.config
+			}
+			x := comboCase(t, `[{"id":"c","name":"x",`+row+`}]`, firstFails, func(dir string) {
+				settings := `"modalityBridgeVisionEnabled":false`
+				if tc.settings != "" {
+					settings += "," + tc.settings
+				}
+				put(t, filepath.Join(dir, "settings.json"), "{"+settings+"}", 0600)
+			})
+			if tc.want == nil {
+				if !x.Fails {
+					t.Fatalf("the combo must stay judged: %+v", x)
+				}
+				return
+			}
+			if x.Fails || !strings.Contains(x.Detail, "undetermined") {
+				t.Fatalf("the combo must be undetermined: %+v", x)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(x.Detail, want) {
+					t.Errorf("the reason must hold %q: %s", want, x.Detail)
+				}
+			}
+		})
+	}
+}
+
+// While any test outcome is unknown or missing, no combo suggests --test.
+func TestComboFirstTestOutcomes(t *testing.T) {
+	const x = `[{"id":"c","name":"x","models":["g1/qwen"]}]`
+	run := func(conns, flag string, tests bool) (Finding, []Finding) {
+		t.Helper()
+		f := newRouteFixture(t, "linux")
+		put(t, filepath.Join(f.dir, "combos.json"), x, 0600)
+		put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
+		if flag != "" {
+			put(t, filepath.Join(f.dir, flag), "", 0600)
+		}
+		got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: tests})
+		combo, _ := comboFinding(got, "x")
+		return combo, got
+	}
+	const advice = "doctor --test"
+	combo, got := run(firstFails, "test-status-500", true)
+	if !combo.Fails || strings.Contains(combo.Detail, advice) || !strings.Contains(combo.Detail, testsNext) || !hasFailing(got, "tests", "conn1", unknownTestNext) {
+		t.Errorf("a lost reply with a stored failure: %+v", got)
+	}
+	// conn1 fails its fresh test and conn2, of another provider, loses its reply.
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), x, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	put(t, filepath.Join(f.dir, "badjson-conn2"), "", 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if combo, _ := comboFinding(got, "x"); !combo.Fails || strings.Contains(combo.Detail, advice) || !strings.Contains(combo.Detail, testsNext) || !hasFailing(got, "tests", "conn2", unknownTestNext) {
+		t.Errorf("a lost reply of another provider: %+v", got)
+	}
+	combo, got = run(strings.Replace(okConns, `"isActive":true`, `"isActive":false`, 1), "activate-after-first-read", true)
+	if combo.Fails || !strings.Contains(combo.Detail, "did not establish the health of connection conn1") || strings.Contains(combo.Detail, advice) || !hasFailing(got, "tests", "conn1", "no fresh result") {
+		t.Errorf("a connection without a result: %+v", got)
+	}
+	// The same late connection takes the advice from a combo that fails.
+	late := strings.Replace(firstFails, `"provider":"gpu2","isActive":true`, `"provider":"gpu2","isActive":false`, 1)
+	f = newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), x, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), late, 0600)
+	put(t, filepath.Join(f.dir, "fail-conn1"), "", 0600)
+	put(t, filepath.Join(f.dir, "activate-after-first-read"), "", 0600)
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if combo, _ := comboFinding(got, "x"); !combo.Fails || strings.Contains(combo.Detail, advice) {
+		t.Errorf("a late connection of another provider: %+v", got)
+	}
+	// With every outcome known, and without --test, the advice stays.
+	if combo, got = run(firstFails, "fail-conn1", true); !combo.Fails || !strings.Contains(combo.Detail, advice) {
+		t.Errorf("a failed test: %+v", got)
+	}
+	if combo, got = run(firstFails, "", false); !combo.Fails || !strings.Contains(combo.Detail, advice) {
+		t.Errorf("without --test: %+v", got)
 	}
 }

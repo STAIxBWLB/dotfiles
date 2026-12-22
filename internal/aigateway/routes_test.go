@@ -437,7 +437,7 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
  {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`","providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","nodeName":"old","apiKey":"`+routeSecret+`","extraApiKeys":["`+routeSecret+`-2",{"value":"`+routeSecret+`-3"}],"x-api-key":"`+routeSecret+`-4","oauth":{"refresh":"`+routeSecret+`-5"}}},
  {"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	put(t, filepath.Join(dir, "combos.json"), `[
- {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
+ {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"maxRetries":2}},
  {"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
 	put(t, filepath.Join(dir, "models.json"), `[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true},{"provider":"gpu2","model":"qwen","fullModel":"gpu2/qwen","available":true},{"provider":"gpu1","model":"small","fullModel":"gpu1/small","available":true},{"provider":"gpu1","model":"off","fullModel":"gpu1/off","available":false}]`, 0600)
 	put(t, filepath.Join(dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)

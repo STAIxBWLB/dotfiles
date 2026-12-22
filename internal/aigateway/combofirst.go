@@ -15,8 +15,8 @@ import (
 // tries first for a fresh text chat request with no session, no tags and no
 // cache history, while the provider's circuit breaker is closed, taking the
 // combo as one OmniRoute accepts (spec #699). Only a plain priority combo is
-// judged: stored strategy priority, no composite tiers, and every models
-// entry a plain provider/model step with no schedule. Any other shape is
+// judged: stored strategy priority, no settings key outside neutralSettings,
+// and every models entry a plain provider/model step with no schedule. Any other shape is
 // undetermined by presence; tier ordering, nested combos, execute mode and
 // schedules are not ported (#723). Each rule cites the 3.8.55 npm package
 // source (open-sse/ and src/ ship as TypeScript).
@@ -63,6 +63,10 @@ type comboEnv struct {
 	// stripPrefix is settings.stripModelPrefix; stripKnown is false when
 	// GET /api/settings failed.
 	stripPrefix, stripKnown bool
+	// comboDefaults is settings.comboDefaults as stored, and expansion is
+	// settings.connectionAwareExpansion === true.
+	comboDefaults any
+	expansion     bool
 	// catalogProviders are every provider the gateway's model list names
 	// for an exact model string, none when it lists none.
 	catalogProviders func(model string) []string
@@ -197,6 +201,83 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 	return step, ""
 }
 
+// neutralSettings are the combo settings that do not choose a priority combo's
+// first target in 3.8.55 (names from src/shared/validation/schemas/combo.ts).
+// Doctor knows no other key: any other one leaves the combo undetermined.
+var neutralSettings = map[string]bool{
+	// Retries, waits and budgets, which apply once a target was tried
+	// (combo/comboAttemptLoop.ts, combo/executeTargetAttempt.ts, combo.ts,
+	// comboConfig.ts resolveComboTargetTimeoutMs, isComboCooldownWaitEligible).
+	"maxRetries": true, "retryDelayMs": true, "fallbackDelayMs": true, "targetTimeoutMs": true,
+	"comboTimeoutMs": true, "maxGlobalAttempts": true, "maxSetRetries": true, "setRetryDelayMs": true,
+	"failoverBeforeRetry": true, "comboCooldownWaitEnabled": true,
+	// The depth is at least 1 (combo/comboPredicates.ts clampComboDepth), and a
+	// judged combo has no nested step.
+	"maxComboDepth": true,
+	// Only round-robin and quota-share queue (combo/roundRobinCombo.ts,
+	// combo/quotaShareConcurrency.ts).
+	"queueTimeoutMs": true, "queueDepth": true, "concurrencyPerModel": true,
+	// Metrics, and max_tokens of a chosen target (executeTargetAttempt.ts).
+	"trackMetrics": true, "reasoningTokenBufferEnabled": true,
+	// Context relay hands over between sessions (executeTargetAttempt.ts).
+	"handoffThreshold": true, "handoffModel": true, "handoffProviders": true, "maxMessagesForSummary": true,
+	// Other strategies and session stickiness (combo/rrState.ts,
+	// combo/targetResolution.ts, combo/sessionStickiness.ts,
+	// combo/quotaScoring.ts, combo/dispatchPrelude.ts for fusion).
+	"stickyRoundRobinLimit": true, "stickyWeightedLimit": true, "disableSessionStickiness": true,
+	"resetAwareSessionWeight": true, "resetAwareWeeklyWeight": true, "resetAwareTieBandPercent": true,
+	"resetAwareExhaustionGuardPercent": true, "resetAwareNoQuotaFloor": true,
+	"resetAwareQuotaCacheTtlMs": true, "resetAwareQuotaCacheMaxStaleMs": true,
+	"judgeModel": true, "fusionTuning": true,
+	// Only the dashboard reads it (schemas/combo.ts).
+	"modelSort": true,
+	// resolveComboConfig drops these (LEGACY_COMBO_RESILIENCE_KEYS).
+	"timeoutMs": true, "healthCheckEnabled": true, "healthCheckTimeoutMs": true,
+}
+
+// settingsReason says why a combo settings object leaves the first target
+// undetermined, "" when it does not. resolveComboConfig (comboConfig.ts) merges
+// the release's defaults, comboDefaults and the combo's config, and drops null
+// values. It applies providerOverrides only for a provider, and the combo setup
+// path passes none (resolveComboSetupConfig). Presence decides, never the
+// value, except for the three keys below. Some other keys do choose the first
+// target: contextRequirements and evalRouting (combo/targetResolution.ts
+// applyContinuityFilters), and hedging and predictiveTtftMs once
+// zeroLatencyOptimizationsEnabled is true.
+func settingsReason(obj any, where string, defaults bool) string {
+	if obj == nil {
+		return ""
+	}
+	cfg, ok := obj.(map[string]any)
+	if !ok {
+		return where + " is not an object"
+	}
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		v := cfg[key]
+		if v == nil || neutralSettings[key] {
+			continue
+		}
+		switch key {
+		case "strategy":
+			// The combo's own strategy is settled before this.
+			if defaults {
+				continue
+			}
+		case "zeroLatencyOptimizationsEnabled", "connectionAwareExpansion":
+			// The dashboard stores the first as false.
+			if v == false {
+				continue
+			}
+		case "compositeTiers":
+			if tiers, ok := v.(map[string]any); ok && len(tiers) == 0 {
+				continue
+			}
+		}
+		return where + " sets " + key + ", which can change the first target or is unknown to doctor"
+	}
+	return ""
+}
+
 // resolveComboFirst judges combo c among all. Only a plain priority combo is
 // judged, and only by its first entry: the priority strategy keeps the stored
 // order (comboSetup.ts:96), and doctor neither skips hidden steps nor drops
@@ -213,12 +294,16 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if raw, has := c.raw["strategy"]; has && raw != nil && raw != "" && raw != "priority" {
 		return undetermined(fmt.Sprintf("its strategy %v is not priority", raw))
 	}
-	if cfg, _ := c.raw["config"].(map[string]any); cfg != nil {
-		if ct, has := cfg["compositeTiers"]; has && ct != nil {
-			if m, ok := ct.(map[string]any); !ok || len(m) > 0 {
-				return undetermined("it has composite tiers")
-			}
-		}
+	if why := settingsReason(c.raw["config"], "its config", false); why != "" {
+		return undetermined(why)
+	}
+	if why := settingsReason(env.comboDefaults, "comboDefaults in the gateway settings", true); why != "" {
+		return undetermined(why)
+	}
+	// connectionAwareExpansion.ts shouldApplyConnectionAwareExpansion falls
+	// back to the top level of the settings.
+	if env.expansion {
+		return undetermined("connectionAwareExpansion is on in the gateway settings")
 	}
 	names := map[string]bool{}
 	for _, o := range all {
@@ -387,8 +472,11 @@ func hiddenUnder(step comboStep, env comboEnv) (string, bool) {
 	return "", false
 }
 
+// testsNext sends the reader to the tests finding, which knows the next step.
+const testsNext = "See the tests finding for the next step"
+
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed, take each combo as one OmniRoute accepts, take the gateway's model list as naming the chat models it serves, and read the first step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request); the model availability pre-screen, session continuity, prompt-cache affinity and task-aware ordering are outside them"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed, take each combo as one OmniRoute accepts, take the gateway's model list as naming the chat models it serves, and read the first step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
 
 // hiddenModels reads GET /api/provider-models hiddenModelsByProvider, built
 // by getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,
@@ -454,6 +542,21 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		catalogProviders: func(model string) []string { return routes.owners[model] },
 	}
 	env.stripPrefix, _ = settings["stripModelPrefix"].(bool)
+	env.comboDefaults = settings["comboDefaults"]
+	env.expansion, _ = settings["connectionAwareExpansion"].(bool)
+	// A repeated test can change routing, so no combo suggests one while any
+	// outcome of this run is unknown or missing, whatever its provider.
+	next := "Fix the connection, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command"
+	for _, conn := range conns {
+		if _, tested := fresh[conn.ID]; fresh != nil && !tested && conn.Active && !conn.Malformed {
+			next = testsNext
+		}
+	}
+	for _, outcome := range fresh {
+		if outcome == "error" {
+			next = testsNext
+		}
+	}
 	for _, c := range routes.Combos {
 		r := resolveComboFirst(c, routes.Combos, env)
 		switch r.outcome {
@@ -475,7 +578,8 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			// nothing, and Checks ignores the stored status it leaves in
 			// place, so the combo does too. After a refused or errored test,
 			// which fails doctor by itself, stored status still counts.
-			if f, tested := fresh[conn.ID]; tested && conn.Active && !conn.Malformed {
+			// A connection with no result at all is unsettled too.
+			if f := fresh[conn.ID]; fresh != nil && conn.Active && !conn.Malformed {
 				switch f {
 				case "failed":
 					bad = append(bad, conn.ID+" failed its fresh test")
@@ -502,9 +606,9 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		case len(judged) == 0:
 			add("combo", c.label(), first+" has no connection in the gateway inventory. Add a connection for "+provider+" in OmniRoute or change the combo", true)
 		case len(bad) > 0:
-			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". Fix the connection, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command", true)
+			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". "+next, true)
 		case len(unsettled) > 0:
-			add("combo", c.label(), first+": the fresh test of connection "+strings.Join(unsettled, ", ")+" did not establish its health (see the tests finding)", false)
+			add("combo", c.label(), first+": the fresh tests did not establish the health of connection "+strings.Join(unsettled, ", ")+" (see the tests finding)", false)
 		default:
 			add("combo", c.label(), first+": no failing or inactive connection", false)
 		}
