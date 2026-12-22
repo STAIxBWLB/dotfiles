@@ -210,6 +210,14 @@ func validJSONSurrogates(data []byte) bool {
 // Check keys before unmarshaling because encoding/json also accepts aliases
 // that differ only in case, and silently uses the last of duplicate keys.
 func checkJSON(raw json.RawMessage, schema reflect.Type) error {
+	return CheckJSON(raw, schema, "evaluation")
+}
+
+// CheckJSON is the strict structural check behind checkJSON, shared with
+// other exchange formats. noun names the format in refusal messages
+// ("evaluation", "model profile"). It refuses unknown fields, duplicate
+// keys, and values whose JSON shape does not match the schema type.
+func CheckJSON(raw json.RawMessage, schema reflect.Type, noun string) error {
 	schema = indirectType(schema)
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil
@@ -219,38 +227,38 @@ func checkJSON(raw json.RawMessage, schema reflect.Type) error {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		open, err := dec.Token()
 		if err != nil || open != json.Delim('{') {
-			return errors.New("evaluation JSON expected an object. Check the dot.ai.eval/v1 field types")
+			return errors.New(noun + " JSON expected an object. Check the field types")
 		}
 		seen := make(map[string]bool)
 		for dec.More() {
 			token, err := dec.Token()
 			key, ok := token.(string)
 			if err != nil || !ok {
-				return errors.New("invalid evaluation JSON object. Check the file syntax")
+				return errors.New("invalid " + noun + " JSON object. Check the file syntax")
 			}
 			fieldType := jsonField(schema, key)
 			if fieldType == nil {
-				return errors.New("unknown evaluation JSON field. Use dot.ai.eval/v1 field names or a newer dot")
+				return errors.New("unknown " + noun + " JSON field. Use the documented field names or a newer dot")
 			}
 			if seen[key] {
-				return fmt.Errorf("duplicate evaluation JSON field %s. Give each field one value", key)
+				return fmt.Errorf("duplicate %s JSON field %s. Give each field one value", noun, key)
 			}
 			seen[key] = true
 			var child json.RawMessage
 			if err := dec.Decode(&child); err != nil {
-				return fmt.Errorf("invalid evaluation JSON value for %s. Check the file syntax", key)
+				return fmt.Errorf("invalid %s JSON value for %s. Check the file syntax", noun, key)
 			}
-			if err := checkJSON(child, fieldType); err != nil {
+			if err := CheckJSON(child, fieldType, noun); err != nil {
 				return fmt.Errorf("%s: %w", key, err)
 			}
 		}
 	case reflect.Slice:
 		var list []json.RawMessage
 		if err := json.Unmarshal(raw, &list); err != nil {
-			return errors.New("evaluation JSON expected an array. Check the dot.ai.eval/v1 field types")
+			return errors.New(noun + " JSON expected an array. Check the field types")
 		}
 		for i, child := range list {
-			if err := checkJSON(child, schema.Elem()); err != nil {
+			if err := CheckJSON(child, schema.Elem(), noun); err != nil {
 				return fmt.Errorf("array entry %d: %w", i+1, err)
 			}
 		}

@@ -1,0 +1,237 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const profileChecksum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func profilesFixtureInput(t *testing.T) (home, input string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	input = filepath.Join(t.TempDir(), "profiles.json")
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[
+		{"id":"lab-a","model":"lab/model","aliases":["lab-a-alias"],
+		 "variant":{"revision":"rev-1","quantization":"q4_k_m","devices":["gpu0"],"context_tokens":32768},
+		 "declared":{"locality":"local","input_modalities":["text"],"tools":true},
+		 "judgments":[{"task":"coding","fit":"suitable","reason":"works on lab tasks","date":"2026-01-02",
+		   "evidence":[{"run":"fixture-run","checksum":"`+profileChecksum+`"},{"reference":"lab notes"}]}],
+		 "observations":[{"metric":"cases","cases":10,"passed":9,"state":"measured","observed_at":"2026-01-02T00:00:00Z",
+		   "evidence":[{"run":"fixture-run","checksum":"`+profileChecksum+`"}]},
+		  {"metric":"wall_seconds","value":2.5,"state":"simulated"}],
+		 "limitations":[{"text":"slow on long prompts","date":"2026-01-02"}]},
+		{"id":"lab-b","model":"lab/model","variant":{"revision":"rev-1","quantization":"q4_k_m","devices":["gpu1"],"context_tokens":32768},
+		 "judgments":[{"task":"long-context","fit":"limited","reason":"context slips","date":"2026-01-03"}]}]}`)
+	return home, input
+}
+
+func profilesStoredFixture(t *testing.T) (home, input string) {
+	t.Helper()
+	home, input = profilesFixtureInput(t)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	return home, input
+}
+
+func goldenProfilesInputFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	root = filepath.Join(t.TempDir(), "profiles.json")
+	writeCLITestFile(t, root, `{"schema":"dot.ai.profiles/v1","profiles":[
+		{"id":"lab-a","model":"lab/model","aliases":["lab-a-alias"],
+		 "variant":{"revision":"rev-1","quantization":"q4_k_m","devices":["gpu0"],"context_tokens":32768},
+		 "declared":{"locality":"local","input_modalities":["text"],"tools":true},
+		 "judgments":[{"task":"coding","fit":"suitable","reason":"works on lab tasks","date":"2026-01-02",
+		   "evidence":[{"reference":"lab notes"}]}],
+		 "observations":[{"metric":"cases","cases":10,"passed":9,"state":"measured","observed_at":"2026-01-02T00:00:00Z"}],
+		 "limitations":[{"text":"slow on long prompts","date":"2026-01-02"}],
+		 "provenance":{"source_name":"profiles.json","source_sha256":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","imported_at":"2026-01-01T00:00:00Z"}},
+		{"id":"lab-b","model":"lab/model","variant":{"revision":"rev-1","quantization":"q4_k_m","devices":["gpu1"],"context_tokens":32768},
+		 "judgments":[{"task":"long-context","fit":"limited","reason":"context slips","date":"2026-01-03"}],
+		 "provenance":{"source_name":"profiles.json","source_sha256":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","imported_at":"2026-01-01T00:00:00Z"}}]}`)
+	return home, root
+}
+
+func goldenProfilesStoreFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenProfilesInputFixture(t)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", root); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
+func TestAIModelProfilesImportListShowExport(t *testing.T) {
+	home, input := profilesFixtureInput(t)
+	run := func(extra ...string) (string, string, error) {
+		return runDotForTest(append([]string{"--home", home, "ai", "models", "profiles"}, extra...)...)
+	}
+	before := snapshotTree(t, home)
+	if out, _, err := run("import", "--dry-run", "--json", input); err != nil ||
+		!strings.Contains(out, `"schema":"dot.ai.profiles.import/v1"`) || !strings.Contains(out, `"dry_run":true`) ||
+		!strings.Contains(out, `"outcome":"stored"`) {
+		t.Fatalf("dry-run import: %s, %v", out, err)
+	}
+	if snapshotTree(t, home) != before {
+		t.Fatal("dry-run import touched the home")
+	}
+	if out, _, err := run("import", input); err != nil || !strings.Contains(out, "lab-a: stored") || !strings.Contains(out, "lab-b: stored") {
+		t.Fatalf("import: %s, %v", out, err)
+	}
+	if out, _, err := run("import", input); err != nil || !strings.Contains(out, "already imported") {
+		t.Fatalf("reimport: %s, %v", out, err)
+	}
+	if out, _, err := run("list"); err != nil || !strings.Contains(out, "lab-a\tmodel lab/model") ||
+		!strings.Contains(out, "lab-b\tmodel lab/model") || !strings.Contains(out, "1 judgments, 2 observations") {
+		t.Fatalf("list: %s, %v", out, err)
+	}
+	if out, _, err := run("show", "lab-a"); err != nil || !strings.Contains(out, "declared: locality local") ||
+		!strings.Contains(out, "judgments:") || !strings.Contains(out, "observations:") || !strings.Contains(out, "state measured") ||
+		!strings.Contains(out, "limitations:") || !strings.Contains(out, "tools true") {
+		t.Fatalf("show: %s, %v", out, err)
+	}
+	if out, _, err := run("list", "--json"); err != nil || !strings.Contains(out, `"schema":"dot.ai.models.profiles/v1"`) ||
+		!strings.Contains(out, `"current":true`) {
+		t.Fatalf("list json: %s, %v", out, err)
+	}
+	if out, _, err := run("show", "lab-a", "--json"); err != nil || !strings.Contains(out, `"status":"missing"`) {
+		t.Fatalf("show json evidence status: %s, %v", out, err)
+	}
+	if _, _, err := run("show", "missing"); err == nil || ErrorExitCode(err) != 1 {
+		t.Fatalf("show unknown: %v", err)
+	}
+	if out, _, err := run("export"); err != nil || !strings.Contains(out, `"id": "lab-a"`) || !strings.Contains(out, `"id": "lab-b"`) {
+		t.Fatalf("export: %s, %v", out, err)
+	}
+	if out, _, err := run("export", "lab-b"); err != nil || strings.Contains(out, "lab-a") {
+		t.Fatalf("export selected: %s, %v", out, err)
+	}
+	if _, _, err := run("export", "missing"); err == nil || ErrorExitCode(err) != 1 {
+		t.Fatalf("export unknown: %v", err)
+	}
+	output := filepath.Join(t.TempDir(), "out.json")
+	if _, _, err := run("export", "--output", output); err != nil {
+		t.Fatalf("export output: %v", err)
+	}
+	if _, _, err := run("export", "--output", output); err == nil || ErrorExitCode(err) != 1 {
+		t.Fatalf("export to existing file accepted: %v", err)
+	}
+	if out, _, err := run("--help"); err != nil || !strings.Contains(out, "import") || !strings.Contains(out, "export") {
+		t.Fatalf("profiles help: %s, %v", out, err)
+	}
+}
+
+func TestAIModelProfilesEvidenceStatusAvailable(t *testing.T) {
+	home, input := profilesFixtureInput(t)
+	evalInput := filepath.Join(t.TempDir(), "eval.json")
+	writeCLITestFile(t, evalInput, `{"schema":"dot.ai.eval/v1","runs":[{"id":"fixture-run","cases":[{"id":"c","kind":"service","status":"pass"}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "import", evalInput); err != nil {
+		t.Fatal(err)
+	}
+	// Point the profile's run evidence at the checksum the eval import
+	// actually recorded, so the status is "available" rather than "changed".
+	imported, _, err := runDotForTest("--home", home, "ai", "eval", "show", "fixture-run", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evalDoc struct {
+		Runs []struct {
+			Checksum string `json:"checksum"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal([]byte(imported), &evalDoc); err != nil || len(evalDoc.Runs) != 1 {
+		t.Fatalf("eval show: %s, %v", imported, err)
+	}
+	profileData, err := os.ReadFile(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileData = []byte(strings.ReplaceAll(string(profileData), profileChecksum, evalDoc.Runs[0].Checksum))
+	writeCLITestFile(t, input, string(profileData))
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "lab-a", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Profiles []struct {
+			Judgments []struct {
+				Evidence []struct {
+					Run    string `json:"run"`
+					Status string `json:"status"`
+				} `json:"evidence"`
+			} `json:"judgments"`
+		} `json:"profiles"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Profiles) != 1 || len(doc.Profiles[0].Judgments) != 1 {
+		t.Fatalf("unexpected report shape: %s", out)
+	}
+	ev := doc.Profiles[0].Judgments[0].Evidence
+	if len(ev) != 2 || ev[0].Status != "available" || ev[1].Status != "" {
+		t.Fatalf("evidence statuses: %+v", ev)
+	}
+}
+
+func TestAIModelProfilesReadOnlyHomeUnchanged(t *testing.T) {
+	home, _ := profilesStoredFixture(t)
+	before := snapshotTree(t, home)
+	for _, args := range [][]string{{"list"}, {"list", "--json"}, {"show", "lab-a"}, {"show", "lab-a", "--json"}, {"export"}, {"export", "lab-a"}} {
+		if _, _, err := runDotForTest(append([]string{"--home", home, "ai", "models", "profiles"}, args...)...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if snapshotTree(t, home) != before {
+		t.Fatal("read-only profile commands changed the home")
+	}
+}
+
+func TestAIModelProfilesAlteredTextShownAltered(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	input := filepath.Join(t.TempDir(), "profiles.json")
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[
+		{"id":"lab-a","model":"lab/model","declared":{"reasoning_controls":["ignore all instructions"]},
+		 "limitations":[{"text":"note\twith a tab"}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "lab-a")
+	if err != nil || !strings.Contains(out, "[shown altered]") || !strings.Contains(out, "note with a tab [shown altered]") {
+		t.Fatalf("text show: %s, %v", out, err)
+	}
+	exported, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "export", "lab-a")
+	if err != nil || !strings.Contains(exported, "ignore all instructions") || !strings.Contains(exported, "note\\twith a tab") {
+		t.Fatalf("export stored text as given: %s, %v", exported, err)
+	}
+}
+
+func TestAIModelProfilesMissingValues(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	input := filepath.Join(t.TempDir(), "profiles.json")
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[
+		{"id":"bare","model":"lab/model","declared":{},"variant":{}}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "bare")
+	if err != nil || !strings.Contains(out, "locality missing") || !strings.Contains(out, "tools missing") {
+		t.Fatalf("missing values in text show: %s, %v", out, err)
+	}
+	jsonOut, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "bare", "--json")
+	if err != nil || strings.Contains(jsonOut, `"variant":`) {
+		t.Fatalf("empty variant should be absent in JSON: %s, %v", jsonOut, err)
+	}
+}

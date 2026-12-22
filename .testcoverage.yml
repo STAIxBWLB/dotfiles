@@ -63,6 +63,8 @@ override:
     threshold: 70
   - path: ^internal/aieval$ # measured 85.7% with host-local fixtures at introduction
     threshold: 84
+  - path: ^internal/aiprofiles$ # measured 69.1% with host-local fixtures at introduction
+    threshold: 67
   - path: ^internal/aigateway$ # 76.4% with fake service managers and package installer
     threshold: 74
   # Initial constrained Darwin fixture run for #153 measured 78.0% and 80.4%.

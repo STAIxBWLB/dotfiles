@@ -123,3 +123,21 @@ func WriteExport(path string, data []byte) error {
 	}
 	return nil
 }
+
+// AcceptedChecksums returns the checksum of each accepted run by ID. It
+// reads only the accepted set; a read failure is returned so callers can
+// treat evidence status as unreadable without failing their own command.
+func (s Store) AcceptedChecksums() (map[string]string, error) {
+	if err := s.checkHome(); err != nil {
+		return nil, err
+	}
+	set, err := s.loadSet(false)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(set))
+	for id, r := range set {
+		out[id] = r.Checksum
+	}
+	return out, nil
+}

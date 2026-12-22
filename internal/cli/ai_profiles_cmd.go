@@ -1,0 +1,337 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
+)
+
+func newAIModelProfilesCmd() *cobra.Command {
+	group := &cobra.Command{
+		Use:   "profiles",
+		Short: "Import, list, show and export host-local model profiles",
+		Long: `Model profiles record what was known about a model on a variant:
+declared capabilities, judgments, observations and limitations.
+They say nothing about current health. All profile commands are
+offline and read no agent configuration.`,
+	}
+	importCmd := &cobra.Command{
+		Use:     "import <file>",
+		Short:   "Import a dot.ai.profiles/v1 JSON file",
+		Example: "dot ai models profiles import profiles.json --dry-run",
+		Args:    cobra.ExactArgs(1),
+		RunE:    runAIModelProfileImport,
+	}
+	importCmd.Flags().Bool("json", false, "emit a dot.ai.profiles.import/v1 JSON report")
+	importCmd.Flags().Bool("dry-run", false, "report the outcome without writing the catalog")
+
+	list := &cobra.Command{
+		Use:     "list",
+		Short:   "List catalog profiles in ID order",
+		Example: "dot ai models profiles list --json",
+		Args:    cobra.NoArgs,
+		RunE:    runAIModelProfileList,
+	}
+	list.Flags().Bool("json", false, "emit a dot.ai.models.profiles/v1 JSON report")
+
+	show := &cobra.Command{
+		Use:     "show <profile-id>",
+		Short:   "Show one catalog profile",
+		Example: "dot ai models profiles show lab-model-a",
+		Args:    cobra.ExactArgs(1),
+		RunE:    runAIModelProfileShow,
+	}
+	show.Flags().Bool("json", false, "emit a dot.ai.models.profiles/v1 JSON report")
+
+	export := &cobra.Command{
+		Use:     "export [<profile-id>...]",
+		Short:   "Export deterministic dot.ai.profiles/v1 JSON",
+		Example: "dot ai models profiles export --output profiles.json",
+		RunE:    runAIModelProfileExport,
+	}
+	export.Flags().String("output", "", "write a new owner-only file instead of stdout")
+	group.AddCommand(importCmd, list, show, export)
+	return group
+}
+
+func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
+	return aiprofiles.NewCatalog(homeFromCmd(cmd))
+}
+
+func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
+	asJSON, _ := cmd.Flags().GetBool("json")
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	result, err := aiModelProfileCatalog(cmd).Import(args[0], dryRun)
+	w := cmd.OutOrStdout()
+	var writeErr error
+	if asJSON {
+		writeErr = json.NewEncoder(w).Encode(result)
+	} else {
+		writeErr = printAIModelProfileImport(w, result)
+	}
+	if writeErr != nil {
+		return errors.New("cannot write the model profile import report. Check the output destination")
+	}
+	return err
+}
+
+func printAIModelProfileImport(w io.Writer, result aiprofiles.ImportResult) error {
+	if result.DryRun {
+		if _, err := fmt.Fprintln(w, "Dry run: model profile catalog was not written."); err != nil {
+			return err
+		}
+	}
+	for _, p := range result.Profiles {
+		line := fmt.Sprintf("%s: %s", evalCell(p.ID), p.Outcome)
+		if p.Reason != "" {
+			line += " (" + evalCell(p.Reason) + ")"
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runAIModelProfileList(cmd *cobra.Command, _ []string) error {
+	asJSON, _ := cmd.Flags().GetBool("json")
+	profiles, err := aiModelProfileCatalog(cmd).List()
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return writeAIModelProfileJSON(cmd, profiles)
+	}
+	return printAIModelProfileList(cmd.OutOrStdout(), aiprofiles.Report(profiles))
+}
+
+func runAIModelProfileShow(cmd *cobra.Command, args []string) error {
+	asJSON, _ := cmd.Flags().GetBool("json")
+	profiles, err := aiModelProfileCatalog(cmd).Show(args[0])
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return writeAIModelProfileJSON(cmd, profiles)
+	}
+	return printAIModelProfileShow(cmd.OutOrStdout(), aiprofiles.Report(profiles))
+}
+
+func writeAIModelProfileJSON(cmd *cobra.Command, profiles []aiprofiles.Profile) error {
+	report, err := aiModelProfileReport(cmd, profiles)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
+		return errors.New("cannot write the model profile report. Check the output destination")
+	}
+	return nil
+}
+
+func aiModelProfileReport(cmd *cobra.Command, profiles []aiprofiles.Profile) (any, error) {
+	needsEvidence := false
+	for _, p := range profiles {
+		if hasRunEvidence(p) {
+			needsEvidence = true
+			break
+		}
+	}
+	var checksums map[string]string
+	readable := true
+	if needsEvidence {
+		var err error
+		checksums, err = aieval.NewStore(homeFromCmd(cmd)).AcceptedChecksums()
+		if err != nil {
+			readable = false
+		}
+	}
+	return struct {
+		Schema   string                     `json:"schema"`
+		Profiles []aiprofiles.ProfileReport `json:"profiles"`
+	}{Schema: "dot.ai.models.profiles/v1", Profiles: aiprofiles.ReportWithEvidence(profiles, checksums, readable)}, nil
+}
+
+func hasRunEvidence(p aiprofiles.Profile) bool {
+	for _, j := range p.Judgments {
+		for _, e := range j.Evidence {
+			if e.Run != "" {
+				return true
+			}
+		}
+	}
+	for _, o := range p.Observations {
+		for _, e := range o.Evidence {
+			if e.Run != "" {
+				return true
+			}
+		}
+	}
+	for _, l := range p.Limitations {
+		for _, e := range l.Evidence {
+			if e.Run != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
+	output, _ := cmd.Flags().GetString("output")
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
+	if cmd.Flags().Changed("output") && output == "" {
+		return errors.New("model profile output path is empty. Name a new file with --output or omit the flag for stdout")
+	}
+	data, err := aiModelProfileCatalog(cmd).Export(args)
+	if err != nil {
+		return err
+	}
+	if output == "" {
+		if _, err := cmd.OutOrStdout().Write(data); err != nil {
+			return errors.New("cannot write the model profile export. Check the output destination")
+		}
+		return nil
+	}
+	if dryRun {
+		return nil
+	}
+	if err := aieval.WriteExport(output, data); err != nil {
+		return errors.New("cannot write the model profile export. Check the output destination")
+	}
+	return nil
+}
+
+func printAIModelProfileList(w io.Writer, reported []aiprofiles.ReportedProfile) error {
+	if len(reported) == 0 {
+		_, err := fmt.Fprintln(w, "No model profiles in the catalog.")
+		return err
+	}
+	for _, p := range reported {
+		status := "current"
+		if !p.Current {
+			status = "superseded"
+		}
+		aliases := "-"
+		if len(p.Aliases) > 0 {
+			aliases = strings.Join(p.Aliases, ",")
+		}
+		if _, err := fmt.Fprintf(w, "%s\tmodel %s\taliases %s\t%s\t%d judgments, %d observations\n",
+			evalCell(p.ID), evalCell(p.Model), evalCell(aliases), status, len(p.Judgments), len(p.Observations)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func printAIModelProfileShow(w io.Writer, reported []aiprofiles.ReportedProfile) error {
+	p := reported[0]
+	status := "current"
+	if !p.Current {
+		status = "superseded by " + evalCell(p.SupersededBy)
+	}
+	fmt.Fprintf(w, "profile %s\n", evalCell(p.ID))
+	fmt.Fprintf(w, "  model: %s\n", evalCell(p.Model))
+	fmt.Fprintf(w, "  status: %s\n", status)
+	if len(p.Aliases) > 0 {
+		fmt.Fprintf(w, "  aliases: %s\n", evalCell(strings.Join(p.Aliases, ", ")))
+	}
+	if len(p.Supersedes) > 0 {
+		fmt.Fprintf(w, "  supersedes: %s\n", evalCell(strings.Join(p.Supersedes, ", ")))
+	}
+	if len(p.SupersedesUnresolved) > 0 {
+		fmt.Fprintf(w, "  supersedes unresolved: %s\n", evalCell(strings.Join(p.SupersedesUnresolved, ", ")))
+	}
+	if p.Variant != nil {
+		fmt.Fprintf(w, "  variant: revision %s, runtime %s, quantization %s, cache %s, tensor_parallel %s, devices %s, placement %s, context_tokens %s, draft %s, reasoning %s\n",
+			evalCell(p.Variant.Revision), evalCell(p.Variant.RuntimeDigest), evalCell(p.Variant.Quantization),
+			evalCell(p.Variant.CacheDtype), intPtrText(p.Variant.TensorParallel), evalCell(strings.Join(p.Variant.Devices, ", ")),
+			evalCell(p.Variant.Placement), intPtrText(p.Variant.ContextTokens), evalCell(p.Variant.DraftModel), evalCell(p.Variant.Reasoning))
+	}
+	if p.Declared != nil {
+		fmt.Fprintf(w, "  declared: locality %s, input %s, output %s, tools %s, streaming %s, reasoning_controls %s, max_output_tokens %s\n",
+			evalCell(p.Declared.Locality), evalCell(strings.Join(p.Declared.InputModalities, ", ")),
+			evalCell(strings.Join(p.Declared.OutputModalities, ", ")), boolPtrText(p.Declared.Tools),
+			boolPtrText(p.Declared.Streaming), evalCell(strings.Join(p.Declared.ReasoningControls, ", ")),
+			intPtrText(p.Declared.MaxOutputTokens))
+	}
+	if len(p.Judgments) > 0 {
+		fmt.Fprintln(w, "judgments:")
+		for _, j := range p.Judgments {
+			fmt.Fprintf(w, "  %s: %s (%s) %s\n", evalCell(j.Task), evalCell(j.Fit), evalCell(j.Date), evalCell(j.Reason))
+			for _, e := range j.Evidence {
+				fmt.Fprintf(w, "    evidence: %s\n", evidenceText(e))
+			}
+		}
+	}
+	if len(p.Observations) > 0 {
+		fmt.Fprintln(w, "observations:")
+		for _, o := range p.Observations {
+			fmt.Fprintf(w, "  %s: %s state %s", evalCell(o.Metric), observationValue(o), evalCell(o.State))
+			if o.ObservedAt != "" {
+				fmt.Fprintf(w, " observed_at %s", evalCell(o.ObservedAt))
+			}
+			if o.Concurrency != nil {
+				fmt.Fprintf(w, " concurrency %s", intPtrText(o.Concurrency))
+			}
+			if o.Scope != "" {
+				fmt.Fprintf(w, " scope %s", evalCell(o.Scope))
+			}
+			fmt.Fprintln(w)
+			for _, e := range o.Evidence {
+				fmt.Fprintf(w, "    evidence: %s\n", evidenceText(e))
+			}
+		}
+	}
+	if len(p.Limitations) > 0 {
+		fmt.Fprintln(w, "limitations:")
+		for _, l := range p.Limitations {
+			fmt.Fprintf(w, "  %s", evalCell(l.Text))
+			if l.Date != "" {
+				fmt.Fprintf(w, " (%s)", evalCell(l.Date))
+			}
+			fmt.Fprintln(w)
+			for _, e := range l.Evidence {
+				fmt.Fprintf(w, "    evidence: %s\n", evidenceText(e))
+			}
+		}
+	}
+	if p.Provenance != nil {
+		fmt.Fprintf(w, "  provenance: %s %s imported %s\n",
+			evalCell(p.Provenance.SourceName), evalCell(p.Provenance.SourceSHA256), evalCell(p.Provenance.ImportedAt))
+	}
+	return nil
+}
+
+func boolPtrText(v *bool) string {
+	if v == nil {
+		return "missing"
+	}
+	if *v {
+		return "true"
+	}
+	return "false"
+}
+
+func observationValue(o aiprofiles.Observation) string {
+	if o.Metric == "cases" {
+		return fmt.Sprintf("%s/%s passed", intPtrText(o.Cases), intPtrText(o.Passed))
+	}
+	if o.Value == nil {
+		return "missing"
+	}
+	return fmt.Sprintf("%v", *o.Value)
+}
+
+func evidenceText(e aiprofiles.Evidence) string {
+	if e.Run != "" {
+		return "run " + evalCell(e.Run) + " " + evalCell(e.Checksum)
+	}
+	return "reference " + evalCell(e.Reference)
+}
