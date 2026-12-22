@@ -38,8 +38,6 @@ type GatewayConfig struct {
 	// Providers are the cloud API-key connections dot registers on this
 	// gateway, by connection name. They hold a key source, never a key.
 	Providers map[string]GatewayProvider `yaml:"providers,omitempty"`
-	// OnpremCombos names the combos that must never route to a cloud provider.
-	OnpremCombos []string `yaml:"onprem_combos,omitempty"`
 }
 
 // GatewayProvider is one cloud API-key provider. Exactly one key source is set.
@@ -113,11 +111,6 @@ func (g GatewaysConfig) Resolve(name string) (string, GatewayConfig, error) {
 // validateGatewayProviders names the failing field and never its value: a
 // pasted key could sit in any of them.
 func validateGatewayProviders(gateway string, entry GatewayConfig) error {
-	for _, combo := range entry.OnpremCombos {
-		if !plainText(combo) {
-			return fmt.Errorf("invalid ai.gateways.%s.onprem_combos. List nonempty combo names without surrounding spaces or control characters", gateway)
-		}
-	}
 	for _, name := range slices.Sorted(maps.Keys(entry.Providers)) {
 		if !gatewayID.MatchString(name) {
 			return fmt.Errorf("invalid entry name under ai.gateways.%s.providers. Use letters, digits, - and _, at most 63 characters", gateway)

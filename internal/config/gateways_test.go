@@ -108,13 +108,6 @@ func TestGatewayProviderValidation(t *testing.T) {
 			t.Errorf("valid provider refused: %v", err)
 		}
 	}
-	cfg := providerConfig(GatewayProvider{Provider: "openai", KeyFile: "/k"})
-	entry := cfg.Entries["lab"]
-	entry.OnpremCombos = []string{" "}
-	cfg.Entries["lab"] = entry
-	if _, _, err := cfg.Resolve("lab"); err == nil || !strings.Contains(err.Error(), "onprem_combos") {
-		t.Errorf("a blank combo name must be refused: %v", err)
-	}
 }
 
 func TestGatewayProviderLocationsAgree(t *testing.T) {

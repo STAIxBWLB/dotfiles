@@ -36,8 +36,6 @@ type Node struct {
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
-	// kind is the stored node type, "" when the gateway names none.
-	kind string
 }
 
 // Combo is one routing combo with its ordered targets.
@@ -324,7 +322,7 @@ func str(row map[string]any, keys ...string) string {
 func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
-		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown", kind: str(row, "type"),
+		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
 	for _, c := range conns {
 		if c.Provider != n.ID {
@@ -531,12 +529,9 @@ func (m *Manager) nodesWithConns(ctx context.Context, t Target) ([]Node, []conne
 	}
 	var nodes []Node
 	for _, row := range rows {
-		n := nodeFrom(row, conns)
-		if n.ID == "" {
-			// Dropping it would hide a prefix that it shares with a node.
-			return nil, nil, errors.New("gateway returned a provider node without an id. Check the gateway version and retry")
+		if n := nodeFrom(row, conns); n.ID != "" {
+			nodes = append(nodes, n)
 		}
-		nodes = append(nodes, n)
 	}
 	return nodes, conns, nil
 }
@@ -552,12 +547,9 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	}
 	var combos []Combo
 	for _, row := range rows {
-		c := comboFrom(row)
-		if c.ID == "" {
-			// Dropping it would hide its steps from the on-premises guard.
-			return nil, errors.New("gateway returned a combo without an id. Check the gateway version and retry")
+		if c := comboFrom(row); c.ID != "" {
+			combos = append(combos, c)
 		}
-		combos = append(combos, c)
 	}
 	return combos, nil
 }
@@ -649,14 +641,14 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	if err != nil {
 		return r, err
 	}
-	// Nodes and combos read before a catalog failure are kept for the caller.
-	r.Nodes = append(r.Nodes, nodes...)
+	// Combos read before a catalog failure are kept for the caller.
 	r.Combos = append(r.Combos, combos...)
 	models, aliases, providers, owners, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
 	r.aliases, r.providers, r.owners = aliases, providers, owners
+	r.Nodes = append(r.Nodes, nodes...)
 	r.Models = append(r.Models, models...)
 	return r, nil
 }

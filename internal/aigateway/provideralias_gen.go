@@ -137,29 +137,3 @@ var providerAliasIDs = map[string]string{
 	"ybw": "yuanbao-web", "zc": "zcode", "zm": "zenmux", "zmf": "zenmux-free",
 	"zw": "zai-web", "zylo": "zylo-api",
 }
-
-// catalogNamespaces are the first segments, in lower case, of every model ID
-// with a slash in KNOWN_MODEL_IDS (filled from PROVIDER_MODELS) and in
-// CROSS_PROXY_MODEL_ALIASES (open-sse/services/model.ts). parseModel can read
-// such an ID as a bare model before getModelInfo looks at the nodes.
-var catalogNamespaces = map[string]bool{
-	"@cf": true, "aion-labs": true, "aisingapore": true, "allenai": true,
-	"anthropic": true, "arcee-ai": true, "baidu": true, "bytedance-seed": true,
-	"cline-free": true, "cline-pass": true, "cohere": true, "coherelabs": true,
-	"crof": true, "deepseek": true, "deepseek-ai": true, "dgridai": true, "dphn": true,
-	"featherless-ai": true, "fta": true, "google": true, "grok": true, "grok-4.3": true,
-	"groq": true, "hf:minimaxai": true, "hf:moonshotai": true, "hf:nvidia": true,
-	"hf:openai": true, "hf:qwen": true, "hf:zai-org": true, "huggingfacetb": true,
-	"huihui-ai": true, "hyper": true, "ibm-granite": true, "inclusionai": true,
-	"kilo-auto": true, "koboldcpp": true, "kuaishou": true, "llmtr": true,
-	"maglun": true, "mb-auto": true, "meta": true, "meta-llama": true, "mimo": true,
-	"minimax": true, "minimaxai": true, "mistralai": true, "mlx-community": true,
-	"models": true, "moonshot": true, "moonshotai": true, "netra": true, "nex-agi": true,
-	"nousresearch": true, "nvidia": true, "openai": true, "openrouter": true,
-	"orcarouter": true, "perplexity": true, "poolside": true, "qwen": true,
-	"sapiens-ai": true, "sensenova": true, "stealth": true, "stepfun": true,
-	"stepfun-ai": true, "swiss-ai": true, "tencent": true, "thedrummer": true,
-	"thinkingmachines": true, "thudm": true, "tinfoil": true, "ttoken": true,
-	"turboderp": true, "utter-project": true, "vercel": true, "x-ai": true, "xai": true,
-	"xiaomi": true, "xiaomimimo": true, "z-ai": true, "zai-org": true,
-}

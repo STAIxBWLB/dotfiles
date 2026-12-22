@@ -644,10 +644,9 @@ problem. Both commands use stored connection results by default.
 - An active Anthropic or OpenAI connection that is out of credits is
   reported for information, also when a combo tries it first. An inactive
   one fails doctor. A passing test does not prove that credits remain.
-- A configured provider that is missing from the gateway, a subscription
-  login, or a target in an `onprem_combos` combo that is not proven to be
-  on-premises fails doctor. So does a provider without `shared: true` when
-  dot cannot show that the gateway is running and bound to loopback.
+- A configured provider that is missing from the gateway or a subscription
+  login fails doctor. So does a provider without `shared: true` when dot
+  cannot show that the gateway is running and bound to loopback.
 - The report lists location map keys marked unused by `dot ai models labels`
   for information. If an agent config could not be read, the marking may
   be wrong for keys that agent uses.
@@ -705,7 +704,6 @@ ai:
       url: http://127.0.0.1:20128/v1
       token_env: OMNIROUTE_PERSONAL_TOKEN
       version: 3.8.55
-      onprem_combos: [coding, fast]
       providers:
         claude-credits:
           provider: anthropic
@@ -743,17 +741,6 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
   provider share the label, so entries for one provider must agree.
-- `combo set` accepts only targets it can prove to be on-premises in the combos
-  named by `onprem_combos`. Write each as `<node>/<model>`, with a node prefix
-  or ID from `dot ai gateway routes`, or name another combo whose targets all
-  pass. dot refuses bare model names, aliases and wildcards, and a node prefix
-  that OmniRoute also uses for a provider or in its own model IDs. Use the node
-  ID there. `doctor` applies the same rule. Put cloud targets in a combo of
-  their own.
-- The rule covers the targets of a combo only. It does not check other combo
-  settings that can name a model, such as a judge model, a handoff model or an
-  automatic candidate pool, nor the gateway-wide modality bridges. It follows
-  OmniRoute 3.8.55.
 - dot refuses the `claude`, `codex` and `claude-web` providers because they
   reuse a personal subscription login.
 

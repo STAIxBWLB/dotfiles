@@ -25,11 +25,6 @@ func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, 
 	put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
 	put(t, filepath.Join(f.dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
 	put(t, filepath.Join(f.home, "key"), providerSecret+"\n", 0600)
-	nodes := load(t, filepath.Join(f.dir, "nodes.json"))
-	for _, id := range []string{"gpu1", "gpu2"} {
-		nodes = strings.Replace(nodes, `"id":"`+id+`"`, `"id":"`+id+`","type":"openai-compatible"`, 1)
-	}
-	put(t, filepath.Join(f.dir, "nodes.json"), nodes, 0600)
 	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
 	loopback := true
 	u, err := url.Parse(f.t.Entry.URL)
@@ -441,14 +436,6 @@ func TestDoctorProviderFindings(t *testing.T) {
 		if got := checks(DoctorInput{}); !hasFailing(got, "provider", "s1", "subscription login") {
 			t.Fatalf("%s must fail doctor: %+v", login, got)
 		}
-	}
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","openai/gpt-x"]}]`, 0600)
-	if got := checks(DoctorInput{}); len(fails(got, "onprem")) != 0 {
-		t.Fatalf("an unguarded combo is not judged: %+v", got)
-	}
-	f.t.Entry.OnpremCombos = []string{"coding"}
-	if got := checks(DoctorInput{}); !hasFailing(got, "onprem", "coding", "openai/gpt-x") {
-		t.Fatalf("a cloud target in an on-premises combo fails: %+v", got)
 	}
 }
 
