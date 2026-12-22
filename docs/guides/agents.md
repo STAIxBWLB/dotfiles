@@ -731,8 +731,13 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
 - These commands need an admin-scoped token. A dry run does not read the key.
 - `add` and `rotate` run OmniRoute's connection test. For Anthropic it sends
   a one-token message billed to the key. For OpenAI it lists models, so it
-  cannot see an empty balance. A failed test exits nonzero and leaves the
+  cannot see an empty balance. OmniRoute also tests a new connection by
+  itself, so `add` may bill an Anthropic key for two messages. A failed test exits nonzero and leaves the
   connection stored. Fix the cause and run `rotate` to test again.
+- All three commands refuse when a connection they would change was edited
+  after dot first read it. Rerun the command. If `add` finds the key on an
+  existing connection, OmniRoute renames that connection and resets its
+  priority and default model. The snapshot holds the earlier values.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
   loopback. The port and address in `url` must be the enrolled ones, and
   `localhost` counts for a loopback bind. The enrolled service must also be

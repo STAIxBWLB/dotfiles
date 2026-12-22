@@ -15,7 +15,7 @@ func addAIGatewayProviderCmds(group *cobra.Command) {
 		Long:    "Manage cloud API-key providers on a gateway.\n\nEntries live under ai.gateways.<name>.providers and name a key source, never\na key. dot sends the key only in the body of the management request. These\ncommands need a token with the admin scope.",
 		Example: "dot ai gateway provider add claude-credits --dry-run", RunE: runAIGroupHelp}
 	add := &cobra.Command{Use: "add <name>", Short: "Register a configured provider and test its key",
-		Long:    "Register a configured provider on the gateway and test its key.\n\nThe gateway runs the test. For Anthropic it sends a one-token message billed\nto the key. For OpenAI it lists models, so it cannot see an empty balance.",
+		Long:    "Register a configured provider on the gateway and test its key.\n\nThe gateway runs the test. For Anthropic it sends a one-token message billed\nto the key. For OpenAI it lists models, so it cannot see an empty balance.\nOmniRoute also tests a new connection by itself, so an Anthropic key may be\nbilled for two such messages.",
 		Example: "dot ai gateway provider add claude-credits --gateway personal", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
 	rotate := &cobra.Command{Use: "rotate <name>", Short: "Replace a provider key on the gateway and test it",
 		Example: "dot ai gateway provider rotate claude-credits", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}

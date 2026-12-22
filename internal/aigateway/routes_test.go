@@ -279,6 +279,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			for _, c := range conns {
 				if crow := c.(map[string]any); crow["id"] == id {
 					crow["testStatus"], crow["lastTested"] = status, "2026-12-21T00:00:00Z"
+					// "auto-result" is the status of the test 3.8.55 runs on
+					// creation, stored after the requested one.
+					if auto, err := os.ReadFile(filepath.Join(dir, "auto-result")); err == nil {
+						crow["testStatus"] = string(auto)
+					}
 					// A pass activates an API-key connection, as 3.8.55 does.
 					if crow["authType"] == "apikey" {
 						crow["lastError"] = lastError

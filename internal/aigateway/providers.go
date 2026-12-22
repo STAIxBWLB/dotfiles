@@ -195,13 +195,17 @@ func providerRows(rows []map[string]any, provider string) []map[string]any {
 	return slices.DeleteFunc(slices.Clone(rows), func(row map[string]any) bool { return str(row, "provider") != provider })
 }
 
-// connectionNames maps each connection ID to its name.
-func connectionNames(rows []map[string]any) map[string]string {
-	names := map[string]string{}
-	for _, row := range rows {
-		names[str(row, "id")] = str(row, "name")
+// sameProviderRows reports whether two reads hold the same connections with
+// the same metadata, in any order. updatedAt is part of it.
+func sameProviderRows(a, b []map[string]any) bool {
+	byID := func(rows []map[string]any) map[string]any {
+		out := map[string]any{}
+		for i, meta := range providerMetadata(rows) {
+			out[str(rows[i], "id")] = meta
+		}
+		return out
 	}
-	return names
+	return reflect.DeepEqual(byID(a), byID(b))
 }
 
 // checkProviderBind refuses to send a key to a gateway that dot cannot show to
@@ -246,7 +250,7 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	}
 	res.Plan = []string{
 		"POST /api/providers provider=" + p.Provider + " name=" + name + " (the key is read from its source and sent only in the body)",
-		"POST /api/providers/{id}/test, then read the connection back",
+		"POST /api/providers/{id}/test, then read the connection back (OmniRoute also tests a new connection by itself, so an Anthropic key may be billed for two one-token messages)",
 	}
 	if dryRun {
 		return res, nil
@@ -270,9 +274,10 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if slices.ContainsFunc(now, named) {
 		return res, exists
 	}
-	// The gateway may rename a connection that holds the same key, so the
-	// snapshot must still name every connection of this provider.
-	if !maps.Equal(connectionNames(same), connectionNames(providerRows(now, p.Provider))) {
+	// The gateway updates a connection that holds the same key in place, and
+	// resets its priority and default model, so the snapshot must still
+	// describe every connection of this provider.
+	if !sameProviderRows(same, providerRows(now, p.Provider)) {
 		return res, fmt.Errorf("the %s connections changed while dot was preparing the request, so nothing was sent. Rerun the command to use their current state", p.Provider)
 	}
 	raw, err := m.api(ctx, t, http.MethodPost, "/api/providers", map[string]any{"provider": p.Provider, "name": name, "apiKey": key})
@@ -287,7 +292,7 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	}
 	for _, row := range now {
 		if str(row, "id") == id {
-			res.Notes = append(res.Notes, fmt.Sprintf("the gateway reused an existing connection that holds this key. Its earlier name was %s and it is now %s", str(row, "name"), name))
+			res.Notes = append(res.Notes, fmt.Sprintf("the gateway reused an existing connection that holds this key. Its earlier name was %s and it is now %s. OmniRoute 3.8.55 also resets its priority and default model; the snapshot holds the earlier values", str(row, "name"), name))
 		}
 	}
 	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
@@ -396,27 +401,30 @@ func (m *Manager) providerRow(ctx context.Context, t Target, name string, provid
 	return found[0], validID("connection", str(found[0], "id"))
 }
 
-// snapshotProvider stores the connection's metadata, then reads it again and
-// refuses on any difference. updatedAt is part of it, so a key that someone
-// else rotated in between counts too.
+// snapshotProvider stores the connection's metadata, then reads it again by ID
+// and refuses on any difference, a new name or a deletion included. updatedAt
+// is part of it, so a key that someone else rotated in between counts too.
 func (m *Manager) snapshotProvider(ctx context.Context, t Target, change string, row map[string]any) (string, error) {
-	before := providerMetadata([]map[string]any{row})
-	path, err := m.snapshot(t, change, map[string]any{"connections": before})
+	before := []map[string]any{row}
+	path, err := m.snapshot(t, change, map[string]any{"connections": providerMetadata(before)})
 	if err != nil {
 		return "", err
 	}
-	now, err := m.providerRow(ctx, t, str(row, "name"), []string{str(row, "provider")})
+	rows, err := m.connectionRows(ctx, t)
 	if err != nil {
 		return path, err
 	}
-	if !reflect.DeepEqual(providerMetadata([]map[string]any{now}), before) {
-		return path, errors.New("the provider connection changed while dot was preparing the update. Rerun the command to use its current state")
+	now := slices.DeleteFunc(rows, func(r map[string]any) bool { return str(r, "id") != str(row, "id") })
+	if !sameProviderRows(before, now) {
+		return path, errors.New("the provider connection changed while dot was preparing the update, so nothing was sent. Rerun the command to use its current state")
 	}
 	return path, nil
 }
 
 // verifyProvider tests a written connection and reads it back afterwards: a
-// new connection is stored inactive, and a passing test activates it.
+// new connection is stored inactive, and a passing test activates it. OmniRoute
+// 3.8.55 starts a test of its own on creation (app/api/providers/route.js), and
+// either result may be stored last.
 func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provider string, res *WriteResult) error {
 	raw, testErr := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(id)+"/test", map[string]any{})
 	reply, _ := raw.(map[string]any)
@@ -447,6 +455,8 @@ func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provid
 		return fmt.Errorf("the key of provider %s failed the gateway's test. %s. Check the key in its source, then run dot ai gateway provider rotate", name, stored)
 	case !c.Active:
 		return fmt.Errorf("provider %s is not active after its test. %s. Check it in OmniRoute, then run dot ai gateway provider rotate", name, stored)
+	case outcome == "ok" && failingStatus(c.LastTest):
+		return fmt.Errorf("the key of provider %s passed dot's test, but the gateway stores a failed result, which may come from the test it runs itself on creation. %s. Run dot ai gateway doctor --test to settle it", name, stored)
 	case skipped:
 		res.Notes = append(res.Notes, "OmniRoute skipped the connection test, so the key is not verified. Run dot ai gateway doctor --test later")
 	case outcome != "ok":

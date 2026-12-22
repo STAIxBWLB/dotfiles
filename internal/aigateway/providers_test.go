@@ -117,6 +117,27 @@ func TestProviderAddReportsReusedKey(t *testing.T) {
 	}
 }
 
+// OmniRoute tests a new connection by itself, and its result may be stored
+// after the one dot asked for.
+func TestProviderAddOverlappingTestResults(t *testing.T) {
+	for auto, ok := range map[string]bool{"active": true, "error": false} {
+		f, status := providerFixture(t, `[]`)
+		put(t, filepath.Join(f.dir, "auto-result"), auto, 0600)
+		res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+		if (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "stores a failed result") {
+			t.Errorf("stored %s after a passing test: %v", auto, err)
+		}
+		if res.Test != "ok" {
+			t.Errorf("dot's own result must be kept: %+v", res)
+		}
+	}
+	f, status := providerFixture(t, `[]`)
+	res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, true)
+	if err != nil || !strings.Contains(strings.Join(res.Plan, "\n"), "two one-token messages") {
+		t.Errorf("the dry run must name the possible second charge: %+v %v", res.Plan, err)
+	}
+}
+
 func TestProviderWritesSurviveBodyEcho(t *testing.T) {
 	for _, code := range []string{"400", "500"} {
 		f, status := providerFixture(t, `[]`)
@@ -337,7 +358,12 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 	}{
 		"created":   {`[` + old + `,{"id":"old2","provider":"anthropic","name":"other","authType":"apikey","isActive":true,"apiKey":"y"}]`, false},
 		"renamed":   {`[` + strings.Replace(old, "earlier", "renamed", 1) + `]`, false},
-		"tested":    {`[` + strings.Replace(old, `"apiKey"`, `"testStatus":"active","lastTested":"2026-12-21T00:00:00Z","apiKey"`, 1) + `]`, true},
+		"tested":    {`[` + strings.Replace(old, `"apiKey"`, `"testStatus":"active","lastTested":"2026-12-21T00:00:00Z","apiKey"`, 1) + `]`, false},
+		"priority":  {`[` + strings.Replace(old, `"apiKey"`, `"priority":5,"apiKey"`, 1) + `]`, false},
+		"model":     {`[` + strings.Replace(old, `"apiKey"`, `"defaultModel":"m","apiKey"`, 1) + `]`, false},
+		"edited":    {`[` + strings.Replace(old, `"apiKey"`, `"updatedAt":"2026-12-22T00:00:00Z","apiKey"`, 1) + `]`, false},
+		"key held":  {`[` + strings.Replace(old, `"apiKey":"x"`, `"priority":5,"apiKey":"`+providerSecret+`"`, 1) + `]`, false},
+		"deleted":   {`[]`, false},
 		"unrelated": {`[` + old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true,"apiKey":"y"}]`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -352,7 +378,7 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 			_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
 			if tc.ok {
 				if err != nil {
-					t.Fatalf("a change outside the snapshot's names must pass: %v", err)
+					t.Fatalf("a change to another provider must pass: %v", err)
 				}
 				return
 			}
@@ -374,6 +400,8 @@ func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 		"key rotated":   {strings.Replace(old, "12-21", "12-22", 1), false},
 		"default model": {strings.Replace(old, `"defaultModel":"a"`, `"defaultModel":"b"`, 1), false},
 		"replaced":      {strings.Replace(old, "c9", "c10", 1), false},
+		"renamed":       {strings.Replace(old, `"name":"credits"`, `"name":"renamed"`, 1), false},
+		"deleted":       {"", false},
 		"unchanged":     {old, true},
 		"other row":     {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true},
 	} {
@@ -397,6 +425,9 @@ func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 				}
 				if err == nil || !strings.Contains(err.Error(), "changed while") {
 					t.Errorf("want a refusal, got %v", err)
+				}
+				if err != nil && (!strings.Contains(err.Error(), "Rerun") || strings.Contains(err.Error(), "provider add")) {
+					t.Errorf("the refusal must ask for a rerun only: %v", err)
 				}
 				for _, sent := range []string{"PATCH ", "DELETE ", "POST ", "PUT "} {
 					if strings.Contains(f.requests(t), sent) {

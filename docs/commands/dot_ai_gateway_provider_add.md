@@ -8,6 +8,8 @@ Register a configured provider on the gateway and test its key.
 
 The gateway runs the test. For Anthropic it sends a one-token message billed
 to the key. For OpenAI it lists models, so it cannot see an empty balance.
+OmniRoute also tests a new connection by itself, so an Anthropic key may be
+billed for two such messages.
 
 ```
 dot ai gateway provider add <name> [flags]
