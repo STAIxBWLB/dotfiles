@@ -694,8 +694,10 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   connection stored. Fix the cause and run `rotate` to test again.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
   loopback. The port and address in `url` must be the enrolled ones, and
-  `localhost` counts for a loopback bind. Set `shared: true` on the entry only
-  if every client of that gateway may spend the key's credits.
+  `localhost` counts for a loopback bind. The enrolled service must also be
+  running, because another process can answer on the port of a stopped one.
+  Set `shared: true` on the entry only if every client of that gateway may
+  spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
   provider share the label, so entries for one provider must agree.
 - `combo set` refuses Anthropic and OpenAI targets in the combos named by

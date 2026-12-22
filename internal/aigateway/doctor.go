@@ -332,7 +332,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		return out
 	}
-	out = append(out, onpremFindings(t.Entry, routes, settings)...)
+	out = append(out, onpremFindings(t.Entry, routes, settings, m.dbAliases(ctx, t))...)
 	served := map[string]bool{}
 	for _, id := range routes.Models {
 		served[id] = true

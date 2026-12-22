@@ -412,6 +412,12 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			// Not JSON, with a marker: the probe must not read or print it.
 			fmt.Fprint(w, "TOKEN-LIST-MARKER not json")
+		case r.Method == "GET" && path == "/api/models/alias":
+			if _, err := os.Stat(filepath.Join(dir, "aliases.json")); err != nil {
+				emit(map[string]any{"aliases": map[string]any{}})
+				return
+			}
+			emit(map[string]any{"aliases": read("aliases.json")})
 		case r.Method == "GET" && path == "/api/settings":
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":

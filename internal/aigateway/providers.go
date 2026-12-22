@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -107,7 +108,11 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 	case r.BindLoopback == nil:
 		return "dot could not read the bind address, because the gateway is not enrolled as a service on this machine"
 	case *r.BindLoopback && atListener(entry.URL, r):
-		return ""
+		if r.Service == "running" {
+			return ""
+		}
+		// Another process may hold the port of a service that is not running.
+		return "dot could not confirm that the service enrolled on this machine is running (status " + r.Service + "), so another process may answer at its address. Start it with dot ai gateway start"
 	case *r.BindLoopback:
 		return "the gateway URL points to a different listener than the service enrolled on this machine, which listens on " + net.JoinHostPort(r.Listen, r.port) + ", so its bind address is unproven. Correct url, or enroll the new address with dot ai gateway setup"
 	}
@@ -472,9 +477,9 @@ func providerFindings(entry config.GatewayConfig, conns []connection) []Finding 
 }
 
 // onpremFindings reports cloud targets reachable from an on-premises combo.
-func onpremFindings(entry config.GatewayConfig, r Routes, settings map[string]any) []Finding {
+func onpremFindings(entry config.GatewayConfig, r Routes, settings map[string]any, aliases func() (map[string]any, error)) []Finding {
 	var out []Finding
-	j := targetJudge{r: r, combos: r.Combos, settings: func() (map[string]any, error) {
+	j := targetJudge{r: r, combos: r.Combos, aliases: aliases, settings: func() (map[string]any, error) {
 		if settings == nil {
 			return nil, errors.New("the gateway settings, which hold model aliases, could not be read")
 		}
@@ -536,7 +541,7 @@ func (m *Manager) onpremGuard(ctx context.Context, t Target, combos []Combo, com
 	if err != nil {
 		return err
 	}
-	j := targetJudge{r: r, combos: combos, settings: func() (map[string]any, error) {
+	j := targetJudge{r: r, combos: combos, aliases: m.dbAliases(ctx, t), settings: func() (map[string]any, error) {
 		v, err := m.api(ctx, t, http.MethodGet, "/api/settings", nil)
 		if err != nil {
 			return nil, err
@@ -560,6 +565,23 @@ type targetJudge struct {
 	r        Routes
 	combos   []Combo
 	settings func() (map[string]any, error)
+	aliases  func() (map[string]any, error)
+}
+
+// dbAliases reads the aliases kept in OmniRoute's database, once and only when
+// a bare ID needs them. /api/models does not list them.
+func (m *Manager) dbAliases(ctx context.Context, t Target) func() (map[string]any, error) {
+	return sync.OnceValues(func() (map[string]any, error) {
+		v, err := m.api(ctx, t, http.MethodGet, "/api/models/alias", nil)
+		if err != nil {
+			return nil, err
+		}
+		row, err := object(v, "model alias")
+		if err != nil {
+			return nil, err
+		}
+		return object(row["aliases"], "model alias")
+	})
 }
 
 func (j targetJudge) steps(steps []any, seen map[string]bool) (target, provider string, err error) {
@@ -636,31 +658,44 @@ func (j targetJudge) core(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if full := settingsAlias(settings, id); full != "" {
-		id = full
-	} else if full := j.r.aliases[id]; full != "" {
-		id = full
+	db, err := j.aliases()
+	if err != nil {
+		return "", err
 	}
+	targets := aliasTargets(db, settings, id)
+	if len(targets) == 0 {
+		return j.resolved(id), nil
+	}
+	for _, target := range targets {
+		if p := j.resolved(target); p != "" {
+			return p, nil
+		}
+	}
+	return "", nil
+}
+
+// resolved judges an ID after the alias step, which runs only once.
+func (j targetJudge) resolved(id string) string {
 	if strings.Contains(id, "/") {
-		return j.qualified(id), nil
+		return j.qualified(id)
 	}
 	// OmniRoute may route a bare ID to any provider that lists it.
 	for _, p := range config.CloudProviders {
 		if j.r.providers[p+"/"+id] == p {
-			return p, nil
+			return p
 		}
 	}
 	if slices.ContainsFunc(j.r.Models, func(m string) bool { return strings.HasSuffix(m, "/"+id) }) {
-		return "", nil
+		return ""
 	}
 	// An ID no provider lists falls back on its name.
 	switch lower := strings.ToLower(id); {
 	case strings.HasPrefix(lower, "gpt-"), strings.HasPrefix(lower, "o1"), strings.HasPrefix(lower, "o3"):
-		return "openai", nil
+		return "openai"
 	case strings.HasPrefix(lower, "claude-") && j.active("anthropic"):
-		return "anthropic", nil
+		return "anthropic"
 	}
-	return "", nil
+	return ""
 }
 
 func (j targetJudge) active(provider string) bool {
@@ -684,35 +719,83 @@ func (j targetJudge) qualified(id string) string {
 	return prefix
 }
 
-// settingsAlias resolves an alias kept in the gateway settings: an exact one
-// first, then a wildcard pattern.
-func settingsAlias(settings map[string]any, id string) string {
-	aliases, _ := settings["modelAliases"].(map[string]any)
-	switch v := aliases[id].(type) {
-	case string:
-		return v
-	case map[string]any:
-		if p, model := str(v, "provider"), str(v, "model"); p != "" && model != "" {
-			return p + "/" + model
-		}
+// aliasTargets resolves a bare ID through the alias map OmniRoute merges from
+// its database, modelAliases and wildcardAliases, where the last value of a
+// key wins (3.8.55, src/sse/services/model.ts getCombinedModelAliases). It
+// leaves out the aliases OmniRoute derives itself, which only name Antigravity.
+// An exact key comes first, then every key is ranked as a pattern. A tie goes
+// to the earlier key, but a decoded JSON object keeps no order, so keys of one
+// object that tie are all returned.
+func aliasTargets(db, settings map[string]any, id string) []string {
+	type alias struct {
+		rank   int
+		target string
 	}
-	// The highest score wins, and the first entry wins a tie (3.8.55,
-	// open-sse/services/wildcardRouter.ts resolveWildcardAlias).
-	target, best, found := "", 0, false
-	for _, item := range anyList(settings["wildcardAliases"]) {
-		row, _ := item.(map[string]any)
-		raw, to := str(row, "pattern", "alias", "from"), str(row, "target", "model", "to")
-		if raw == "" || to == "" {
-			continue
+	merged := map[string]alias{}
+	add := func(rank int, key, target string) {
+		if old, ok := merged[key]; ok {
+			rank = old.rank // an overwritten JavaScript key keeps its place
 		}
-		pattern := strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(raw))
-		if re, err := regexp.Compile("(?i)^" + pattern + "$"); err == nil && re.MatchString(id) {
-			if score := wildcardScore(raw); !found || score > best {
-				target, best, found = to, score, true
+		merged[key] = alias{rank, target}
+	}
+	exact := ""
+	stored, _ := settings["modelAliases"].(map[string]any)
+	for rank, aliases := range []map[string]any{db, stored} {
+		for key, v := range aliases {
+			target, _ := v.(string)
+			add(rank, key, target)
+			if key != id {
+				continue
+			}
+			exact = target
+			// Only an exact lookup reads the object form.
+			if row, ok := v.(map[string]any); ok {
+				if p, model := str(row, "provider"), str(row, "model"); p != "" && model != "" {
+					exact = p + "/" + model
+				}
 			}
 		}
 	}
-	return target
+	for i, item := range anyList(settings["wildcardAliases"]) {
+		row, _ := item.(map[string]any)
+		pattern, isPattern := row["pattern"].(string)
+		target, isTarget := row["target"].(string)
+		if !isPattern || !isTarget {
+			continue
+		}
+		add(2+i, pattern, target)
+		if pattern == id {
+			exact = target
+		}
+	}
+	if exact != "" {
+		return []string{exact}
+	}
+	var targets []string
+	best, rank := 0, 0
+	for key, a := range merged {
+		if key == "" || a.target == "" {
+			continue
+		}
+		pattern := strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(key))
+		if re, err := regexp.Compile("(?i)^" + pattern + "$"); err != nil || !re.MatchString(id) {
+			continue
+		}
+		score := wildcardScore(key)
+		switch {
+		case targets == nil || score > best || score == best && a.rank < rank:
+			targets, best, rank = []string{a.target}, score, a.rank
+		case score == best && a.rank == rank:
+			targets = append(targets, a.target)
+		}
+	}
+	// OmniRoute ignores a pattern's target that names no provider.
+	for i, target := range targets {
+		if !strings.Contains(target, "/") {
+			targets[i] = id
+		}
+	}
+	return targets
 }
 
 // wildcardScore follows getSpecificity in wildcardRouter.ts.

@@ -32,7 +32,7 @@ func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, 
 		t.Fatal(err)
 	}
 	return f, func() (Report, error) {
-		return Report{RunsHere: true, Listen: u.Hostname(), BindLoopback: &loopback, port: u.Port()}, nil
+		return Report{RunsHere: true, Listen: u.Hostname(), BindLoopback: &loopback, port: u.Port(), Service: "running"}, nil
 	}
 }
 
@@ -251,14 +251,16 @@ func TestProviderBindProblem(t *testing.T) {
 		{local, Report{}, "could not read the bind address"},
 		{local, Report{Listen: "0.0.0.0", BindLoopback: &no}, "bound to 0.0.0.0"},
 		{local, Report{BindLoopback: &no}, "empty or cannot be parsed"},
-		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, ""},
-		{config.GatewayConfig{URL: "http://[::1]:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128"}, ""},
+		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
+		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "stopped"}, "is running (status stopped)"},
+		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "unavailable"}, "is running (status unavailable)"},
+		{config.GatewayConfig{URL: "http://[::1]:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "http://127.0.0.1:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener than the service enrolled on this machine, which listens on 127.0.0.1:20128"},
 		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener"},
-		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "80"}, ""},
-		{config.GatewayConfig{URL: "https://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "443"}, ""},
+		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "80", Service: "running"}, ""},
+		{config.GatewayConfig{URL: "https://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "443", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener"},
-		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, ""},
+		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "http://localhost:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener"},
 		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "0.0.0.0", BindLoopback: &no, port: "20128"}, "bound to 0.0.0.0"},
 	} {
@@ -313,23 +315,38 @@ func TestOnPremGuardFollowsAliasRouting(t *testing.T) {
 	for _, tc := range []struct {
 		name, settings, target string
 		cloud                  bool
+		db                     string
 	}{
-		{"one-character pattern beats a longer star", wild, "team-a", true},
-		{"star pattern where only it matches", wild, "team-ab", false},
-		{"first of two equal patterns, cloud", wild, "tie-ab", true},
-		{"first of two equal patterns, node", wild, "eit-ab", false},
-		{"stripped prefix, cloud alias", alias + `,"stripModelPrefix":true`, "legacy/smart", true},
-		{"stripped prefix, cloud model", alias + `,"stripModelPrefix":true`, "legacy/openai/gpt-4o", true},
-		{"stripped prefix, node alias", alias + `,"stripModelPrefix":true`, "legacy/safe", false},
-		{"node prefix is matched before stripping", alias + `,"stripModelPrefix":true`, "g2/qwen", false},
-		{"node ID is matched before stripping", alias + `,"stripModelPrefix":true`, "gpu2/qwen", false},
-		{"stripping off", alias, "legacy/smart", false},
+		{"one-character pattern beats a longer star", wild, "team-a", true, ""},
+		{"star pattern where only it matches", wild, "team-ab", false, ""},
+		{"first of two equal patterns, cloud", wild, "tie-ab", true, ""},
+		{"first of two equal patterns, node", wild, "eit-ab", false, ""},
+		{"stripped prefix, cloud alias", alias + `,"stripModelPrefix":true`, "legacy/smart", true, ""},
+		{"stripped prefix, cloud model", alias + `,"stripModelPrefix":true`, "legacy/openai/gpt-4o", true, ""},
+		{"stripped prefix, node alias", alias + `,"stripModelPrefix":true`, "legacy/safe", false, ""},
+		{"node prefix is matched before stripping", alias + `,"stripModelPrefix":true`, "g2/qwen", false, ""},
+		{"node ID is matched before stripping", alias + `,"stripModelPrefix":true`, "gpu2/qwen", false, ""},
+		{"stripping off", alias, "legacy/smart", false, ""},
+		{"database alias, cloud", `"x":0`, "team-fast", true, `{"team-fast":"openai/gpt-4o"}`},
+		{"database alias, node", `"x":0`, "gpt-safe", false, `{"gpt-safe":"g1/qwen"}`},
+		{"database alias beats a wildcard", `"wildcardAliases":[{"pattern":"*","target":"g1/qwen"}]`, "team-fast", true, `{"team-fast":"openai/gpt-4o"}`},
+		{"settings beat the database", `"modelAliases":{"team-fast":"g1/qwen"}`, "team-fast", false, `{"team-fast":"openai/gpt-4o"}`},
+		{"modelAliases key as a pattern", `"modelAliases":{"TeamFast":"openai/gpt-4o"},"wildcardAliases":[{"pattern":"*","target":"g1/qwen"}]`, "teamfast", true, ""},
+		{"database key as a pattern", `"wildcardAliases":[{"pattern":"*","target":"g1/qwen"}]`, "teamfast", true, `{"TeamFast":"openai/gpt-4o"}`},
+		{"last value of a repeated pattern, cloud", `"wildcardAliases":[{"pattern":"t-*","target":"g1/qwen"},{"pattern":"t-*","target":"openai/gpt-4o"}]`, "t-a", true, ""},
+		{"last value of a repeated pattern, node", `"wildcardAliases":[{"pattern":"t-*","target":"openai/gpt-4o"},{"pattern":"t-*","target":"g1/qwen"}]`, "t-a", false, ""},
+		{"a repeated pattern keeps its place", `"wildcardAliases":[{"pattern":"tie-a*","target":"g1/qwen"},{"pattern":"tie-*b","target":"g1/qwen"},{"pattern":"tie-a*","target":"openai/gpt-4o"}]`, "tie-ab", true, ""},
+		{"a tie inside one object counts as cloud", `"modelAliases":{"tie-a*":"g1/qwen","tie-*b":"openai/gpt-4o"}`, "tie-ab", true, ""},
+		{"a pattern target without a provider is ignored", `"wildcardAliases":[{"pattern":"gpt-*","target":"qwen"}]`, "gpt-9", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := providerFixture(t, `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true}]`)
 			f.t.Entry.Providers = nil
 			f.t.Entry.OnpremCombos = []string{"coding"}
 			put(t, filepath.Join(f.dir, "settings.json"), `{`+tc.settings+`}`, 0600)
+			if tc.db != "" {
+				put(t, filepath.Join(f.dir, "aliases.json"), tc.db, 0600)
+			}
 			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]}]`, 0600)
 			_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", tc.target}, true)
 			if refused := err != nil && strings.Contains(err.Error(), "onprem_combos"); refused != tc.cloud || !tc.cloud && err != nil {
@@ -340,6 +357,67 @@ func TestOnPremGuardFollowsAliasRouting(t *testing.T) {
 				t.Errorf("doctor: cloud %v, got %+v", tc.cloud, got)
 			}
 		})
+	}
+}
+
+// An unreadable alias map must not pass for an empty one.
+func TestOnPremGuardNeedsAliases(t *testing.T) {
+	f, _ := providerFixture(t, `[{"id":"conn1","provider":"gpu1","isActive":true}]`)
+	f.t.Entry.Providers = nil
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "aliases.json"), `["unexpected"]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","qwen"]}]`, 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"qwen"}, false); err == nil || !strings.Contains(err.Error(), "model alias") || strings.Contains(f.requests(t), "PATCH") {
+		t.Errorf("combo set must refuse: %v", err)
+	}
+	if got := f.m.Checks(t.Context(), f.t, DoctorInput{}); !hasFailing(got, "onprem", "coding", "could not be checked") {
+		t.Errorf("doctor must fail: %+v", got)
+	}
+}
+
+// The saved listener of a stopped service proves nothing about the process
+// that now answers on its port.
+func TestProviderBindNeedsRunningService(t *testing.T) {
+	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
+	f, _ := providerFixture(t, conns)
+	u, err := url.Parse(f.t.Entry.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"`+u.Hostname()+`","port":"`+u.Port()+`"}`, 0600)
+	f.m.serviceHome = func() (string, error) { return f.home, nil }
+	put(t, f.m.serviceFile(), "# "+serviceMark+"\n", 0600)
+	bin := t.TempDir()
+	put(t, filepath.Join(bin, "omniroute"), "#!/bin/sh\necho 3.8.55\n", 0700)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	service := "inactive"
+	f.m.run = func(context.Context, []string, string, ...string) (string, error) { return service, nil }
+	status := func() (Report, error) {
+		r, err := f.m.Status(t.Context(), f.t.Name, f.t.Entry)
+		if err != nil || r.BindLoopback == nil || !*r.BindLoopback {
+			t.Fatalf("fixture status: %+v %v", r, err)
+		}
+		return r, err
+	}
+	for name, write := range map[string]func() error{
+		"add":    func() error { _, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false); return err },
+		"rotate": func() error { _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false); return err },
+	} {
+		if err := write(); err == nil || !strings.Contains(err.Error(), "status inactive") {
+			t.Errorf("%s must refuse a stopped service: %v", name, err)
+		}
+	}
+	r, _ := status()
+	if got := f.m.Checks(t.Context(), f.t, DoctorInput{Status: &r}); !hasFailing(got, "provider", "credits", "status inactive") {
+		t.Errorf("doctor must fail: %+v", got)
+	}
+	service = "active"
+	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false); err != nil {
+		t.Errorf("a running service must pass: %v", err)
+	}
+	r, _ = status()
+	if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &r}), "provider"); len(got) != 0 {
+		t.Errorf("doctor must pass a running service: %+v", got)
 	}
 }
 

@@ -173,8 +173,7 @@ func providerRun(args ...string) (string, error) {
 
 func TestAIGatewayProviderLifecycleKeepsKeyOut(t *testing.T) {
 	home := t.TempDir()
-	g := newProviderGateway(t, home, "")
-	g.enroll(t, home, "127.0.0.1")
+	g := newProviderGateway(t, home, "          shared: true\n")
 	var printed strings.Builder
 	step := func(wantErr bool, args ...string) {
 		t.Helper()
@@ -255,8 +254,7 @@ func TestAIGatewayProviderBindRefusals(t *testing.T) {
 
 func TestAIGatewayProviderAddCreditCause(t *testing.T) {
 	home := t.TempDir()
-	g := newProviderGateway(t, home, "          location: Credits\n")
-	g.enroll(t, home, "127.0.0.1")
+	g := newProviderGateway(t, home, "          location: Credits\n          shared: true\n")
 	g.testError = "Upstream reports the credit balance is too low for this key"
 	out, err := providerRun("add", "openai-credits")
 	if ErrorExitCode(err) != 1 || !strings.Contains(out, "out of credits, not a wrong key") || strings.Contains(out, g.testError) {
@@ -269,8 +267,7 @@ func TestAIGatewayProviderAddCreditCause(t *testing.T) {
 
 func TestAIGatewayProviderLocation(t *testing.T) {
 	home := t.TempDir()
-	g := newProviderGateway(t, home, "          location: OpenAI API credits\n")
-	g.enroll(t, home, "127.0.0.1")
+	g := newProviderGateway(t, home, "          location: OpenAI API credits\n          shared: true\n")
 	locations := filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")
 	writeCLITestFile(t, locations, "locations:\n  openai: Elsewhere\n")
 	key := filepath.Join(home, "provider.key")
@@ -336,8 +333,7 @@ func TestAIGatewayProviderLocation(t *testing.T) {
 
 func TestAIGatewayProviderAddKeepsConcurrentLabel(t *testing.T) {
 	home := t.TempDir()
-	g := newProviderGateway(t, home, "          location: Mine\n")
-	g.enroll(t, home, "127.0.0.1")
+	g := newProviderGateway(t, home, "          location: Mine\n          shared: true\n")
 	locations := filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")
 	g.onTest = func() { _ = os.WriteFile(locations, []byte("locations:\n  openai: Elsewhere\n"), 0o600) }
 	out, err := providerRun("add", "openai-credits")
@@ -351,8 +347,8 @@ func TestAIGatewayProviderAddKeepsConcurrentLabel(t *testing.T) {
 
 func TestAIGatewayProviderKeychain(t *testing.T) {
 	home := t.TempDir()
-	g := newProviderGateway(t, home, "")
-	g.enroll(t, home, "127.0.0.1")
+	// shared: true skips the bind check, never the home check.
+	g := newProviderGateway(t, home, "          shared: true\n")
 	config := filepath.Join(home, ".config", "dotfiles", "config.yaml")
 	data, err := os.ReadFile(config)
 	if err != nil {
@@ -377,11 +373,6 @@ func TestAIGatewayProviderKeychain(t *testing.T) {
 	// unread (TestKeySourceKeychain covers the read).
 	if err == nil || !strings.Contains(out, "logged-in user") || len(g.writes()) != 0 {
 		t.Fatalf("a separate home must be refused: %v %s", err, out)
-	}
-	// shared: true skips the bind check, never this one.
-	writeCLITestFile(t, config, strings.Replace(string(data), "key_file: ~/provider.key", "key_keychain: fixture-service\n          shared: true", 1))
-	if out, err := providerRun("add", "openai-credits"); err == nil || !strings.Contains(out, "logged-in user") || len(g.writes()) != 0 {
-		t.Fatalf("a shared entry must be refused too: %v %s", err, out)
 	}
 	g.conns = []map[string]any{{"id": "c1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true, "apiKey": "x"}}
 	if out, err := providerRun("rotate", "openai-credits"); err == nil || !strings.Contains(out, "logged-in user") || len(g.writes()) != 0 {
@@ -425,7 +416,13 @@ func TestAIGatewayDoctorJudgesConfiguredProviderBind(t *testing.T) {
 		t.Fatalf("a wildcard bind must fail: %v %s", err, out)
 	}
 	g.enroll(t, home, "127.0.0.1")
+	// The fixture home is not the account's own, so its service state stays
+	// unread. TestProviderBindNeedsRunningService covers a running service.
+	if out, err := run(); ErrorExitCode(err) != 1 || !strings.Contains(out, "is running (status unavailable)") {
+		t.Fatalf("a service not shown to run must fail: %v %s", err, out)
+	}
+	g.configure(t, home, g.url, "          shared: true\n")
 	if out, err := run(); err != nil {
-		t.Fatalf("a loopback bind must pass: %v %s", err, out)
+		t.Fatalf("shared: true must pass: %v %s", err, out)
 	}
 }
