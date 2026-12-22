@@ -131,11 +131,17 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 		return poolCandidate{}, nil, err
 	}
 	deadline := time.Now().Add(opts.Wait)
+	// A planned run tries its planned host only (tryPoolHosts narrows the
+	// same way), so its deferrals name only that host.
+	candidates := hosts
+	if opts.PlannedHost != nil {
+		candidates = []Host{opts.PlannedHost.host}
+	}
 	stop := opts.Timing.begin(phasePathWait)
 	pathSlot, err := AcquirePath(ctx, d.Store, self, Host{}, checkout, opts.Wait)
 	stop()
 	if err != nil {
-		return poolCandidate{}, nil, poolPathBusy(err, hosts)
+		return poolCandidate{}, nil, poolPathBusy(err, candidates)
 	}
 	leases := &Leases{Path: pathSlot}
 	defer func() {
@@ -156,7 +162,7 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 			return poolCandidate{}, nil, ctx.Err()
 		}
 		if budget.Err() != nil {
-			return poolCandidate{}, nil, poolBudgetDeferral(checkout, hosts, reports)
+			return poolCandidate{}, nil, poolBudgetDeferral(checkout, candidates, reports)
 		}
 		if err != nil {
 			return poolCandidate{}, nil, err
