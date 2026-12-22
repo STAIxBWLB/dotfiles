@@ -18,7 +18,7 @@ func TestMacAppsResolveCasks_AppendsExtrasToDefaults(t *testing.T) {
 	}
 
 	got := m.resolveCasks(rc)
-	if !contains(got, "arc") {
+	if !contains(got, "raycast") {
 		t.Fatalf("default casks were not preserved: %v", got)
 	}
 	if !contains(got, "iterm2") {
@@ -82,7 +82,7 @@ func TestMacAppsResolveCasks_IncludesTerminalApps(t *testing.T) {
 	}
 
 	got := m.resolveCasks(rc)
-	if !contains(got, "arc") {
+	if !contains(got, "raycast") {
 		t.Fatalf("default casks were not preserved: %v", got)
 	}
 	if !contains(got, "wave") || !contains(got, "cmux") {

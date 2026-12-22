@@ -3,7 +3,6 @@
 # `defaults` is the minimal preselection; `recommended` is the curated full set.
 
 defaults:
-  - arc
   - cmux
   - obsidian
   - raycast
@@ -11,7 +10,6 @@ defaults:
 
 recommended:
   - antigravity
-  - arc
   - maru-workspace
   - bartender
   - claude
@@ -43,7 +41,6 @@ groups:
 
   - name: "Browsers"
     apps:
-      - {token: arc,               name: "Arc"}
       - {token: google-chrome,     name: "Google Chrome"}
       - {token: microsoft-edge,    name: "Microsoft Edge"}
 
