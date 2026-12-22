@@ -212,10 +212,11 @@ func (c Catalog) lock() (func(), error) {
 		return nil, err
 	}
 	lockDir := filepath.Join(c.dir, ".model-profiles.lock")
-	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: "another model profile import is running"})
+	const busy = "another model profile catalog change is running"
+	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: busy})
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
-			return nil, errors.New("another model profile import is running. Retry when it finishes")
+			return nil, errors.New(busy + ". Retry when it finishes")
 		}
 		return nil, errors.New("cannot lock the model profile catalog. Check its permissions and retry")
 	}

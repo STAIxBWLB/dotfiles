@@ -80,7 +80,8 @@ func (c Catalog) set(id string, opts SetOptions) error {
 		if p.ID == id {
 			old = p
 		}
-		if p.ID == opts.NewID {
+		// A missing predecessor is already superseded if its ID is reused.
+		if p.ID == opts.NewID || p.Supersedes == opts.NewID {
 			taken = true
 		}
 		if p.Supersedes == id {
@@ -124,12 +125,21 @@ func (c Catalog) set(id string, opts SetOptions) error {
 	return c.save(merged)
 }
 
+var errMissingEquals = errors.New("missing '='. Use key=value pairs separated by commas")
+
 func setFields(raw string, keys ...string) (map[string]string, error) {
 	fields := map[string]string{}
 	for part := range strings.SplitSeq(raw, ",") {
 		key, value, ok := strings.Cut(part, "=")
-		if !ok || value == "" || !slices.Contains(keys, key) || fields[key] != "" {
-			return nil, errors.New("use comma-separated key=value pairs with each key once")
+		switch {
+		case !ok:
+			return nil, errMissingEquals
+		case !slices.Contains(keys, key):
+			return nil, fmt.Errorf("unknown key. Use %s", strings.Join(keys, ", "))
+		case value == "":
+			return nil, fmt.Errorf("empty value for %s. Supply a value after '='", key)
+		case fields[key] != "":
+			return nil, fmt.Errorf("repeated key %s. Give each key once", key)
 		}
 		fields[key] = value
 	}
@@ -151,8 +161,11 @@ func (o SetOptions) apply(p *Profile, now time.Time) error {
 	}
 	for _, raw := range o.Routes {
 		f, err := setFields(raw, "gateway", "model", "fallback", "restricted")
-		if err != nil {
+		if errors.Is(err, errMissingEquals) {
 			return fmt.Errorf("invalid --route: %w. For model IDs containing commas use export and import", err)
+		}
+		if err != nil {
+			return fmt.Errorf("invalid --route: %w", err)
 		}
 		if v := f["restricted"]; v != "" && v != "true" && v != "false" {
 			return errors.New("set restricted to true or false")

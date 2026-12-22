@@ -558,7 +558,7 @@ func TestProfileSetCopiesAndSupersedes(t *testing.T) {
 	}
 	_, err = c.Set("a", opts)
 	release()
-	if err == nil || !strings.Contains(err.Error(), "running") {
+	if err == nil || !strings.Contains(err.Error(), "catalog change is running") {
 		t.Fatalf("lock: %v", err)
 	}
 	if _, err := c.Set("a", opts); err != nil {
@@ -634,7 +634,7 @@ func TestProfilePartOneExportBytes(t *testing.T) {
 
 func TestProfileSetUnchangedAndConflicting(t *testing.T) {
 	c := NewCatalog(t.TempDir())
-	input := writeInput(t, "profiles.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","roles":[{"task":"general","role":"fallback","order":2}],"routes":[{"gateway":"lab","model":"m"}],"supersedes":"missing"},{"id":"b","model":"other","roles":[{"task":"general","role":"fallback","order":2}]}]}`))
+	input := writeInput(t, "profiles.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","roles":[{"task":"general","role":"fallback","order":2}],"routes":[{"gateway":"lab","model":"m"}],"supersedes":"missing"},{"id":"b","model":"other","supersedes":"gone","roles":[{"task":"general","role":"fallback","order":2}]}]}`))
 	if _, err := c.Import(input, false); err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +648,9 @@ func TestProfileSetUnchangedAndConflicting(t *testing.T) {
 	}{
 		{SetOptions{NewID: "c", Roles: []string{"task=general,role=fallback,order=2"}}, "no changes"},
 		{SetOptions{NewID: "c", Routes: []string{"gateway=lab,model=m,restricted=false"}}, "no changes"},
-		{SetOptions{NewID: "missing", ClearRoles: true}, "cycle"},
+		{SetOptions{NewID: "missing", ClearRoles: true}, "Choose another profile ID"},
+		{SetOptions{NewID: "gone", ClearRoles: true, DryRun: true}, "Choose another profile ID"},
+		{SetOptions{NewID: "gone", ClearRoles: true}, "Choose another profile ID"},
 	} {
 		if _, err := c.Set("a", tc.opts); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("want %s, got %v", tc.want, err)

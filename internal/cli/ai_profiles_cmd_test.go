@@ -524,7 +524,11 @@ func TestAIModelProfilesSet(t *testing.T) {
 		{[]string{"lab-a", "--new-id", "new", "--clear-roles", "--role", "task=coding,role=primary"}, "--clear-roles"},
 		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,model=m,extra"}, "export and import"},
 		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,model=m,restricted=yes"}, "true or false"},
-		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,gateway=h,model=m"}, "each key once"},
+		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,gateway=h,model=m"}, "repeated key"},
+		{[]string{"lab-a", "--new-id", "new", "--role", "task=coding,role"}, "missing '='"},
+		{[]string{"lab-a", "--new-id", "new", "--role", "task=coding,role="}, "empty value"},
+		{[]string{"lab-a", "--new-id", "new", "--role", "task=coding,rol=123456"}, "unknown key. Use task, role, order"},
+		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,mod=123456"}, "unknown key. Use gateway, model, fallback, restricted"},
 		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,model=sk-1234567890abcdef123456"}, "credential"},
 		{[]string{"lab-a", "--new-id", "new", "--role", "task=review,role=fallback,order=x"}, "integer"},
 		{[]string{"lab-a", "--new-id", "new", "--role", "task=review,role=primary", "--role", "task=review,role=primary"}, "one --role"},
@@ -534,7 +538,7 @@ func TestAIModelProfilesSet(t *testing.T) {
 	} {
 		out, stderr, err := run(append([]string{"set", "--json"}, tc.args...)...)
 		var r aiprofiles.SetReport
-		if err == nil || json.Unmarshal([]byte(out), &r) != nil || r.Outcome != "refused" || !strings.Contains(r.Reason, tc.want) || strings.Contains(out+stderr, "123456") {
+		if err == nil || json.Unmarshal([]byte(out), &r) != nil || r.Outcome != "refused" || !strings.Contains(r.Reason, tc.want) || strings.Contains(out+stderr, "123456") || (strings.Contains(tc.want, "unknown key") && strings.Contains(out+stderr, "export and import")) {
 			t.Errorf("want %s: %s %v", tc.want, out, err)
 		}
 	}
