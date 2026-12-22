@@ -649,14 +649,14 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	if err != nil {
 		return r, err
 	}
-	// Combos read before a catalog failure are kept for the caller.
+	// Nodes and combos read before a catalog failure are kept for the caller.
+	r.Nodes = append(r.Nodes, nodes...)
 	r.Combos = append(r.Combos, combos...)
 	models, aliases, providers, owners, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
 	r.aliases, r.providers, r.owners = aliases, providers, owners
-	r.Nodes = append(r.Nodes, nodes...)
 	r.Models = append(r.Models, models...)
 	return r, nil
 }

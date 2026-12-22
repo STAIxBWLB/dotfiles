@@ -80,7 +80,7 @@ func (m *Manager) keyFromKeychain(ctx context.Context, service string) (string, 
 	if m.platform != "darwin" {
 		return "", errors.New("key_keychain works only on macOS. Set key_file for this provider or run the command on a Mac")
 	}
-	// security reads the login keychain of the account that runs dot, whatever
+	// security searches the keychains of the account that runs dot, whatever
 	// home is selected, so a separate home must not use it.
 	if err := m.checkServiceHome(); err != nil {
 		return "", errors.New("key_keychain reads the Keychain of the logged-in user, so it works only with that user's home. Set key_file for this provider, or run the command without --home and DOTFILES_HOME")

@@ -726,8 +726,10 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
 
 - Each entry names one key source, never the key. `key_file` must be a regular
   file you own with no group or other permission, such as mode 0600.
-  `key_keychain` names a generic password service in your macOS login
-  keychain and works only with your own home, not a separate `--home`.
+  `key_keychain` names a generic password service in your macOS keychains and
+  works only with your own home, not a separate `--home`. `security` searches
+  the keychains in their search order and uses the first match, so give the
+  service a name that no other keychain item uses.
 - These commands need an admin-scoped token. A dry run does not read the key.
 - `add` and `rotate` run OmniRoute's connection test. For Anthropic it sends
   a one-token message billed to the key. For OpenAI it lists models, so it

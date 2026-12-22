@@ -245,6 +245,8 @@ func TestOnPremGuardMalformedRows(t *testing.T) {
 func TestOnPremGuardReachesThroughMalformedSteps(t *testing.T) {
 	for name, combos := range map[string]string{
 		"untrimmed string":  `{"id":"c1","name":"coding","models":[" inner "]}`,
+		"unknown kind":      `{"id":"c1","name":"coding","models":[{"kind":"router","model":"inner"}]}`,
+		"empty provider":    `{"id":"c1","name":"coding","models":[{"model":"inner","providerId":""}]}`,
 		"unused combo name": `{"id":"c1","name":"coding","models":[{"comboName":"other","model":"inner"}]}`,
 		"two of one name":   `{"id":"c1","name":"coding","models":["mid"]},{"id":"c3","name":"mid","models":["g1/a"]},{"id":"c4","name":"mid","models":["inner"]}`,
 	} {
@@ -297,6 +299,50 @@ func TestOnPremGuardUsesFreshCombos(t *testing.T) {
 				t.Errorf("want a refusal without a write, got %v", err)
 			}
 		})
+	}
+}
+
+// Reachability and judgement read a step alike: an explicit model step does
+// not guard a combo of the same name.
+func TestOnPremGuardIgnoresModelNamedLikeCombo(t *testing.T) {
+	for _, step := range []string{`{"kind":"model","model":"g1/chat"}`, `{"model":"g1/chat"}`} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[`+step+`]},{"id":"c2","name":"g1/chat","models":["g1/qwen"]}]`, 0600)
+		if _, err := f.m.ComboSet(t.Context(), f.t, "g1/chat", []string{"openai/x"}, true); err != nil {
+			t.Errorf("%s names a model, not the combo: %v", step, err)
+		}
+	}
+}
+
+// A target without a node name is refused, also beside a node without a prefix.
+func TestOnPremGuardRefusesEmptyPrefix(t *testing.T) {
+	for _, target := range []string{"/chat", " /chat"} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"gpu1","type":"openai-compatible"}]`, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["`+target+`"]}]`, 0600)
+		if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); len(got) != 1 {
+			t.Errorf("doctor, %q: %+v", target, got)
+		}
+		if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{strings.TrimSpace(target)}, false); err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+			t.Errorf("combo set, %q: %v", target, err)
+		}
+	}
+}
+
+// The policy finding does not depend on the model catalog.
+func TestDoctorOnPremWithoutCatalog(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","openai/x"]},{"id":"c2","name":"fast","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "models.json"), `7`, 0600)
+	got := f.m.Checks(t.Context(), f.t, DoctorInput{})
+	if len(fails(got, "routes")) != 1 {
+		t.Fatalf("the fixture must fail the catalog read: %+v", got)
+	}
+	if on := fails(got, "onprem"); len(on) != 1 || on[0].Subject != "coding" || !strings.Contains(on[0].Detail, "openai/x") {
+		t.Errorf("want the cloud fallback of coding reported, got %+v", on)
 	}
 }
 

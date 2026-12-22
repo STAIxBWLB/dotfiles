@@ -65,7 +65,7 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 	}
 	path = append(slices.Clone(path), name)
 	for _, step := range steps {
-		if ref, ok := j.reference(step); ok {
+		if ref, ok := reference(step, j.combos); ok && plainReference(step) {
 			if ref == "" {
 				return &stepProblem{target: "of an unknown shape", why: "it names no combo"}
 			}
@@ -95,29 +95,43 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 	return nil
 }
 
-// reference reads a step as a reference to another combo: a combo-ref step, or
-// the name of an existing combo in a step that names neither a kind nor a
-// provider (src/lib/combos/steps.ts normalizeComboStep). A string that holds a
-// slash and equals a combo name is a reference too; model refuses it, because
-// it reads like a node and a model.
-func (j onpremJudge) reference(step any) (string, bool) {
+// reference returns the combo a step refers to, the one reading the judge and
+// comboReaches share. It follows normalizeComboStep (src/lib/combos/steps.ts):
+// a combo-ref step, a string that equals a combo name, or an object whose
+// model does, unless its kind is a model or a wildcard or it names a provider.
+// The part before a slash in an object's model counts as a provider.
+func reference(step any, combos []Combo) (string, bool) {
 	name, _ := step.(string)
+	name = strings.TrimSpace(name)
 	if row, ok := step.(map[string]any); ok {
 		if row["kind"] == "combo-ref" {
 			return trimmed(row, "comboName"), true
 		}
-		if row["kind"] != nil || row["providerId"] != nil || row["provider"] != nil {
+		name = trimmed(row, "model")
+		if row["kind"] == "model" || row["kind"] == "provider-wildcard" || strings.Index(name, "/") > 0 ||
+			trimmed(row, "providerId") != "" || trimmed(row, "provider") != "" {
 			return "", false
 		}
-		name = trimmed(row, "model")
 	}
-	name = strings.TrimSpace(name)
-	return name, j.known(name) && !strings.Contains(name, "/")
+	return name, known(name, combos)
+}
+
+// plainReference reports whether the judge follows a reference. It refuses
+// one that reads like a node and a model, and one in a step with a malformed
+// kind or provider field, although OmniRoute follows both.
+func plainReference(step any) bool {
+	row, ok := step.(map[string]any)
+	if !ok {
+		s, _ := step.(string)
+		return !strings.Contains(s, "/")
+	}
+	return row["kind"] == "combo-ref" ||
+		row["kind"] == nil && row["providerId"] == nil && row["provider"] == nil && !strings.Contains(trimmed(row, "model"), "/")
 }
 
 // known reports whether a combo has this name, trimmed as OmniRoute does.
-func (j onpremJudge) known(name string) bool {
-	return name != "" && slices.ContainsFunc(j.combos, func(c Combo) bool { return strings.TrimSpace(c.Name) == name })
+func known(name string, combos []Combo) bool {
+	return name != "" && slices.ContainsFunc(combos, func(c Combo) bool { return strings.TrimSpace(c.Name) == name })
 }
 
 // model accepts <node>/<model> only, where <node> has one reading and every
@@ -145,7 +159,7 @@ func (j onpremJudge) model(step any) *stepProblem {
 	}
 	id = strings.TrimSpace(id)
 	prefix, model, ok := strings.Cut(id, "/")
-	if isString && ok && j.known(id) {
+	if isString && ok && known(id, j.combos) {
 		p := refuse("a combo has the same name, and OmniRoute reads the target as that combo")
 		p.way = "Name the combo with combo: before its name, or write the model with the node ID shown by dot ai gateway routes"
 		return p
@@ -264,30 +278,21 @@ func onpremFindings(entry config.GatewayConfig, r Routes) []Finding {
 	return out
 }
 
-// comboReaches reports whether from leads to the combo named to. It follows
-// every name in a step that could be a reference, so it may only guard too
-// much. seen holds combo names; combos that share one are all followed.
+// comboReaches reports whether from leads to the combo named to. seen holds
+// combo names. Combos that share one are all followed.
 func comboReaches(combos []Combo, from Combo, to string, seen map[string]bool) bool {
 	for _, step := range anyList(from.raw["models"]) {
-		names := []string{""}
-		switch v := step.(type) {
-		case string:
-			names[0] = strings.TrimSpace(v)
-		case map[string]any:
-			names = []string{trimmed(v, "comboName"), trimmed(v, "model")}
+		name, ok := reference(step, combos)
+		if !ok || seen[name] {
+			continue
 		}
-		for _, name := range names {
-			if name == "" || seen[name] {
-				continue
-			}
-			if name == strings.TrimSpace(to) {
+		if name == strings.TrimSpace(to) {
+			return true
+		}
+		seen[name] = true
+		for _, c := range combos {
+			if strings.TrimSpace(c.Name) == name && comboReaches(combos, c, to, seen) {
 				return true
-			}
-			seen[name] = true
-			for _, c := range combos {
-				if strings.TrimSpace(c.Name) == name && comboReaches(combos, c, to, seen) {
-					return true
-				}
 			}
 		}
 	}
