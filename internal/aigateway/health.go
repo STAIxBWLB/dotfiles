@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -27,7 +26,12 @@ var healthHTTP = &http.Client{
 }
 
 func (m *Manager) healthy(ctx context.Context, entry config.GatewayConfig, state hostState) bool {
-	base := strings.TrimSuffix(strings.TrimRight(entry.URL, "/"), "/v1")
+	// Health is read at the gateway origin, where the management routes dot
+	// uses live (#665 Delivery 2b), whatever path the inference URL has.
+	var bases []string
+	if origin, err := gatewayOrigin(entry.URL); err == nil {
+		bases = []string{origin}
+	}
 	if state.RunsHere {
 		scheme := state.Scheme
 		if scheme == "" {
@@ -51,8 +55,17 @@ func (m *Manager) healthy(ctx context.Context, entry config.GatewayConfig, state
 				host = "::1"
 			}
 		}
-		base = scheme + "://" + net.JoinHostPort(host, state.Port)
+		bases = []string{scheme + "://" + net.JoinHostPort(host, state.Port)}
 	}
+	for _, base := range bases {
+		if m.probeHealth(ctx, base) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) probeHealth(ctx context.Context, base string) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+healthPath, nil)
 	if err != nil || req.URL.User != nil {
 		return false

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
+	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
@@ -134,6 +135,11 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
+		// The snapshot that resolved the target, never a second read.
+		report.Checks = m.Checks(ctx, aigateway.Target{Name: name, Entry: entry}, gatewayDoctorInput(cmd, settings))
+		if report.Checks == nil {
+			report.Checks = []aigateway.Finding{}
+		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 		}
@@ -201,7 +207,12 @@ func addAIGatewayRouteCmds(group *cobra.Command) {
 		c.Flags().Bool("dry-run", false, "show the change without applying it")
 		c.Flags().Bool("json", false, "emit the write result as JSON")
 	}
-	group.AddCommand(routes, node, combo, model)
+	doctor := &cobra.Command{Use: "doctor", Short: "Check gateway routes, bridges and agent configs",
+		Long:    "Check gateway connections, bridges and agent configs.\n\nDoctor shows each connection's current stored status with its last-tested\ntime and fails on a failing or inactive connection. It sends no write to\nthe gateway. Combos are listed with their targets but not judged. With\n--test it first runs a connection test on every active connection, and\nOmniRoute writes each test result on the gateway; only --test reports a\ntest as passed or failed.",
+		Example: "dot ai gateway doctor\n  dot ai gateway doctor --test", Args: cobra.NoArgs, RunE: runAIGatewayDoctor}
+	doctor.Flags().Bool("json", false, "emit the findings as JSON")
+	doctor.Flags().Bool("test", false, "first run a connection test on every active connection; OmniRoute writes each test result on the gateway, and a test can change routing (a failure can start a cooldown, a pass can clear one)")
+	group.AddCommand(routes, node, combo, model, doctor)
 }
 
 func gatewayTargetForCmd(cmd *cobra.Command) (*aigateway.Manager, aigateway.Target, config.GatewaysConfig, error) {
@@ -230,6 +241,11 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 	routes, err := m.Routes(cmd.Context(), target)
 	if err != nil {
 		return err
+	}
+	// Reporting such a node as inactive would state a routing fact the
+	// gateway did not give; doctor names the same rows as unknown.
+	if ids := routes.UnknownActivation(); len(ids) > 0 {
+		return fmt.Errorf("gateway %s returned connections with a non-boolean isActive for node %s, so whether it routes is unknown. Check the connections in OmniRoute, then rerun this command; dot ai gateway doctor lists the rows", target.Name, strings.Join(ids, ", "))
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(routes)
@@ -304,6 +320,127 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aigateway.DoctorInput {
+	in := aigateway.DoctorInput{Gateways: settings}
+	opts, targets, warnings := aiModelInputs(cmd)
+	for _, warning := range warnings {
+		in.InputErrors = append(in.InputErrors, warning.Error())
+	}
+	in.AgentsIncomplete = len(warnings) > 0
+	for _, t := range targets {
+		in.Agents = append(in.Agents, aigateway.AgentRoute{Agent: t.Agent, BaseURL: t.BaseURL, Model: t.Model})
+	}
+	report, err := aimodels.Inspect(cmd.Context(), targets, opts)
+	if err != nil {
+		in.InputErrors = append(in.InputErrors, "model state could not be read: "+err.Error())
+		return in
+	}
+	if report.Warning != "" {
+		in.InputErrors = append(in.InputErrors, report.Warning)
+	}
+	labels, err := aimodels.ManageLabels(cmd.Context(), opts, report.Agents, aimodels.LabelEdit{Action: "list"})
+	if err != nil {
+		// Inspect already reported the same unreadable location map.
+		if report.Warning == "" || !strings.Contains(err.Error(), report.Warning) && !strings.Contains(report.Warning, err.Error()) {
+			in.InputErrors = append(in.InputErrors, "location map could not be read: "+err.Error())
+		}
+		return in
+	}
+	in.UnusedLabels = unusedLabels(labels.Rows)
+	return in
+}
+
+// unusedLabels lists every location map key #663 marks unused (location
+// lookup only; a display name may still be in use), for doctor to show.
+func unusedLabels(rows []aimodels.LabelRow) []string {
+	var keys []string
+	for _, row := range rows {
+		if row.Unused {
+			keys = append(keys, row.Key)
+		}
+	}
+	return keys
+}
+
+func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
+	m, target, settings, err := gatewayTargetForCmd(cmd)
+	if err != nil {
+		return err
+	}
+	runTests, _ := cmd.Flags().GetBool("test")
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && runTests {
+		return fmt.Errorf("doctor --test writes test results on the gateway, so it cannot run with --dry-run. Drop one of the two flags")
+	}
+	status, err := m.Status(cmd.Context(), target.Name, target.Entry)
+	if err != nil {
+		return err
+	}
+	input := gatewayDoctorInput(cmd, settings)
+	input.RunTests = runTests
+	findings := m.Checks(cmd.Context(), target, input)
+	if findings == nil {
+		findings = []aigateway.Finding{}
+	}
+	if bind, ok := m.BindFinding(status); ok {
+		findings = append(findings, bind)
+	}
+	// A gateway that is not serving fails doctor; status stays report-only.
+	if status.Health != "healthy" {
+		// start and logs act on the enrollment under the inspected home.
+		next := "Start it with dot ai gateway start or check dot ai gateway logs, with the same --home as this command, as the account that owns that home"
+		if !status.RunsHere {
+			// start and logs act on the service enrolled here, not this gateway.
+			next = "Check ai.gateways." + target.Name + ".url and the OmniRoute service on the host that runs it"
+		}
+		findings = append(findings, aigateway.Finding{Check: "health", Subject: target.Name, Detail: "gateway health is " + status.Health + " (service " + status.Service + "). " + next, Fails: true})
+	}
+	status.Checks = findings
+	failed := 0
+	for _, f := range findings {
+		if f.Fails {
+			failed++
+		}
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "status": status, "findings": findings}); err != nil {
+			return err
+		}
+	} else {
+		printGatewayStatus(printerFrom(cmd), status)
+	}
+	if failed > 0 {
+		// Name the same target: dropping --gateway, --config or --home would
+		// check a different gateway. --test is not repeated blindly, since a
+		// lost test response must be checked in status first.
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("gateway doctor found %d problem(s). Fix the items above, then rerun dot ai gateway doctor with the same --gateway, --config and --home; add --test only after any unknown test outcome is checked in dot ai gateway status", failed)}
+	}
+	return nil
+}
+
+func printGatewayFindings(p *Printer, findings []aigateway.Finding) {
+	if len(findings) == 0 {
+		p.Line("No gateway route problems found.")
+	}
+	for _, f := range findings {
+		subject := f.Check
+		if f.Subject != "" {
+			subject += " " + f.Subject
+		}
+		shownSubject, shownDetail := modelCell(subject), modelCell(f.Detail)
+		// Spec #665: a value shown altered says so, so two names that render
+		// alike are not taken for one.
+		if shownSubject != subject || shownDetail != f.Detail {
+			shownDetail += " (shown altered: tabs, line breaks or line separators replaced by spaces)"
+		}
+		// Only a failing finding is a warning; the rest are report rows.
+		if f.Fails {
+			p.Warn("%s: %s", shownSubject, shownDetail)
+		} else {
+			p.Line("%s: %s", shownSubject, shownDetail)
+		}
+	}
+}
+
 func printGatewayStatus(p *Printer, report aigateway.Report) {
 	p.KV("Gateway", report.Gateway)
 	p.KV("Pinned version", report.Pin)
@@ -318,4 +455,5 @@ func printGatewayStatus(p *Printer, report aigateway.Report) {
 		}
 	}
 	p.KV("Health", report.Health)
+	printGatewayFindings(p, report.Checks)
 }

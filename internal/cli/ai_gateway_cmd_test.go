@@ -3,12 +3,14 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -218,7 +220,7 @@ func TestAIGatewayLifecycleIgnoresAgentGatewayChoice(t *testing.T) {
 	check("Would install gateway other", "install", "--dry-run")
 }
 
-func TestAIGatewayRoutesUseManagementHTTP(t *testing.T) {
+func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
 	t.Setenv("DOTFILES_HOME", home)
@@ -245,14 +247,58 @@ func TestAIGatewayRoutesUseManagementHTTP(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &routes) != nil || routes.Schema != "dot.ai.gateway.routes/v1" || len(routes.Combos) != 1 {
 		t.Fatalf("routes: %v %s", err, out)
 	}
-	if out, _, err := runDotForTest("ai", "gateway", "status", "--json"); err != nil || !strings.Contains(out, `"health":"healthy"`) {
-		t.Fatalf("status must report health and exit 0: %v %s", err, out)
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil {
+		t.Fatalf("clean doctor failed: %v %s %s", err, out, diag)
+	}
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":true,"modalityBridgeAudioEnabled":false}`)
+	out, diag, err := runDotForTest("ai", "gateway", "doctor")
+	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "vision") {
+		t.Fatalf("doctor must exit 1 on an enabled bridge: %v %s %s", err, out, diag)
+	}
+	if out, _, err := runDotForTest("ai", "gateway", "status", "--json"); err != nil || !strings.Contains(out, `"checks"`) {
+		t.Fatalf("status must report checks and exit 0: %v %s", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
 		t.Fatalf("read-only commands wrote state: %v", err)
 	}
+	writeCLITestFile(t, filepath.Join(bin, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`)
+	writeCLITestFile(t, filepath.Join(bin, "unhealthy"), "")
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "ai.gateways.lab.url") || strings.Contains(out+diag, "dot ai gateway start") {
+		t.Fatalf("doctor must exit 1 on an unhealthy gateway: %v %s %s", err, out, diag)
+	}
+	if _, _, err := runDotForTest("ai", "gateway", "status"); err != nil {
+		t.Fatalf("status stays report-only: %v", err)
+	}
+	os.Remove(filepath.Join(bin, "unhealthy"))
+	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "conn1") || !strings.Contains(out+diag, "current status error") || !strings.Contains(out+diag, "last tested 2026-12-20T10:00:00Z") {
+		t.Fatalf("doctor must exit 1 naming the connection, its stored status and last-tested time: %v %s %s", err, out, diag)
+	}
 	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
-		t.Fatalf("routes and status must send no write to the gateway: %s", data)
+		t.Fatalf("doctor and status must send no write to the gateway: %s", data)
+	}
+	os.Remove(filepath.Join(bin, "writes.log"))
+	if _, _, err := runDotForTest("ai", "gateway", "doctor", "--test", "--dry-run"); err == nil {
+		t.Fatal("doctor --test --dry-run must be refused")
+	}
+	if _, err := os.Stat(filepath.Join(bin, "writes.log")); err == nil {
+		t.Fatal("a refused doctor --test --dry-run sent a write")
+	}
+	writeCLITestFile(t, filepath.Join(bin, "scope-refused"), "")
+	os.Remove(filepath.Join(bin, "fail-test"))
+	if _, _, err := runDotForTest("ai", "gateway", "doctor", "--test"); ErrorExitCode(err) != 1 {
+		t.Fatalf("doctor --test must exit 1 on a refused scope check: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
+		t.Fatalf("a refused scope check must send no test: %s", data)
+	}
+	os.Remove(filepath.Join(bin, "scope-refused"))
+	os.Remove(filepath.Join(bin, "fail-test"))
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor", "--test"); err != nil || !strings.Contains(out+diag, "conn1 (gpu1) passed its fresh test") {
+		t.Fatalf("a passing doctor --test exits 0 and reports the fresh pass: %v %s %s", err, out, diag)
+	}
+	if data, _ := os.ReadFile(filepath.Join(bin, "writes.log")); !strings.Contains(string(data), "POST /api/providers/conn1/test") {
+		t.Fatalf("doctor --test must run the connection test: %s", data)
 	}
 }
 
@@ -295,7 +341,12 @@ func installFakeGateway(t *testing.T, bin string) string {
 			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
 				status = "error"
 			}
-			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, status)
+			// malformed-active stores a non-boolean isActive.
+			active := "true"
+			if _, err := os.Stat(filepath.Join(bin, "malformed-active")); err == nil {
+				active = "null"
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":%s,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, active, status)
 		case "/api/providers/conn1/test":
 			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
 				fmt.Fprint(w, `{"valid":false,"error":"connection refused"}`)
@@ -328,4 +379,74 @@ func installFakeGateway(t *testing.T, bin string) string {
 		}
 	})
 	return server.URL
+}
+
+func TestUnusedLabelsFollowTheMarking(t *testing.T) {
+	keys := unusedLabels([]aimodels.LabelRow{
+		{Key: "stale", Location: "lab", Unused: true},
+		{Key: "named", Name: "Qwen", Unused: true},
+		{Key: "mixed", Location: "lab", ProviderName: "GPU", Unused: true},
+		{Key: "used", Location: "lab"},
+	})
+	if !slices.Equal(keys, []string{"stale", "named", "mixed"}) {
+		t.Fatalf("every key #663 marks unused is listed, as dot ai models labels shows it: %v", keys)
+	}
+}
+
+func TestAIGatewayRoutesRefusesUnknownActivation(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	writeCLITestFile(t, filepath.Join(bin, "malformed-active"), "")
+	for _, args := range [][]string{{"ai", "gateway", "routes"}, {"ai", "gateway", "routes", "--json"}} {
+		out, diag, err := runDotForTest(args...)
+		if err == nil || !strings.Contains(err.Error(), "unknown") || strings.Contains(out, "inactive") || strings.Contains(out, `"active":false`) {
+			t.Fatalf("%v: a node whose activation is not a boolean must not be reported inactive: %v %s %s", args, err, out, diag)
+		}
+	}
+}
+
+// Spec #665 acceptance: a home with spaces, quotes and a tab never appears
+// inside a printed next step.
+func TestAIGatewayDoctorNextStepsOmitAwkwardHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "it's a \"home\"\twith tab")
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
+	for _, args := range [][]string{{"ai", "gateway", "doctor", "--home", home}, {"ai", "gateway", "doctor", "--home", home, "--json"}} {
+		out, diag, err := runDotForTest(args...)
+		if ErrorExitCode(err) != 1 {
+			t.Fatalf("%v: a failing connection must fail doctor: %v %s %s", args, err, out, diag)
+		}
+		all := out + diag + err.Error()
+		if strings.Contains(all, "it's a") || strings.Contains(all, `\"home\"`) || !strings.Contains(all, "same --gateway, --config and --home") {
+			t.Fatalf("%v: next steps must name flags, never the home path:\n%s", args, all)
+		}
+	}
 }

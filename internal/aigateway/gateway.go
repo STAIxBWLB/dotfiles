@@ -58,6 +58,8 @@ type Report struct {
 	Listen        string `json:"listen,omitempty"`
 	BindLoopback  *bool  `json:"bind_loopback,omitempty"`
 	Health        string `json:"health"`
+	// Checks are the doctor findings; status only reports them.
+	Checks []Finding `json:"checks"`
 }
 
 type Manager struct {
@@ -501,14 +503,15 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 		} else {
 			report.Service = m.serviceStatus(ctx)
 		}
-		if report.Service != "running" {
-			return report, nil
-		}
+		// The origin is probed whatever the supervisor reports: a supervisor
+		// that cannot be queried says nothing about the gateway's health.
 	} else {
 		state = hostState{}
 	}
 	report.Health = "unhealthy"
-	if m.healthy(ctx, entry, state) {
+	// Status and doctor read health at the configured origin; the saved
+	// listener is for lifecycle readiness only.
+	if m.healthy(ctx, entry, hostState{}) {
 		report.Health = "healthy"
 	}
 	return report, nil
