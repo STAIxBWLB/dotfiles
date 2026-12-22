@@ -116,6 +116,11 @@ func TestImportRefusals(t *testing.T) {
 		"negative passed other": `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","observations":[{"metric":"wall_seconds","value":1,"passed":-1,"state":"unverified"}]}]}`,
 	}
 	wantReasons := map[string]string{
+		"duplicate key": "duplicate", "bad schema": "unsupported model profile schema",
+		"dup alias": "repeats an alias", "cases value": "with a value", "cases missing": "without cases and passed",
+		"passed gt": "passed <= cases", "measured no ts": "observed_at",
+		"judgment fit": "invalid judgment fit", "judgment date": "invalid judgment date",
+		"evidence both": "neither a run reference nor a text reference", "evidence bad checksum": "invalid run evidence",
 		"unknown field": "unknown", "missing model": "no model", "bad id": "invalid profile id",
 		"credential sk": "looks like a credential", "credential ghp": "looks like a credential",
 		"credential pat": "looks like a credential", "credential xoxb": "looks like a credential",
@@ -134,12 +139,12 @@ func TestImportRefusals(t *testing.T) {
 			if err == nil || res.Outcome != "refused" {
 				t.Fatalf("expected refusal: %+v err=%v", res, err)
 			}
-			if want, ok := wantReasons[name]; ok && !strings.Contains(res.Reason, want) {
-				t.Fatalf("reason %q does not name %q", res.Reason, want)
+			if want := wantReasons[name]; want == "" || !strings.Contains(res.Reason, want) {
+				t.Fatalf("refusal did not name %q", want)
 			}
 			for _, secret := range []string{"sk-1234567890abcdef", "ghp_1234567890abcdef", "github_pat_1234567890abcdef", "xoxb-1234567890abcdef", "AKIA1234567890ABCDEF", "Bearer abcdefghijklmnop", "user:pass"} {
 				if strings.Contains(res.Reason, secret) {
-					t.Fatalf("refusal leaked value %q in %s", secret, res.Reason)
+					t.Fatal("refusal echoed a protected value")
 				}
 			}
 		})
@@ -309,5 +314,52 @@ func TestExampleImport(t *testing.T) {
 	profiles, err := c.List()
 	if err != nil || len(profiles) != 2 {
 		t.Fatalf("example list: %d profiles err=%v", len(profiles), err)
+	}
+}
+
+func TestSharedDirectoryAndSafeProvenance(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	if err := os.MkdirAll(c.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(c.dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data := profileJSON(t, "first", "fixture")
+	if _, err := c.Import(writeInput(t, "ok.json", data), false); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(c.dir)
+	if err != nil || info.Mode().Perm() != 0755 {
+		t.Fatal("shared directory permissions changed")
+	}
+	bad := "sk-" + strings.Repeat("a", 18)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{bad + ".json", profileJSON(t, "second", "other")},
+		{"id.json", profileJSON(t, bad, "other")},
+		{"mixed.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"x","model":"m","limitations":[{"text":"t","evidence":[{"reference":"r","checksum":"` + bad + `"}]}]}]}`)},
+	} {
+		res, err := c.Import(writeInput(t, tc.name, tc.data), false)
+		if err == nil || strings.Contains(res.File+res.Reason+err.Error(), bad) {
+			t.Fatal("unsafe input accepted or echoed")
+		}
+	}
+	if got, err := c.List(); err != nil || len(got) != 1 || got[0].ID != "first" {
+		t.Fatal("original catalog no longer readable")
+	}
+}
+
+func TestConflictRollsBackEarlierRows(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	if _, err := c.Import(writeInput(t, "first.json", profileJSON(t, "old", "original")), false); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"new","model":"fresh"},{"id":"old","model":"changed"}]}`)
+	res, err := c.Import(writeInput(t, "conflict.json", data), false)
+	if err == nil || len(res.Profiles) != 2 || res.Profiles[0].Outcome != "not applied" {
+		t.Fatal("refused file reported a stored profile")
 	}
 }

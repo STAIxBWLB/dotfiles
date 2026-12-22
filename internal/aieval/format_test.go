@@ -185,3 +185,15 @@ func TestCanonicalDecimalRoundTrip(t *testing.T) {
 		t.Fatalf("exported digest = %s, %v", digest, err)
 	}
 }
+
+func TestEvaluationJSONRefusalMessages(t *testing.T) {
+	for raw, want := range map[string]string{
+		`[]`:               "evaluation JSON expected an object. Check the dot.ai.eval/v1 field types",
+		`{"runs":{}}`:      "runs: evaluation JSON expected an array. Check the dot.ai.eval/v1 field types",
+		`{"unexpected":1}`: "unknown evaluation JSON field. Use dot.ai.eval/v1 field names or a newer dot",
+	} {
+		if _, err := Decode([]byte(raw), false); err == nil || err.Error() != want {
+			t.Errorf("Decode(%s): %v, want %s", raw, err, want)
+		}
+	}
+}

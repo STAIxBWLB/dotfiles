@@ -244,8 +244,9 @@ func TestAIModelProfilesUnreadableQuarantineRecordChangesNothing(t *testing.T) {
 	}
 	writeCLITestFile(t, filepath.Join(quarantine, "bad.json"), `not json`)
 	before := snapshotTree(t, home)
-	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "lab-a", "--json"); err != nil {
-		t.Fatal(err)
+	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "lab-a", "--json")
+	if err != nil || !strings.Contains(out, `"status":"missing"`) || strings.Contains(out, `"status":"unreadable"`) {
+		t.Fatal("a corrupt quarantine record affected accepted evidence lookup")
 	}
 	if snapshotTree(t, home) != before {
 		t.Fatal("corrupt quarantine record changed the home")
@@ -301,5 +302,62 @@ func TestAIModelProfilesMissingValues(t *testing.T) {
 	jsonOut, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "bare", "--json")
 	if err != nil || strings.Contains(jsonOut, `"variant":`) {
 		t.Fatalf("empty variant should be absent in JSON: %s, %v", jsonOut, err)
+	}
+}
+
+func TestAIModelProfilesHistoryAndRefusals(t *testing.T) {
+	home, _ := profilesStoredFixture(t)
+	run := func(args ...string) (string, error) {
+		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "models", "profiles"}, args...)...)
+		return out, err
+	}
+	out, err := run("show", "lab-a")
+	if err != nil || !strings.Contains(out, "9 of 10 passed") || !strings.Contains(out, "observed_at missing concurrency missing scope missing") {
+		t.Fatal("incorrect observation summary")
+	}
+	input := filepath.Join(t.TempDir(), "next.json")
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"next","model":"m","supersedes":"lab-a","aliases":["a\tb","org/model"]}]}`)
+	if _, err := run("import", input); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run("show", "lab-a", "--json")
+	if err != nil || !strings.Contains(out, `"current":false`) || !strings.Contains(out, `"superseded_by":"next"`) {
+		t.Fatal("show lost superseder")
+	}
+	out, err = run("show", "next", "--json")
+	if err != nil || strings.Contains(out, `"supersedes_unresolved"`) {
+		t.Fatal("known predecessor reported unresolved")
+	}
+	out, err = run("show", "next")
+	if err != nil || !strings.Contains(out, "a b [shown altered], org/model") || !strings.Contains(out, "variant: missing") || !strings.Contains(out, "declared: missing") {
+		t.Fatal("missing or altered text not marked")
+	}
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"bad","model":"m","supersedes":["next"]}]}`)
+	if out, err := run("import", input); err == nil || !strings.Contains(out, "refused:") {
+		t.Fatal("expected visible scalar supersedes refusal")
+	}
+	if _, err := run("export", "--output", input); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatal("missing existing file reason")
+	}
+}
+
+func TestAIModelProfilesRedactedRefusals(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	input := filepath.Join(t.TempDir(), "profiles.json")
+	token := "ghp_" + strings.Repeat("a", 20)
+	for _, fields := range []string{
+		`"aliases":["` + token + `"]`,
+		`"supersedes":"` + token + `"`,
+		`"declared":{"locality":"` + token + `"}`,
+		`"limitations":[{"text":"t","evidence":[{"run":"` + token + `","checksum":"` + profileChecksum + `"}]}]`,
+	} {
+		writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"fixture","model":"m",`+fields+`}]}`)
+		for _, flag := range []string{"--json", "--dry-run"} {
+			out, diag, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input, flag)
+			if err == nil || !strings.Contains(out, "refused") || strings.Contains(out+diag+err.Error(), token) {
+				t.Fatal("expected a redacted refusal")
+			}
+		}
 	}
 }
