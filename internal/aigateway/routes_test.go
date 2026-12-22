@@ -363,6 +363,13 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			// Not JSON, with a marker: the probe must not read or print it.
 			fmt.Fprint(w, "TOKEN-LIST-MARKER not json")
 		case r.Method == "GET" && path == "/api/settings":
+			if raw, err := os.ReadFile(filepath.Join(dir, "settings-raw")); err == nil {
+				if len(raw) == 0 {
+					w.WriteHeader(http.StatusNoContent)
+				}
+				_, _ = w.Write(raw)
+				return
+			}
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":
 			all, _ := read("manual.json").([]any)

@@ -563,3 +563,60 @@ func TestComboFirstTestOutcomes(t *testing.T) {
 		t.Errorf("without --test: %+v", got)
 	}
 }
+
+// An empty settings reply is not an empty settings object.
+func TestComboFirstEmptySettingsReply(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   string
+		judged bool
+	}{"204": {"", false}, "blank 200": {" \n", false}, "empty object": {"{}", true}} {
+		f := newRouteFixture(t, "linux")
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
+		put(t, filepath.Join(f.dir, "connections.json"), `[]`, 0600)
+		put(t, filepath.Join(f.dir, "settings-raw"), tc.body, 0600)
+		got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+		x, _ := comboFinding(got, "x")
+		if x.Fails != tc.judged || strings.Contains(x.Detail, "settings could not be read") == tc.judged {
+			t.Errorf("%s: %+v", name, x)
+		}
+		if hasFailing(got, "bridges", "", "is empty") == tc.judged {
+			t.Errorf("%s: the bridge check must fail only without a document: %+v", name, got)
+		}
+	}
+}
+
+// A model step whose model shares a combo's name is still a model step.
+func TestComboFirstModelNamedLikeCombo(t *testing.T) {
+	for _, tc := range []struct {
+		step, other string
+		judged      bool
+	}{
+		{`{"kind":"model","providerId":"g1","model":"qwen"}`, "qwen", true},
+		{`{"provider":"g1","model":"qwen"}`, "qwen", true},
+		{`"qwen"`, "qwen", false},
+		{`{"model":"qwen"}`, "qwen", false},
+		{`{"kind":"model","model":"qwen"}`, "qwen", false},
+	} {
+		x := comboCase(t, `[{"id":"c","name":"x","models":[`+tc.step+`]},{"id":"d","name":"`+tc.other+`","models":["g2/qwen"]}]`, firstFails, nil)
+		if x.Fails != tc.judged {
+			t.Errorf("%s beside combo %s: want judged %v, got %+v", tc.step, tc.other, tc.judged, x)
+		}
+	}
+}
+
+// A first target without a connection points at the tests finding as well
+// while another provider's outcome is unknown.
+func TestComboFirstMissingConnectionAfterLostReply(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		f := newRouteFixture(t, "linux")
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
+		put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn2","provider":"gpu2","isActive":true}]`, 0600)
+		if lost {
+			put(t, filepath.Join(f.dir, "badjson-conn2"), "", 0600)
+		}
+		x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true}), "x")
+		if !x.Fails || !strings.Contains(x.Detail, "Add a connection") || strings.Contains(x.Detail, testsNext) != lost {
+			t.Errorf("lost reply %v: %+v", lost, x)
+		}
+	}
+}

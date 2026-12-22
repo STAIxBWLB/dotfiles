@@ -177,7 +177,10 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 	if raw == "" {
 		return nil, "a step doctor does not recognize"
 	}
-	if comboNames[raw] || raw == comboName {
+	// steps.ts looks for a combo of that name only when an object entry has
+	// neither the kind model nor a provider.
+	row, _ := entry.(map[string]any)
+	if (comboNames[raw] || raw == comboName) && provider == "" && row["kind"] != "model" {
 		return nil, "a nested combo step"
 	}
 	// Any * counts, by presence; doctor ports no wildcard pattern rules.
@@ -604,7 +607,11 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		first := "first target " + r.step.model + " (step " + r.step.id + ")"
 		switch {
 		case len(judged) == 0:
-			add("combo", c.label(), first+" has no connection in the gateway inventory. Add a connection for "+provider+" in OmniRoute or change the combo", true)
+			detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
+			if next == testsNext {
+				detail += ". " + testsNext
+			}
+			add("combo", c.label(), detail, true)
 		case len(bad) > 0:
 			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". "+next, true)
 		case len(unsettled) > 0:

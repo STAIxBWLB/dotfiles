@@ -167,6 +167,10 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 		return nil, fmt.Errorf("gateway response to %s %s is unreadable or larger than 8 MiB. Check the gateway and retry", method, pathOnly(path))
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
+		// A read with no document must not pass for an empty object.
+		if method == http.MethodGet {
+			return nil, fmt.Errorf("gateway response to %s %s is empty. Check the gateway version and retry", method, pathOnly(path))
+		}
 		return map[string]any{}, nil
 	}
 	if json.Unmarshal(data, &v) != nil {
