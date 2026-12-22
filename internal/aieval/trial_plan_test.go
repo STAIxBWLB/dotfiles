@@ -214,6 +214,15 @@ func TestPlanSummaryNeverCarriesKeyValue(t *testing.T) {
 	}
 }
 
+func TestConfigForRunProjectsTrialConfig(t *testing.T) {
+	data := strings.Replace(baseTrialJSON, `"cases"`, `"config": {"revision": "r1", "runtime_digest": "sha256:abc", "quantization": "Q4_K_M", "cache_dtype": "fp8", "tensor_parallel": 2, "devices": ["gpu0"], "placement": "local", "context_tokens": 4096, "draft_model": "draft-1", "scenario": "smoke"}, "cases"`, 1)
+	trial := mustTrial(t, data)
+	cfg := resolvedDirect(t, trial).ConfigForRun("dev")
+	if cfg == nil || cfg.Revision != "r1" || cfg.RuntimeDigest != "sha256:abc" || cfg.Quantization != "Q4_K_M" || cfg.CacheDtype != "fp8" || cfg.TensorParallel == nil || *cfg.TensorParallel != 2 || len(cfg.Devices) != 1 || cfg.Placement != "local" || cfg.ContextTokens == nil || *cfg.ContextTokens != 4096 || cfg.DraftModel != "draft-1" || cfg.Scenario != "smoke" {
+		t.Fatalf("ConfigForRun = %+v", cfg)
+	}
+}
+
 func TestURLFromConfig(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"http://host:1234", "http://host:1234/v1"},
