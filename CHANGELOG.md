@@ -2,6 +2,34 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.101.0
+
+`dot ai gateway` now installs, runs and reconfigures an OmniRoute gateway on your machine, `dot remote` can pick a host from a pool and hold a launch to a plan you saw first, and `dot ai models` manages model labels, display names and OpenCode provider renames.
+
+### New
+
+- `dot ai gateway setup`, `install`, `start`, `stop`, `restart`, `status` and `logs` run one OmniRoute gateway per host from a pinned version, as a LaunchAgent on macOS or a systemd user unit on Linux. Defining a gateway under `ai.gateways` installs nothing; a host runs one only after `dot ai gateway setup` there. An upgrade checks that OmniRoute backed up its database first, and `install --dry-run` and `setup --dry-run` refuse a downgrade the same way the real run does unless you pass `--allow-downgrade`. (#671, #698)
+- `dot ai gateway routes` lists the gateway's nodes, combos and served models. `dot ai gateway node set-url`, `combo set` and `model add` change them, each with `--dry-run`. Every change saves a snapshot under `~/.local/share/dotfiles/ai/gateway/backups/` first and reads the result back. The token comes from the environment variable named in `ai.gateways.<name>.token_env` and is never printed. (#673)
+- `dot ai gateway replace-server` points a node at a new URL or drops its targets from combos, and refuses before writing anything if a combo would be left with no target. `dot ai gateway replace-model` swaps a model in combos and in your agent configs. `dot ai gateway move` changes a gateway's address and the matching URLs in your agent configs. Each shows the full plan with `--dry-run`. (#696)
+- `dot ai gateway use NAME` picks the gateway this host talks to, ahead of the synced default. It checks the gateway is healthy, then rewrites the matching URLs in your agent configs; run it with `--dry-run` first to see the changes without writing them. `dot ai gateway endpoint` shows the published address record that other tools read, and `endpoint --write` regenerates it. (#700)
+- `dot ai models labels list`, `set`, `unset` and `adopt` edit the model location map without opening the file. An entry can now also hold a display name for the model and its provider. (#667)
+- `dot ai models names --check` reports where an agent config's model or provider name differs from the map, and `dot ai models names --apply` writes the names into the JSON, JSONC and TOML configs, with a backup of each file and `--dry-run` to preview. (#668)
+- `dot ai models providers show opencode` lists the provider definitions in OpenCode's V1 configuration and the places that refer to them, with file and line. `dot ai models providers rename opencode` renames a provider across the config layers, with a dry run and backups. Both refuse a configuration written with OpenCode's V2 keys. Model references in agent and command Markdown files are reported for you to update by hand; `dot` never edits those files. (#669, #682, #685, #702)
+- An optional `remote.pool` block lets `dot remote run` and `dot remote verify` choose a host with spare capacity when you have not pinned one. A host you name with `--host`, a project pin or a default outside the pool still routes as before. (#689)
+- `dot remote run --plan --json` and `dot remote verify --plan --json` print what a launch would use (host, image, platform, settings and verify base) without claiming a slot. Pass the plan back with `--expect-plan` and the launch exits 78 before it changes anything on the host if anything differs. With `--json`, a finished run prints one completion receipt on stderr. (#692)
+- `dot remote run --timings` and `dot remote verify --timings` print one JSON line on stderr with the time spent waiting, probing, transferring, running and cleaning up. (#687)
+- In a Git checkout, `dot remote run` and `dot remote verify --dirty` skip untracked directories marked with a valid `CACHEDIR.TAG`, so local build caches are no longer sent to the host. `--artifact PATH` sends a chosen build output separately and mounts it read-only. `--max-input-bytes N` with N above 0 refuses a run whose estimated checkout and artifact size is over N bytes, unless you pass `--allow-large-input`. (#680)
+
+### Fixed
+
+- `dot remote verify --dirty` sent both spellings of a file after a rename that changed only letter case or Unicode normalization, on filesystems that treat the two as one file. Only the new spelling is sent now. (#680, #686)
+
+### Action needed
+
+- If you share the model location map between machines, upgrade `dot` on all of them (`dot update` or `brew upgrade dotfiles`) before you store a display name with `dot ai models labels set`. Older versions warn and show blank locations when the map holds an entry with a name. (#667)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.100.0...v2.101.0
+
 ## v2.100.0
 
 `dot ai suite` now judges the `asuite` and `ast` links in `~/.local/bin` the way your shell resolves them, and `dot ai models --probe` says when an OpenCode header file is too large.

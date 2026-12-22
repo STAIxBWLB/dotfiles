@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 	"gopkg.in/yaml.v3"
@@ -354,33 +355,49 @@ func openCodeMarkdownModel(data []byte) (string, error) {
 	if language != "" && language != "json" && !strings.EqualFold(language, "yaml") && !strings.EqualFold(language, "yml") {
 		return "", nil
 	}
-	offset := 0
-	for line := range bytes.SplitSeq(header, newline) {
-		if bytes.Equal(bytes.TrimRight(line, " \t\r"), delimiter) {
-			if language == "json" {
-				// JSON object keys are case-sensitive and only a string model counts.
-				var document map[string]json.RawMessage
-				if err := json.Unmarshal(header[:offset], &document); err != nil {
-					return "", err
-				}
-				var model string
-				if err := json.Unmarshal(document["model"], &model); err != nil {
-					return "", nil
-				}
-				return model, nil
-			}
-			var document struct {
-				Model any `yaml:"model"`
-			}
-			if err := yaml.Unmarshal(header[:offset], &document); err != nil {
-				return "", err
-			}
-			model, _ := document.Model.(string)
-			return model, nil
-		}
-		offset += len(line) + 1
+	// gray-matter 4.0.3 closes at a newline followed by the delimiter prefix,
+	// or at EOF. bytes.Cut above already consumed the first newline.
+	// https://github.com/jonschlinkert/gray-matter/blob/e54a33b394e14a1808b88f939507f374552906e4/index.js#L54-L103
+	if bytes.HasPrefix(header, delimiter) {
+		return "", nil
 	}
-	return "", errors.New("unclosed frontmatter")
+	header, _, _ = bytes.Cut(header, []byte("\n---"))
+	if openCodeFrontmatterEmpty(header) {
+		return "", nil
+	}
+	if language == "json" {
+		// JSON object keys are case-sensitive and only a string model counts.
+		var document map[string]json.RawMessage
+		if err := json.Unmarshal(header, &document); err != nil {
+			return "", err
+		}
+		var model string
+		if err := json.Unmarshal(document["model"], &model); err != nil {
+			return "", nil
+		}
+		return model, nil
+	}
+	var document struct {
+		Model any `yaml:"model"`
+	}
+	if err := yaml.Unmarshal(header, &document); err != nil {
+		return "", err
+	}
+	model, _ := document.Model.(string)
+	return model, nil
+}
+
+// gray-matter ignores whole-line comments for the empty check and passes the
+// original block to the parser when there is data.
+func openCodeFrontmatterEmpty(header []byte) bool {
+	for line := range bytes.SplitSeq(header, []byte("\n")) {
+		line = bytes.TrimLeftFunc(line, unicode.IsSpace)
+		if len(line) == 0 || (len(line) > 1 && line[0] == '#') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type providerConfigEdit struct {

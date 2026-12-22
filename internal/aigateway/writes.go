@@ -200,6 +200,13 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 	tested, failed := 0, false
 	var reqErr error
 	for _, c := range conns {
+		// A malformed in-scope row makes verification incomplete; it is not
+		// an inactive connection to skip.
+		// It joins reqErr, so a definitive failure elsewhere still wins.
+		if c.Provider == id && c.Malformed && (len(allowed) == 0 || slices.Contains(allowed, c.ID)) {
+			reqErr = errors.Join(reqErr, fmt.Errorf("connection %s has no boolean isActive after the change, so it could not be verified. Check it in OmniRoute and the gateway version", c.ID))
+			continue
+		}
 		if c.Provider != id || !c.Active || c.ID == "" || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
 			continue
 		}
@@ -217,6 +224,12 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 		case "failed":
 			tested++
 			failed = true
+		default:
+			// A reply without a boolean valid is no result: verification is
+			// incomplete, never passed by another connection's ok.
+			if skipped, _ := v["skipped"].(bool); !skipped {
+				reqErr = errors.Join(reqErr, fmt.Errorf("the test of connection %s returned no result OmniRoute 3.8.55 defines, so it could not be verified. Check the gateway version", c.ID))
+			}
 		}
 	}
 	switch {
@@ -239,13 +252,14 @@ func testOutcome(v map[string]any) string {
 	if b, _ := v["skipped"].(bool); b {
 		return "unavailable"
 	}
-	for _, key := range []string{"valid", "ok", "success", "healthy"} {
-		if b, isBool := v[key].(bool); isBool {
-			if b {
-				return "ok"
-			}
-			return "failed"
+	// OmniRoute 3.8.55 answers a connection test with a boolean valid
+	// (chunks/81901.js). ok, success or healthy alone is not a test result,
+	// so such a reply is an unknown outcome, never a pass.
+	if b, isBool := v["valid"].(bool); isBool {
+		if b {
+			return "ok"
 		}
+		return "failed"
 	}
 	return "unavailable"
 }
@@ -272,6 +286,12 @@ func (m *Manager) checkTestScope(ctx context.Context, t Target) error {
 		return fmt.Errorf("%w: the token in %s cannot run connection tests (GET %s returned HTTP %d). Use a token with the admin scope", ErrScopeRefused, t.Entry.TokenEnv, adminScopeProbe, he.Status)
 	}
 	return err
+}
+
+// isRefused reports a 401 or 403 response.
+func isRefused(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
 }
 
 // nodeUpdateFields are the fields 3.8.53's PUT /api/provider-nodes/{id}
@@ -378,7 +398,13 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// The decision uses the same rows as the snapshot and the drift check.
 	needsAdmin := false
 	for _, row := range attachedRows(connRows, id) {
-		if boolField(row, true, "isActive", "is_active") {
+		// The same decoder as the post-PUT test: a malformed activation is
+		// refused before any write, so no change is left half verified.
+		active, ok := activation(row)
+		if !ok {
+			return res, fmt.Errorf("node %s was not changed: connection %s has no boolean isActive. Check it in OmniRoute and the gateway version", id, str(row, "id"))
+		}
+		if active {
 			needsAdmin = true
 		}
 	}

@@ -578,7 +578,7 @@ func TestGatewayReplacementLeavesOpenCodeMarkdownDiagnosticsIntact(t *testing.T)
  "model":"gateway/old",
  "provider":{"gateway":{"options":{"baseURL":"https://gateway.example"},"models":{"old":{},"new":{}}}}
 }`)
-	const markdown = "---yaml\nmodel: gateway/old\n"
+	const markdown = "---yaml\nmodel: [gateway/old\n"
 	agent := writeGatewayFixture(t, home, ".config/opencode/agents/broken.md", markdown)
 	loop := filepath.Join(filepath.Dir(agent), "directory-link")
 	if err := os.Symlink(loop, loop); err != nil {

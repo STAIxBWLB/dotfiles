@@ -30,6 +30,9 @@ type Node struct {
 	BaseURL  string `json:"base_url,omitempty"`
 	Active   bool   `json:"active"`
 	LastTest string `json:"last_test"`
+	// unknown marks a node with no well-formed active connection but one
+	// whose isActive is not a boolean: its routing state cannot be told.
+	unknown bool
 }
 
 // Combo is one routing combo with its ordered targets.
@@ -49,6 +52,9 @@ type Routes struct {
 	Models  []string `json:"models"`
 	// aliases maps a configured catalog alias to its provider/model ID.
 	aliases map[string]string
+	// conns is the connection inventory read with the nodes. It is kept even
+	// when a later route read fails, so doctor can still name connections.
+	conns []connection
 	// providers maps a listed provider/model ID to the catalog's provider
 	// ID, which can differ from the target prefix (friendli vs friendliai).
 	providers map[string]string
@@ -236,6 +242,15 @@ func gatewayOrigin(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
+// object requires a JSON object response.
+func object(v any, what string) (map[string]any, error) {
+	row, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("gateway returned an unexpected %s response. Check the gateway version and retry", what)
+	}
+	return row, nil
+}
+
 // collection requires an array, or an object wrapping one under a known key.
 // A row that is not an object is refused, so a malformed inventory is never
 // read as a smaller one; an empty array stays valid.
@@ -287,18 +302,6 @@ func str(row map[string]any, keys ...string) string {
 	return ""
 }
 
-func boolField(row map[string]any, fallback bool, keys ...string) bool {
-	for _, key := range keys {
-		switch v := row[key].(type) {
-		case bool:
-			return v
-		case float64:
-			return v != 0
-		}
-	}
-	return fallback
-}
-
 // nodeFrom derives a node's state from its provider connections: 3.8.53
 // nodes carry no enabled flag, so a node is active when one of its
 // connections is, and its last test is the best active connection's status.
@@ -308,6 +311,9 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
 	for _, c := range conns {
+		if c.Provider == n.ID && c.Malformed {
+			n.unknown = true
+		}
 		if c.Provider != n.ID || !c.Active {
 			continue
 		}
@@ -316,7 +322,22 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 			n.LastTest = c.Test
 		}
 	}
+	if n.Active {
+		n.unknown = false
+	}
 	return n
+}
+
+// UnknownActivation returns the nodes whose routing state cannot be told:
+// no well-formed active connection, and one with a non-boolean isActive.
+func (r Routes) UnknownActivation() []string {
+	var ids []string
+	for _, n := range r.Nodes {
+		if n.unknown {
+			ids = append(ids, n.ID)
+		}
+	}
+	return ids
 }
 
 // redactURL drops userinfo and the query, which can carry credentials.
@@ -370,8 +391,12 @@ func (m *Manager) nodeRows(ctx context.Context, t Target) ([]map[string]any, err
 			return nil, err
 		}
 		all = append(all, rows...)
-		total, _ := v.(map[string]any)["total"].(float64)
-		if len(rows) < pageSize || float64(len(all)) >= total {
+		// A bare array has no total; a two-value assertion keeps it from
+		// panicking (OmniRoute may answer either shape).
+		obj, _ := v.(map[string]any)
+		total, hasTotal := obj["total"].(float64)
+		// Without a total, only a short page ends the list.
+		if len(rows) < pageSize || hasTotal && float64(len(all)) >= total {
 			return all, nil
 		}
 	}
@@ -395,10 +420,18 @@ func (m *Manager) connectionRows(ctx context.Context, t Target) ([]map[string]an
 	}
 	// A row without id or provider cannot be matched to a node, so it would
 	// drop out of snapshots, scope checks and doctor unnoticed.
+	// A repeated id would make doctor --test POST one connection twice
+	// and snapshots ambiguous, so the inventory is refused before any write.
+	seen := map[string]bool{}
 	for _, row := range rows {
-		if str(row, "id") == "" || str(row, "provider") == "" {
+		id := str(row, "id")
+		if id == "" || str(row, "provider") == "" {
 			return nil, errors.New("gateway returned a provider connection without an id or provider. Check the gateway version and retry")
 		}
+		if seen[id] {
+			return nil, errors.New("gateway returned two provider connections with one id. Check the gateway version and its provider list in OmniRoute, then retry")
+		}
+		seen[id] = true
 	}
 	return rows, nil
 }
@@ -410,9 +443,14 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 	}
 	out := make([]connection, 0, len(rows))
 	for _, row := range rows {
+		// Only a JSON boolean is an activation state; a string, null or
+		// missing value leaves the row malformed and never active.
+		active, wellFormed := activation(row)
 		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
-			Active: boolField(row, true, "isActive", "is_active"), Test: str(row, "testStatus", "test_status"),
-			Tested: str(row, "lastTested", "lastTestedAt", "last_tested", "lastHealthCheckAt")})
+			Active: active, Malformed: !wellFormed, Test: str(row, "testStatus", "test_status"),
+			// lastHealthCheckAt is a health check, not a test (3.8.55
+			// chunks/85809.js); manual tests set lastTested (chunks/81901.js).
+			Tested: str(row, "lastTested", "lastTestedAt", "last_tested"), Checked: str(row, "lastHealthCheckAt")})
 	}
 	return out, nil
 }
@@ -421,17 +459,35 @@ type connection struct {
 	ID, Provider, Test string
 	// Tested is when the stored test result was recorded (lastTested).
 	Tested string
-	Active bool
+	// Checked is the last scheduled health check (lastHealthCheckAt), which
+	// can rewrite testStatus without a test.
+	Checked string
+	Active  bool
+	// Malformed marks a row whose isActive is not a JSON boolean.
+	Malformed bool
 }
 
-func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
+// activation reads isActive (or is_active) as a JSON boolean.
+func activation(row map[string]any) (active, ok bool) {
+	for _, key := range []string{"isActive", "is_active"} {
+		if v, present := row[key]; present {
+			b, isBool := v.(bool)
+			return isBool && b, isBool
+		}
+	}
+	return false, false
+}
+
+// nodesWithConns returns the nodes and the connection inventory they were
+// derived from.
+func (m *Manager) nodesWithConns(ctx context.Context, t Target) ([]Node, []connection, error) {
 	rows, err := m.nodeRows(ctx, t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var nodes []Node
 	for _, row := range rows {
@@ -439,7 +495,7 @@ func (m *Manager) nodes(ctx context.Context, t Target) ([]Node, error) {
 			nodes = append(nodes, n)
 		}
 	}
-	return nodes, nil
+	return nodes, conns, nil
 }
 
 func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
@@ -525,21 +581,23 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 // Routes reads nodes, combos and served model IDs.
 func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	r := Routes{Schema: RoutesSchema, Gateway: t.Name, Nodes: []Node{}, Combos: []Combo{}, Models: []string{}}
-	nodes, err := m.nodes(ctx, t)
+	nodes, conns, err := m.nodesWithConns(ctx, t)
 	if err != nil {
 		return r, err
 	}
+	r.conns = conns
 	combos, err := m.combos(ctx, t)
 	if err != nil {
 		return r, err
 	}
+	// Combos read before a catalog failure are kept for the caller.
+	r.Combos = append(r.Combos, combos...)
 	models, aliases, providers, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
 	r.aliases, r.providers = aliases, providers
 	r.Nodes = append(r.Nodes, nodes...)
-	r.Combos = append(r.Combos, combos...)
 	r.Models = append(r.Models, models...)
 	return r, nil
 }
@@ -580,18 +638,4 @@ func comboByID(combos []Combo, id string) (Combo, bool) {
 		}
 	}
 	return Combo{}, false
-}
-
-// comboByName resolves a stored combo reference, which names a unique combo.
-func comboByName(combos []Combo, name string) (Combo, bool) {
-	var found []Combo
-	for _, c := range combos {
-		if c.Name == name {
-			found = append(found, c)
-		}
-	}
-	if len(found) != 1 {
-		return Combo{}, false
-	}
-	return found[0], true
 }

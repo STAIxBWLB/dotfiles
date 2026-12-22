@@ -35,6 +35,7 @@ dot ai gateway status
 
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
 * [dot ai gateway combo](dot_ai_gateway_combo.md)	 - Change a gateway combo
+* [dot ai gateway doctor](dot_ai_gateway_doctor.md)	 - Check gateway routes, bridges and agent configs
 * [dot ai gateway endpoint](dot_ai_gateway_endpoint.md)	 - Show the machine gateway endpoint record
 * [dot ai gateway install](dot_ai_gateway_install.md)	 - Install or upgrade the selected OmniRoute release
 * [dot ai gateway logs](dot_ai_gateway_logs.md)	 - Show gateway lifecycle events and raw log locations

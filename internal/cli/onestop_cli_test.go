@@ -25,6 +25,12 @@ func newOnestopFixture(t *testing.T) *onestopFixture {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	// Agent home overrides from the caller's shell must not reach discovery.
+	for _, name := range []string{"QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR"} {
+		// Unset, not empty: an empty override is itself reported.
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
 
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), "name: original\n")
 	writeCLITestFile(t, filepath.Join(home, ".ssh", "age_key"), "AGE-SECRET-KEY-TEST")
