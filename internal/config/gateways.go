@@ -2,9 +2,12 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -32,7 +35,32 @@ type GatewayConfig struct {
 	// AllowHTTP lets dot send the management token over plain HTTP to a
 	// non-loopback gateway. Loopback HTTP and HTTPS need no setting.
 	AllowHTTP bool `yaml:"allow_http,omitempty"`
+	// Providers are the cloud API-key connections dot registers on this
+	// gateway, by connection name. They hold a key source, never a key.
+	Providers map[string]GatewayProvider `yaml:"providers,omitempty"`
+	// OnpremCombos names the combos that must never route to a cloud provider.
+	OnpremCombos []string `yaml:"onprem_combos,omitempty"`
 }
+
+// GatewayProvider is one cloud API-key provider. Exactly one key source is set.
+type GatewayProvider struct {
+	Provider    string `yaml:"provider"`
+	KeyFile     string `yaml:"key_file,omitempty"`
+	KeyKeychain string `yaml:"key_keychain,omitempty"`
+	// Location labels the provider in dot ai models, not one connection.
+	Location string `yaml:"location,omitempty"`
+	// Shared accepts that every client of the gateway may spend the key
+	// owner's credits.
+	Shared bool `yaml:"shared,omitempty"`
+}
+
+// CloudProviders are the provider IDs dot registers. The pinned OmniRoute
+// release lists each as an API-key provider.
+var CloudProviders = []string{"anthropic", "openai"}
+
+// SubscriptionProviders are the logins dot refuses on every gateway: they
+// reuse the OAuth client or web session of a personal subscription.
+var SubscriptionProviders = []string{"claude", "codex", "claude-web"}
 
 var gatewayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -73,7 +101,75 @@ func (g GatewaysConfig) Resolve(name string) (string, GatewayConfig, error) {
 		strings.TrimSpace(entry.DataDir) != entry.DataDir || strings.ContainsFunc(entry.DataDir, unicode.IsControl)) {
 		return "", GatewayConfig{}, errors.New("invalid gateway data_dir. Use an absolute directory or remove the setting")
 	}
+	if err := validateGatewayProviders(name, entry); err != nil {
+		return "", GatewayConfig{}, err
+	}
+	if err := g.validateProviderLocations(); err != nil {
+		return "", GatewayConfig{}, err
+	}
 	return name, entry, nil
+}
+
+// validateGatewayProviders names the failing field and never its value: a
+// pasted key could sit in any of them.
+func validateGatewayProviders(gateway string, entry GatewayConfig) error {
+	for _, combo := range entry.OnpremCombos {
+		if !plainText(combo) {
+			return fmt.Errorf("invalid ai.gateways.%s.onprem_combos. List nonempty combo names without surrounding spaces or control characters", gateway)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(entry.Providers)) {
+		if !gatewayID.MatchString(name) {
+			return fmt.Errorf("invalid entry name under ai.gateways.%s.providers. Use letters, digits, - and _, at most 63 characters", gateway)
+		}
+		p, field := entry.Providers[name], "ai.gateways."+gateway+".providers."+name
+		switch {
+		case slices.Contains(SubscriptionProviders, p.Provider):
+			return fmt.Errorf("%s.provider names a subscription login (claude, codex or claude-web), which dot refuses on every gateway: it reuses a personal sign-in instead of an API key. Use an API-key provider: %s", field, strings.Join(CloudProviders, " or "))
+		case !slices.Contains(CloudProviders, p.Provider):
+			return fmt.Errorf("%s.provider is missing or is not a provider dot registers. Set it to %s", field, strings.Join(CloudProviders, " or "))
+		case (p.KeyFile == "") == (p.KeyKeychain == ""):
+			return fmt.Errorf("%s needs exactly one key source. Set either key_file or key_keychain", field)
+		case p.KeyFile != "" && (!plainText(p.KeyFile) || !filepath.IsAbs(p.KeyFile) && !strings.HasPrefix(p.KeyFile, "~/")):
+			return fmt.Errorf("invalid %s.key_file. Use an absolute path or one starting with ~/", field)
+		case p.KeyKeychain != "" && !plainText(p.KeyKeychain):
+			return fmt.Errorf("invalid %s.key_keychain. Use the service name of a generic password, without surrounding spaces or control characters", field)
+		case p.Location != "" && !plainText(p.Location):
+			return fmt.Errorf("invalid %s.location. Use a label without surrounding spaces or control characters", field)
+		}
+	}
+	return nil
+}
+
+func plainText(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
+// validateProviderLocations covers every gateway: the location map is keyed
+// by provider alone, so two labels for one provider cannot both hold.
+func (g GatewaysConfig) validateProviderLocations() error {
+	type labeled struct{ entry, location string }
+	first := map[string]labeled{}
+	for _, gateway := range slices.Sorted(maps.Keys(g.Entries)) {
+		if !ValidGatewayName(gateway) {
+			continue
+		}
+		providers := g.Entries[gateway].Providers
+		for _, name := range slices.Sorted(maps.Keys(providers)) {
+			p := providers[name]
+			if p.Location == "" || !gatewayID.MatchString(name) {
+				continue
+			}
+			field := "ai.gateways." + gateway + ".providers." + name
+			prior, seen := first[p.Provider]
+			if !seen {
+				first[p.Provider] = labeled{field, p.Location}
+			} else if prior.location != p.Location {
+				return fmt.Errorf("%s and %s name one provider with different location values, and the location map holds one label per provider. Use the same location in both or remove one", prior.entry, field)
+			}
+		}
+	}
+	return nil
 }
 
 func validateGatewayURL(value string) error {

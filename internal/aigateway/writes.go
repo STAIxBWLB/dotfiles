@@ -239,7 +239,8 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 			continue
 		}
 		v, _ := raw.(map[string]any)
-		switch testOutcome(v) {
+		outcome, _ := testOutcome(v)
+		switch outcome {
 		case "ok":
 			tested++
 		case "failed":
@@ -273,24 +274,25 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 }
 
 // testOutcome reads a connection test response. A skipped test, or one with
-// no explicit result, did not run.
-func testOutcome(v map[string]any) string {
+// no explicit result, did not run. credit reports a failed test whose error
+// holds the exhausted-credit text; the text itself is never returned.
+func testOutcome(v map[string]any) (outcome string, credit bool) {
 	if v == nil {
-		return "unavailable"
+		return "unavailable", false
 	}
 	if b, _ := v["skipped"].(bool); b {
-		return "unavailable"
+		return "unavailable", false
 	}
 	// OmniRoute 3.8.55 answers a connection test with a boolean valid
 	// (chunks/81901.js). ok, success or healthy alone is not a test result,
 	// so such a reply is an unknown outcome, never a pass.
 	if b, isBool := v["valid"].(bool); isBool {
 		if b {
-			return "ok"
+			return "ok", false
 		}
-		return "failed"
+		return "failed", creditText(str(v, "error"))
 	}
-	return "unavailable"
+	return "unavailable", false
 }
 
 // adminScopeProbe is a read-only GET the pinned release reserves for the
@@ -715,6 +717,9 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 		if strings.Contains(targetOf(step), "*") {
 			return res, errors.New("wildcard targets cannot be written through the 3.8.53 PATCH route. Edit this combo in the OmniRoute dashboard")
 		}
+	}
+	if err := m.onpremGuard(ctx, t, combos, combo, models); err != nil {
+		return res, err
 	}
 	res.Before, res.Plan = combo.Targets, []string{fmt.Sprintf("PATCH /api/combos/%s models=%s", combo.ID, strings.Join(targets, ","))}
 	if dryRun {

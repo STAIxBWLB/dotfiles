@@ -1,0 +1,91 @@
+package aigateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unicode"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+)
+
+// keyOwner is the user a key file must belong to.
+var keyOwner = os.Geteuid
+
+const maxKeyBytes = 32 << 10
+
+// providerKey reads a provider key from its configured source. The key stays
+// in memory; no error carries it.
+func (m *Manager) providerKey(ctx context.Context, p config.GatewayProvider) (string, error) {
+	var key string
+	var err error
+	if p.KeyFile != "" {
+		key, err = m.keyFromFile(p.KeyFile)
+	} else {
+		key, err = m.keyFromKeychain(ctx, p.KeyKeychain)
+	}
+	if err != nil {
+		return "", err
+	}
+	// One line break ends a file and the security output.
+	key = strings.TrimSuffix(strings.TrimSuffix(key, "\n"), "\r")
+	notKey := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+	if key == "" || len(key) > maxKeyBytes || strings.ContainsFunc(key, notKey) {
+		return "", errors.New("the provider key source is empty, too large, or holds spaces or line breaks. Store only the API key in it and retry")
+	}
+	return key, nil
+}
+
+func (m *Manager) keyFromFile(path string) (string, error) {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(m.home, rest)
+	}
+	// The open file is checked and read, so a swap of the path cannot pass a
+	// different file. O_NONBLOCK keeps a FIFO from hanging the open.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if info, statErr := os.Lstat(path); statErr == nil && !info.Mode().IsRegular() {
+			return "", keyFileRefusal(path, info.Mode())
+		}
+		return "", fmt.Errorf("cannot open key_file %s. Check that it exists and that you can read it", path)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect key_file %s. Check its permissions and retry", path)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return "", keyFileRefusal(path, info.Mode())
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != keyOwner() {
+		return "", fmt.Errorf("key_file %s (mode %s) belongs to another user. Use a file you own with mode 0600", path, info.Mode())
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxKeyBytes+3))
+	if err != nil {
+		return "", fmt.Errorf("cannot read key_file %s. Check the file and retry", path)
+	}
+	return string(data), nil
+}
+
+func keyFileRefusal(path string, mode os.FileMode) error {
+	return fmt.Errorf("key_file %s has mode %s. dot reads only a regular file, not a symlink, with no group or other permission. Use such a file and set it to mode 0600", path, mode)
+}
+
+func (m *Manager) keyFromKeychain(ctx context.Context, service string) (string, error) {
+	if m.platform != "darwin" {
+		return "", errors.New("key_keychain works only on macOS. Set key_file for this provider or run the command on a Mac")
+	}
+	// The child gets no management token. Its output is the key, so neither
+	// the output nor the error is passed on.
+	env := []string{"HOME=" + os.Getenv("HOME"), "USER=" + os.Getenv("USER"), "PATH=" + os.Getenv("PATH")}
+	out, err := m.run(ctx, env, "security", "find-generic-password", "-w", "-s", service)
+	if err != nil {
+		return "", errors.New("cannot read the Keychain item named by key_keychain. Check that a generic password with that service name exists, unlock the login keychain, approve the prompt and retry")
+	}
+	return out, nil
+}

@@ -260,7 +260,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				emit(map[string]any{"skipped": true})
 				return
 			}
-			if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
+			lastError := any(nil)
+			if text, err := os.ReadFile(filepath.Join(dir, "error-text-"+id)); err == nil {
+				status, lastError = "error", string(text)
+				emit(map[string]any{"valid": false, "error": string(text)})
+			} else if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
 				status = "error"
 				emit(map[string]any{"valid": false, "error": "connection refused"})
 			} else {
@@ -270,9 +274,61 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			for _, c := range conns {
 				if crow := c.(map[string]any); crow["id"] == id {
 					crow["testStatus"], crow["lastTested"] = status, "2026-12-21T00:00:00Z"
+					// A pass activates an API-key connection, as 3.8.55 does.
+					if crow["authType"] == "apikey" {
+						crow["lastError"] = lastError
+						if status == "active" {
+							crow["isActive"] = true
+						}
+					}
 				}
 			}
 			write("connections.json", conns)
+		case (r.Method == "POST" && path == "/api/providers" || r.Method == "PATCH" && strings.HasPrefix(path, "/api/providers/")) && func() bool {
+			_, err := os.Stat(filepath.Join(dir, "echo-status"))
+			return err == nil
+		}():
+			// The request body comes back in the error, as a careless
+			// server would answer.
+			code, _ := os.ReadFile(filepath.Join(dir, "echo-status"))
+			n, _ := strconv.Atoi(string(code))
+			w.WriteHeader(n)
+			emit(map[string]any{"error": body})
+		case r.Method == "POST" && path == "/api/providers":
+			// 3.8.55 updates a connection with the same name or key in place.
+			conns, _ := read("connections.json").([]any)
+			var row map[string]any
+			for _, c := range conns {
+				crow := c.(map[string]any)
+				if crow["provider"] == body["provider"] && (crow["name"] == body["name"] || crow["apiKey"] == body["apiKey"]) {
+					row = crow
+				}
+			}
+			if row == nil {
+				row = map[string]any{"id": "new1", "provider": body["provider"]}
+				conns = append(conns, row)
+			}
+			row["name"], row["apiKey"], row["authType"], row["isActive"], row["testStatus"] = body["name"], body["apiKey"], "apikey", false, "unknown"
+			write("connections.json", conns)
+			w.WriteHeader(http.StatusCreated)
+			emit(map[string]any{"connection": map[string]any{"id": row["id"], "name": row["name"]}})
+		case (r.Method == "PATCH" || r.Method == "DELETE") && strings.HasPrefix(path, "/api/providers/"):
+			conns, _ := read("connections.json").([]any)
+			kept := []any{}
+			for _, c := range conns {
+				crow := c.(map[string]any)
+				if crow["id"] == strings.TrimPrefix(path, "/api/providers/") {
+					if r.Method == "DELETE" && !frozen() {
+						continue
+					}
+					if r.Method == "PATCH" {
+						crow["apiKey"] = body["apiKey"]
+					}
+				}
+				kept = append(kept, crow)
+			}
+			write("connections.json", kept)
+			emit(map[string]any{"message": "ok"})
 		case r.Method == "GET" && path == "/api/combos":
 			combos := read("combos.json")
 			// 3.8.55 recomputes hiddenMembers on every GET

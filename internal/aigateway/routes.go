@@ -53,6 +53,9 @@ type Routes struct {
 	Nodes   []Node   `json:"nodes"`
 	Combos  []Combo  `json:"combos"`
 	Models  []string `json:"models"`
+	// Providers lists the connections of built-in providers. A node's own
+	// connections are reported through the node.
+	Providers []ProviderConnection `json:"providers"`
 	// aliases maps a configured catalog alias to its provider/model ID.
 	aliases map[string]string
 	// conns is the connection inventory read with the nodes. It is kept even
@@ -463,7 +466,10 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 		// missing value leaves the row malformed and never active.
 		active, wellFormed := activation(row)
 		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
-			Active: active, Malformed: !wellFormed, Test: str(row, "testStatus", "test_status"),
+			// The list reply masks apiKey; only its presence is kept.
+			Name: str(row, "name"), AuthType: str(row, "authType", "auth_type"), KeyPresent: str(row, "apiKey") != "",
+			lastError: str(row, "lastError", "last_error"),
+			Active:    active, Malformed: !wellFormed, Test: str(row, "testStatus", "test_status"),
 			// lastHealthCheckAt is a health check, not a test (3.8.55
 			// chunks/85809.js); manual tests set lastTested (chunks/81901.js).
 			Tested: str(row, "lastTested", "lastTestedAt", "last_tested"), Checked: str(row, "lastHealthCheckAt")})
@@ -481,6 +487,12 @@ type connection struct {
 	Active  bool
 	// Malformed marks a row whose isActive is not a JSON boolean.
 	Malformed bool
+
+	Name, AuthType string
+	KeyPresent     bool
+	// lastError is upstream text. It is matched for the credit signals and
+	// never printed, logged or stored.
+	lastError string
 }
 
 // activation reads isActive (or is_active) as a JSON boolean.
@@ -596,12 +608,13 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 
 // Routes reads nodes, combos and served model IDs.
 func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
-	r := Routes{Schema: RoutesSchema, Gateway: t.Name, Nodes: []Node{}, Combos: []Combo{}, Models: []string{}}
+	r := Routes{Schema: RoutesSchema, Gateway: t.Name, Nodes: []Node{}, Combos: []Combo{}, Models: []string{}, Providers: []ProviderConnection{}}
 	nodes, conns, err := m.nodesWithConns(ctx, t)
 	if err != nil {
 		return r, err
 	}
 	r.conns = conns
+	r.Providers = append(r.Providers, providerConnections(nodes, conns)...)
 	combos, err := m.combos(ctx, t)
 	if err != nil {
 		return r, err

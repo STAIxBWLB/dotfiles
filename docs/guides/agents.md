@@ -602,6 +602,13 @@ problem. Both commands use stored connection results by default.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
+- An active Anthropic or OpenAI connection that is out of credits is
+  reported for information. An inactive one fails doctor. A passing test
+  does not prove that credits remain.
+- A configured provider that is missing from the gateway, a subscription
+  login, or a cloud target in an `onprem_combos` combo fails doctor. So does
+  a provider without `shared: true` when dot cannot show that the gateway is
+  bound to loopback.
 - The report lists location map keys marked unused by `dot ai models labels`
   for information. If an agent config could not be read, the marking may
   be wrong for keys that agent uses.
@@ -618,7 +625,8 @@ before retrying a test with an unknown outcome.
 `dot ai gateway routes` lists nodes, ordered combo targets and the model
 IDs listed in the gateway's configured catalog. Use `--json` for
 `dot.ai.gateway.routes/v1`. The catalog does not confirm that a model can
-serve a request.
+serve a request. Connections to built-in providers are listed under
+`providers`, which shows whether a key is present and never the key.
 
 For each node, `last_test` is the stored status of its most recently tested
 active connection, and `last_tested_at` is when that connection was tested.
@@ -644,6 +652,60 @@ skipped. The notes name the skipped connections and the command exits 0. Run
 and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
+
+### Cloud API-key providers
+
+Register Anthropic and OpenAI API keys under the gateway that should use them:
+
+```yaml
+ai:
+  gateways:
+    personal:
+      url: http://127.0.0.1:20128/v1
+      token_env: OMNIROUTE_PERSONAL_TOKEN
+      version: 3.8.55
+      onprem_combos: [coding, fast]
+      providers:
+        claude-credits:
+          provider: anthropic
+          key_file: ~/.secrets/anthropic-gateway.key
+          location: Anthropic API credits
+        openai-credits:
+          provider: openai
+          key_keychain: dotfiles-gateway-openai
+          location: OpenAI API credits
+```
+
+```bash
+dot ai gateway provider add claude-credits --gateway personal --dry-run
+dot ai gateway provider add claude-credits --gateway personal
+dot ai gateway provider rotate claude-credits --gateway personal
+dot ai gateway provider remove claude-credits --gateway personal --dry-run
+```
+
+- Each entry names one key source, never the key. `key_file` must be a regular
+  file you own with no group or other permission, such as mode 0600.
+  `key_keychain` names a generic password service in the macOS Keychain.
+- These commands need an admin-scoped token. A dry run does not read the key.
+- `add` and `rotate` run OmniRoute's connection test. For Anthropic it sends
+  a one-token message billed to the key. For OpenAI it lists models, so it
+  cannot see an empty balance. A failed test exits nonzero and leaves the
+  connection stored. Fix the cause and run `rotate` to test again.
+- `add` refuses a gateway that dot cannot show to be bound to loopback. Set
+  `shared: true` on the entry only if every client of that gateway may spend
+  the key's credits.
+- `location` labels the provider in `dot ai models`. All connections of one
+  provider share the label, so entries for one provider must agree.
+- `combo set` refuses Anthropic and OpenAI targets in the combos named by
+  `onprem_combos`, also through aliases and nested combos. Put cloud targets
+  in a combo of their own.
+- dot refuses the `claude`, `codex` and `claude-web` providers because they
+  reuse a personal subscription login.
+
+Keep Claude Code and the Codex CLI on their own subscription sign-in. Pointing
+them at the gateway moves their usage to API billing that subscription API
+credits do not cover. OpenCode, pi, qwen and jcode can name a cloud combo as an
+extra model. dot does not make it their default.
 
 ### Replace a server, model or gateway URL
 

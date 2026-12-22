@@ -1,0 +1,72 @@
+package aigateway
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+)
+
+const providerSecret = "sk-provider-secret-SHOULD-NOT-LEAK"
+
+func TestKeySourceFile(t *testing.T) {
+	home := t.TempDir()
+	m := New(home, "linux", true)
+	read := func(name string) (string, error) {
+		return m.providerKey(t.Context(), config.GatewayProvider{Provider: "openai", KeyFile: "~/" + name})
+	}
+	put(t, filepath.Join(home, "good"), providerSecret+"\n", 0600)
+	if got, err := read("good"); err != nil || got != providerSecret {
+		t.Fatalf("a 0600 file must be read without its line break: %v", err)
+	}
+	put(t, filepath.Join(home, "group"), providerSecret, 0600)
+	if err := os.Chmod(filepath.Join(home, "group"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("good", filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, "dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(home, "two"), providerSecret+"\n"+providerSecret+"\n", 0600)
+	put(t, filepath.Join(home, "empty"), "\n", 0600)
+	for name, want := range map[string]string{"group": "-rw-r-----", "link": "mode L", "dir": "mode d", "two": "line breaks", "empty": "empty", "absent": "cannot open"} {
+		_, err := read(name)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), providerSecret) {
+			t.Errorf("%s: want a refusal with %q: %v", name, want, err)
+		}
+	}
+	keyOwner = func() int { return os.Geteuid() + 1 }
+	t.Cleanup(func() { keyOwner = os.Geteuid })
+	if _, err := read("good"); err == nil || !strings.Contains(err.Error(), "another user") {
+		t.Errorf("a file of another user must be refused: %v", err)
+	}
+}
+
+func TestKeySourceKeychain(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	t.Setenv("OMNIROUTE_LAB_TOKEN", routeSecret)
+	put(t, filepath.Join(bin, "security"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/argv\"\nenv > \"$(dirname \"$0\")/env\"\n[ \"$4\" = svc ] || { echo "+providerSecret+" ; exit 44; }\necho "+providerSecret+"\n", 0700)
+	p := config.GatewayProvider{Provider: "openai", KeyKeychain: "svc"}
+	if got, err := New(t.TempDir(), "darwin", true).providerKey(t.Context(), p); err != nil || got != providerSecret {
+		t.Fatalf("the keychain key must be read: %v", err)
+	}
+	if argv := strings.Fields(load(t, filepath.Join(bin, "argv"))); !slices.Equal(argv, []string{"find-generic-password", "-w", "-s", "svc"}) {
+		t.Fatalf("security gets the service name only: %v", argv)
+	}
+	if strings.Contains(load(t, filepath.Join(bin, "env")), routeSecret) {
+		t.Fatal("security must not receive the management token")
+	}
+	p.KeyKeychain = "other"
+	if _, err := New(t.TempDir(), "darwin", true).providerKey(t.Context(), p); err == nil || strings.Contains(err.Error(), providerSecret) {
+		t.Fatalf("a failed read must not print the output: %v", err)
+	}
+	if _, err := New(t.TempDir(), "linux", true).providerKey(t.Context(), p); err == nil || !strings.Contains(err.Error(), "only on macOS") {
+		t.Fatalf("key_keychain is macOS only: %v", err)
+	}
+}

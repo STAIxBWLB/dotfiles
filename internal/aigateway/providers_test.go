@@ -1,0 +1,341 @@
+package aigateway
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
+)
+
+const creditError = "Upstream reports the credit balance is too low for this key"
+
+func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, error)) {
+	t.Helper()
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
+	put(t, filepath.Join(f.dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
+	put(t, filepath.Join(f.home, "key"), providerSecret+"\n", 0600)
+	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
+	loopback := true
+	return f, func() (Report, error) {
+		return Report{RunsHere: true, Listen: "127.0.0.1", BindLoopback: &loopback}, nil
+	}
+}
+
+// stateFiles joins every file dot wrote under the fixture home.
+func stateFiles(t *testing.T, f routeFixture) string {
+	t.Helper()
+	var all strings.Builder
+	root := filepath.Join(f.home, ".local")
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return ""
+	}
+	if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			all.WriteString(path + load(t, path))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return all.String()
+}
+
+func TestProviderLabelKeysCoverAllowlist(t *testing.T) {
+	if !slices.Equal(slices.Sorted(maps.Keys(providerLabelKeys)), config.CloudProviders) {
+		t.Fatal("every registered provider needs exactly one label key")
+	}
+}
+
+func TestProviderAddRotateRemove(t *testing.T) {
+	f, status := providerFixture(t, `[]`)
+	res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := res.After.(ProviderConnection)
+	if !after.Active || !after.KeyPresent || after.AuthType != "apikey" || res.Test != "ok" {
+		t.Fatalf("add must test, then read back: %+v", res)
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), providerSecret) {
+		t.Fatal("the gateway must receive the key")
+	}
+	if _, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false); err == nil || !strings.Contains(err.Error(), "provider rotate") {
+		t.Fatalf("an existing name must point at rotate: %v", err)
+	}
+	put(t, filepath.Join(f.home, "key"), providerSecret+"-2", 0600)
+	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), providerSecret+"-2") {
+		t.Fatal("rotate must send the new key")
+	}
+	put(t, filepath.Join(f.dir, "frozen"), "", 0600)
+	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false); err == nil || !strings.Contains(err.Error(), "still on the gateway") {
+		t.Fatalf("a delete that kept the connection must fail: %v", err)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "frozen")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, filepath.Join(f.dir, "connections.json")); got != "[]" {
+		t.Fatalf("remove must delete the connection: %s", got)
+	}
+	if strings.Contains(stateFiles(t, f)+f.requests(t), providerSecret) {
+		t.Fatal("the key reached a dot file or a URL")
+	}
+}
+
+func TestProviderAddReportsReusedKey(t *testing.T) {
+	f, status := providerFixture(t, `[{"id":"old1","provider":"anthropic","name":"earlier","authType":"apikey","isActive":true,"apiKey":"`+providerSecret+`","lastError":"upstream text"}]`)
+	res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "reused") || !strings.Contains(res.Notes[0], "earlier") {
+		t.Fatalf("the reused connection and its earlier name must be reported: %v", res.Notes)
+	}
+	snapshot := load(t, res.Snapshot)
+	if !strings.Contains(snapshot, "earlier") || strings.Contains(snapshot, providerSecret) || strings.Contains(snapshot, "upstream text") || strings.Contains(snapshot, "apiKey") {
+		t.Fatalf("the snapshot holds the earlier name and no credential or error text: %s", snapshot)
+	}
+}
+
+func TestProviderWritesSurviveBodyEcho(t *testing.T) {
+	for _, code := range []string{"400", "500"} {
+		f, status := providerFixture(t, `[]`)
+		put(t, filepath.Join(f.dir, "echo-status"), code, 0600)
+		_, addErr := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+		put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`, 0600)
+		_, rotateErr := f.m.ProviderRotate(t.Context(), f.t, "credits", false)
+		for _, err := range []error{addErr, rotateErr} {
+			if err == nil || strings.Contains(err.Error(), providerSecret) || !strings.Contains(err.Error(), code) {
+				t.Fatalf("HTTP %s must fail without the echoed body: %v", code, err)
+			}
+		}
+		if strings.Contains(stateFiles(t, f), providerSecret) {
+			t.Fatal("the key reached a dot file")
+		}
+	}
+}
+
+func TestProviderWritesNeedAdminScopeBeforeKey(t *testing.T) {
+	f, status := providerFixture(t, `[]`)
+	put(t, filepath.Join(f.dir, "scope-refused"), "", 0600)
+	if err := os.Remove(filepath.Join(f.home, "key")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+	if err == nil || !strings.Contains(err.Error(), "admin scope") || strings.Contains(f.requests(t), "POST") || stateFiles(t, f) != "" {
+		t.Fatalf("a refused scope must name admin and write nothing: %v", err)
+	}
+}
+
+func TestProviderDryRunWritesNothingAndReadsNoKey(t *testing.T) {
+	f, status := providerFixture(t, `[]`)
+	if err := os.Remove(filepath.Join(f.home, "key")); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, true); err != nil || len(res.Plan) != 2 {
+		t.Fatalf("a dry run must not need the key: %v", err)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`, 0600)
+	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"POST", "PATCH", "DELETE"} {
+		if strings.Contains(f.requests(t), method) {
+			t.Fatalf("a dry run sent a write: %s", f.requests(t))
+		}
+	}
+	if stateFiles(t, f) != "" {
+		t.Fatal("a dry run wrote a file")
+	}
+}
+
+func TestProviderFailedTests(t *testing.T) {
+	for text, want := range map[string]string{creditError: "out of credits", "wrong key upstream-detail": "failed the gateway's test"} {
+		f, status := providerFixture(t, `[]`)
+		put(t, filepath.Join(f.dir, "error-text-new1"), text, 0600)
+		_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "inactive") || strings.Contains(err.Error(), text) {
+			t.Fatalf("%s: want %q without the gateway text: %v", text, want, err)
+		}
+	}
+}
+
+func TestProviderRotateRefusesRemoteWithoutShared(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.URL = "https://gateway.example/v1"
+	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", false); err == nil || !strings.Contains(err.Error(), "shared: true") {
+		t.Fatalf("rotate must not send a key to a remote gateway: %v", err)
+	}
+}
+
+func TestProviderAddSharedReachesRemoteGateway(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	address := strings.TrimPrefix(strings.TrimSuffix(f.t.Entry.URL, "/v1"), "http://")
+	f.m.mgmtClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}}}
+	f.t.Entry.URL, f.t.Entry.AllowHTTP = "http://gateway.example/v1", true
+	unread := func() (Report, error) { t.Error("no status report is needed"); return Report{}, nil }
+	if _, err := f.m.ProviderAdd(t.Context(), f.t, "credits", unread, false); err == nil || !strings.Contains(err.Error(), "URL is not loopback") || stateFiles(t, f) != "" {
+		t.Fatalf("a remote gateway needs shared: true: %v", err)
+	}
+	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: true}}
+	if _, err := f.m.ProviderAdd(t.Context(), f.t, "credits", unread, false); err != nil {
+		t.Fatalf("shared: true must go on: %v", err)
+	}
+}
+
+func TestProviderBindProblem(t *testing.T) {
+	yes, no := true, false
+	local := config.GatewayConfig{URL: "http://127.0.0.1:20128/v1"}
+	for _, tc := range []struct {
+		entry config.GatewayConfig
+		r     Report
+		want  string
+	}{
+		{config.GatewayConfig{URL: "https://gateway.example/v1"}, Report{}, "URL is not loopback"},
+		{local, Report{}, "could not read the bind address"},
+		{local, Report{Listen: "0.0.0.0", BindLoopback: &no}, "bound to 0.0.0.0"},
+		{local, Report{BindLoopback: &no}, "empty or cannot be parsed"},
+		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes}, ""},
+	} {
+		if got := providerBindProblem(tc.entry, tc.r); !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestComboSetRefusesCloudTargetOnPrem(t *testing.T) {
+	const conns = `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true},{"id":"conn1","provider":"gpu1","isActive":true}]`
+	const settings = `{"modelAliases":{"smart":"anthropic/claude-x"},"wildcardAliases":[{"pattern":"team-*","target":"openai/gpt-x"}]}`
+	for _, target := range []string{"anthropic/claude-x", "openai/gpt-x", "gpt-9", "claude-new", "smart", "team-a", "combo:cloud", "cloud"} {
+		f, _ := providerFixture(t, conns)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "settings.json"), settings, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"cloud","models":["anthropic/claude-x"]}]`, 0600)
+		_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", target}, false)
+		if err == nil || !strings.Contains(err.Error(), "onprem_combos") {
+			t.Errorf("%s must be refused: %v", target, err)
+		}
+		if strings.Contains(f.requests(t), "PATCH") || stateFiles(t, f) != "" {
+			t.Errorf("%s: the refusal must come before any snapshot or write", target)
+		}
+	}
+	f, _ := providerFixture(t, conns)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","combo:inner"]},{"id":"c2","name":"inner","models":["g1/qwen"]},{"id":"c3","name":"cloud","models":["g1/qwen"]}]`, 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
+		t.Errorf("a combo an on-premises combo reaches must be guarded: %v", err)
+	}
+	if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g2/qwen"}, false); err != nil {
+		t.Errorf("a node target must pass: %v", err)
+	}
+	if _, err := f.m.ComboSet(t.Context(), f.t, "cloud", []string{"anthropic/claude-x"}, false); err != nil {
+		t.Errorf("a combo outside onprem_combos may go to the cloud: %v", err)
+	}
+}
+
+func fails(got []Finding, check string) []Finding {
+	return slices.DeleteFunc(slices.Clone(got), func(f Finding) bool { return !f.Fails || f.Check != check })
+}
+
+func TestDoctorProviderFindings(t *testing.T) {
+	f, status := providerFixture(t, `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true},{"id":"o1","provider":"openai","name":"unnamed","authType":"apikey","isActive":true}]`)
+	bound, _ := status()
+	checks := func(in DoctorInput) []Finding { return f.m.Checks(t.Context(), f.t, in) }
+	if got := checks(DoctorInput{Status: &bound}); len(fails(got, "provider")) != 0 {
+		t.Fatalf("a registered provider on a loopback bind is no finding: %+v", got)
+	}
+	unenrolled := &Report{}
+	if got := checks(DoctorInput{Status: unenrolled}); !hasFailing(got, "provider", "credits", "could not read the bind address") || len(fails(got, "provider")) != 1 {
+		t.Fatalf("only the configured entry is judged by the bind: %+v", got)
+	}
+	f.t.Entry.Providers = nil
+	if got := checks(DoctorInput{Status: unenrolled}); len(fails(got, "provider")) != 0 {
+		t.Fatalf("a connection no entry names is not judged: %+v", got)
+	}
+	f.t.Entry.Providers = map[string]config.GatewayProvider{"absent": {Provider: "openai", KeyFile: "/k", Shared: true}}
+	if got := checks(DoctorInput{Status: unenrolled}); !hasFailing(got, "provider", "absent", "missing from the gateway") || len(fails(got, "provider")) != 1 {
+		t.Fatalf("a missing provider fails: %+v", got)
+	}
+	for _, login := range config.SubscriptionProviders {
+		put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"s1","provider":"`+login+`","isActive":true}]`, 0600)
+		if got := checks(DoctorInput{}); !hasFailing(got, "provider", "s1", "subscription login") {
+			t.Fatalf("%s must fail doctor: %+v", login, got)
+		}
+	}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","openai/gpt-x"]}]`, 0600)
+	if got := checks(DoctorInput{}); len(fails(got, "onprem")) != 0 {
+		t.Fatalf("an unguarded combo is not judged: %+v", got)
+	}
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	if got := checks(DoctorInput{}); !hasFailing(got, "onprem", "coding", "openai/gpt-x") {
+		t.Fatalf("a cloud target in an on-premises combo fails: %+v", got)
+	}
+}
+
+func TestDoctorCreditFindings(t *testing.T) {
+	row := func(provider, active, status, lastError string) string {
+		return `[{"id":"a1","provider":"` + provider + `","name":"credits","authType":"apikey","isActive":` + active + `,"testStatus":"` + status + `","lastError":"` + lastError + `"}]`
+	}
+	for _, tc := range []struct {
+		name, conns string
+		freshText   string
+		test        bool
+		credit      bool
+		failing     int
+	}{
+		{"stored exhausted", row("anthropic", "true", "credits_exhausted", ""), "", false, true, 0},
+		{"stored text", row("anthropic", "true", "error", creditError), "", false, true, 0},
+		{"stored other error", row("anthropic", "true", "error", "other-upstream"), "", false, false, 1},
+		{"node with the text", row("gpu1", "true", "error", creditError), "", false, false, 1},
+		{"inactive with text", row("anthropic", "false", "error", creditError), "", false, true, 1},
+		{"fresh text", row("anthropic", "true", "active", ""), creditError, true, true, 0},
+		{"fresh other error", row("anthropic", "true", "credits_exhausted", ""), "other-upstream", true, false, 1},
+		{"exhausted, fresh pass", row("anthropic", "true", "credits_exhausted", ""), "", true, true, 0},
+		{"stored text, fresh pass", row("anthropic", "true", "error", creditError), "", true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, tc.conns)
+			f.t.Entry.Providers = nil
+			if tc.freshText != "" {
+				put(t, filepath.Join(f.dir, "error-text-a1"), tc.freshText, 0600)
+			}
+			got := f.m.Checks(t.Context(), f.t, DoctorInput{RunTests: tc.test})
+			credit, failing := 0, 0
+			for _, x := range got {
+				if x.Subject == "a1" && strings.Contains(x.Detail, "out of credits") {
+					credit++
+				}
+				if x.Subject == "a1" && x.Fails {
+					failing++
+				}
+			}
+			if (credit == 1) != tc.credit || credit > 1 || failing != tc.failing {
+				t.Fatalf("credit findings %d, failing %d: %+v", credit, failing, got)
+			}
+			data, _ := json.Marshal(got)
+			if strings.Contains(string(data), creditError) || strings.Contains(string(data), "other-upstream") {
+				t.Fatalf("the gateway's error text was printed: %s", data)
+			}
+		})
+	}
+}

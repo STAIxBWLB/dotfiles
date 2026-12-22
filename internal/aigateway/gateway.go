@@ -109,6 +109,10 @@ func command(ctx context.Context, env []string, bin string, args ...string) (str
 	if bin == "systemctl" || len(args) > 0 && args[0] == "backup" {
 		timeout = 5 * time.Minute
 	}
+	if bin == "security" {
+		// macOS may ask the user to approve the Keychain read.
+		timeout = 2 * time.Minute
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := osExec.CommandContext(ctx, bin, args...)
