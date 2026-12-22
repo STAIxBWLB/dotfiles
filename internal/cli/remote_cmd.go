@@ -139,35 +139,42 @@ func remoteReuseAllowed(cmd *cobra.Command) bool {
 // remoteIgnore resolves the rules a remote run steps past. It reads only the
 // relax override and the environment, so an unrelated admission key that fails
 // validation cannot block remote work.
-func remoteIgnore(store *admission.Store) (admission.IgnoreSet, string, error) {
+func remoteIgnore(store *admission.Store) (admission.IgnoreSet, string, []remote.IgnoreOrigin, error) {
 	var set admission.IgnoreSet
+	var from []remote.IgnoreOrigin
 	source := ""
 	if spec := strings.TrimSpace(os.Getenv(admission.IgnoreEnv)); spec != "" {
 		parsed, err := admission.ParseIgnoreSet(spec)
 		if err != nil {
-			return admission.IgnoreSet{}, "", fmt.Errorf("%s=%q: %w", admission.IgnoreEnv, spec, err)
+			return admission.IgnoreSet{}, "", nil, fmt.Errorf("%s=%q: %w", admission.IgnoreEnv, spec, err)
 		}
 		set = set.Union(parsed)
 		source = admission.IgnoreEnv
+		from = append(from, remote.IgnoreOrigin{Source: admission.IgnoreEnv, Set: parsed})
 	}
 	if store == nil {
-		return set, source, nil
+		return set, source, from, nil
 	}
 	override, err := store.LoadRelaxOverride(false)
 	if err != nil {
-		return set, source, err
+		return set, source, from, err
 	}
 	if override == nil {
-		return set, source, nil
+		return set, source, from, nil
 	}
 	relaxed, err := override.IgnoreSet()
 	if err != nil {
-		return set, source, err
+		return set, source, from, err
 	}
-	if relaxed.Any() && source == "" {
-		source = "dot admit relax"
+	if relaxed.Any() {
+		if source == "" {
+			source = "dot admit relax"
+		}
+		// Each source is kept with its own rules: a refusal names every
+		// source that skips a check, since clearing one leaves the other.
+		from = append(from, remote.IgnoreOrigin{Source: "dot admit relax", Set: relaxed})
 	}
-	return set.Union(relaxed), source, nil
+	return set.Union(relaxed), source, from, nil
 }
 
 func newRemoteSetupCmd() *cobra.Command {
@@ -301,7 +308,7 @@ func runRemoteRun(cmd *cobra.Command, _ []string) (err error) {
 		return err
 	}
 	hostName, _ := cmd.Flags().GetString("host")
-	ignore, source, err := remoteIgnore(deps.Store)
+	ignore, source, from, err := remoteIgnore(deps.Store)
 	if err != nil {
 		return err
 	}
@@ -318,19 +325,20 @@ func runRemoteRun(cmd *cobra.Command, _ []string) (err error) {
 	}
 	cgroup, _ := cmd.Flags().GetBool("cgroup")
 	jobErr = deps.Run(cmd.Context(), cfg, remote.RunOptions{
-		Path:      checkout,
-		HostName:  hostName,
-		Command:   command,
-		Wait:      wait,
-		Ignore:    ignore,
-		IgnoreSrc: source,
-		DryRun:    dryRun,
-		Home:      homeFor(cmd),
-		Ports:     ports,
-		Cgroup:    cgroup,
-		Inputs:    remoteInputFlags(cmd),
-		Timing:    timing,
-		Launch:    launch,
+		Path:       checkout,
+		HostName:   hostName,
+		Command:    command,
+		Wait:       wait,
+		Ignore:     ignore,
+		IgnoreSrc:  source,
+		IgnoreFrom: from,
+		DryRun:     dryRun,
+		Home:       homeFor(cmd),
+		Ports:      ports,
+		Cgroup:     cgroup,
+		Inputs:     remoteInputFlags(cmd),
+		Timing:     timing,
+		Launch:     launch,
 	})
 	return remoteDeferred(cmd, p, jobErr)
 }
@@ -562,7 +570,7 @@ func runRemoteSrc(cmd *cobra.Command, _ []string) error {
 // remoteJobFlags reads the flags every remote job shares.
 func remoteJobFlags(cmd *cobra.Command, deps remote.Deps) (remote.VerifyOptions, error) {
 	hostName, _ := cmd.Flags().GetString("host")
-	ignore, source, err := remoteIgnore(deps.Store)
+	ignore, source, from, err := remoteIgnore(deps.Store)
 	if err != nil {
 		return remote.VerifyOptions{}, err
 	}
@@ -571,7 +579,7 @@ func remoteJobFlags(cmd *cobra.Command, deps remote.Deps) (remote.VerifyOptions,
 	if wait < 0 {
 		return remote.VerifyOptions{}, fmt.Errorf("--wait must not be negative")
 	}
-	return remote.VerifyOptions{HostName: hostName, Wait: wait, Ignore: ignore, IgnoreSrc: source, DryRun: dryRun}, nil
+	return remote.VerifyOptions{HostName: hostName, Wait: wait, Ignore: ignore, IgnoreSrc: source, IgnoreFrom: from, DryRun: dryRun}, nil
 }
 
 // remoteDeferred turns a deferred job into exit 75 and passes anything else on.

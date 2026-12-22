@@ -25,6 +25,7 @@ type admitOptions struct {
 	Wait        time.Duration
 	Ignore      admission.IgnoreSet
 	IgnoreSrc   string
+	IgnoreFrom  []IgnoreOrigin
 	Timing      *Timings
 	PlannedHost *poolCandidate // Set only after the expectation matched before admission.
 }
@@ -118,7 +119,7 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 	if err := d.poolStoreError(); err != nil {
 		return poolCandidate{}, nil, err
 	}
-	if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc); err != nil {
+	if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc, opts.IgnoreFrom); err != nil {
 		return poolCandidate{}, nil, err
 	}
 	runner := d.Runner
@@ -202,30 +203,50 @@ func (d Deps) poolStoreError() error {
 	return errors.New("the admission store is unavailable, so the remote pool cannot hold its leases: run `dot admit status` to open and check the store")
 }
 
+// IgnoreOrigin is one place admission ignore rules come from: the
+// environment variable or the durable `dot admit relax` override.
+type IgnoreOrigin struct {
+	Source string
+	Set    admission.IgnoreSet
+}
+
 // poolIgnoreRefusal is the one guard pool run and verify, dry-run, plan and
 // execution all pass: the pool ranks hosts by their slots and load, so a rule
 // that skips either check refuses the pool. It names where the rule comes from
 // and how to clear it, since nothing else tells the person.
-func poolIgnoreRefusal(ignore admission.IgnoreSet, source string) error {
-	var rules []string
-	if ignore.Slot {
-		rules = append(rules, "slot")
+// Each source that skips a check is named with its own clearing command,
+// since clearing one leaves the other's rule in force.
+func poolIgnoreRefusal(ignore admission.IgnoreSet, source string, from []IgnoreOrigin) error {
+	if len(from) == 0 {
+		from = []IgnoreOrigin{{Source: source, Set: ignore}}
 	}
-	if ignore.RemoteLoad {
-		rules = append(rules, "remote-load")
+	var causes, clears []string
+	for _, origin := range from {
+		var rules []string
+		if origin.Set.Slot {
+			rules = append(rules, "slot")
+		}
+		if origin.Set.RemoteLoad {
+			rules = append(rules, "remote-load")
+		}
+		if len(rules) == 0 {
+			continue
+		}
+		name, clear := "an admission ignore rule", "drop the ignore rule"
+		switch origin.Source {
+		case admission.IgnoreEnv:
+			name, clear = "the environment variable "+admission.IgnoreEnv, "unset "+admission.IgnoreEnv
+		case "dot admit relax":
+			name, clear = "the durable override set by `dot admit relax`", "run `dot admit relax --clear`"
+		}
+		causes = append(causes, name+" skips "+strings.Join(rules, " and "))
+		clears = append(clears, clear)
 	}
-	if len(rules) == 0 {
+	if len(causes) == 0 {
 		return nil
 	}
-	from, clear := "an admission ignore rule", "drop the ignore rule"
-	switch source {
-	case admission.IgnoreEnv:
-		from, clear = "the environment variable "+admission.IgnoreEnv, "unset "+admission.IgnoreEnv
-	case "dot admit relax":
-		from, clear = "the durable override set by `dot admit relax`", "run `dot admit relax --clear`"
-	}
-	return fmt.Errorf("the remote pool needs its slot and load checks, but %s skips %s: %s, or select an explicit --host",
-		from, strings.Join(rules, " and "), clear)
+	return fmt.Errorf("the remote pool needs its slot and load checks, but %s: %s, or select an explicit --host",
+		strings.Join(causes, ", and "), strings.Join(clears, " and "))
 }
 
 // poolPathBusy keeps a path-wait deferral and names every candidate, none of

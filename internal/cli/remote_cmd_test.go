@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -210,7 +211,7 @@ func TestSizeLabel(t *testing.T) {
 // override only, so a broken unrelated admission key cannot block remote work.
 func TestRemoteIgnoreReadsTheEnvironmentAndNothingElse(t *testing.T) {
 	t.Setenv(admission.IgnoreEnv, "remote-load")
-	set, source, err := remoteIgnore(nil)
+	set, source, _, err := remoteIgnore(nil)
 	if err != nil {
 		t.Fatalf("remoteIgnore: %v", err)
 	}
@@ -222,14 +223,14 @@ func TestRemoteIgnoreReadsTheEnvironmentAndNothingElse(t *testing.T) {
 	}
 
 	t.Setenv(admission.IgnoreEnv, "all,slots")
-	if _, _, err := remoteIgnore(nil); err == nil {
+	if _, _, _, err := remoteIgnore(nil); err == nil {
 		t.Error("an unknown rule was accepted")
 	} else if !strings.Contains(err.Error(), admission.IgnoreEnv) {
 		t.Errorf("error %q does not name the variable", err)
 	}
 
 	t.Setenv(admission.IgnoreEnv, "")
-	set, source, err = remoteIgnore(nil)
+	set, source, _, err = remoteIgnore(nil)
 	if err != nil {
 		t.Fatalf("remoteIgnore: %v", err)
 	}
@@ -535,5 +536,24 @@ func TestRemoteLaunchPlanCLI(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each source keeps its own rules, so a refusal can name the one that skips a
+// check rather than whichever source was read first.
+func TestRemoteIgnoreKeepsEachSource(t *testing.T) {
+	store := admission.NewStore(t.TempDir(), nil)
+	if err := store.SaveRelaxOverride(admission.RelaxOverride{SetAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), Ignore: []string{"slot"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(admission.IgnoreEnv, "pressure")
+	set, _, from, err := remoteIgnore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.Slot || !set.Pressure || len(from) != 2 ||
+		from[0].Source != admission.IgnoreEnv || from[0].Set.Slot ||
+		from[1].Source != "dot admit relax" || !from[1].Set.Slot {
+		t.Fatalf("set %+v from %+v, want pressure from the variable and slot from the override", set, from)
 	}
 }

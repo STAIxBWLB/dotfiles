@@ -511,3 +511,32 @@ func TestPoolPathWaitExpiryReportsUnprobedHosts(t *testing.T) {
 		}
 	}
 }
+
+// With an unrelated rule in the variable and slot skipped by the durable
+// override, the refusal names the override and its clearing command, not the
+// variable, in run and --dry-run alike.
+func TestPoolIgnoreRefusalNamesEachSource(t *testing.T) {
+	from := []IgnoreOrigin{
+		{Source: admission.IgnoreEnv, Set: admission.IgnoreSet{Pressure: true}},
+		{Source: "dot admit relax", Set: admission.IgnoreSet{Slot: true}},
+	}
+	both := []IgnoreOrigin{
+		{Source: admission.IgnoreEnv, Set: admission.IgnoreSet{RemoteLoad: true}},
+		{Source: "dot admit relax", Set: admission.IgnoreSet{Slot: true}},
+	}
+	for _, dry := range []bool{true, false} {
+		f := newRunFixture(t)
+		configureFixturePool(f)
+		d := fixturePoolProbes(f.deps(), func(context.Context, string) string { return poolMetrics(0, false) })
+		err := d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, DryRun: dry,
+			Ignore: admission.IgnoreSet{Pressure: true, Slot: true}, IgnoreSrc: admission.IgnoreEnv, IgnoreFrom: from})
+		if err == nil || !strings.Contains(err.Error(), "`dot admit relax --clear`") || strings.Contains(err.Error(), "unset ") || len(f.exec.calls) != 0 {
+			t.Fatalf("dry-run=%t: %v, want the override named and the variable left out", dry, err)
+		}
+		err = d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, DryRun: dry,
+			Ignore: admission.IgnoreSet{RemoteLoad: true, Slot: true}, IgnoreSrc: admission.IgnoreEnv, IgnoreFrom: both})
+		if err == nil || !strings.Contains(err.Error(), "`dot admit relax --clear`") || !strings.Contains(err.Error(), "unset "+admission.IgnoreEnv) {
+			t.Fatalf("dry-run=%t: %v, want both sources and both clearing commands", dry, err)
+		}
+	}
+}
