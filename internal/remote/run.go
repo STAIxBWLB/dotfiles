@@ -35,7 +35,9 @@ type RunOptions struct {
 	// run is using.
 	Ignore    admission.IgnoreSet
 	IgnoreSrc string
-	DryRun    bool
+	// IgnoreFrom splits Ignore by where each rule comes from.
+	IgnoreFrom []IgnoreOrigin
+	DryRun     bool
 	// Home is the local home, so a run can refuse to mirror it.
 	Home string
 	// Ports are published on the host's loopback and forwarded to the same
@@ -97,6 +99,8 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 		if err != nil {
 			return err
 		}
+	} else if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc, opts.IgnoreFrom); err != nil {
+		return err
 	}
 	if err := cfg.RefuseRoots(path, resolveExisting(opts.Home)); err != nil {
 		return err
@@ -163,7 +167,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	}
 	var leases *Leases
 	if len(pool) > 0 {
-		options := admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, Timing: timing}
+		options := admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc, IgnoreFrom: opts.IgnoreFrom, Timing: timing}
 		if expect.id != "" {
 			planned := candidate
 			options.PlannedHost = &planned

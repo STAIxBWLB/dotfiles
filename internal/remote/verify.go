@@ -34,11 +34,13 @@ type VerifyOptions struct {
 	Wait      time.Duration
 	Ignore    admission.IgnoreSet
 	IgnoreSrc string
-	DryRun    bool
-	Home      string
-	Inputs    InputOptions
-	Timing    *Timings
-	Launch    LaunchOptions
+	// IgnoreFrom splits Ignore by where each rule comes from.
+	IgnoreFrom []IgnoreOrigin
+	DryRun     bool
+	Home       string
+	Inputs     InputOptions
+	Timing     *Timings
+	Launch     LaunchOptions
 }
 
 // verifyAuthor names the throwaway commit --dirty writes, so it needs no git
@@ -502,6 +504,8 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 		if err != nil {
 			return err
 		}
+	} else if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc, opts.IgnoreFrom); err != nil {
+		return err
 	}
 	if err := cfg.RefuseRoots(checkout, resolveExisting(opts.Home)); err != nil {
 		return err
@@ -602,7 +606,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	}
 
 	admissionOptions := admitOptions{
-		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc,
+		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc, IgnoreFrom: opts.IgnoreFrom,
 		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) }, Timing: timing,
 	}
 	attempt.host(h)

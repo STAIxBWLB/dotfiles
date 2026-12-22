@@ -409,3 +409,134 @@ func TestPoolRunsOnceOnSpareHost(t *testing.T) {
 		})
 	}
 }
+
+// One guard refuses an ignore rule for pool run and verify, dry-run and
+// execution alike, and names where the rule comes from and how to clear it.
+func TestPoolIgnoreRefusalNamesSourceEverywhere(t *testing.T) {
+	sources := map[string]string{
+		admission.IgnoreEnv: "unset " + admission.IgnoreEnv,
+		"dot admit relax":   "`dot admit relax --clear`",
+	}
+	for source, clear := range sources {
+		var messages []string
+		for _, operation := range []string{"run", "verify"} {
+			for _, dry := range []bool{true, false} {
+				var f *runFixture
+				var checkout string
+				if operation == "verify" {
+					f, checkout = verifyFixture(t)
+				} else {
+					f = newRunFixture(t)
+					checkout = f.checkout
+				}
+				configureFixturePool(f)
+				d := f.deps()
+				if operation == "verify" {
+					d = f.verifyDeps()
+				}
+				d = fixturePoolProbes(d, func(context.Context, string) string { return poolMetrics(0, false) })
+				ignore := admission.IgnoreSet{Slot: true}
+				var err error
+				if operation == "verify" {
+					err = d.Verify(t.Context(), f.cfg, VerifyOptions{Path: checkout, Command: []string{"x"}, DryRun: dry, Ignore: ignore, IgnoreSrc: source})
+				} else {
+					err = d.Run(t.Context(), f.cfg, RunOptions{Path: checkout, Command: []string{"x"}, DryRun: dry, Ignore: ignore, IgnoreSrc: source})
+				}
+				var deferred *Deferred
+				if err == nil || errors.As(err, &deferred) || !strings.Contains(err.Error(), clear) || len(f.exec.calls) != 0 || len(f.leases()) != 0 {
+					t.Fatalf("%s dry-run=%t source %s: %v, calls %v, leases %+v", operation, dry, source, err, f.exec.calls, f.leases())
+				}
+				messages = append(messages, err.Error())
+			}
+		}
+		for _, message := range messages[1:] {
+			if message != messages[0] {
+				t.Errorf("refusals differ for %s: %q vs %q", source, messages[0], message)
+			}
+		}
+	}
+}
+
+func TestPoolStoreErrorKeepsCause(t *testing.T) {
+	f := newRunFixture(t)
+	hosts := configureFixturePool(f)
+	d := f.deps()
+	d.Store, d.StoreErr = nil, errors.New("fixture: state directory is read-only")
+	_, _, err := d.admitPool(t.Context(), f.cfg, hosts, f.checkout, "repo", false, admitOptions{})
+	_, reportErr := d.poolReports(t.Context(), f.cfg, hosts, "repo", false)
+	for _, err := range []error{err, reportErr} {
+		if err == nil || !strings.Contains(err.Error(), "state directory is read-only") {
+			t.Errorf("store error = %v, want its cause", err)
+		}
+	}
+}
+
+func TestPoolBudgetExpiryKeepsHostReasons(t *testing.T) {
+	f := newRunFixture(t)
+	hosts := configureFixturePool(f)
+	d := fixturePoolProbes(f.deps(), func(ctx context.Context, host string) string {
+		if host == "beta" {
+			<-ctx.Done()
+			return ""
+		}
+		return poolMetrics(1, false)
+	})
+	_, _, err := d.admitPool(t.Context(), f.cfg, hosts, f.checkout, "repo", false, admitOptions{Wait: 150 * time.Millisecond})
+	var deferred *Deferred
+	if !errors.As(err, &deferred) || !strings.Contains(err.Error(), "alpha: ") || !strings.Contains(err.Error(), "beta: ") || len(f.leases()) != 0 {
+		t.Fatalf("mid-probe expiry = %v, want exit-75 deferral naming each host, leases %+v", err, f.leases())
+	}
+}
+
+func TestPoolPathWaitExpiryReportsUnprobedHosts(t *testing.T) {
+	f := newRunFixture(t)
+	hosts := configureFixturePool(f)
+	other := selfLease(t, f.checkout)
+	other.PID++
+	held, err := AcquirePath(t.Context(), f.store, other, Host{}, f.checkout, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	probed := false
+	d := fixturePoolProbes(f.deps(), func(context.Context, string) string { probed = true; return poolMetrics(0, false) })
+	_, _, err = d.admitPool(t.Context(), f.cfg, hosts, f.checkout, "repo", false, admitOptions{Wait: 100 * time.Millisecond})
+	var deferred *Deferred
+	if !errors.As(err, &deferred) || probed {
+		t.Fatalf("path wait expiry = %v (probed %t), want exit-75 deferral before any probe", err, probed)
+	}
+	for _, h := range hosts {
+		if !strings.Contains(err.Error(), h.Name+": not probed, the checkout path stayed busy") {
+			t.Errorf("deferral %q does not report %s as unprobed", err, h.Name)
+		}
+	}
+}
+
+// With an unrelated rule in the variable and slot skipped by the durable
+// override, the refusal names the override and its clearing command, not the
+// variable, in run and --dry-run alike.
+func TestPoolIgnoreRefusalNamesEachSource(t *testing.T) {
+	from := []IgnoreOrigin{
+		{Source: admission.IgnoreEnv, Set: admission.IgnoreSet{Pressure: true}},
+		{Source: "dot admit relax", Set: admission.IgnoreSet{Slot: true}},
+	}
+	both := []IgnoreOrigin{
+		{Source: admission.IgnoreEnv, Set: admission.IgnoreSet{RemoteLoad: true}},
+		{Source: "dot admit relax", Set: admission.IgnoreSet{Slot: true}},
+	}
+	for _, dry := range []bool{true, false} {
+		f := newRunFixture(t)
+		configureFixturePool(f)
+		d := fixturePoolProbes(f.deps(), func(context.Context, string) string { return poolMetrics(0, false) })
+		err := d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, DryRun: dry,
+			Ignore: admission.IgnoreSet{Pressure: true, Slot: true}, IgnoreSrc: admission.IgnoreEnv, IgnoreFrom: from})
+		if err == nil || !strings.Contains(err.Error(), "`dot admit relax --clear`") || strings.Contains(err.Error(), "unset ") || len(f.exec.calls) != 0 {
+			t.Fatalf("dry-run=%t: %v, want the override named and the variable left out", dry, err)
+		}
+		err = d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, DryRun: dry,
+			Ignore: admission.IgnoreSet{RemoteLoad: true, Slot: true}, IgnoreSrc: admission.IgnoreEnv, IgnoreFrom: both})
+		if err == nil || !strings.Contains(err.Error(), "`dot admit relax --clear`") || !strings.Contains(err.Error(), "unset "+admission.IgnoreEnv) {
+			t.Fatalf("dry-run=%t: %v, want both sources and both clearing commands", dry, err)
+		}
+	}
+}
