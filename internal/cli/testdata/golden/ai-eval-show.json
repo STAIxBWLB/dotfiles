@@ -1,0 +1,1 @@
+{"schema":"dot.ai.eval.show/v1","runs":[{"id":"fixture-run","cache_state":"cold","config":{"requested_model":"lab/fixture"},"cases":[{"id":"fixture-case","kind":"service","status":"missing"}],"provenance":{"source_name":"fixture.json","imported_at":"2026-01-01T00:00:00Z"},"checksum":"sha256:9d359d8d00962f2c614fcdeaba4ded0f868ff3a222bd1a5ed63ceb7646bfc64a","incomplete":true}]}

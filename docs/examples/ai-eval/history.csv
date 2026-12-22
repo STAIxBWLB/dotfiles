@@ -1,0 +1,3 @@
+schema,run_id,cache_state,config.requested_model,config.scenario,case_id,kind,status,wall_seconds
+dot.ai.eval/v1,lab-warm,warm,lab/candidate,isolated,first-request,service,pass,0.75
+dot.ai.eval/v1,lab-warm,warm,lab/candidate,isolated,second-request,service,missing,
