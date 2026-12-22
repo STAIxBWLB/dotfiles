@@ -80,11 +80,9 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 	if !labeled {
 		return nil
 	}
-	// Another run may have set the label since the first check.
-	if err := checkProviderLabel(ctx, opts, key, entry.Location); err != nil {
-		return fmt.Errorf("the provider was added, but its location label was not set: %w", err)
-	}
-	if _, err := aimodels.ManageLabels(ctx, opts, nil, aimodels.LabelEdit{Action: "set", Key: key, Fields: map[string]string{"location": entry.Location}}); err != nil {
+	// Another run may have set the label since the first check; KeepLocation
+	// checks again under the label lock.
+	if _, err := aimodels.ManageLabels(ctx, opts, nil, aimodels.LabelEdit{Action: "set", Key: key, Fields: map[string]string{"location": entry.Location}, KeepLocation: true}); err != nil {
 		return fmt.Errorf("the provider was added, but its location label was not set: %s", modelCell(err.Error()))
 	}
 	p.Line("Location label for %s: %s", key, modelCell(entry.Location))

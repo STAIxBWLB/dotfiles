@@ -169,6 +169,9 @@ type LabelEdit struct {
 	Action, Key string
 	Fields      map[string]string
 	DryRun      bool
+	// KeepLocation makes set refuse when the key already has a different
+	// location. The check runs on the map as reread under the lock.
+	KeepLocation bool
 }
 
 type LabelRow struct {
@@ -243,6 +246,9 @@ func ManageLabels(ctx context.Context, opts Options, agents []Agent, edit LabelE
 	var changed bool
 	switch edit.Action {
 	case "set", "unset":
+		if held, want := m.values[edit.Key][fieldLocation], edit.Fields[fieldLocation]; edit.KeepLocation && edit.Action == "set" && held != "" && want != "" && held != want {
+			return result, fmt.Errorf("the location map already labels key %q as %q, not %q. Change the map with dot ai models labels set, or use the location it has", edit.Key, held, want)
+		}
 		var err error
 		changed, err = m.edit(edit.Key, edit.Fields, edit.Action == "unset")
 		if err != nil {

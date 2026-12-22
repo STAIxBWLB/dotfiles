@@ -26,6 +26,7 @@ type providerGateway struct {
 	seen      []string
 	echo      int    // answer a create or rotate with this status and the body
 	testError string // error text of every connection test
+	onTest    func() // runs during a connection test
 }
 
 // newProviderGateway serves the fake for the fixture home, with one
@@ -124,6 +125,9 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		emit(map[string]any{"connection": row})
 	case isConn && isTest:
+		if g.onTest != nil {
+			g.onTest()
+		}
 		for _, row := range g.conns {
 			if row["id"] != id {
 				continue
@@ -321,6 +325,21 @@ func TestAIGatewayProviderLocation(t *testing.T) {
 	writeCLITestFile(t, filepath.Join(home, ".local", "share", "dotfiles", "ai", "models.json"), string(state))
 	if got := report(); got.Location != "OpenAI API credits" {
 		t.Fatalf("the agent must show the label: %+v", got)
+	}
+}
+
+func TestAIGatewayProviderAddKeepsConcurrentLabel(t *testing.T) {
+	home := t.TempDir()
+	g := newProviderGateway(t, home, "          location: Mine\n")
+	g.enroll(t, home, "127.0.0.1")
+	locations := filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")
+	g.onTest = func() { _ = os.WriteFile(locations, []byte("locations:\n  openai: Elsewhere\n"), 0o600) }
+	out, err := providerRun("add", "openai-credits")
+	if err == nil || !strings.Contains(out, "the provider was added, but its location label was not set") || !strings.Contains(out, "Elsewhere") {
+		t.Fatalf("a label set during add must be reported: %v %s", err, out)
+	}
+	if data, _ := os.ReadFile(locations); string(data) != "locations:\n  openai: Elsewhere\n" {
+		t.Fatalf("the other label must survive: %s", data)
 	}
 }
 
