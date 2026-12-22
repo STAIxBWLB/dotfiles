@@ -540,3 +540,54 @@ func TestPoolIgnoreRefusalNamesEachSource(t *testing.T) {
 		}
 	}
 }
+
+// With --expect-plan admission tries the planned host only, so both pool
+// deferrals name that host and no other; without a plan they keep naming
+// every host. run and verify share admitPool, told apart by verify.
+func TestPoolPlannedDeferralsNameThePlannedHost(t *testing.T) {
+	for _, verify := range []bool{false, true} {
+		for _, planned := range []bool{false, true} {
+			name := fmt.Sprintf("verify=%t/planned=%t", verify, planned)
+			options := func(hosts []Host, wait time.Duration) admitOptions {
+				opts := admitOptions{Wait: wait}
+				if planned {
+					opts.PlannedHost = &poolCandidate{host: hosts[1]}
+				}
+				return opts
+			}
+			check := func(err error, what string) {
+				t.Helper()
+				var deferred *Deferred
+				if !errors.As(err, &deferred) {
+					t.Fatalf("%s %s: %v, want an exit-75 deferral", name, what, err)
+				}
+				if !strings.Contains(err.Error(), "beta: ") || strings.Contains(err.Error(), "alpha: ") == planned {
+					t.Errorf("%s %s names the wrong hosts: %v", name, what, err)
+				}
+			}
+
+			f := newRunFixture(t)
+			hosts := configureFixturePool(f)
+			other := selfLease(t, f.checkout)
+			other.PID++
+			held, err := AcquirePath(t.Context(), f.store, other, Host{}, f.checkout, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := fixturePoolProbes(f.deps(), func(context.Context, string) string { return poolMetrics(0, false) })
+			_, _, err = d.admitPool(t.Context(), f.cfg, hosts, f.checkout, "repo", verify, options(hosts, 50*time.Millisecond))
+			check(err, "path wait")
+			_ = held.Release()
+
+			d = fixturePoolProbes(f.deps(), func(ctx context.Context, host string) string {
+				if host == "beta" {
+					<-ctx.Done()
+					return ""
+				}
+				return poolMetrics(1, false)
+			})
+			_, _, err = d.admitPool(t.Context(), f.cfg, hosts, f.checkout, "repo", verify, options(hosts, 150*time.Millisecond))
+			check(err, "wait budget")
+		}
+	}
+}

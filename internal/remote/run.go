@@ -115,7 +115,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	}
 	var candidate poolCandidate
 	if len(pool) > 0 && expect.id == "" && (opts.DryRun || opts.Launch.Plan) {
-		candidate, err = d.previewPool(ctx, cfg, pool, path, rel, false, timing)
+		candidate, err = d.previewPool(ctx, cfg, pool, path, rel, false, opts.Launch.Plan, timing)
 		if err != nil {
 			return err
 		}
@@ -140,6 +140,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 			return err
 		}
 		if opts.Launch.Plan {
+			if candidate.State == "busy" {
+				plan.Busy = candidate.Reason
+			}
 			return plan.write(d.out())
 		}
 		attempt.host(h)
