@@ -205,17 +205,15 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
+	const artifact = "model profile export"
 	if dryRun {
-		if err := aieval.CheckExportPath(output); err != nil {
-			return fmt.Errorf("cannot write the model profile export: %w", err)
+		if err := aieval.CheckExportPath(output, artifact); err != nil {
+			return err
 		}
 		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Would write model profiles to %s\n", evalCell(output))
 		return err
 	}
-	if err := aieval.WriteExport(output, data); err != nil {
-		return fmt.Errorf("cannot write the model profile export: %w", err)
-	}
-	return nil
+	return aieval.WriteExportAs(output, data, artifact)
 }
 
 func profileListText(values []string) string {
@@ -342,7 +340,14 @@ func observationValue(o aiprofiles.Observation) string {
 	if o.Value == nil {
 		return "missing"
 	}
-	return fmt.Sprintf("%v", *o.Value)
+	value := fmt.Sprintf("%v", *o.Value)
+	if o.Cases != nil {
+		value += " cases " + intPtrText(o.Cases)
+	}
+	if o.Passed != nil {
+		value += " passed " + intPtrText(o.Passed)
+	}
+	return value
 }
 
 func evidenceText(e aiprofiles.Evidence) string {

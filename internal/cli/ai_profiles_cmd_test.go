@@ -398,3 +398,40 @@ func TestAIModelProfileShowWriteFailure(t *testing.T) {
 		t.Fatal("show ignored write failure")
 	}
 }
+
+func TestAIModelProfileShowObservationCounts(t *testing.T) {
+	home, input := profilesFixtureInput(t)
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[{"id":"sample","model":"fixture","observations":[
+		{"metric":"wall_seconds","value":2.5,"cases":10,"passed":7,"state":"simulated"},
+		{"metric":"latency_seconds","value":1,"cases":5,"state":"simulated"},
+		{"metric":"tested_context_tokens","value":64,"passed":0,"state":"simulated"},
+		{"metric":"memory_available_bytes","value":128,"state":"simulated"}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "show", "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"wall_seconds: 2.5 cases 10 passed 7 state", "latency_seconds: 1 cases 5 state",
+		"tested_context_tokens: 64 passed 0 state", "memory_available_bytes: 128 state"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing observation %q", want)
+		}
+	}
+}
+
+func TestAIModelProfileExportErrorNames(t *testing.T) {
+	home, input := profilesStoredFixture(t)
+	for _, flags := range [][]string{nil, {"--dry-run"}} {
+		args := []string{"--home", home, "ai", "models", "profiles", "export", "--output", input}
+		_, _, err := runDotForTest(append(args, flags...)...)
+		if err == nil || !strings.Contains(err.Error(), "model profile export already exists") || strings.Contains(err.Error(), "evaluation") {
+			t.Errorf("profile export %v: %v", flags, err)
+		}
+	}
+	_, _, err := runDotForTest("--home", home, "ai", "eval", "export", "--output", input)
+	if err == nil || err.Error() != "evaluation output already exists. Choose a new --output path" {
+		t.Errorf("evaluation error changed: %v", err)
+	}
+}

@@ -98,36 +98,41 @@ func (r Run) Aggregate(total Total) bool {
 }
 
 // CheckExportPath checks for an existing destination without creating a file.
-func CheckExportPath(path string) error {
+func CheckExportPath(path, artifact string) error {
 	if _, err := os.Lstat(path); err == nil {
-		return errors.New("evaluation output already exists. Choose a new --output path")
+		return errors.New(artifact + " already exists. Choose a new --output path")
 	} else if !os.IsNotExist(err) {
-		return errors.New("cannot inspect evaluation output. Check its parent directory and permissions")
+		return errors.New("cannot inspect " + artifact + ". Check its parent directory and permissions")
 	}
 	return nil
 }
 
-// WriteExport publishes the completed document exclusively. Link makes the
-// existence check atomic with publication, including against dangling links.
+// WriteExport publishes an evaluation document exclusively.
 func WriteExport(path string, data []byte) error {
-	if err := CheckExportPath(path); err != nil {
+	return WriteExportAs(path, data, "evaluation output")
+}
+
+// WriteExportAs names the artifact in errors. Link makes the existence
+// check atomic with publication, including against dangling links.
+func WriteExportAs(path string, data []byte, artifact string) error {
+	if err := CheckExportPath(path, artifact); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".dot-eval-*")
 	if err != nil {
-		return errors.New("cannot prepare evaluation output. Check its parent directory and permissions")
+		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil {
-		return errors.New("cannot write evaluation output. Check disk space and permissions")
+		return errors.New("cannot write " + artifact + ". Check disk space and permissions")
 	}
 	if err := os.Link(tmp.Name(), path); err != nil {
 		if os.IsExist(err) {
-			return errors.New("evaluation output already exists. Choose a new --output path")
+			return errors.New(artifact + " already exists. Choose a new --output path")
 		}
-		return errors.New("cannot publish evaluation output. Check the output directory or omit --output to use stdout")
+		return errors.New("cannot publish " + artifact + ". Check the output directory or omit --output to use stdout")
 	}
 	return nil
 }
