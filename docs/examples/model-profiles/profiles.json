@@ -18,6 +18,8 @@
         "tools": true,
         "streaming": true
       },
+      "routes": [{"gateway": "lab", "model": "example/model-a-gpu0", "fallback": "none"}],
+      "roles": [{"task": "coding", "role": "primary"}],
       "judgments": [
         {
           "task": "coding",
@@ -62,6 +64,8 @@
         "tools": true,
         "streaming": true
       },
+      "routes": [{"gateway": "lab", "model": "example/model-a-gpu1", "fallback": "none"}],
+      "roles": [{"task": "coding", "role": "fallback", "order": 1}],
       "judgments": [
         {
           "task": "long-context",

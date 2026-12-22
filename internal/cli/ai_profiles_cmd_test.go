@@ -504,3 +504,69 @@ func TestAIModelProfileMissingBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestAIModelProfilesSet(t *testing.T) {
+	home, _ := profilesStoredFixture(t)
+	run := func(args ...string) (string, string, error) {
+		return runDotForTest(append([]string{"--home", home, "ai", "models", "profiles"}, args...)...)
+	}
+	before := snapshotTree(t, home)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"unknown", "--new-id", "c"}, "unknown"},
+		{[]string{"lab-a"}, "--new-id"},
+		{[]string{"lab-a", "--new-id", "lab-b"}, "in use"},
+		{[]string{"lab-a", "--new-id", "new"}, "no changes"},
+		{[]string{"lab-a", "--new-id", "new", "--clear-routes"}, "no changes"},
+		{[]string{"lab-a", "--new-id", "new", "--clear-routes", "--route", "gateway=g,model=m"}, "--clear-routes"},
+		{[]string{"lab-a", "--new-id", "new", "--clear-roles", "--role", "task=coding,role=primary"}, "--clear-roles"},
+		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,model=m,extra"}, "export and import"},
+		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,model=m,restricted=yes"}, "true or false"},
+		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,gateway=h,model=m"}, "each key once"},
+		{[]string{"lab-a", "--new-id", "new", "--route", "gateway=g,model=sk-1234567890abcdef123456"}, "credential"},
+		{[]string{"lab-a", "--new-id", "new", "--role", "task=review,role=fallback,order=x"}, "integer"},
+		{[]string{"lab-a", "--new-id", "new", "--role", "task=review,role=primary", "--role", "task=review,role=primary"}, "one --role"},
+		{[]string{"lab-a", "--new-id", "new", "--judgment", "task=review,fit=suitable"}, "--reason"},
+		{[]string{"lab-a", "--new-id", "new", "--reason", "note"}, "--judgment"},
+		{[]string{"lab-a", "--new-id", "new", "--judgment", "task=review,fit=invalid", "--reason", "note"}, "fit"},
+	} {
+		out, stderr, err := run(append([]string{"set", "--json"}, tc.args...)...)
+		var r aiprofiles.SetReport
+		if err == nil || json.Unmarshal([]byte(out), &r) != nil || r.Outcome != "refused" || !strings.Contains(r.Reason, tc.want) || strings.Contains(out+stderr, "123456") {
+			t.Errorf("want %s: %s %v", tc.want, out, err)
+		}
+	}
+	args := []string{"set", "lab-a", "--new-id", "next", "--route", "gateway=g,model=a\nb,fallback=none", "--role", "task=coding,role=fallback,order=2", "--judgment", "task=coding,fit=preferred", "--reason", "new"}
+	if out, _, err := run(append(args, "--dry-run")...); err != nil || !strings.Contains(out, "Dry run") {
+		t.Fatalf("dry run: %s %v", out, err)
+	}
+	if snapshotTree(t, home) != before {
+		t.Fatal("dry run or refusal wrote to home")
+	}
+	if out, _, err := run(args...); err != nil || !strings.Contains(out, "Stored next") {
+		t.Fatalf("set: %s %v", out, err)
+	}
+	for _, cmd := range [][]string{{"list"}, {"show", "next"}} {
+		out, _, err := run(cmd...)
+		if err != nil || !strings.Contains(out, "gateway g, model a b [shown altered], fallback none, restricted false") || !strings.Contains(out, "coding fallback, order 2") {
+			t.Fatalf("%v: %s %v", cmd, out, err)
+		}
+		out, _, err = run(append(cmd, "--json")...)
+		if err != nil || !strings.Contains(out, `"routes":[`) || !strings.Contains(out, `"roles":[`) {
+			t.Fatalf("%v json: %s %v", cmd, out, err)
+		}
+	}
+}
+
+func TestAIModelProfilesEmptyImport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	input := filepath.Join(t.TempDir(), "empty.json")
+	writeCLITestFile(t, input, `{"schema":"dot.ai.profiles/v1","profiles":[]}`)
+	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", input)
+	if err != nil || strings.Count(out, "\n") != 1 || !strings.Contains(out, "catalog unchanged") {
+		t.Fatalf("%q %v", out, err)
+	}
+}

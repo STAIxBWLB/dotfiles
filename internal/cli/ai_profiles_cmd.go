@@ -17,9 +17,9 @@ import (
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "profiles",
-		Short: "Import, list, show and export host-local model profiles",
+		Short: "Import, set, list, show and export host-local model profiles",
 		Long: `Model profiles record what was known about a model on a variant:
-declared capabilities, judgments, observations and limitations.
+routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
 offline and read no agent configuration.`,
 	}
@@ -58,8 +58,59 @@ offline and read no agent configuration.`,
 		RunE:    runAIModelProfileExport,
 	}
 	export.Flags().String("output", "", "write a new owner-only file instead of stdout")
-	group.AddCommand(importCmd, list, show, export)
+	group.AddCommand(importCmd, newAIProfilesSetCmd(), list, show, export)
 	return group
+}
+
+func newAIProfilesSetCmd() *cobra.Command {
+	var opts aiprofiles.SetOptions
+	var judgment, reason string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "set <profile-id> --new-id <new-id>",
+		Short: "Store a changed copy that supersedes a current profile",
+		Long: `Copy a current profile under a new ID. Replace all routes, update roles
+by task or append a judgment dated today in UTC. The original remains
+available. For model IDs containing commas use export and import.`,
+		Example: "dot ai models profiles set lab-a --new-id lab-a-v2 --role task=coding,role=primary",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("judgment") {
+				opts.Judgment = &judgment
+			}
+			if cmd.Flags().Changed("reason") {
+				opts.Reason = &reason
+			}
+			result, err := aiModelProfileCatalog(cmd).Set(args[0], opts)
+			w := cmd.OutOrStdout()
+			var writeErr error
+			switch {
+			case asJSON:
+				writeErr = json.NewEncoder(w).Encode(result)
+			case err != nil:
+				_, writeErr = fmt.Fprintf(w, "refused: %s\n", evalCell(result.Reason))
+			case opts.DryRun:
+				_, writeErr = fmt.Fprintf(w, "Dry run: would store %s superseding %s. Catalog unchanged.\n", result.ID, result.Supersedes)
+			default:
+				_, writeErr = fmt.Fprintf(w, "Stored %s superseding %s.\n", result.ID, result.Supersedes)
+			}
+			if writeErr != nil {
+				return errors.New("cannot write the model profile set report. Check the output destination")
+			}
+			return err
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&opts.NewID, "new-id", "", "new profile ID (required)")
+	f.StringArrayVar(&opts.Routes, "route", nil, "replace routes with gateway=NAME,model=ID[,fallback=none|local|any][,restricted=true|false] (repeatable)")
+	f.StringArrayVar(&opts.Roles, "role", nil, "set task=TASK,role=primary or task=TASK,role=fallback,order=N (repeatable)")
+	f.BoolVar(&opts.ClearRoutes, "clear-routes", false, "remove all routes")
+	f.BoolVar(&opts.ClearRoles, "clear-roles", false, "remove all roles")
+	f.StringVar(&judgment, "judgment", "", "append task=TASK,fit=FIT with --reason")
+	f.StringVar(&reason, "reason", "", "reason for the new judgment")
+	f.BoolVar(&opts.DryRun, "dry-run", false, "report the outcome without writing the catalog")
+	f.BoolVar(&asJSON, "json", false, "emit a dot.ai.profiles.set/v1 JSON report")
+	return cmd
 }
 
 func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
@@ -84,6 +135,10 @@ func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
 }
 
 func printAIModelProfileImport(w io.Writer, result aiprofiles.ImportResult) error {
+	if result.Outcome == "applied" && len(result.Profiles) == 0 {
+		_, err := fmt.Fprintln(w, "No profiles in the file. Model profile catalog unchanged.")
+		return err
+	}
 	if result.DryRun {
 		if _, err := fmt.Fprintln(w, "Dry run: model profile catalog was not written."); err != nil {
 			return err
@@ -227,6 +282,21 @@ func profileListText(values []string) string {
 	return strings.Join(cells, ", ")
 }
 
+func profileRoutingText(p aiprofiles.Profile) string {
+	var b strings.Builder
+	for _, r := range p.Routes {
+		fmt.Fprintf(&b, "  route: gateway %s, model %s, fallback %s, restricted %t\n", evalCell(r.Gateway), evalCell(r.Model), evalCell(r.Fallback), r.Restricted)
+	}
+	for _, r := range p.Roles {
+		fmt.Fprintf(&b, "  role: %s %s", evalCell(r.Task), evalCell(r.Role))
+		if r.Order != nil {
+			fmt.Fprintf(&b, ", order %d", *r.Order)
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func printAIModelProfileList(w io.Writer, reported []aiprofiles.ReportedProfile) error {
 	if len(reported) == 0 {
 		_, err := fmt.Fprintln(w, "No model profiles in the catalog.")
@@ -237,8 +307,8 @@ func printAIModelProfileList(w io.Writer, reported []aiprofiles.ReportedProfile)
 		if !p.Current {
 			status = "superseded"
 		}
-		if _, err := fmt.Fprintf(w, "%s\tmodel %s\taliases %s\t%s\t%d judgments, %d observations\n",
-			evalCell(p.ID), evalCell(p.Model), profileListText(p.Aliases), status, len(p.Judgments), len(p.Observations)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\tmodel %s\taliases %s\t%s\t%d judgments, %d observations\n%s",
+			evalCell(p.ID), evalCell(p.Model), profileListText(p.Aliases), status, len(p.Judgments), len(p.Observations), profileRoutingText(p.Profile)); err != nil {
 			return err
 		}
 	}
@@ -281,7 +351,7 @@ func printAIModelProfileShow(dst io.Writer, reported []aiprofiles.ReportedProfil
 			intPtrText(p.Declared.MaxOutputTokens))
 	}
 	fmt.Fprint(w, variantLine())
-	fmt.Fprint(w, declaredLine())
+	fmt.Fprint(w, declaredLine(), profileRoutingText(p.Profile))
 	if len(p.Judgments) == 0 {
 		fmt.Fprintln(w, "judgments: missing")
 	} else {
