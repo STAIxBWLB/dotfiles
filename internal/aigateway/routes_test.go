@@ -366,7 +366,17 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 					list = append(list, row)
 				}
 			}
-			emit(map[string]any{"models": list})
+			// 3.8.55 also returns hiddenModelsByProvider (getHiddenModelsByProvider);
+			// hidden.json sets it, "hidden-absent" drops the field.
+			out := map[string]any{"models": list}
+			if _, err := os.Stat(filepath.Join(dir, "hidden-absent")); err != nil {
+				hidden := read("hidden.json")
+				if hidden == nil {
+					hidden = map[string]any{}
+				}
+				out["hiddenModelsByProvider"] = hidden
+			}
+			emit(out)
 		case r.Method == "POST" && path == "/api/provider-models":
 			list, _ := read("manual.json").([]any)
 			if !frozen() {
@@ -978,17 +988,18 @@ func TestDoctorJudgesFreshOutcomeNotStoredStatus(t *testing.T) {
 	}
 }
 
-func TestDoctorFailsInactiveConnectionAndListsCombos(t *testing.T) {
+func TestDoctorFailsInactiveConnectionAndJudgesCombos(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"},{"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
 	if !hasFailing(got, "connection", "conn2", "inactive") {
 		t.Fatalf("an inactive connection fails doctor: %+v", got)
 	}
+	// coding's first target g1/qwen runs on active conn1; conn2 is second.
 	if slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "combo" && x.Fails }) || !slices.ContainsFunc(got, func(x Finding) bool {
-		return x.Check == "combo" && x.Subject == "coding" && strings.Contains(x.Detail, "g1/qwen, g2/qwen")
+		return x.Check == "combo" && x.Subject == "coding" && strings.Contains(x.Detail, "first target g1/qwen")
 	}) {
-		t.Fatalf("combos are listed with their targets and never fail: %+v", got)
+		t.Fatalf("combos are judged by their first target only: %+v", got)
 	}
 }
 

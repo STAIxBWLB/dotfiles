@@ -1,0 +1,147 @@
+package aigateway
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// comboFinding returns the combo finding for name.
+func comboFinding(got []Finding, name string) (Finding, bool) {
+	i := slices.IndexFunc(got, func(f Finding) bool { return f.Check == "combo" && f.Subject == name })
+	if i < 0 {
+		return Finding{}, false
+	}
+	return got[i], true
+}
+
+// comboCase runs doctor with combos and connections and returns the
+// finding for combo "x".
+func comboCase(t *testing.T, combos, conns string, setup func(dir string)) Finding {
+	t.Helper()
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), combos, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
+	if setup != nil {
+		setup(f.dir)
+	}
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	x, ok := comboFinding(got, "x")
+	if !ok {
+		t.Fatalf("no finding for combo x: %+v", got)
+	}
+	return x
+}
+
+const (
+	okConns     = `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"conn2","provider":"gpu2","isActive":true,"testStatus":"active"}]`
+	firstFails  = `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error"},{"id":"conn2","provider":"gpu2","isActive":true,"testStatus":"active"}]`
+	secondFails = `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"conn2","provider":"gpu2","isActive":true,"testStatus":"error"}]`
+)
+
+func TestComboFirstPriorityFailingFirstStepFails(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","strategy":"priority","models":["g1/qwen","g2/qwen"]}]`, firstFails, nil)
+	if !x.Fails || !strings.Contains(x.Detail, "g1/qwen") || !strings.Contains(x.Detail, "conn1") {
+		t.Fatalf("a failing first step fails doctor: %+v", x)
+	}
+	x = comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, secondFails, nil)
+	if x.Fails || strings.Contains(strings.ToLower(x.Detail), "passed") {
+		t.Fatalf("only the first target is judged, and stored status never reads as a pass: %+v", x)
+	}
+}
+
+func TestComboFirstSkipsHiddenStep(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, secondFails, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"]}`, 0600)
+	})
+	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
+		t.Fatalf("a hidden first step is skipped: %+v", x)
+	}
+}
+
+func TestComboFirstUndeterminedWithoutHiddenList(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, firstFails, func(dir string) {
+		put(t, filepath.Join(dir, "hidden-absent"), "", 0600)
+	})
+	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, "hidden-model list") {
+		t.Fatalf("without the hidden list the combo is undetermined: %+v", x)
+	}
+}
+
+func TestComboFirstScheduleAndStrategyUndetermined(t *testing.T) {
+	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
+	for _, combos := range []string{
+		`[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":` + sched + `},"g2/qwen"]}]`,
+		`[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}]`,
+		`[{"id":"c","name":"x","strategy":"weighted","models":["g1/qwen","g2/qwen"]}]`,
+		`[{"id":"c","name":"x","models":["g1/*"]}]`,
+	} {
+		x := comboCase(t, combos, firstFails, nil)
+		if x.Fails || !strings.Contains(x.Detail, "undetermined") {
+			t.Fatalf("%s: undetermined, not judged: %+v", combos, x)
+		}
+	}
+	// An unknown strategy is priority (normalizeRoutingStrategy).
+	if x := comboCase(t, `[{"id":"c","name":"x","strategy":" Bogus ","models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
+		t.Fatalf("an unknown strategy runs as priority: %+v", x)
+	}
+}
+
+func TestComboFirstCompositeTiers(t *testing.T) {
+	steps := `[{"id":"a","model":"g1/qwen"},{"id":"b","model":"g2/qwen"}]`
+	cases := []struct {
+		name, tiers, conns string
+		fails, undetermined bool
+		first          string
+	}{
+		{"default tier set", `{"defaultTier":"slow","tiers":{"fast":{"stepId":"a"},"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
+		{"keys with spaces", `{"defaultTier":" slow ","tiers":{" fast ":{"stepId":" a "}," slow ":{"stepId":" b "}}}`, secondFails, true, false, "g2/qwen"},
+		{"default step fails while array first passes", `{"defaultTier":"slow","tiers":{"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
+		{"default tier missing", `{"defaultTier":"gone","tiers":{"fast":{"stepId":"a"},"slow":{"stepId":"b"}}}`, okConns, false, true, ""},
+		{"default tier missing, one tier", `{"defaultTier":"gone","tiers":{"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
+		{"empty tier", `{"defaultTier":"slow","tiers":{"slow":{"stepId":"  "}}}`, firstFails, true, false, "g1/qwen"},
+	}
+	for _, c := range cases {
+		x := comboCase(t, `[{"id":"c","name":"x","models":`+steps+`,"config":{"compositeTiers":`+c.tiers+`}}]`, c.conns, nil)
+		if x.Fails != c.fails || strings.Contains(x.Detail, "undetermined") != c.undetermined || !strings.Contains(x.Detail, c.first) {
+			t.Errorf("%s: %+v", c.name, x)
+		}
+	}
+}
+
+func TestComboFirstNestedAndInvalid(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["inner","g2/qwen"]},{"id":"d","name":"inner","models":["g1/qwen"]}]`, firstFails, nil)
+	if !x.Fails || !strings.Contains(x.Detail, "g1/qwen") {
+		t.Fatalf("a nested combo's first step is the first target: %+v", x)
+	}
+	x = comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":null}]}]`, okConns, nil)
+	if !x.Fails || !strings.Contains(x.Detail, "invalid") {
+		t.Fatalf("a combo with no usable step is invalid: %+v", x)
+	}
+}
+
+func TestComboFirstPinnedConnection(t *testing.T) {
+	conns := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"bad","provider":"gpu1","isActive":false}]`
+	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","connectionId":"conn1"}]}]`, conns, nil); x.Fails {
+		t.Fatalf("a pinned step is judged by its pinned connection only: %+v", x)
+	}
+	if x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, conns, nil); !x.Fails || !strings.Contains(x.Detail, "bad is inactive") {
+		t.Fatalf("an unpinned step is judged by every connection of its provider: %+v", x)
+	}
+}
+
+func TestComboClaimStatedOnce(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	n := 0
+	for _, x := range got {
+		if strings.Contains(x.Detail, "fresh text chat request") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the claim is stated once: %d in %+v", n, got)
+	}
+}
