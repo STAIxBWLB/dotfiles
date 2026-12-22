@@ -325,9 +325,9 @@ func evalValueText(raw json.RawMessage) string {
 	var values []string
 	if json.Unmarshal(raw, &values) == nil {
 		for i, value := range values {
-			values[i] = strconv.Quote(evalCell(value))
+			values[i] = evalCell(value)
 		}
-		return "[" + strings.Join(values, ",") + "]"
+		return "[" + strings.Join(values, ", ") + "]"
 	}
 	return strings.TrimSpace(string(raw))
 }

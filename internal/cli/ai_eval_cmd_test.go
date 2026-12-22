@@ -203,8 +203,12 @@ func TestAIEvalCompareOmitsPrivateContent(t *testing.T) {
 }
 
 func TestEvalValueTextList(t *testing.T) {
-	got := evalValueText([]byte(`["first\tdevice","<gpu>&"]`))
-	if got != `["first device [shown altered]","<gpu>&"]` {
-		t.Fatalf("device list display: %q", got)
+	for _, tc := range []struct{ raw, want string }{
+		{`["gpu0","gpu1"]`, "[gpu0, gpu1]"},
+		{`["first\tdevice","<gpu>&"]`, "[first device [shown altered], <gpu>&]"},
+	} {
+		if got := evalValueText([]byte(tc.raw)); got != tc.want {
+			t.Errorf("evalValueText(%s) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }
