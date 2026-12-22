@@ -384,17 +384,17 @@ remote:
 
 With it on, every ssh dot starts for remote work, the remote shell rsync uses
 and the ssh `git push` uses for `dot remote verify` carry the same OpenSSH
-options: `ControlMaster=no` and `ControlPath=/tmp/dot-ssh-<uid>/%C`. On the
+options: `ControlMaster=no` and a `ControlPath` in `/tmp/dot-ssh-<uid>/`. On the
 first command for a host dot starts one detached master
 (`ssh -o ControlMaster=yes -o ControlPersist=60s -f -N <host>`) with no pipes
-attached, and every command joins it. `%C` is OpenSSH's hash of the effective destination, so
-each host, user, port and jump gets its own socket. The master carries
+attached, and every command joins it. Each configured host name gets its own
+socket, named by a hash of that name. Two aliases for the same server never
+share a master, so one alias's commands never run over a connection made
+with another alias's key, proxy or options. The master carries
 `ControlPersist=60s`, so OpenSSH closes it 60 seconds after its last session
-ends. dot checks for a live master (`ssh -O check`) and takes a lock file in
-the socket directory around that check and the start. The lock is keyed by
-the user, host name, port and jump `ssh -G` resolves, so concurrent `dot`
-processes on this machine, and two aliases for one host, share one master
-instead of starting two.
+ends. dot checks for a live master (`ssh -O check`) and takes a lock file
+beside the socket around that check and the start, so concurrent `dot`
+processes on this machine share one master per host instead of starting two.
 
 Reuse applies only to commands that change the host: `dot remote status`,
 `dot remote job check`, `dot remote prune` without `--yes`, `--dry-run`
@@ -422,7 +422,8 @@ neither create the socket directory nor start or join a master.
   without reuse; rerun the command after checking the host.
 
 To turn reuse off, remove the setting or set it to `false`. To drop a master
-before it times out, run `ssh -O exit -o ControlPath=/tmp/dot-ssh-$(id -u)/%C <host>`.
+before it times out, run
+`for s in /tmp/dot-ssh-$(id -u)/*.sock; do ssh -O exit -o ControlPath="$s" x; done`.
 
 ### Cache exclusions and supplemental inputs
 

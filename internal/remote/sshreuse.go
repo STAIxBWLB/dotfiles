@@ -58,24 +58,29 @@ type sshReuse struct {
 	// alive runs `ssh -O check` against dest's socket: a master left by an
 	// earlier dot within ControlPersist must be joined, never replaced.
 	alive func(ctx context.Context, argv []string) bool
-	// resolve names dest's effective destination (ssh -G), keying the
-	// start lock so aliases of one host serialize; "" falls back to dest.
-	resolve func(ctx context.Context, dest string) string
-	mu      sync.Mutex
-	ready   map[string]*reuseEntry
+	mu    sync.Mutex
+	ready map[string]*reuseEntry
 }
 
-// options are the ssh -o settings that turn reuse on. %C is OpenSSH's hash
-// of local host, remote host, port, user and jump: one socket per effective
-// destination, a fixed short length whatever the alias.
-func (s *sshReuse) options() []string {
+// socket is dest's master socket: one per configured destination string,
+// never OpenSSH's %C. %C hashes only user, host, port and jump, so two
+// aliases with different IdentityFile, ProxyCommand or other settings
+// would share one authenticated master and one alias's commands would run
+// over the other's connection. A fixed-length hash keeps the path short.
+func (s *sshReuse) socket(dest string) string {
+	sum := sha256.Sum256([]byte(dest))
+	return filepath.Join(s.dir, hex.EncodeToString(sum[:8])+".sock")
+}
+
+// options are the ssh -o settings that turn reuse on for dest.
+func (s *sshReuse) options(dest string) []string {
 	// Commands only join a master (ControlMaster=no). They never become one:
 	// a master forked by a captured command could keep its output pipe open
 	// on older OpenSSH, so the master is started separately with no pipes.
 	// With no usable socket, ssh connects directly.
 	return []string{
 		"-o", "ControlMaster=no",
-		"-o", "ControlPath=" + filepath.Join(s.dir, "%C"),
+		"-o", "ControlPath=" + s.socket(dest),
 	}
 }
 
@@ -85,25 +90,17 @@ func (s *sshReuse) masterArgv(dest string) []string {
 	// ConnectTimeout bounds an unreachable host, as job transports do, so a
 	// dead host does not hold the first command for the full start timeout.
 	return []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + sshReuseConnectTimeout, "-o", "ControlMaster=yes",
-		"-o", "ControlPath=" + filepath.Join(s.dir, "%C"), "-o", "ControlPersist=" + sshReusePersist,
+		"-o", "ControlPath=" + s.socket(dest), "-o", "ControlPersist=" + sshReusePersist,
 		"-f", "-N", dest}
 }
 
-// lockDest takes an exclusive flock on the lock file for dest's effective
-// destination and returns its release. Without a lock file the start goes
-// ahead unlocked: the lock prevents a leaked duplicate, never a command.
-func (s *sshReuse) lockDest(ctx context.Context, dest string) func() {
-	// Two aliases for one effective destination share a %C socket, so the
-	// lock is keyed by what %C hashes (user, host, port, jump), not by the
-	// alias. Other destinations keep their own lock and never wait.
-	key := dest
-	if s.resolve != nil {
-		if k := s.resolve(ctx, dest); k != "" {
-			key = k
-		}
-	}
-	sum := sha256.Sum256([]byte(key))
-	f, err := os.OpenFile(filepath.Join(s.dir, hex.EncodeToString(sum[:8])+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+// lockDest takes an exclusive flock on the lock file beside dest's socket
+// and returns its release. The lock has the socket's key, so every process
+// starting that socket's master serializes and other destinations never
+// wait. Without a lock file the start goes ahead unlocked: the lock
+// prevents a leaked duplicate, never a command.
+func (s *sshReuse) lockDest(dest string) func() {
+	f, err := os.OpenFile(strings.TrimSuffix(s.socket(dest), ".sock")+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return func() {}
 	}
@@ -119,7 +116,7 @@ func (s *sshReuse) lockDest(ctx context.Context, dest string) func() {
 
 // checkArgv asks the master on dest's socket whether it is alive.
 func (s *sshReuse) checkArgv(dest string) []string {
-	return []string{"ssh", "-o", "ControlPath=" + filepath.Join(s.dir, "%C"), "-O", "check", dest}
+	return []string{"ssh", "-o", "ControlPath=" + s.socket(dest), "-O", "check", dest}
 }
 
 // ensure starts dest's master once. false means leave this command alone:
@@ -145,9 +142,9 @@ func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
 		// multiplexing and leaves a session-less -f -N connection that
 		// ControlPersist never ends. A failed start only means direct ssh.
 		// Another dot process may start the same master at the same moment.
-		// A file lock per effective destination serializes check-then-start across
+		// A file lock per socket serializes check-then-start across
 		// processes, so the loser joins the winner's master.
-		unlock := s.lockDest(ctx, dest)
+		unlock := s.lockDest(dest)
 		defer unlock()
 		if s.alive != nil && s.alive(ctx, s.checkArgv(dest)) {
 			e.ok = true
@@ -218,7 +215,11 @@ func (s *sshReuse) apply(argv []string) []string {
 	if argv[0] == "ssh" && slices.Contains(argv, "-L") {
 		return argv
 	}
-	opts := s.options()
+	dest := s.destOf(argv)
+	if dest == "" {
+		return argv
+	}
+	opts := s.options(dest)
 	switch {
 	case argv[0] == "ssh":
 		return append(append([]string{"ssh"}, opts...), argv[1:]...)
@@ -297,7 +298,6 @@ func (d *Deps) EnableSSHReuse(cfg Config) string {
 	s.probe = ExternalMultiplexing
 	s.start = startDetached
 	s.alive = checkMaster
-	s.resolve = EffectiveDestination
 	d.reuse = s
 	return ""
 }
@@ -333,35 +333,6 @@ func ExternalMultiplexing(ctx context.Context, dest string) bool {
 		}
 	}
 	return false
-}
-
-// EffectiveDestination returns the user, host name, port and jump host
-// `ssh -G dest` resolves, the inputs %C hashes besides the local host, or ""
-// when ssh -G fails.
-func EffectiveDestination(ctx context.Context, dest string) string {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := osexec.CommandContext(ctx, "ssh", "-G", dest).Output() // #nosec G204 -- dest is a configured ssh destination
-	if err != nil {
-		return ""
-	}
-	return effectiveFromG(string(out))
-}
-
-// effectiveFromG picks the %C inputs out of ssh -G output.
-func effectiveFromG(out string) string {
-	got := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		k, v, _ := strings.Cut(strings.TrimSpace(line), " ")
-		switch k {
-		case "user", "hostname", "port", "proxyjump":
-			got[k] = v
-		}
-	}
-	if got["hostname"] == "" {
-		return ""
-	}
-	return got["user"] + "@" + got["hostname"] + ":" + got["port"] + " " + got["proxyjump"]
 }
 
 // changesTransport reports whether an RSYNC_RSH command carries any ssh

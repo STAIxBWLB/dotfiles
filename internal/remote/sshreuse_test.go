@@ -26,14 +26,15 @@ func testReuse(t *testing.T) *sshReuse {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.hosts["lab"] = true
 	return s
 }
 
 func TestSSHReuseMatchesAcrossTransports(t *testing.T) {
 	s := testReuse(t)
-	opts := strings.Join(s.options(), " ")
+	opts := strings.Join(s.options("lab"), " ")
 	sshArgv := s.apply(SSHArgv("lab", "true"))
-	if !slices.Equal(sshArgv[:5], append([]string{"ssh"}, s.options()...)) || !slices.Contains(sshArgv, "BatchMode=yes") {
+	if !slices.Equal(sshArgv[:5], append([]string{"ssh"}, s.options("lab")...)) || !slices.Contains(sshArgv, "BatchMode=yes") {
 		t.Fatalf("ssh argv: %v", sshArgv)
 	}
 	sync := s.apply([]string{"/opt/homebrew/bin/rsync", "-a", "-s", "src/", "lab:dst/"})
@@ -48,9 +49,9 @@ func TestSSHReuseMatchesAcrossTransports(t *testing.T) {
 	if push[1] != "GIT_SSH_COMMAND=ssh -o BatchMode=yes "+opts {
 		t.Fatalf("git push: %v", push)
 	}
-	// %C hashes the effective destination: one socket per destination, a
-	// fixed length whatever the alias.
-	if !strings.Contains(opts, "ControlPath="+filepath.Join(s.dir, "%C")) {
+	// One socket per configured destination, a fixed length whatever the
+	// alias, never %C.
+	if !strings.Contains(opts, "ControlPath="+s.socket("lab")) || strings.Contains(opts, "%C") {
 		t.Fatalf("socket path: %s", opts)
 	}
 	if other := s.apply([]string{"git", "status"}); !slices.Equal(other, []string{"git", "status"}) {
@@ -72,6 +73,7 @@ func TestSSHReuseOffAndExternalLeaveArgvAlone(t *testing.T) {
 	if got := s.apply([]string{"rsync", "-a", "x/", "lab:y/"}); slices.Contains(got, "-e") {
 		t.Fatalf("rsync to an externally multiplexed host: %v", got)
 	}
+	s.hosts["other"] = true
 	if got := s.apply(SSHArgv("other", "true")); !slices.Contains(got, "ControlMaster=no") {
 		t.Fatalf("other destinations still reuse: %v", got)
 	}
@@ -353,44 +355,22 @@ func TestSSHReuseOffNoteNamesNextStep(t *testing.T) {
 	}
 }
 
-func TestSSHReuseAliasesOfOneDestinationStartOneMaster(t *testing.T) {
-	a := testReuse(t)
-	b := &sshReuse{dir: a.dir, external: map[string]bool{}, hosts: map[string]bool{}, ready: map[string]*reuseEntry{}}
-	var mu sync.Mutex
-	live, starts := false, 0
-	alive := func(context.Context, []string) bool { mu.Lock(); defer mu.Unlock(); return live }
-	start := func(context.Context, []string) bool {
-		time.Sleep(50 * time.Millisecond)
-		mu.Lock()
-		defer mu.Unlock()
-		starts++
-		live = true
-		return true
+func TestSSHReuseAliasesNeverShareAMaster(t *testing.T) {
+	// "lab" and "gpu" may name one user@host:port with different
+	// IdentityFile or ProxyCommand; each must get its own socket and lock,
+	// so neither runs over the other's authenticated connection.
+	s := testReuse(t)
+	s.hosts["gpu"] = true
+	if s.socket("lab") == s.socket("gpu") {
+		t.Fatal("two aliases must not share a socket")
 	}
-	// "lab" and "gpu" are two Host aliases for one user@host:port, so %C
-	// gives them one socket.
-	resolve := func(context.Context, string) string { return "me@10.0.0.5:22 " }
-	for _, s := range []*sshReuse{a, b} {
-		s.alive, s.start, s.resolve = alive, start, resolve
+	lab := strings.Join(s.apply(SSHArgv("lab", "true")), " ")
+	gpu := strings.Join(s.apply(SSHArgv("gpu", "true")), " ")
+	if !strings.Contains(lab, s.socket("lab")) || !strings.Contains(gpu, s.socket("gpu")) || strings.Contains(lab, s.socket("gpu")) {
+		t.Fatalf("each alias joins only its own master:\n%s\n%s", lab, gpu)
 	}
-	var wg sync.WaitGroup
-	for s, dest := range map[*sshReuse]string{a: "lab", b: "gpu"} {
-		wg.Add(1)
-		go func() { defer wg.Done(); s.ensure(context.Background(), dest) }()
-	}
-	wg.Wait()
-	if starts != 1 {
-		t.Fatalf("two aliases sharing a %%C socket must start one master: %d", starts)
-	}
-}
-
-func TestEffectiveFromGNamesPercentCInputs(t *testing.T) {
-	out := "host lab\nuser me\nhostname 10.0.0.5\nport 22\nproxyjump none\n"
-	if got := effectiveFromG(out); got != "me@10.0.0.5:22 none" {
-		t.Fatalf("effective destination: %q", got)
-	}
-	if effectiveFromG("") != "" {
-		t.Fatal("no hostname falls back to the alias")
+	if !slices.Contains(s.masterArgv("gpu"), "ControlPath="+s.socket("gpu")) || !slices.Contains(s.checkArgv("gpu"), "ControlPath="+s.socket("gpu")) {
+		t.Fatal("master and check use the alias's own socket")
 	}
 }
 
