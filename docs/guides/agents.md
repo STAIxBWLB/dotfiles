@@ -621,7 +621,9 @@ problem. Both commands use stored connection results by default.
   that provider's connection is failing or inactive, or when it has no
   connection. Any other combo is reported as undetermined, with the reason,
   and does not change the result: another strategy, composite tiers, a
-  nested combo, a provider wildcard or a schedule anywhere in its steps, no
+  nested combo, a provider wildcard, a schedule, a pinned connection
+  (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
+  model part anywhere in its steps, no
   step at all, a first step the gateway does not list, has hidden entries
   under its provider or whose provider does not read as one id, gateway
   settings that could not be read, or a hidden-model list or model catalog

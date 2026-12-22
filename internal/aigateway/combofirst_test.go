@@ -61,16 +61,6 @@ func TestComboFirstUndeterminedWithoutHiddenList(t *testing.T) {
 	}
 }
 
-func TestComboFirstPinnedConnection(t *testing.T) {
-	conns := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"bad","provider":"gpu1","isActive":false}]`
-	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","connectionId":"conn1"}]}]`, conns, nil); x.Fails {
-		t.Fatalf("a pinned step is judged by its pinned connection only: %+v", x)
-	}
-	if x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, conns, nil); !x.Fails || !strings.Contains(x.Detail, "bad is inactive") {
-		t.Fatalf("an unpinned step is judged by every connection of its provider: %+v", x)
-	}
-}
-
 func TestComboClaimStatedOnce(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
@@ -152,6 +142,12 @@ func TestComboFirstUnjudgedShapesUndetermined(t *testing.T) {
 		{"provider wildcard", "", `"g2/*"`, "provider wildcard"},
 		{"well-formed schedule", "", `{"model":"g2/qwen","schedule":` + sched + `}`, "schedule"},
 		{"malformed schedule", "", `{"model":"g2/qwen","schedule":{}}`, "schedule"},
+		{"connectionId", "", `{"model":"g2/qwen","connectionId":"conn2"}`, "connectionId"},
+		{"empty connectionId", "", `{"model":"g2/qwen","connectionId":""}`, "connectionId"},
+		{"allowedConnectionIds", "", `{"model":"g2/qwen","allowedConnectionIds":["conn2"]}`, "allowedConnectionIds"},
+		{"empty allowedConnectionIds", "", `{"model":"g2/qwen","allowedConnectionIds":[]}`, "allowedConnectionIds"},
+		{"empty model part", "", `"g2/"`, "lacks a provider or a model part"},
+		{"empty provider part", "", `" /qwen"`, "lacks a provider or a model part"},
 		{"non-priority strategy", `"strategy":"round-robin",`, "", "round-robin"},
 	}
 	inner := `,{"id":"d","name":"inner","models":["g1/qwen"]}`
@@ -187,9 +183,12 @@ func TestComboFirstDefaultStrategyAndPins(t *testing.T) {
 	if x := comboCase(t, `[{"id":"c","name":"x","strategy":null,"models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
 		t.Fatalf("a null strategy runs as priority: %+v", x)
 	}
-	if x := comboCase(t, `[{"id":"c","name":"x","strategy":" Priority ","models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
-		t.Fatalf("priority is trimmed and lowercased: %+v", x)
+	undeterminedFor(t, "a strategy written another way", comboCase(t, `[{"id":"c","name":"x","strategy":" Priority ","models":["g1/qwen"]}]`, firstFails, nil), "is not priority")
+	if x := comboCase(t, `[{"id":"c","name":"x","strategy":"","models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
+		t.Fatalf("an empty strategy runs as priority: %+v", x)
 	}
+	undeterminedFor(t, "two provider fields", comboCase(t, `[{"id":"c","name":"x","models":[{"providerId":"gpu1","provider":"g1","model":"g1/qwen"}]}]`, firstFails, nil), "differ")
+	undeterminedFor(t, "a * anywhere", comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","*"]}]`, firstFails, nil), "wildcard")
 }
 
 // undeterminedFor asserts x is undetermined, exit unchanged, naming reason.
@@ -418,4 +417,13 @@ func TestComboFirstOtherReleaseAliasNotOnNode(t *testing.T) {
 	put(t, filepath.Join(f.dir, "hidden.json"), `{"openai":["m"]}`, 0600)
 	x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{}), "x")
 	undeterminedFor(t, "alias step off-node on another release", x, "entries under openai")
+}
+
+// A null connectionId is no pin: the first step stays judged by every
+// connection of its provider.
+func TestComboFirstNullConnectionIDJudged(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","connectionId":null,"allowedConnectionIds":null}]}]`, firstFails, nil)
+	if !x.Fails || !strings.Contains(x.Detail, "conn1") {
+		t.Fatalf("a null pin is judged: %+v", x)
+	}
 }

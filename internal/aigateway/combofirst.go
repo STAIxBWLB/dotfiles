@@ -2,6 +2,7 @@ package aigateway
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -36,8 +37,6 @@ type comboStep struct {
 	id       string
 	model    string // provider/model
 	provider string
-	// pins are the step's connection allowlist (steps.ts implicitPinAllowlist).
-	pins []string
 	// explicit is the provider the step names in its own field, "" when it
 	// takes the provider from the model prefix.
 	explicit string
@@ -137,8 +136,7 @@ func firstNonEmpty(vs ...string) string {
 // part has a * (parseProviderWildcardPattern); an object's kind, model,
 // providerId or provider, id, connectionId and allowedConnectionIds are read.
 func plainStep(entry any, comboName string, index int, comboNames map[string]bool) (*comboStep, string) {
-	var raw, provider, id, pin string
-	var allowed []any
+	var raw, provider, id string
 	switch v := entry.(type) {
 	case string:
 		raw = strings.TrimSpace(v)
@@ -155,10 +153,20 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		default:
 			return nil, "a step doctor does not recognize"
 		}
+		// Pins are cut by presence (spec #699): any non-null value, even an
+		// empty string or list, makes the combo undetermined.
+		for _, key := range []string{"connectionId", "allowedConnectionIds"} {
+			if val, has := v[key]; has && val != nil {
+				return nil, "a step with " + key
+			}
+		}
 		raw = trimmed(v, "model")
+		// Doctor picks no precedence between two provider fields.
+		if a, b := trimmed(v, "providerId"), trimmed(v, "provider"); a != "" && b != "" && a != b {
+			return nil, "a step doctor does not recognize (providerId " + a + " and provider " + b + " differ)"
+		}
 		provider = firstNonEmpty(trimmed(v, "providerId"), trimmed(v, "provider"))
-		id, pin = trimmed(v, "id"), trimmed(v, "connectionId")
-		allowed = anyList(v["allowedConnectionIds"])
+		id = trimmed(v, "id")
 	default:
 		return nil, "a step doctor does not recognize"
 	}
@@ -168,34 +176,23 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 	if comboNames[raw] || raw == comboName {
 		return nil, "a nested combo step"
 	}
-	if p, pattern, ok := strings.Cut(raw, "/"); ok && strings.TrimSpace(p) != "" && strings.Contains(pattern, "*") {
+	// Any * counts, by presence; doctor ports no wildcard pattern rules.
+	if strings.Contains(raw, "*") {
 		return nil, "a provider wildcard step"
 	}
 	provider = firstNonEmpty(provider, providerOf(raw))
 	model := fullModel(raw, provider)
-	if provider == "" || !strings.Contains(model, "/") {
-		return nil, "a step that names no provider"
+	// Both parts around the first slash must be non-empty (spec #699).
+	if p, m, ok := strings.Cut(model, "/"); !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(m) == "" {
+		return nil, "a step doctor does not recognize (" + model + " lacks a provider or a model part)"
 	}
 	step := &comboStep{id: id, model: model, provider: provider}
 	if m, ok := entry.(map[string]any); ok {
 		step.explicit = firstNonEmpty(trimmed(m, "providerId"), trimmed(m, "provider"))
 	}
 	if step.id == "" {
-		// buildStepId seeds a pinned step with model:connectionId (steps.ts:459).
-		seed := model
-		if pin != "" {
-			seed += ":" + pin
-		}
-		step.id = stepID("model", comboName, index, seed)
-	}
-	// implicitPinAllowlist: a non-empty allowlist wins, else the pin.
-	for _, a := range allowed {
-		if s, _ := a.(string); strings.TrimSpace(s) != "" {
-			step.pins = append(step.pins, strings.TrimSpace(s))
-		}
-	}
-	if len(step.pins) == 0 && pin != "" {
-		step.pins = []string{pin}
+		// Display only: buildStepId (steps.ts:459) names the step in messages.
+		step.id = stepID("model", comboName, index, model)
 	}
 	return step, ""
 }
@@ -211,13 +208,10 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		return comboFirst{outcome: comboUndetermined, reason: reason}
 	}
 	// comboSetup.ts:96 normalizeRoutingStrategy(combo.strategy || "priority"):
-	// a missing or empty strategy is priority. Any other stored value than
-	// priority is not judged.
-	if raw, has := c.raw["strategy"]; has && raw != nil {
-		s, _ := raw.(string)
-		if s = strings.ToLower(strings.TrimSpace(s)); s != "" && s != "priority" {
-			return undetermined("its strategy " + s + " is not priority")
-		}
+	// a missing, null or empty strategy is priority. Only the exact stored
+	// string priority is judged; doctor ports no other normalization.
+	if raw, has := c.raw["strategy"]; has && raw != nil && raw != "" && raw != "priority" {
+		return undetermined(fmt.Sprintf("its strategy %v is not priority", raw))
 	}
 	if cfg, _ := c.raw["config"].(map[string]any); cfg != nil {
 		if ct, has := cfg["compositeTiers"]; has && ct != nil {
@@ -467,7 +461,9 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		provider := r.provider
 		var bad, unsettled, judged []string
 		for _, conn := range conns {
-			if conn.Provider != provider || len(r.step.pins) > 0 && !slices.Contains(r.step.pins, conn.ID) {
+			// Every connection of the provider is judged; pinned steps are
+			// undetermined by presence (spec #699).
+			if conn.Provider != provider {
 				continue
 			}
 			judged = append(judged, conn.ID)
