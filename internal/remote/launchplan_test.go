@@ -647,12 +647,58 @@ func TestPoolPlanPrefersSlotBusyOverFloor(t *testing.T) {
 		}
 		return poolMetrics(1, false)
 	})
-	f.cfg.Pool.MinWorkspaceFreeMiB = 1024
 	if err := d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, Launch: LaunchOptions{Plan: true, Version: "dev (none)"}}); err != nil {
 		t.Fatal(err)
 	}
 	var plan LaunchPlan
 	if err := json.Unmarshal(f.out.Bytes(), &plan); err != nil || plan.Host != "alpha" || plan.Busy == "" {
 		t.Fatalf("the slot-busy host is planned before the floored one: %s", f.out.String())
+	}
+}
+
+func TestPoolPlanBusyFloors(t *testing.T) {
+	for _, tc := range []struct {
+		name, floor      string
+		verify, allBelow bool
+		want             string
+	}{
+		{"run-warm", "memory", false, false, "alpha"},
+		{"verify-more-spare", "workspace", true, false, "alpha"},
+		{"run-runtime", "runtime", false, false, "alpha"},
+		{"all-below", "memory", false, true, "beta"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, repo := verifyFixture(t)
+			configureFixturePool(f)
+			d := f.deps()
+			if tc.verify {
+				d = f.verifyDeps()
+			}
+			d = fixturePoolProbes(d, func(_ context.Context, host string) string {
+				// Beta wins on warmth for run and spare slots for verify.
+				metrics := poolMetrics(1, host == "beta")
+				if tc.verify && host == "alpha" {
+					metrics = poolMetrics(2, false)
+				}
+				if host == "beta" || tc.allBelow {
+					return strings.Replace(metrics, tc.floor+"\t65536", tc.floor+"\t1", 1)
+				}
+				return metrics
+			})
+			opts := LaunchOptions{Plan: true, Version: "dev (none)"}
+			var err error
+			if tc.verify {
+				err = d.Verify(t.Context(), f.cfg, VerifyOptions{Path: repo, Command: []string{"x"}, Launch: opts})
+			} else {
+				err = d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, Launch: opts})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan LaunchPlan
+			if err := json.Unmarshal(f.out.Bytes(), &plan); err != nil || plan.Host != tc.want || !strings.Contains(plan.Busy, "no spare host slots") {
+				t.Fatalf("want %s with slot reason, got %s", tc.want, f.out.String())
+			}
+		})
 	}
 }

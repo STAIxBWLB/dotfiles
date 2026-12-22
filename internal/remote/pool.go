@@ -40,8 +40,9 @@ type poolImage struct {
 }
 
 type poolProbe struct {
-	load  HostLoad
-	image poolImage
+	belowFloor bool
+	load       HostLoad
+	image      poolImage
 	PoolHostStatus
 }
 
@@ -165,6 +166,13 @@ func poolSlotCounts(leases []admission.Lease, h Host) (live, stale int) {
 }
 
 func (p *poolProbe) assess(h Host, pool config.UserRemotePool, reference poolImage) {
+	// Slot exhaustion takes precedence in the reported reason, but a busy
+	// plan must still account for every resource floor.
+	lowMemory := p.MemoryMiB != nil && *p.MemoryMiB < pool.MinAvailableMemoryMiB
+	lowWorkspace := p.WorkspaceMiB != nil && *p.WorkspaceMiB < pool.MinWorkspaceFreeMiB
+	lowRuntime := p.RuntimeMiB != nil && *p.RuntimeMiB < pool.MinRuntimeFreeMiB
+	p.belowFloor = lowMemory || lowWorkspace || lowRuntime
+
 	p.State = "ineligible"
 	switch {
 	case !p.load.Available() || p.load.CPUs <= 0 || p.MemoryMiB == nil || p.WorkspaceMiB == nil || p.RuntimeMiB == nil || p.Running == nil:
@@ -177,11 +185,11 @@ func (p *poolProbe) assess(h Host, pool config.UserRemotePool, reference poolIma
 		p.Reason = "image content, platform or user differs from the reference host"
 	case max(p.LiveSlots, *p.Running) >= h.MaxRuns:
 		p.State, p.Reason = "busy", "no spare host slots"
-	case *p.MemoryMiB < pool.MinAvailableMemoryMiB:
+	case lowMemory:
 		p.State, p.Reason = "busy", "available memory below the pool floor"
-	case *p.WorkspaceMiB < pool.MinWorkspaceFreeMiB:
+	case lowWorkspace:
 		p.State, p.Reason = "busy", "workspace disk below the pool floor"
-	case *p.RuntimeMiB < pool.MinRuntimeFreeMiB:
+	case lowRuntime:
 		p.State, p.Reason = "busy", "runtime disk below the pool floor"
 	default:
 		if reason := h.LoadDefer(p.load, false); reason != "" {
@@ -300,7 +308,7 @@ func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkou
 				continue
 			}
 			report.State = "eligible"
-			if strings.Contains(report.Reason, "below the pool floor") {
+			if report.belowFloor {
 				floored = append(floored, report)
 			} else {
 				transient = append(transient, report)
