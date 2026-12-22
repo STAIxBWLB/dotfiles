@@ -583,8 +583,8 @@ requires `--allow-downgrade`, including when previewing with `--dry-run`.
 `dot ai gateway status --gateway lab` reports the installed version against
 the pin, whether dot manages the binary, and the service state, bind address
 and health. It also reports the gateway and agent checks below. The health
-probe is anonymous and goes to the gateway origin. Use `--json` for a
-machine-readable report.
+probe is anonymous and goes to the gateway origin. Status reports findings
+without failing on them. Its `--json` output includes them in `checks`.
 
 `dot ai gateway doctor --gateway lab` exits with code 1 when it finds a
 problem. Both commands use stored connection results by default.
@@ -597,7 +597,8 @@ problem. Both commands use stored connection results by default.
   should stay off in OmniRoute settings.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
-  Combo targets are listed for information.
+  A `banned` status counts as failing. Combo targets are listed for
+  information.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
@@ -608,8 +609,9 @@ problem. Both commands use stored connection results by default.
 Use `dot ai gateway doctor --gateway lab --test` to run fresh tests on active
 connections with an admin-scoped token. OmniRoute saves each result. A
 failure can start a routing cooldown, and a pass can clear it. A scope
-refusal fails the check. If a result is unknown, check status for the same
-gateway before retrying the test.
+refusal fails the check. A response that OmniRoute's test format does not
+define is reported as an unknown outcome. Check status for the same gateway
+before retrying a test with an unknown outcome.
 
 ### Inspect and change routes
 
