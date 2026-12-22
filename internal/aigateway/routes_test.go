@@ -374,6 +374,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			// 3.8.55 also returns hiddenModelsByProvider (getHiddenModelsByProvider);
 			// hidden.json sets it, "hidden-absent" drops the field.
+			// "hidden-fail" fails the unscoped read doctor makes for that list.
+			if _, err := os.Stat(filepath.Join(dir, "hidden-fail")); err == nil && r.URL.Query().Get("provider") == "" {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
 			out := map[string]any{"models": list}
 			if _, err := os.Stat(filepath.Join(dir, "hidden-absent")); err != nil {
 				hidden := read("hidden.json")

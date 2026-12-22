@@ -137,12 +137,3 @@ var providerAliasIDs = map[string]string{
 	"ybw": "yuanbao-web", "zc": "zcode", "zm": "zenmux", "zmf": "zenmux-free",
 	"zw": "zai-web", "zylo": "zylo-api",
 }
-
-// modelAliasProviders are the providers with a non-empty map in
-// PROVIDER_MODEL_ALIASES (open-sse/services/modelCanonicalization.ts), whose
-// hidden entries OmniRoute also matches through model aliases. Only their ids
-// are carried, never the alias pairs.
-var modelAliasProviders = map[string]bool{
-	"anthropic": true, "deepseek": true, "gemini": true, "github": true, "kiro": true,
-	"nvidia": true, "openai": true, "synthetic": true, "zed-hosted": true,
-}

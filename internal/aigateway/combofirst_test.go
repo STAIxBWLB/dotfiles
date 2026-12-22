@@ -52,15 +52,6 @@ func TestComboFirstPriorityFailingFirstStepFails(t *testing.T) {
 	}
 }
 
-func TestComboFirstSkipsHiddenStep(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, secondFails, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"]}`, 0600)
-	})
-	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
-		t.Fatalf("a hidden first step is skipped: %+v", x)
-	}
-}
-
 func TestComboFirstUndeterminedWithoutHiddenList(t *testing.T) {
 	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, firstFails, func(dir string) {
 		put(t, filepath.Join(dir, "hidden-absent"), "", 0600)
@@ -94,119 +85,7 @@ func TestComboClaimStatedOnce(t *testing.T) {
 	}
 }
 
-func TestComboFirstMediaCatalogRule(t *testing.T) {
-	// openai has image and speech catalogs in 3.8.55; gpu2 is a custom node.
-	unlistedMedia := `[{"id":"c","name":"x","models":["openai/new-model","g2/qwen"]}]`
-	f := func(combos, conns, version string) Finding {
-		t.Helper()
-		fx := newRouteFixture(t, "linux")
-		// The release the server reports decides, not the pin.
-		put(t, filepath.Join(fx.dir, "running-version"), version, 0600)
-		put(t, filepath.Join(fx.dir, "combos.json"), combos, 0600)
-		put(t, filepath.Join(fx.dir, "connections.json"), conns, 0600)
-		x, ok := comboFinding(fx.m.Checks(context.Background(), fx.t, DoctorInput{}), "x")
-		if !ok {
-			t.Fatal("no combo finding")
-		}
-		return x
-	}
-	if x := f(unlistedMedia, secondFails, "3.8.55"); x.Fails || !strings.Contains(x.Detail, "undetermined") {
-		t.Fatalf("an unlisted step on a media provider is undetermined, exit unchanged: %+v", x)
-	}
-	// The same unlisted step on a node with no media catalog is chat.
-	if x := f(`[{"id":"c","name":"x","models":["gpu2/unlisted","g1/qwen"]}]`, secondFails, "3.8.55"); !x.Fails || !strings.Contains(x.Detail, "gpu2/unlisted") {
-		t.Fatalf("an unlisted step on a provider without a media catalog is judged: %+v", x)
-	}
-	// On another release the provider list does not apply.
-	if x := f(`[{"id":"c","name":"x","models":["gpu2/unlisted"]}]`, secondFails, "3.9.0"); x.Fails || !strings.Contains(x.Detail, "undetermined") {
-		t.Fatalf("another release leaves an unlisted step undetermined: %+v", x)
-	}
-	// A listed model is chat even on a media provider's release list.
-	if x := f(`[{"id":"c","name":"x","models":["g2/qwen"]}]`, secondFails, "3.9.0"); !x.Fails {
-		t.Fatalf("a listed model is a chat model on any release: %+v", x)
-	}
-}
-
-func TestComboFirstHiddenThenFailingStep(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, secondFails, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"g1":["qwen"]}`, 0600)
-	})
-	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
-		t.Fatalf("a first step hidden under its node prefix is skipped: %+v", x)
-	}
-}
-
 const deepseekConns = `[{"id":"ds1","provider":"deepseek","isActive":true,"testStatus":"active"},{"id":"conn2","provider":"gpu2","isActive":true,"testStatus":"error"}]`
-
-func TestComboFirstProviderAliasHiddenThenFailingStep(t *testing.T) {
-	// ds is deepseek's alias in 3.8.55; the hidden entry is stored under the id.
-	x := comboCase(t, `[{"id":"c","name":"x","models":["ds/v3","g2/qwen"]}]`, deepseekConns, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"deepseek":["v3"]}`, 0600)
-	})
-	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") || strings.Contains(x.Detail, "ds/v3") {
-		t.Fatalf("a step hidden under its provider alias is skipped: %+v", x)
-	}
-}
-
-func TestComboFirstModelAliasProviderUndetermined(t *testing.T) {
-	// deepseek has model aliases in 3.8.55, so v3 may equal a hidden entry
-	// through one that dot does not carry.
-	x := comboCase(t, `[{"id":"c","name":"x","models":["deepseek/v3","g2/qwen"]}]`, deepseekConns, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"deepseek":["other"]}`, 0600)
-	})
-	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, "model alias") {
-		t.Fatalf("a model-alias provider with hidden models is undetermined, exit unchanged: %+v", x)
-	}
-}
-
-func TestHiddenLookupReleaseAndNodeRules(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	put(t, filepath.Join(f.dir, "hidden.json"), `{"deepseek":["other"],"gpu1":["qwen"]}`, 0600)
-	nodes := []Node{{ID: "gpu1", Prefix: "g1"}, {ID: "gpu2", Prefix: "g2"}}
-	for _, c := range []struct {
-		release, provider, model string
-		hidden, unknown          bool
-	}{
-		{"3.8.55", "g1", "qwen", true, false},       // node prefix, compared as given
-		{"3.8.55", "g2", "qwen", false, false},      // custom node, never undetermined
-		{"3.8.55", "kiro", "m", false, false},       // model aliases but no hidden models
-		{"3.8.55", "cerebras", "m", false, false},   // built-in, no model aliases
-		{"3.9.0", "cerebras", "m", false, true},     // another release, built-in hidden models exist
-		{"3.9.0", "g2", "qwen", false, false},       // another release, custom node
-		{"3.9.0", "deepseek", "other", true, false}, // an equal entry is hidden on any release
-	} {
-		hidden, unknown := f.m.hiddenModels(context.Background(), f.t, nodes, c.release)(c.provider, c.model)
-		if hidden != c.hidden || unknown != c.unknown {
-			t.Errorf("%s %s/%s = hidden %t unknown %t, want %t %t", c.release, c.provider, c.model, hidden, unknown, c.hidden, c.unknown)
-		}
-	}
-}
-
-// An unlisted step given by a provider alias is matched to the provider's
-// connections by its id (bugs:provider-alias-connection).
-func TestComboFirstAliasStepFindsItsConnections(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","models":["ds/v3"]}]`, deepseekConns, nil)
-	if x.Fails || !strings.Contains(x.Detail, "no failing or inactive connection") {
-		t.Fatalf("ds/v3 is judged by the deepseek connections: %+v", x)
-	}
-}
-
-// The media guard checks the canonical provider id (bugs:media-provider-alias).
-func TestComboFirstMediaAliasUndetermined(t *testing.T) {
-	alias := ""
-	for a, id := range providerAliasIDs {
-		if id == "codex" && !mediaCatalogProviders[a] {
-			alias = a
-		}
-	}
-	if alias == "" || !mediaCatalogProviders["codex"] {
-		t.Fatal("the fixture needs a codex alias missing from the media list")
-	}
-	x := comboCase(t, `[{"id":"c","name":"x","models":["`+alias+`/unlisted","g2/qwen"]}]`, secondFails, nil)
-	if x.Fails || !strings.Contains(x.Detail, "undetermined") {
-		t.Fatalf("an unlisted step on a media provider's alias is undetermined: %+v", x)
-	}
-}
 
 // Without the model catalog no prefix maps to a node, so combos are
 // undetermined rather than missing a connection (bugs:partial-catalog-verdict).
@@ -219,20 +98,6 @@ func TestComboFirstCatalogFailureUndetermined(t *testing.T) {
 	x, ok := comboFinding(got, "x")
 	if !ok || x.Fails || !strings.Contains(x.Detail, "undetermined") || !slices.ContainsFunc(got, func(f Finding) bool { return f.Check == "routes" && f.Fails }) {
 		t.Fatalf("a catalog failure leaves combos undetermined and keeps the routes failure: %+v", got)
-	}
-}
-
-// The release rules follow what the server reports, not the pin
-// (bugs:release-pin-as-runtime).
-func TestComboFirstReleaseFromServer(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	f.t.Entry.Version = "3.8.55"
-	put(t, filepath.Join(f.dir, "running-version"), "3.9.0", 0600)
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["gpu2/unlisted"]}]`, 0600)
-	put(t, filepath.Join(f.dir, "connections.json"), secondFails, 0600)
-	x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{}), "x")
-	if x.Fails || !strings.Contains(x.Detail, "undetermined") {
-		t.Fatalf("a server on another release than the pin gets the conservative rule: %+v", x)
 	}
 }
 
@@ -271,23 +136,6 @@ func TestComboFirstListedAliasModelFindsItsConnections(t *testing.T) {
 	})
 	if x.Fails || !strings.Contains(x.Detail, "no failing or inactive connection") {
 		t.Fatalf("a listed ds/v4 is judged by the deepseek connections: %+v", x)
-	}
-}
-
-// Without the hidden-model list every combo is undetermined, whatever its
-// strategy or listing (compliance:hidden-read-precedence).
-func TestComboFirstHiddenReadFirst(t *testing.T) {
-	for _, combos := range []string{
-		`[{"id":"c","name":"x","models":["g9/unlisted"]}]`,
-		`[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen"]}]`,
-	} {
-		x := comboCase(t, combos, okConns, func(dir string) {
-			put(t, filepath.Join(dir, "hidden-absent"), "", 0600)
-			put(t, filepath.Join(dir, "models.json"), `[]`, 0600)
-		})
-		if x.Fails || !strings.Contains(x.Detail, "hidden-model list") {
-			t.Fatalf("%s: a failed hidden read is reported first: %+v", combos, x)
-		}
 	}
 }
 
@@ -341,17 +189,6 @@ func TestComboFirstUnjudgedShapesUndetermined(t *testing.T) {
 	}
 }
 
-// A plain priority combo whose steps are all hidden is undetermined, not
-// invalid.
-func TestComboFirstAllHiddenUndetermined(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, okConns, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"],"gpu2":["qwen"]}`, 0600)
-	})
-	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, "no step is left") {
-		t.Fatalf("an all-hidden plain combo is undetermined: %+v", x)
-	}
-}
-
 // A missing strategy is priority (comboSetup.ts:96); a pinned step is judged
 // by its pinned connection only.
 func TestComboFirstDefaultStrategyAndPins(t *testing.T) {
@@ -361,4 +198,92 @@ func TestComboFirstDefaultStrategyAndPins(t *testing.T) {
 	if x := comboCase(t, `[{"id":"c","name":"x","strategy":" Priority ","models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
 		t.Fatalf("priority is trimmed and lowercased: %+v", x)
 	}
+}
+
+// undeterminedFor asserts x is undetermined, exit unchanged, naming reason.
+func undeterminedFor(t *testing.T, what string, x Finding, reason string) {
+	t.Helper()
+	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, reason) {
+		t.Errorf("%s: want undetermined naming %q, exit unchanged: %+v", what, reason, x)
+	}
+}
+
+const (
+	deepseekFails = `[{"id":"ds1","provider":"deepseek","isActive":true,"testStatus":"error"}]`
+	// dsListed lists ds/v3 and deepseek/v3 so only the hidden rule decides.
+	dsListed = `[{"provider":"deepseek","model":"v3","fullModel":"deepseek/v3"},{"provider":"ds","model":"v3","fullModel":"ds/v3"}]`
+)
+
+// The hidden-model list is never matched against a model: any entry under an
+// identity the first step's provider could have leaves the combo
+// undetermined, and an unreadable or malformed list does too (spec #699).
+func TestComboFirstHiddenListUndetermined(t *testing.T) {
+	plain := `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`
+	hidden := func(body string) func(string) {
+		return func(dir string) { put(t, filepath.Join(dir, "hidden.json"), body, 0600) }
+	}
+	undeterminedFor(t, "read fails", comboCase(t, plain, firstFails, func(dir string) {
+		put(t, filepath.Join(dir, "hidden-fail"), "", 0600)
+	}), "hidden-model list could not be read")
+	undeterminedFor(t, "field absent", comboCase(t, plain, firstFails, func(dir string) {
+		put(t, filepath.Join(dir, "hidden-absent"), "", 0600)
+	}), "no hidden-model list")
+	undeterminedFor(t, "value not a list", comboCase(t, plain, firstFails, hidden(`{"gpu2":"qwen"}`)), "not a list of strings")
+	undeterminedFor(t, "entry not a string", comboCase(t, plain, firstFails, hidden(`{"gpu2":[1]}`)), "not a list of strings")
+	undeterminedFor(t, "another model under the node id", comboCase(t, plain, firstFails, hidden(`{"gpu1":["other"]}`)), "entries under gpu1")
+	undeterminedFor(t, "entry under the prefix as written", comboCase(t, plain, firstFails, hidden(`{"g1":["other"]}`)), "entries under g1")
+	ds := func(step, body string) Finding {
+		return comboCase(t, `[{"id":"c","name":"x","models":["`+step+`"]}]`, deepseekFails, func(dir string) {
+			put(t, filepath.Join(dir, "models.json"), dsListed, 0600)
+			put(t, filepath.Join(dir, "hidden.json"), body, 0600)
+		})
+	}
+	undeterminedFor(t, "entry under the id, step uses the alias", ds("ds/v3", `{"deepseek":["other"]}`), "entries under deepseek")
+	undeterminedFor(t, "entry under the alias, step uses the id", ds("deepseek/v3", `{"ds":["other"]}`), "entries under ds")
+	// An entry only under a provider the first step cannot be leaves it judged.
+	if x := comboCase(t, plain, firstFails, hidden(`{"gpu2":["qwen"],"openai":["m"]}`)); !x.Fails || !strings.Contains(x.Detail, "g1/qwen") {
+		t.Errorf("an unrelated hidden entry does not hide the first step: %+v", x)
+	}
+	if x := ds("ds/v3", `{"openai":["m"]}`); !x.Fails {
+		t.Errorf("an alias step with no hidden entry of its own is judged: %+v", x)
+	}
+}
+
+// On another release than the pinned one, a first step that is no node doctor
+// read is undetermined once the list has any entry; the release is the one
+// the server reports, not the pin.
+func TestComboFirstOtherReleaseHiddenEntries(t *testing.T) {
+	run := func(step, conns, models string) Finding {
+		f := newRouteFixture(t, "linux")
+		f.t.Entry.Version = "3.8.55"
+		put(t, filepath.Join(f.dir, "running-version"), "3.9.0", 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["`+step+`"]}]`, 0600)
+		put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
+		put(t, filepath.Join(f.dir, "hidden.json"), `{"openai":["m"]}`, 0600)
+		if models != "" {
+			put(t, filepath.Join(f.dir, "models.json"), models, 0600)
+		}
+		x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{}), "x")
+		return x
+	}
+	undeterminedFor(t, "built-in step on another release", run("deepseek/v3", deepseekFails, dsListed), "entries under openai")
+	if x := run("g1/qwen", firstFails, ""); !x.Fails {
+		t.Errorf("a node step is judged on another release: %+v", x)
+	}
+}
+
+// A first step is judged only when the gateway lists its model string,
+// whatever its provider.
+func TestComboFirstUnlistedFirstStepUndetermined(t *testing.T) {
+	undeterminedFor(t, "unlisted on a built-in", comboCase(t, `[{"id":"c","name":"x","models":["deepseek/new"]}]`, deepseekFails, nil), "does not list deepseek/new")
+	undeterminedFor(t, "unlisted on a node", comboCase(t, `[{"id":"c","name":"x","models":["g1/new","g2/qwen"]}]`, firstFails, nil), "does not list g1/new")
+	undeterminedFor(t, "context suffix", comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen[1m]"]}]`, firstFails, nil), "does not list g1/qwen[1m]")
+}
+
+// A combo with no entry in models and a non-priority strategy are
+// undetermined; doctor reports no combo as invalid.
+func TestComboFirstEmptyAndStrategyUndetermined(t *testing.T) {
+	undeterminedFor(t, "no entry", comboCase(t, `[{"id":"c","name":"x","models":[]}]`, firstFails, nil), "no entry in models")
+	undeterminedFor(t, "no models field", comboCase(t, `[{"id":"c","name":"x"}]`, firstFails, nil), "no entry in models")
+	undeterminedFor(t, "round-robin", comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen"]}]`, firstFails, nil), "round-robin")
 }
