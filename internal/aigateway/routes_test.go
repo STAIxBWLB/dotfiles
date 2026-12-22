@@ -277,15 +277,7 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			combos := read("combos.json")
 			// 3.8.55 recomputes hiddenMembers on every GET
 			// (chunks/92185.js); "derive-hidden" mimics that.
-			if _, err := os.Stat(filepath.Join(dir, "derive-hidden")); err != nil {
-				// The stored bytes as-is: re-encoding a map would sort keys
-				// that OmniRoute reads in stored order (compositeTiers.tiers).
-				if raw, err := os.ReadFile(filepath.Join(dir, "combos.json")); err == nil {
-					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"combos":%s}`, raw)
-					return
-				}
-			} else {
+			if _, err := os.Stat(filepath.Join(dir, "derive-hidden")); err == nil {
 				list, _ := combos.([]any)
 				for _, c := range list {
 					m := c.(map[string]any)

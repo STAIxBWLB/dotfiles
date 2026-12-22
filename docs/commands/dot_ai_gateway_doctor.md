@@ -8,11 +8,11 @@ Check gateway connections, bridges and agent configs.
 
 Doctor shows each connection's current stored status with its last-tested
 time and fails on a failing or inactive connection. It sends no write to
-the gateway. Each combo is judged by the target OmniRoute would try first
-for a fresh text chat request: doctor fails when that target has a failing,
-inactive or missing connection, or when OmniRoute would reject the combo.
-A combo whose first target depends on what doctor cannot read is reported
-as undetermined and does not fail doctor. With
+the gateway. A plain priority combo, taken as one OmniRoute accepts, is
+judged by the target OmniRoute would try first for a fresh text chat
+request: doctor fails when that target has a failing, inactive or missing
+connection. Any other combo (another strategy, tiers, a nested combo, a
+wildcard or a schedule) is reported as undetermined and does not fail doctor. With
 --test it first runs a connection test on every active connection, and
 OmniRoute writes each test result on the gateway; only --test reports a
 test as passed or failed.

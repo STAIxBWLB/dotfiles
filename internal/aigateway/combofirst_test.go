@@ -4,10 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // comboFinding returns the combo finding for name.
@@ -69,64 +67,6 @@ func TestComboFirstUndeterminedWithoutHiddenList(t *testing.T) {
 	})
 	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, "hidden-model list") {
 		t.Fatalf("without the hidden list the combo is undetermined: %+v", x)
-	}
-}
-
-func TestComboFirstScheduleAndStrategyUndetermined(t *testing.T) {
-	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
-	for _, combos := range []string{
-		`[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":` + sched + `},"g2/qwen"]}]`,
-		`[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}]`,
-		`[{"id":"c","name":"x","strategy":"weighted","models":["g1/qwen","g2/qwen"]}]`,
-		`[{"id":"c","name":"x","models":["g1/*"]}]`,
-	} {
-		x := comboCase(t, combos, firstFails, nil)
-		if x.Fails || !strings.Contains(x.Detail, "undetermined") {
-			t.Fatalf("%s: undetermined, not judged: %+v", combos, x)
-		}
-	}
-	// An unknown strategy is priority (normalizeRoutingStrategy).
-	if x := comboCase(t, `[{"id":"c","name":"x","strategy":" Bogus ","models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
-		t.Fatalf("an unknown strategy runs as priority: %+v", x)
-	}
-}
-
-func TestComboFirstCompositeTiers(t *testing.T) {
-	steps := `[{"id":"a","model":"g1/qwen"},{"id":"b","model":"g2/qwen"}]`
-	cases := []struct {
-		name, tiers, conns  string
-		fails, undetermined bool
-		first               string
-	}{
-		{"default tier set", `{"defaultTier":"slow","tiers":{"fast":{"stepId":"a"},"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
-		{"keys with spaces", `{"defaultTier":" slow ","tiers":{" fast ":{"stepId":" a "}," slow ":{"stepId":" b "}}}`, secondFails, true, false, "g2/qwen"},
-		{"default step fails while array first passes", `{"defaultTier":"slow","tiers":{"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
-		// The other tiers follow the stored key order, not the array order.
-		{"default tier missing", `{"defaultTier":"gone","tiers":{"slow":{"stepId":"b"},"fast":{"stepId":"a"}}}`, secondFails, true, false, "g2/qwen"},
-		{"default step missing, stored order", `{"defaultTier":"fast","tiers":{"fast":{"stepId":"gone"},"slow":{"stepId":"b"},"other":{"stepId":"a"}}}`, secondFails, true, false, "g2/qwen"},
-		// Object.entries puts array-index keys first, in numeric order.
-		{"index keys first", `{"defaultTier":"gone","tiers":{"z":{"stepId":"a"},"10":{"stepId":"a"},"2":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
-		// A repeated trimmed name keeps its first position and last value.
-		{"trimmed names alike", `{"defaultTier":"gone","tiers":{"t":{"stepId":"a"},"u":{"stepId":"a"}," t ":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
-		{"default tier missing, one tier", `{"defaultTier":"gone","tiers":{"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
-		{"empty tier", `{"defaultTier":"slow","tiers":{"slow":{"stepId":"  "}}}`, firstFails, true, false, "g1/qwen"},
-	}
-	for _, c := range cases {
-		x := comboCase(t, `[{"id":"c","name":"x","models":`+steps+`,"config":{"compositeTiers":`+c.tiers+`}}]`, c.conns, nil)
-		if x.Fails != c.fails || strings.Contains(x.Detail, "undetermined") != c.undetermined || !strings.Contains(x.Detail, c.first) {
-			t.Errorf("%s: %+v", c.name, x)
-		}
-	}
-}
-
-func TestComboFirstNestedAndInvalid(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","models":["inner","g2/qwen"]},{"id":"d","name":"inner","models":["g1/qwen"]}]`, firstFails, nil)
-	if !x.Fails || !strings.Contains(x.Detail, "g1/qwen") {
-		t.Fatalf("a nested combo's first step is the first target: %+v", x)
-	}
-	x = comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":null}]}]`, okConns, nil)
-	if !x.Fails || !strings.Contains(x.Detail, "invalid") {
-		t.Fatalf("a combo with no usable step is invalid: %+v", x)
 	}
 }
 
@@ -268,22 +208,6 @@ func TestComboFirstMediaAliasUndetermined(t *testing.T) {
 	}
 }
 
-// A pinned step's generated id includes the pin (bugs:pinned-step-generated-id).
-func TestComboFirstPinnedStepID(t *testing.T) {
-	combos := `[{"id":"c","name":"x","models":[{"model":"g1/qwen"},{"model":"g2/qwen","connectionId":"conn2"}],` +
-		`"config":{"compositeTiers":{"defaultTier":"d","tiers":{"d":{"stepId":"x-model-2-g2-qwen-conn2"}}}}}]`
-	if x := comboCase(t, combos, secondFails, nil); !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
-		t.Fatalf("the default tier names the pinned step by its generated id: %+v", x)
-	}
-}
-
-// An object step whose model is a wildcard is a wildcard (bugs:object-wildcard).
-func TestComboFirstObjectWildcard(t *testing.T) {
-	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/*"}]}]`, firstFails, nil); x.Fails || !strings.Contains(x.Detail, "wildcard") {
-		t.Fatalf("an object wildcard is undetermined like the string form: %+v", x)
-	}
-}
-
 // Without the model catalog no prefix maps to a node, so combos are
 // undetermined rather than missing a connection (bugs:partial-catalog-verdict).
 func TestComboFirstCatalogFailureUndetermined(t *testing.T) {
@@ -312,21 +236,6 @@ func TestComboFirstReleaseFromServer(t *testing.T) {
 	}
 }
 
-// Execute mode runs a nested combo with its own strategy, and the global
-// default can set it (bugs:execute-mode-child-strategy).
-func TestComboFirstNestedExecuteMode(t *testing.T) {
-	nested := `{"id":"d","name":"inner","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}`
-	if x := comboCase(t, `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["inner"]},`+nested+`]`, okConns, nil); x.Fails || !strings.Contains(x.Detail, "own strategy") {
-		t.Fatalf("an execute-mode child is undetermined: %+v", x)
-	}
-	x := comboCase(t, `[{"id":"c","name":"x","models":["inner"]},`+nested+`]`, okConns, func(dir string) {
-		put(t, filepath.Join(dir, "settings.json"), `{"comboDefaults":{"nestedComboMode":"execute"}}`, 0600)
-	})
-	if x.Fails || !strings.Contains(x.Detail, "own strategy") {
-		t.Fatalf("the global default execute mode applies: %+v", x)
-	}
-}
-
 // A fresh test that settled nothing is not reported as health
 // (bugs:inconclusive-fresh-results).
 func TestComboFirstInconclusiveFreshTest(t *testing.T) {
@@ -339,7 +248,7 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	}
 	routes, _ := f.m.Routes(context.Background(), f.t)
 	conns, _ := f.m.connections(context.Background(), f.t)
-	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable"}, map[string]any{}, nil, add)
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable"}, nil, add)
 	x, _ := comboFinding(got, "x")
 	if !x.Fails || !strings.Contains(x.Detail, "stored status error") {
 		t.Fatalf("an unavailable test leaves the stored error in force: %+v", x)
@@ -347,7 +256,7 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
 	conns, _ = f.m.connections(context.Background(), f.t)
 	got = nil
-	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, map[string]any{}, nil, add)
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, nil, add)
 	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
 		t.Fatalf("a refused test does not read as health: %+v", x)
 	}
@@ -362,121 +271,6 @@ func TestComboFirstListedAliasModelFindsItsConnections(t *testing.T) {
 	})
 	if x.Fails || !strings.Contains(x.Detail, "no failing or inactive connection") {
 		t.Fatalf("a listed ds/v4 is judged by the deepseek connections: %+v", x)
-	}
-}
-
-// In execute mode OmniRoute validates every reachable reference first and
-// rejects a graph past maxComboDepth (bugs:execute-depth-validation).
-func TestComboFirstExecuteModeRejectsDeepGraph(t *testing.T) {
-	combos := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute","maxComboDepth":1},"models":["g1/qwen","child"]},` +
-		`{"id":"d","name":"child","models":["grand"]},{"id":"e","name":"grand","models":["g2/qwen"]}]`
-	if x := comboCase(t, combos, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "maxComboDepth") {
-		t.Fatalf("a graph past maxComboDepth is invalid in execute mode: %+v", x)
-	}
-	cycle := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen","child"]},{"id":"d","name":"child","models":["x"]}]`
-	if x := comboCase(t, cycle, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "refers back") {
-		t.Fatalf("a cycle is invalid in execute mode: %+v", x)
-	}
-}
-
-// Hidden targets are filtered before any strategy picks, so a round-robin
-// combo whose every chat step is hidden is invalid (bugs:all-hidden-strategy).
-func TestComboFirstAllHiddenInvalidForAnyStrategy(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}]`, okConns, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"],"gpu2":["qwen"]}`, 0600)
-	})
-	if !x.Fails || !strings.Contains(x.Detail, "every chat step is hidden") {
-		t.Fatalf("an all-hidden round-robin combo is invalid: %+v", x)
-	}
-	if x := comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}]`, okConns, nil); x.Fails || !strings.Contains(x.Detail, "round-robin") {
-		t.Fatalf("a round-robin combo with a visible step stays undetermined: %+v", x)
-	}
-}
-
-// Repeated references cannot make the walk unbounded (bugs:nested-path-expansion).
-func TestComboFirstNestedWalkIsBounded(t *testing.T) {
-	var combos []string
-	for level := 0; level < 8; level++ {
-		refs := strings.Repeat(`"l`+strconv.Itoa(level+1)+`",`, 10)
-		combos = append(combos, `{"id":"l`+strconv.Itoa(level)+`","name":"l`+strconv.Itoa(level)+`","config":{"maxComboDepth":10},"models":[`+strings.TrimSuffix(refs, ",")+`]}`)
-	}
-	combos = append(combos, `{"id":"l8","name":"l8","models":["g1/qwen"]}`)
-	combos[0] = strings.Replace(combos[0], `"name":"l0"`, `"name":"x"`, 1)
-	combos[0] = strings.Replace(combos[0], `"id":"l0"`, `"id":"c"`, 1)
-	done := make(chan Finding, 1)
-	go func() {
-		done <- comboCase(t, "["+strings.Join(combos, ",")+"]", okConns, func(dir string) {
-			put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"]}`, 0600)
-		})
-	}()
-	select {
-	case x := <-done:
-		if x.Fails && !strings.Contains(x.Detail, "hidden") {
-			t.Fatalf("unexpected verdict: %+v", x)
-		}
-	case <-time.After(90 * time.Second):
-		t.Fatal("the nested walk did not finish")
-	}
-}
-
-// Execute-mode validation is bounded too (bugs:execute-dag-fanout).
-func TestComboFirstExecuteValidationIsBounded(t *testing.T) {
-	var combos []string
-	for level := 0; level < 10; level++ {
-		refs := strings.Repeat(`"l`+strconv.Itoa(level+1)+`",`, 20)
-		combos = append(combos, `{"id":"l`+strconv.Itoa(level)+`","name":"l`+strconv.Itoa(level)+`","models":[`+strings.TrimSuffix(refs, ",")+`]}`)
-	}
-	combos = append(combos, `{"id":"l10","name":"l10","models":["g1/qwen"]}`)
-	combos[0] = `{"id":"c","name":"x","config":{"nestedComboMode":"execute","maxComboDepth":10},"models":[` + strings.Repeat(`"l1",`, 19) + `"l1"]}`
-	done := make(chan Finding, 1)
-	go func() { done <- comboCase(t, "["+strings.Join(combos, ",")+"]", okConns, nil) }()
-	select {
-	case x := <-done:
-		if x.Fails || !strings.Contains(x.Detail, "undetermined") {
-			t.Fatalf("an exhausted validation is undetermined: %+v", x)
-		}
-	case <-time.After(90 * time.Second):
-		t.Fatal("execute-mode validation did not finish")
-	}
-}
-
-// The graph is validated before strategy support, and jev forces execute
-// mode (bugs:execute-validation-strategy).
-func TestComboFirstExecuteValidationBeforeStrategy(t *testing.T) {
-	for _, head := range []string{
-		`"strategy":"round-robin","config":{"nestedComboMode":"execute","maxComboDepth":1}`,
-		`"strategy":"jev","config":{"maxComboDepth":1}`,
-	} {
-		combos := `[{"id":"c","name":"x",` + head + `,"models":["g1/qwen","child"]},` +
-			`{"id":"d","name":"child","models":["grand"]},{"id":"e","name":"grand","models":["g2/qwen"]}]`
-		if x := comboCase(t, combos, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "maxComboDepth") {
-			t.Fatalf("%s: a rejected graph is invalid for any strategy: %+v", head, x)
-		}
-	}
-}
-
-// A certainly hidden step is skipped before schedule and media uncertainty
-// (bugs:hidden-step-before-uncertainty).
-func TestComboFirstHiddenBeforeUncertainty(t *testing.T) {
-	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
-	noConn := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]`
-	x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":`+sched+`},"g2/qwen"]}]`, noConn, func(dir string) {
-		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"]}`, 0600)
-	})
-	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
-		t.Fatalf("a hidden scheduled step is skipped and the next target judged: %+v", x)
-	}
-}
-
-// A schedule the release's schema rejects drops its step
-// (bugs:invalid-schedule-retained).
-func TestComboFirstInvalidScheduleDropsStep(t *testing.T) {
-	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":{}}]}]`, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "invalid") {
-		t.Fatalf("a lone step with an invalid schedule leaves no target: %+v", x)
-	}
-	bad := `{"timezone":"UTC","windows":[]}`
-	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":`+bad+`},"g2/qwen"]}]`, secondFails, nil); !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
-		t.Fatalf("a step with no windows is dropped and the next one judged: %+v", x)
 	}
 }
 
@@ -497,41 +291,6 @@ func TestComboFirstHiddenReadFirst(t *testing.T) {
 	}
 }
 
-// A timezone the zone database does not know drops the step, as Intl does
-// (bugs:invalid-timezone-keeps-step).
-func TestComboFirstUnknownTimezoneDropsStep(t *testing.T) {
-	sched := `{"timezone":"Invalid/Zone","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
-	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":`+sched+`}]}]`, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "invalid") {
-		t.Fatalf("a lone step with an unknown timezone leaves no target: %+v", x)
-	}
-}
-
-// Execute validation follows the projected graph: a reference dropped for an
-// invalid schedule is no cycle, and a cycle through a scheduled reference
-// depends on the time (bugs:validate-projected-combo-graph).
-func TestComboFirstExecuteValidatesProjectedGraph(t *testing.T) {
-	dropped := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen",{"kind":"combo-ref","comboName":"x","schedule":{"timezone":"UTC","windows":[]}}]}]`
-	if x := comboCase(t, dropped, okConns, nil); x.Fails {
-		t.Fatalf("a dropped self-reference is no cycle: %+v", x)
-	}
-	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
-	timed := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen",{"kind":"combo-ref","comboName":"x","schedule":` + sched + `}]}]`
-	if x := comboCase(t, timed, okConns, nil); x.Fails || !strings.Contains(x.Detail, "schedule") {
-		t.Fatalf("a cycle through a scheduled reference is undetermined: %+v", x)
-	}
-}
-
-// With unread settings and no combo depth, a depth-dependent execute verdict
-// is undetermined (bugs:unknown-execute-depth).
-func TestComboFirstUnknownExecuteDepth(t *testing.T) {
-	chain := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen","a"]},` +
-		`{"id":"a","name":"a","models":["b"]},{"id":"b","name":"b","models":["g2/qwen"]}]`
-	x := comboCase(t, chain, okConns, func(dir string) { put(t, filepath.Join(dir, "settings.json"), `not json`, 0600) })
-	if x.Fails || !strings.Contains(x.Detail, "depth limit") {
-		t.Fatalf("an unread global depth leaves the verdict undetermined: %+v", x)
-	}
-}
-
 // Shared prefixes are not guessed (bugs:prefix-owner-selection).
 func TestPrefixOwnersSharedAndReserved(t *testing.T) {
 	by, contested := prefixOwners([]Node{{ID: "n1", Prefix: "p"}, {ID: "n2", Prefix: "p"}, {ID: "n3", Prefix: "ds"}, {ID: "n4", Prefix: "q"}})
@@ -540,24 +299,66 @@ func TestPrefixOwnersSharedAndReserved(t *testing.T) {
 	}
 }
 
-// maxComboDepth is read as Number() and clamped (bugs:depth-coercion).
-func TestClampComboDepth(t *testing.T) {
-	for _, c := range []struct {
-		in   any
-		want int
-	}{{"1", 1}, {" 2 ", 2}, {2.7, 2}, {1e300, 10}, {0.5, 3}, {"x", 3}, {nil, 3}, {true, 1}} {
-		if got := clampComboDepth(c.in); got != c.want {
-			t.Errorf("clampComboDepth(%v) = %d, want %d", c.in, got, c.want)
+// Each shape doctor does not judge makes the combo undetermined by presence,
+// with a healthy plain step before it and with a failing plain step after it,
+// and the reason names what was found.
+func TestComboFirstUnjudgedShapesUndetermined(t *testing.T) {
+	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
+	cases := []struct {
+		name, combo, step, reason string
+	}{
+		{"composite tiers", `"config":{"compositeTiers":{"defaultTier":"a","tiers":{"a":{"stepId":"s"}}}},`, "", "composite tiers"},
+		{"nested combo", "", `"inner"`, "nested combo"},
+		{"provider wildcard", "", `"g2/*"`, "provider wildcard"},
+		{"well-formed schedule", "", `{"model":"g2/qwen","schedule":` + sched + `}`, "schedule"},
+		{"malformed schedule", "", `{"model":"g2/qwen","schedule":{}}`, "schedule"},
+		{"non-priority strategy", `"strategy":"round-robin",`, "", "round-robin"},
+	}
+	inner := `,{"id":"d","name":"inner","models":["g1/qwen"]}`
+	for _, c := range cases {
+		models := func(before, after string) string {
+			list := []string{}
+			for _, s := range []string{before, c.step, after} {
+				if s != "" {
+					list = append(list, s)
+				}
+			}
+			return "[" + strings.Join(list, ",") + "]"
+		}
+		for _, v := range []struct {
+			order, conns string
+			models       string
+		}{
+			{"healthy step before", okConns, models(`"g1/qwen"`, "")},
+			{"failing step after", secondFails, models("", `"g2/qwen"`)},
+		} {
+			combos := `[{"id":"c","name":"x",` + c.combo + `"models":` + v.models + `}` + inner + `]`
+			x := comboCase(t, combos, v.conns, nil)
+			if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, c.reason) {
+				t.Errorf("%s, %s: %+v", c.name, v.order, x)
+			}
 		}
 	}
 }
 
-// The unread hidden list is reported before graph validation
-// (compliance:hidden-read-before-graph).
-func TestComboFirstHiddenReadBeforeGraph(t *testing.T) {
-	cycle := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen","child"]},{"id":"d","name":"child","models":["x"]}]`
-	x := comboCase(t, cycle, okConns, func(dir string) { put(t, filepath.Join(dir, "hidden-absent"), "", 0600) })
-	if x.Fails || !strings.Contains(x.Detail, "hidden-model list") {
-		t.Fatalf("the unread hidden list comes first: %+v", x)
+// A plain priority combo whose steps are all hidden is undetermined, not
+// invalid.
+func TestComboFirstAllHiddenUndetermined(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, okConns, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"],"gpu2":["qwen"]}`, 0600)
+	})
+	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, "no step is left") {
+		t.Fatalf("an all-hidden plain combo is undetermined: %+v", x)
+	}
+}
+
+// A missing strategy is priority (comboSetup.ts:96); a pinned step is judged
+// by its pinned connection only.
+func TestComboFirstDefaultStrategyAndPins(t *testing.T) {
+	if x := comboCase(t, `[{"id":"c","name":"x","strategy":null,"models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
+		t.Fatalf("a null strategy runs as priority: %+v", x)
+	}
+	if x := comboCase(t, `[{"id":"c","name":"x","strategy":" Priority ","models":["g1/qwen"]}]`, firstFails, nil); !x.Fails {
+		t.Fatalf("priority is trimmed and lowercased: %+v", x)
 	}
 }

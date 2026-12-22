@@ -598,19 +598,22 @@ problem. Both commands use stored connection results by default.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
   A `banned` status counts as failing.
-- Each combo is judged by the target OmniRoute would try first for a fresh
-  text chat request with no session, tags or cache history and with the
-  provider healthy. What OmniRoute decides from request or runtime history
-  is outside that claim: an open circuit breaker, its model availability
-  pre-screen, session continuity, prompt-cache affinity and task-aware
-  ordering. Doctor fails when that target's connection is failing or
-  inactive, when it has no connection, or when OmniRoute would reject the
-  combo. A combo whose first target depends on what doctor cannot read is
-  reported as undetermined and does not change the result: a schedule, a
-  strategy other than priority or context-relay, a provider wildcard, a
-  nested combo run in execute mode, a model that may be media-only or hidden
-  through a model alias, or a hidden-model list, settings or model catalog
-  that could not be read.
+- Doctor judges a plain priority combo: strategy priority (or none), no
+  composite tiers, and every step a plain provider/model step with no
+  schedule. It takes the combo as one OmniRoute accepts and finds the
+  target OmniRoute would try first for a fresh text chat request with no
+  session, tags or cache history and with the provider healthy: the first
+  step in stored order that is not hidden and serves chat. What OmniRoute
+  decides from request or runtime history is outside that claim: an open
+  circuit breaker, its model availability pre-screen, session continuity,
+  prompt-cache affinity and task-aware ordering. Doctor fails when that
+  target's connection is failing or inactive, or when it has no connection.
+  Any other combo is reported as undetermined, with the reason, and does
+  not change the result: another strategy, composite tiers, a nested combo,
+  a provider wildcard or a schedule anywhere in its steps, a step prefix
+  shared by several nodes, a model that may be media-only or hidden through
+  a model alias, no step left after hidden steps are removed, or a
+  hidden-model list or model catalog that could not be read.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
