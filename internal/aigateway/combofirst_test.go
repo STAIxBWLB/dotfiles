@@ -139,14 +139,6 @@ func TestComboFirstListedAliasModelFindsItsConnections(t *testing.T) {
 	}
 }
 
-// Shared prefixes are not guessed (bugs:prefix-owner-selection).
-func TestPrefixOwnersSharedAndReserved(t *testing.T) {
-	by, contested := prefixOwners([]Node{{ID: "n1", Prefix: "p"}, {ID: "n2", Prefix: "p"}, {ID: "n3", Prefix: "ds"}, {ID: "n4", Prefix: "q"}})
-	if by["p"] != "" || !contested["p"] || by["ds"] != "" || by["q"] != "n4" {
-		t.Fatalf("by %v contested %v", by, contested)
-	}
-}
-
 // Each shape doctor does not judge makes the combo undetermined by presence,
 // with a healthy plain step before it and with a failing plain step after it,
 // and the reason names what was found.
@@ -288,44 +280,91 @@ func TestComboFirstEmptyAndStrategyUndetermined(t *testing.T) {
 	undeterminedFor(t, "round-robin", comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen"]}]`, firstFails, nil), "round-robin")
 }
 
-// Which provider's connections serve the first step is left undetermined
-// whenever OmniRoute decides it by a runtime rule doctor does not port
-// (routingDoubt). Each case fails doctor before the rule existed.
-func TestComboFirstRoutingDoubtUndetermined(t *testing.T) {
-	gpu1Only := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]`
-	// An explicit provider other than the model prefix (chat.ts credential
-	// redirect).
-	undeterminedFor(t, "explicit provider", comboCase(t, `[{"id":"c","name":"x","models":[{"providerId":"gpu1","model":"deepseek/v3"}]}]`, gpu1Only, func(dir string) {
-		put(t, filepath.Join(dir, "models.json"), dsListed, 0600)
-	}), "names provider gpu1")
-	// A node whose prefix is also a provider alias.
-	undeterminedFor(t, "node prefix on an alias", comboCase(t, `[{"id":"c","name":"x","models":["ds/m"]}]`, gpu1Only, func(dir string) {
-		put(t, filepath.Join(dir, "nodes.json"), `[{"id":"gpu1","name":"GPU 1","prefix":"ds","baseUrl":"http://10.0.0.1:8000/v1"}]`, 0600)
-		put(t, filepath.Join(dir, "models.json"), `[{"provider":"gpu1","model":"m","fullModel":"ds/m"}]`, 0600)
-	}), "node prefix ds")
-	// A prefix that is a provider id and an alias of another provider.
-	if providerAliasIDs["agy"] == "" || !builtinProviderIDs["agy"] {
-		t.Fatal("the fixture needs agy as both a provider id and an alias")
+// The provider rule (spec #699): doctor judges only when the prefix, the
+// provider field and the model list read as one provider id, and never picks
+// between them.
+func TestComboFirstProviderRule(t *testing.T) {
+	type setup = func(dir string)
+	files := func(kv ...string) setup {
+		return func(dir string) {
+			for i := 0; i < len(kv); i += 2 {
+				put(t, filepath.Join(dir, kv[i]), kv[i+1], 0600)
+			}
+		}
 	}
-	undeterminedFor(t, "id and alias", comboCase(t, `[{"id":"c","name":"x","models":["agy/m"]}]`, `[{"id":"a1","provider":"antigravity","isActive":true,"testStatus":"active"}]`, func(dir string) {
-		put(t, filepath.Join(dir, "models.json"), `[{"provider":"agy","model":"m","fullModel":"agy/m"}]`, 0600)
-	}), "prefix agy is both")
-	// stripModelPrefix on, or settings unread, for a prefix no node owns.
-	strip := func(settings string) Finding {
-		return comboCase(t, `[{"id":"c","name":"x","models":["deepseek/v3"]}]`, deepseekFails, func(dir string) {
-			put(t, filepath.Join(dir, "models.json"), dsListed, 0600)
-			put(t, filepath.Join(dir, "settings.json"), settings, 0600)
-		})
+	combo := func(step string) string { return `[{"id":"c","name":"x","models":[` + step + `]}]` }
+	ds := files("models.json", dsListed)
+	judged := []struct {
+		name, step, conns string
+		setup             setup
+	}{
+		{"string step on a node prefix", `"g1/qwen"`, firstFails, nil},
+		{"string step on a built-in id", `"deepseek/v3"`, deepseekFails, ds},
+		{"string step on an alias", `"ds/v3"`, deepseekFails, ds},
+		{"provider field equal to the prefix", `{"providerId":"deepseek","model":"deepseek/v3"}`, deepseekFails, ds},
+		{"alias prefix, provider field is its id", `{"providerId":"deepseek","model":"ds/v3"}`, deepseekFails, ds},
 	}
-	undeterminedFor(t, "stripModelPrefix", strip(`{"stripModelPrefix":true}`), "stripModelPrefix is on")
-	undeterminedFor(t, "settings unread", strip(`"denied"`), "settings could not be read")
-	if x := strip(`{"stripModelPrefix":false}`); !x.Fails {
-		t.Errorf("with stripModelPrefix off a built-in step is judged: %+v", x)
+	for _, c := range judged {
+		if x := comboCase(t, combo(c.step), c.conns, c.setup); !x.Fails {
+			t.Errorf("%s is judged and fails: %+v", c.name, x)
+		}
 	}
-	// A node step is judged even with stripModelPrefix on.
-	if x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, firstFails, func(dir string) {
-		put(t, filepath.Join(dir, "settings.json"), `{"stripModelPrefix":true}`, 0600)
-	}); !x.Fails {
-		t.Errorf("a node step is judged with stripModelPrefix on: %+v", x)
+	twoNodes := `[{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":"http://10.0.0.1:8000/v1"},{"id":"gpu3","name":"GPU 3","prefix":"g1","baseUrl":"http://10.0.0.3:8000/v1"}]`
+	node := func(prefix string) string {
+		return `[{"id":"gpu1","name":"GPU 1","prefix":"` + prefix + `","baseUrl":"http://10.0.0.1:8000/v1"}]`
+	}
+	row := func(provider, full string) string {
+		return `[{"provider":"` + provider + `","model":"m","fullModel":"` + full + `"}]`
+	}
+	undetermined := []struct {
+		name, step, conns, reason string
+		setup                     setup
+	}{
+		{"settings read failing", `"deepseek/v3"`, deepseekFails, "settings could not be read", files("models.json", dsListed, "settings.json", `"denied"`)},
+		{"stripModelPrefix true", `"deepseek/v3"`, deepseekFails, "stripModelPrefix is on", files("models.json", dsListed, "settings.json", `{"stripModelPrefix":true}`)},
+		{"provider field names a node", `{"providerId":"gpu1","model":"deepseek/v3"}`, firstFails, "names provider gpu1", ds},
+		{"provider field is another alias", `{"providerId":"ds","model":"deepseek/v3"}`, deepseekFails, "names provider ds", ds},
+		{"node prefix is a built-in id", `"openai/m"`, firstFails, "names node gpu1", files("nodes.json", node("openai"), "models.json", row("gpu1", "openai/m"))},
+		{"node prefix is an alias", `"ds/m"`, firstFails, "names node gpu1", files("nodes.json", node("ds"), "models.json", row("gpu1", "ds/m"))},
+		{"node prefix is an alias with no built-in target", `"aq/m"`, firstFails, "names node gpu1", files("nodes.json", node("aq"), "models.json", row("gpu1", "aq/m"))},
+		{"alias with no built-in target", `"aq/m"`, firstFails, "no built-in provider id", files("models.json", row("aq", "aq/m"))},
+		{"prefix two nodes share", `"g1/qwen"`, firstFails, "shared by several nodes", files("nodes.json", twoNodes)},
+		{"id and alias", `"agy/m"`, `[{"id":"a1","provider":"antigravity","isActive":true,"testStatus":"error"}]`, "both a built-in provider id and an alias", files("models.json", row("agy", "agy/m"))},
+		{"model list names another provider", `"g1/qwen"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu2","model":"qwen","fullModel":"g1/qwen"}]`)},
+		{"context suffix with a hidden entry", `"deepseek/v3[1m]"`, deepseekFails, "entries under deepseek", files("models.json", `[{"provider":"deepseek","model":"v3[1m]","fullModel":"deepseek/v3[1m]"}]`, "hidden.json", `{"deepseek":["v3"]}`)},
+	}
+	for _, c := range undetermined {
+		undeterminedFor(t, c.name, comboCase(t, combo(c.step), c.conns, c.setup), c.reason)
+	}
+}
+
+// The combo's own contribution to doctor's result, with an otherwise
+// healthy inventory: an undetermined combo adds no failing finding, and a
+// judged first step with no connection is the only failing finding.
+func TestComboFirstExitContribution(t *testing.T) {
+	run := func(step string, setup func(dir string)) []Finding {
+		f := newRouteFixture(t, "linux")
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["`+step+`"]}]`, 0600)
+		put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
+		if setup != nil {
+			setup(f.dir)
+		}
+		return f.m.Checks(context.Background(), f.t, DoctorInput{})
+	}
+	failing := func(got []Finding) []Finding {
+		var out []Finding
+		for _, x := range got {
+			if x.Fails {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	if bad := failing(run("g1/new", nil)); len(bad) != 0 {
+		t.Fatalf("an undetermined combo adds no failing finding: %+v", bad)
+	}
+	bad := failing(run("deepseek/v3", func(dir string) { put(t, filepath.Join(dir, "models.json"), dsListed, 0600) }))
+	if len(bad) != 1 || bad[0].Check != "combo" || !strings.Contains(bad[0].Detail, "no connection") {
+		t.Fatalf("a judged first step with no connection is the only failure: %+v", bad)
 	}
 }

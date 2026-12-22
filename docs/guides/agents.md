@@ -603,23 +603,28 @@ problem. Both commands use stored connection results by default.
   schedule. It takes the combo as one OmniRoute accepts and the gateway's
   model list as naming the chat models it serves, and judges the combo for
   a fresh text chat request with no session, tags or cache history and with
-  the provider healthy. What OmniRoute decides from request or runtime
-  history is outside that claim: an open circuit breaker, its model
-  availability pre-screen, session continuity, prompt-cache affinity and
-  task-aware ordering. Doctor looks at the first step only and never skips
-  a step. It judges that step when the gateway lists its model and the
-  hidden-model list has no entry under any provider id the step could have
-  (as written, through a provider alias, or as a node and its prefix). It
-  then fails when that step's connection is failing or inactive, or when it
-  has no connection. Any other combo is reported as undetermined, with the
-  reason, and does not change the result: another strategy, composite
-  tiers, a nested combo, a provider wildcard or a schedule anywhere in its
-  steps, no step at all, a first step the gateway does not list or that has
-  hidden entries under its provider, a first step whose provider OmniRoute
-  picks at runtime (a provider field other than the model prefix, a node
-  prefix that is also a provider id or alias, or a prefix no node owns
-  while `stripModelPrefix` is on or the settings could not be read), a step
-  prefix shared by several nodes, or a hidden-model list or model catalog
+  the provider healthy. It reads the first step as written, a provider
+  prefix and then a model. OmniRoute can read a model string another way
+  that doctor does not check (as one model id from its own catalogs, a
+  model alias or a retired provider), and then the provider doctor judges
+  is not the one that serves the request. What OmniRoute decides from
+  request or runtime history is outside the claim: an open circuit breaker,
+  its model availability pre-screen, session continuity, prompt-cache
+  affinity and task-aware ordering.
+- Doctor looks at the first step only and never skips a step. It judges
+  that step when the gateway lists its model, the hidden-model list has no
+  entry under any provider id the step could have, and everything doctor
+  reads names one provider for it: the prefix reads as exactly one node, one
+  built-in provider id or one alias of a built-in id, the step's provider
+  field (if any) is that prefix or that id, the model list names no other
+  provider for the model, and `stripModelPrefix` is off. It then fails when
+  that provider's connection is failing or inactive, or when it has no
+  connection. Any other combo is reported as undetermined, with the reason,
+  and does not change the result: another strategy, composite tiers, a
+  nested combo, a provider wildcard or a schedule anywhere in its steps, no
+  step at all, a first step the gateway does not list, has hidden entries
+  under its provider or whose provider does not read as one id, gateway
+  settings that could not be read, or a hidden-model list or model catalog
   that could not be read.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model

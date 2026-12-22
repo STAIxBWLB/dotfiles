@@ -47,7 +47,9 @@ type comboStep struct {
 type comboFirst struct {
 	outcome comboFirstOutcome
 	step    comboStep
-	reason  string
+	// provider is the one id every source reads the first step's provider as.
+	provider string
+	reason   string
 }
 
 // comboEnv is what combo resolution reads besides the combo rows.
@@ -62,50 +64,9 @@ type comboEnv struct {
 	// stripPrefix is settings.stripModelPrefix; stripKnown is false when
 	// GET /api/settings failed.
 	stripPrefix, stripKnown bool
-	// contested are node prefixes dot cannot map to one node.
-	contested map[string]bool
-}
-
-// prefixOwners maps each node prefix to its node. hiddenModelLookup.ts and
-// the runtime skip a prefix that is a built-in provider id or alias (it routes
-// to the built-in provider), and when several nodes share a prefix the
-// runtime picks the first openai-compatible node, else the first
-// anthropic-compatible one (providerNodePrefixes.ts
-// selectCompatibleNodeForPrefix). dot does not read node types, so a shared
-// prefix is contested rather than guessed.
-func prefixOwners(nodes []Node) (byPrefix map[string]string, contested map[string]bool) {
-	byPrefix, contested = map[string]string{}, map[string]bool{}
-	for _, n := range nodes {
-		p := n.Prefix
-		if p == "" || builtinProviderIDs[p] || providerAliasIDs[p] != "" {
-			continue
-		}
-		if owner, taken := byPrefix[p]; taken && owner != n.ID {
-			contested[p] = true
-		}
-		byPrefix[p] = n.ID
-	}
-	for p := range contested {
-		delete(byPrefix, p)
-	}
-	return byPrefix, contested
-}
-
-// canonicalProvider follows hiddenModelLookup.ts resolve: a node prefix
-// becomes its node id; a registered provider id, or a custom node id, stays as
-// given; a provider alias becomes its id (resolveProviderAlias). A node id is
-// no alias key, so it passes through unchanged.
-func canonicalProvider(p string, byPrefix map[string]string) string {
-	if id := byPrefix[p]; id != "" {
-		p = id
-	}
-	if builtinProviderIDs[p] {
-		return p
-	}
-	if id := providerAliasIDs[p]; id != "" {
-		return id
-	}
-	return p
+	// catalogProvider is the provider the gateway's model list names for an
+	// exact model string, "" when it lists none.
+	catalogProvider func(model string) string
 }
 
 var slugRun = regexp.MustCompile(`[^a-z0-9]+`)
@@ -286,10 +247,8 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	}
 	// Doctor looks at entry 0 only and never skips a step (spec #699).
 	first := steps[0]
-	if env.contested[first.provider] {
-		return undetermined("prefix " + first.provider + " is shared by several nodes, and OmniRoute picks one by node type, which dot does not read")
-	}
-	if why := routingDoubt(first, env); why != "" {
+	provider, why := stepProvider(first, env)
+	if why != "" {
 		return undetermined(why)
 	}
 	if env.hidden == nil {
@@ -301,49 +260,75 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if !env.listed(first.model) {
 		return undetermined("the gateway does not list " + first.model + ", so doctor cannot tell whether OmniRoute serves it for chat")
 	}
-	return comboFirst{outcome: comboResolved, step: first}
+	return comboFirst{outcome: comboResolved, step: first, provider: provider}
 }
 
-// routingDoubt names why doctor cannot tell which provider's connections
-// serve step, or returns "". Doctor ports none of these runtime rules; each
-// case is undetermined instead (spec #699: a rule that needs a table or logic
-// copied from the release leaves the combo undetermined).
-//   - src/sse/handlers/chat.ts keeps an explicit credential redirect when the
-//     model does not start with that provider and a slash.
-//   - A node whose prefix is also a provider id or alias may win or lose
-//     against the built-in (reservedProviderPrefixes.ts manual overrides,
-//     model.ts canGrandfatherProviderPrefix).
-//   - A prefix that is both a provider id and an alias of another provider
-//     is resolved by parseModel through resolveProviderAlias (model.ts).
-//   - With settings.stripModelPrefix, a prefix no node owns is stripped and
-//     the bare model resolved again (model.ts getModelInfo).
-func routingDoubt(step comboStep, env comboEnv) string {
+// providerReading reads a provider name without precedence (spec #699). It
+// has one reading when exactly one of these holds: it is the id or prefix of
+// exactly one node doctor read; it is a built-in provider id of the pinned
+// release; it is a provider alias of that release whose target is a built-in
+// id. Doctor ports none of the release's node precedence, reserved-prefix or
+// grandfathering rules (reservedProviderPrefixes.ts,
+// providerPrefixCollision.ts): any overlap is reported, never resolved.
+func providerReading(name string, nodes []Node) (string, string) {
+	var nodeIDs []string
+	for _, n := range nodes {
+		if (n.ID == name || n.Prefix == name) && !slices.Contains(nodeIDs, n.ID) {
+			nodeIDs = append(nodeIDs, n.ID)
+		}
+	}
+	builtin := builtinProviderIDs[name]
+	target := providerAliasIDs[name]
+	switch {
+	case len(nodeIDs) > 1:
+		return "", "provider " + name + " is shared by several nodes (" + strings.Join(nodeIDs, ", ") + ")"
+	case len(nodeIDs) == 1 && (builtin || target != ""):
+		return "", "provider " + name + " names node " + nodeIDs[0] + " and is also a built-in provider id or alias"
+	case len(nodeIDs) == 1:
+		return nodeIDs[0], ""
+	case builtin && target != "" && target != name:
+		return "", "provider " + name + " is both a built-in provider id and an alias of " + target
+	case builtin:
+		return name, ""
+	case target != "" && !builtinProviderIDs[target]:
+		return "", "provider alias " + name + " points at " + target + ", which is no built-in provider id"
+	case target != "":
+		return target, ""
+	}
+	return "", "provider " + name + " is no node doctor read and no built-in provider id or alias"
+}
+
+// stepProvider returns the one provider id everything doctor reads names for
+// step, or why there is none. The step's provider is the reading of its
+// model string's prefix. The step's provider field must be that prefix or
+// the id it reads as: the release treats any other value as an explicit
+// credential redirect (src/sse/handlers/chat.ts handleSingleModelChat). The
+// gateway's model list is a veto only, never a resolver. With
+// stripModelPrefix on, the release may resolve the bare model again
+// (src/sse/services/model.ts getModelInfo, settings.stripModelPrefix ===
+// true, so an absent field is off; GET /api/settings returns the stored
+// settings as they are).
+func stepProvider(step comboStep, env comboEnv) (string, string) {
 	prefix := providerOf(step.model)
-	if step.explicit != "" && step.explicit != prefix {
-		return "its first step names provider " + step.explicit + " for model " + step.model + ", and OmniRoute may route it with either provider's credentials"
+	id, why := providerReading(prefix, env.nodes)
+	if why != "" {
+		return "", why
 	}
-	onNode := false
-	for _, p := range []string{prefix, step.provider} {
-		for _, n := range env.nodes {
-			if n.Prefix != p && n.ID != p {
-				continue
-			}
-			onNode = true
-			if n.Prefix == p && (builtinProviderIDs[p] || providerAliasIDs[p] != "") {
-				return "node prefix " + p + " is also a built-in provider id or alias, and OmniRoute decides between them at runtime"
-			}
-		}
-		if builtinProviderIDs[p] && providerAliasIDs[p] != "" && providerAliasIDs[p] != p {
-			return "prefix " + p + " is both a provider id and an alias of " + providerAliasIDs[p]
+	if step.explicit != "" && step.explicit != prefix && step.explicit != id {
+		return "", "its first step names provider " + step.explicit + " for model " + step.model + ", which is neither the prefix " + prefix + " nor " + id
+	}
+	if listed := env.catalogProvider(step.model); listed != "" {
+		if lid, _ := providerReading(listed, env.nodes); lid != id {
+			return "", "the gateway's model list names provider " + listed + " for " + step.model + ", which does not read as " + id
 		}
 	}
-	if !onNode && (!env.stripKnown || env.stripPrefix) {
-		if !env.stripKnown {
-			return "the gateway settings could not be read, and with stripModelPrefix on OmniRoute may route " + step.model + " by its bare model name"
-		}
-		return "stripModelPrefix is on, and OmniRoute may route " + step.model + " by its bare model name"
+	if !env.stripKnown {
+		return "", "the gateway settings could not be read, so doctor cannot tell whether stripModelPrefix is on"
 	}
-	return ""
+	if env.stripPrefix {
+		return "", "stripModelPrefix is on, and OmniRoute may route " + step.model + " by its bare model name"
+	}
+	return id, ""
 }
 
 // providerIdentities are the provider ids step could have: the provider as
@@ -401,7 +386,7 @@ func hiddenUnder(step comboStep, env comboEnv) string {
 }
 
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed, take each combo as one OmniRoute accepts, and take the gateway's model list as naming the chat models it serves; the model availability pre-screen, session continuity, prompt-cache affinity and task-aware ordering are outside them"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed, take each combo as one OmniRoute accepts, take the gateway's model list as naming the chat models it serves, and read the first step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request); the model availability pre-screen, session continuity, prompt-cache affinity and task-aware ordering are outside them"
 
 // hiddenModels reads GET /api/provider-models hiddenModelsByProvider, built
 // by getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,
@@ -456,18 +441,17 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 	for _, id := range routes.Models {
 		served[id] = true
 	}
-	byPrefix, contested := prefixOwners(routes.Nodes)
 	env := comboEnv{
 		hidden:       hidden,
 		hiddenReason: hiddenReason,
 		listed:       func(model string) bool { return served[model] },
 		release:      release,
 		nodes:        routes.Nodes,
-		contested:    contested,
 		stripKnown:   settings != nil,
+		// The model list is a veto only (spec #699).
+		catalogProvider: func(model string) string { return routes.providers[model] },
 	}
 	env.stripPrefix, _ = settings["stripModelPrefix"].(bool)
-	canon := func(p string) string { return canonicalProvider(p, byPrefix) }
 	for _, c := range routes.Combos {
 		r := resolveComboFirst(c, routes.Combos, env)
 		switch r.outcome {
@@ -475,16 +459,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), "first target undetermined: "+r.reason, false)
 			continue
 		}
-		// The connection inventory names canonical provider ids, so the step's
-		// prefix or alias is resolved first; the catalog's own owner wins.
-		provider := canon(r.step.provider)
-		// The catalog lists a model under the provider's alias
-		// (providerRegistry.ts generateModels), so its owner is resolved too.
-		if full := routes.aliases[r.step.model]; full != "" && routes.providers[full] != "" {
-			provider = canon(routes.providers[full])
-		} else if p := routes.providers[r.step.model]; p != "" {
-			provider = canon(p)
-		}
+		provider := r.provider
 		var bad, unsettled, judged []string
 		for _, conn := range conns {
 			if conn.Provider != provider || len(r.step.pins) > 0 && !slices.Contains(r.step.pins, conn.ID) {
