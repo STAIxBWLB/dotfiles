@@ -366,9 +366,11 @@ content-addressed image ID), `platform` (OS/architecture), `runtime`,
 for run or verify in a checkout with no resolved base. Settings record lease
 wait and probe timeouts in nanoseconds, CPU and memory limits, admission
 limits and overrides, the input byte budget, environment variable names and
-launch options such as `--dirty`, `--port` and `--cgroup`. Unset job hang and run
-timeouts are represented as null. The same resolved fields produce the same
-plan ID.
+launch options such as `--dirty`, `--port` and `--cgroup`. `dot remote` has no
+job timeout settings, so `hang_timeout_ns` and `run_timeout_ns` are null until
+one exists; they stay in the plan so saved plans keep decoding. The only timing
+a user sets is `--wait`, and changing it changes the plan ID. The same
+resolved fields produce the same plan ID.
 
 `--expect-plan` accepts either the saved file or its `plan_id`. Dot resolves the
 current plan before taking an admission lease. A mismatch exits **78**. A

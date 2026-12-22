@@ -64,7 +64,6 @@ func TestLaunchPlanIdentity(t *testing.T) {
 		"base commit":      func(p *LaunchPlan) { p.BaseCommit = strings.Repeat("b", 40) },
 		"base ref":         func(p *LaunchPlan) { p.BaseRef = "refs/heads/next" },
 		"wait":             func(p *LaunchPlan) { p.Settings.Wait++ },
-		"timeout":          func(p *LaunchPlan) { p.Settings.ImageProbeTimeout++ },
 		"environment name": func(p *LaunchPlan) { p.Settings.EnvNames = []string{"NEW_KEY"} },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -74,6 +73,11 @@ func TestLaunchPlanIdentity(t *testing.T) {
 				t.Fatalf("%s did not change plan identity", name)
 			}
 		})
+	}
+	// #681 AC2: dot remote has no job timeout setting; --wait is the
+	// user-settable timing, and changing it changes plan_id.
+	if longer := resolve(host, effectiveLaunchSettings(host, 2*time.Minute, admission.IgnoreSet{}, InputOptions{})); longer.PlanID == first.PlanID {
+		t.Fatal("a different --wait did not change plan identity")
 	}
 	host.Env[0].Value = "new-fixture-secret"
 	if updated := resolve(host, effectiveLaunchSettings(host, time.Minute, admission.IgnoreSet{}, InputOptions{})); updated.PlanID != first.PlanID {
