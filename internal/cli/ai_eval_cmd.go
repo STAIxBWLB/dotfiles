@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -36,7 +37,13 @@ func newAIEvalCmd() *cobra.Command {
 	export.Flags().Bool("quarantined", false, "select quarantined records instead of accepted records")
 	export.Flags().Bool("include-private", false, "include private prompts, outputs and patches")
 	export.Flags().String("output", "", "write a new owner-only file instead of stdout")
-	group.AddCommand(importCmd, show, export)
+	compare := &cobra.Command{
+		Use: "compare <baseline-id> <candidate-id>", Short: "Compare two accepted evaluation runs",
+		Example: "dot ai eval compare lab-cold lab-warm",
+		Args:    cobra.ExactArgs(2), RunE: runAIEvalCompare,
+	}
+	compare.Flags().Bool("json", false, "emit a dot.ai.eval.compare/v1 JSON report")
+	group.AddCommand(importCmd, show, export, compare)
 	return group
 }
 
@@ -197,4 +204,112 @@ func runAIEvalExport(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+func runAIEvalCompare(cmd *cobra.Command, args []string) error {
+	asJSON, _ := cmd.Flags().GetBool("json")
+	report, err := aieval.NewStore(homeFromCmd(cmd)).Compare(args[0], args[1])
+	if err != nil {
+		return err
+	}
+	w := cmd.OutOrStdout()
+	if asJSON {
+		if err := json.NewEncoder(w).Encode(report); err != nil {
+			return errors.New("cannot write the evaluation comparison. Check the output destination")
+		}
+		return nil
+	}
+	if err := printEvalCompare(w, report); err != nil {
+		return errors.New("cannot write the evaluation comparison. Check the output destination")
+	}
+	return nil
+}
+
+func printEvalCompare(w io.Writer, report aieval.CompareReport) error {
+	fmt.Fprintf(w, "compare %s vs %s\n", evalCell(report.Baseline.ID), evalCell(report.Candidate.ID))
+	if _, err := fmt.Fprintf(w, "baseline: checksum %s, cache %s, incomplete %t\n",
+		evalCell(report.Baseline.Checksum), evalCell(report.Baseline.CacheState), report.Baseline.Incomplete); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "candidate: checksum %s, cache %s, incomplete %t\n",
+		evalCell(report.Candidate.Checksum), evalCell(report.Candidate.CacheState), report.Candidate.Incomplete); err != nil {
+		return err
+	}
+	if len(report.Warnings) > 0 {
+		if _, err := fmt.Fprintln(w, "warnings:"); err != nil {
+			return err
+		}
+		for _, warning := range report.Warnings {
+			if _, err := fmt.Fprintf(w, "  %s [%s]: %s\n", warning.Code, evalCell(warning.Run), evalCell(warning.Detail)); err != nil {
+				return err
+			}
+		}
+	}
+	if len(report.Configuration) > 0 {
+		if _, err := fmt.Fprintln(w, "configuration:"); err != nil {
+			return err
+		}
+		for _, diff := range report.Configuration {
+			line := fmt.Sprintf("  %s: %s", diff.Field, diff.State)
+			if len(diff.Baseline) > 0 {
+				line += " baseline " + evalCell(evalValueText(diff.Baseline))
+			}
+			if len(diff.Candidate) > 0 {
+				line += " candidate " + evalCell(evalValueText(diff.Candidate))
+			}
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				return err
+			}
+		}
+	}
+	for _, kind := range report.Kinds {
+		if _, err := fmt.Fprintf(w, "%s: baseline %d cases (%d pass, %d fail, %d error, %d skipped, %d missing), candidate %d cases (%d pass, %d fail, %d error, %d skipped, %d missing)\n",
+			kind.Kind, kind.Baseline.Cases, kind.Baseline.Pass, kind.Baseline.Fail, kind.Baseline.Error, kind.Baseline.Skipped, kind.Baseline.Missing,
+			kind.Candidate.Cases, kind.Candidate.Pass, kind.Candidate.Fail, kind.Candidate.Error, kind.Candidate.Skipped, kind.Candidate.Missing); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "  pairs %d, both pass %d, only baseline pass %v, only candidate pass %v, neither pass %d\n",
+			kind.Pairs, kind.BothPass, kind.OnlyBaselinePass, kind.OnlyCandidatePass, kind.NeitherPass); err != nil {
+			return err
+		}
+		for _, u := range kind.Unpaired {
+			if _, err := fmt.Fprintf(w, "  unpaired %s (%s): %s\n", evalCell(u.ID), evalCell(u.Run), u.Reason); err != nil {
+				return err
+			}
+		}
+		for _, totals := range [][]aieval.Total{kind.BaselineAggregate, kind.CandidateAggregate} {
+			for _, total := range totals {
+				if _, err := fmt.Fprintf(w, "  aggregate history %s %s\n", total.Kind, evalCell(total.Category)); err != nil {
+					return err
+				}
+			}
+		}
+		for _, metric := range kind.Metrics {
+			if _, err := fmt.Fprintf(w, "  %s: used %d, left out %d, median baseline %s, candidate %s\n",
+				metric.Name, metric.Used, metric.LeftOut, evalCell(decimalText(metric.Baseline)), evalCell(decimalText(metric.Candidate))); err != nil {
+				return err
+			}
+		}
+		if len(kind.MetricsWithoutEvidence) > 0 {
+			if _, err := fmt.Fprintf(w, "  metrics without evidence: %s\n", strings.Join(kind.MetricsWithoutEvidence, ", ")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func evalValueText(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func decimalText(value *aieval.Decimal) string {
+	if value == nil {
+		return ""
+	}
+	return value.String()
 }

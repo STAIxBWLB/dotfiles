@@ -1,0 +1,29 @@
+compare lab-cold vs lab-warm
+baseline: checksum sha256:19652420aece297bb9bedaaa1e9a94be3477d8cff64409710f7524dbe633a00e, cache cold, incomplete false
+candidate: checksum sha256:f799568f15f0855b0ae61a538c58b50708b84baed13b464401f84e9d28abb863, cache warm, incomplete false
+warnings:
+  cache-state-differs [both]: cache states differ: baseline cold, candidate warm
+  not-paired [both]: some service cases could not be paired
+configuration:
+  target: both-missing
+  route: both-missing
+  revision: both-missing
+  runtime_digest: both-missing
+  quantization: both-missing
+  cache_dtype: both-missing
+  tensor_parallel: both-missing
+  devices: both-missing
+  placement: both-missing
+  concurrency: both-missing
+  draft_model: both-missing
+  seed: both-missing
+  scenario: both-missing
+  harness_version: both-missing
+  cache_state: different baseline cold candidate warm
+service: baseline 3 cases (2 pass, 1 fail, 0 error, 0 skipped, 0 missing), candidate 3 cases (2 pass, 1 fail, 0 error, 0 skipped, 0 missing)
+  pairs 2, both pass 1, only baseline pass [b], only candidate pass [], neither pass 0
+  unpaired c (baseline): only-baseline
+  unpaired d (candidate): only-candidate
+  wall_seconds: used 1, left out 1, median baseline 1, candidate 2
+  input_tokens: used 1, left out 1, median baseline 10, candidate 12
+  metrics without evidence: first_output_seconds, latency_seconds, output_tokens_per_second, output_tokens, reasoning_tokens, cached_tokens, memory_available_bytes
