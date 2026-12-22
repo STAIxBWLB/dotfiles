@@ -134,11 +134,23 @@ func (s Store) Compare(baselineID, candidateID string) (CompareReport, error) {
 	if baselineID == candidateID {
 		return CompareReport{}, errors.New("evaluation comparison needs two different run IDs. Give a baseline and a candidate")
 	}
-	all, err := s.load()
+	if err := s.checkHome(); err != nil {
+		return CompareReport{}, err
+	}
+	accepted, err := s.loadSet(false)
 	if err != nil {
 		return CompareReport{}, err
 	}
-	accepted, quarantined := all.accepted, all.quarantined
+	// Quarantine only supplies a more specific refusal for an absent ID.
+	var quarantined map[string]StoredRun
+	_, hasBaseline := accepted[baselineID]
+	_, hasCandidate := accepted[candidateID]
+	if !hasBaseline || !hasCandidate {
+		quarantined, err = s.loadSet(true)
+		if err != nil {
+			return CompareReport{}, err
+		}
+	}
 	baseline, err := compareSelect(accepted, quarantined, baselineID, "baseline")
 	if err != nil {
 		return CompareReport{}, err
@@ -564,7 +576,8 @@ func pairCases(baseline, candidate []Case, allBaseline, allCandidate []Case) ([]
 				continue
 			}
 			if other, ok := baselineByID[c.ID]; ok && other.Kind != c.Kind {
-				continue // Already reported as kind-differs under the baseline kind.
+				unpaired = append(unpaired, UnpairedCase{ID: c.ID, Run: "candidate", Reason: "kind-differs"})
+				continue
 			}
 			unpaired = append(unpaired, UnpairedCase{ID: c.ID, Run: "candidate", Reason: "only-candidate"})
 		}
