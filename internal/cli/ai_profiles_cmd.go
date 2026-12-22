@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -205,7 +206,11 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if dryRun {
-		return nil
+		if err := aieval.CheckExportPath(output); err != nil {
+			return fmt.Errorf("cannot write the model profile export: %w", err)
+		}
+		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Would write model profiles to %s\n", evalCell(output))
+		return err
 	}
 	if err := aieval.WriteExport(output, data); err != nil {
 		return fmt.Errorf("cannot write the model profile export: %w", err)
@@ -242,7 +247,9 @@ func printAIModelProfileList(w io.Writer, reported []aiprofiles.ReportedProfile)
 	return nil
 }
 
-func printAIModelProfileShow(w io.Writer, reported []aiprofiles.ReportedProfile) error {
+func printAIModelProfileShow(dst io.Writer, reported []aiprofiles.ReportedProfile) error {
+	// Flush returns the first write error, including failures mid-report.
+	w := bufio.NewWriter(dst)
 	p := reported[0]
 	status := "current"
 	if !p.Current {
@@ -311,6 +318,9 @@ func printAIModelProfileShow(w io.Writer, reported []aiprofiles.ReportedProfile)
 	if p.Provenance != nil {
 		fmt.Fprintf(w, "  provenance: %s %s imported %s\n",
 			evalCell(p.Provenance.SourceName), evalCell(p.Provenance.SourceSHA256), evalCell(p.Provenance.ImportedAt))
+	}
+	if err := w.Flush(); err != nil {
+		return errors.New("cannot write the model profile report. Check the output destination")
 	}
 	return nil
 }

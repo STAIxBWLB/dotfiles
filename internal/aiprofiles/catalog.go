@@ -182,13 +182,19 @@ func (c Catalog) load() ([]Profile, error) {
 	if err != nil {
 		return nil, errors.New("cannot read the model profile catalog. Check its permissions")
 	}
+	invalid := func(cause error) error {
+		return fmt.Errorf("invalid model profile catalog %q: %w. To restore an export, move this file aside before importing", c.path, cause)
+	}
 	doc, err := Decode(data)
-	if err != nil || checkCrossCatalog(doc.Profiles) != nil {
-		return nil, errors.New("model profile catalog is invalid. Restore it from an export")
+	if err != nil {
+		return nil, invalid(err)
+	}
+	if err := checkCrossCatalog(doc.Profiles); err != nil {
+		return nil, invalid(err)
 	}
 	for _, p := range doc.Profiles {
 		if p.Provenance == nil {
-			return nil, errors.New("model profile catalog is invalid. Restore it from an export")
+			return nil, invalid(fmt.Errorf("profile %s lacks provenance", p.ID))
 		}
 	}
 	return doc.Profiles, nil

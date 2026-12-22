@@ -391,10 +391,10 @@ func scanText(id, field string, values ...string) error {
 	return nil
 }
 
-var embeddedURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'{}]+`)
+// Keep the whole non-space token: quotes and template delimiters may
+// precede credentials or a query, even when the URL cannot be parsed.
+var embeddedURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+`)
 
-// Malformed userinfo can make Parse fail or end the authority early,
-// leaving part of a credential in the path or fragment.
 func textHoldsBadURL(value string) bool {
 	for _, token := range embeddedURL.FindAllString(value, -1) {
 		u, err := url.Parse(token)
@@ -406,6 +406,10 @@ func textHoldsBadURL(value string) bool {
 		}
 		if u.User != nil || u.RawQuery != "" || u.ForceQuery {
 			return true
+		}
+		// A port followed by a path such as /@team is not userinfo.
+		if u.Port() != "" {
+			continue
 		}
 		_, rest, _ := strings.Cut(token, "://")
 		if prefix, _, found := strings.Cut(rest, "@"); found {

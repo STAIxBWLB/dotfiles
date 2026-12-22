@@ -97,13 +97,21 @@ func (r Run) Aggregate(total Total) bool {
 	return count == 0
 }
 
-// WriteExport publishes the completed document exclusively. Link makes the
-// existence check atomic with publication, including against dangling links.
-func WriteExport(path string, data []byte) error {
+// CheckExportPath checks for an existing destination without creating a file.
+func CheckExportPath(path string) error {
 	if _, err := os.Lstat(path); err == nil {
 		return errors.New("evaluation output already exists. Choose a new --output path")
 	} else if !os.IsNotExist(err) {
 		return errors.New("cannot inspect evaluation output. Check its parent directory and permissions")
+	}
+	return nil
+}
+
+// WriteExport publishes the completed document exclusively. Link makes the
+// existence check atomic with publication, including against dangling links.
+func WriteExport(path string, data []byte) error {
+	if err := CheckExportPath(path); err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".dot-eval-*")
 	if err != nil {

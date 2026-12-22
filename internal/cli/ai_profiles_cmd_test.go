@@ -2,10 +2,13 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
 const profileChecksum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -364,5 +367,34 @@ func TestAIModelProfilesRedactedRefusals(t *testing.T) {
 				t.Fatal("expected a redacted refusal")
 			}
 		}
+	}
+}
+
+func TestAIModelProfileExportPreview(t *testing.T) {
+	home, _ := profilesStoredFixture(t)
+	target := filepath.Join(t.TempDir(), "export.json")
+	preview := func() (string, string, error) {
+		return runDotForTest("--home", home, "ai", "models", "profiles", "export", "--output", target, "--dry-run")
+	}
+	out, diag, err := preview()
+	if err != nil || out != "" || !strings.Contains(diag, target) {
+		t.Fatal("preview must describe the destination on stderr")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("preview created export")
+	}
+	writeCLITestFile(t, target, "existing")
+	if _, _, err := preview(); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatal("preview did not refuse an existing file")
+	}
+}
+
+func TestAIModelProfileShowWriteFailure(t *testing.T) {
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	err := printAIModelProfileShow(w, []aiprofiles.ReportedProfile{{Current: true}})
+	if err == nil || !strings.Contains(err.Error(), "output destination") {
+		t.Fatal("show ignored write failure")
 	}
 }

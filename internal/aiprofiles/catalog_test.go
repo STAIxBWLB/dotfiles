@@ -1,6 +1,7 @@
 package aiprofiles
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -366,17 +367,26 @@ func TestConflictRollsBackEarlierRows(t *testing.T) {
 
 func TestProfileURLRefusal(t *testing.T) {
 	c := NewCatalog(t.TempDir())
-	for _, mark := range []string{"#", "/", "^", "|", "[", "]", "%"} {
-		value := "see https://fixture:mock" + mark + "part@example.test/model"
-		res, err := c.Import(writeInput(t, "input.json", profileJSON(t, "fixture", value)), false)
-		if err == nil || !strings.Contains(res.Reason, "field model") || strings.Contains(res.Reason, "mock") {
-			t.Errorf("expected a redacted URL refusal for delimiter %q", mark)
+	for _, mark := range []string{"#", "/", "^", "|", "[", "]", "%", "'", "\"", "{", "}", "<", ">"} {
+		values := []string{"see https://fixture:mock" + mark + "part@example.test/model"}
+		if mark != "#" { // A question mark after a fragment delimiter is not a query.
+			values = append(values, "see https://example.test/"+mark+"model?key=mock")
+		}
+		for _, value := range values {
+			data, err := json.Marshal(Document{Schema: Schema, Profiles: []Profile{{ID: "fixture", Model: value}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := c.Import(writeInput(t, "input.json", data), true)
+			if err == nil || !strings.Contains(res.Reason, "field model") || strings.Contains(res.Reason, "mock") {
+				t.Errorf("expected a redacted URL refusal for delimiter %q", mark)
+			}
 		}
 	}
 	if !textHoldsBadURL("see https://example.test/bad%?q=mock") {
 		t.Error("malformed path hid a query")
 	}
-	for _, text := range []string{"Does it stream? Yes", "see https://example.test/a", "https://example.test/@team"} {
+	for _, text := range []string{"Does it stream? Yes", "https://example.test/#part?section", "see https://example.test/a", "https://example.test/@team", "https://example.test:8080/@team", "https://example.test:8080/path/@team"} {
 		if textHoldsBadURL(text) {
 			t.Error("ordinary prose or public path refused")
 		}
@@ -430,5 +440,19 @@ func TestProfileAbsentFields(t *testing.T) {
 	res, err := c.Import(writeInput(t, "plain.json", profileJSON(t, "a", "m")), false)
 	if err != nil || len(res.Profiles) != 1 || res.Profiles[0].Outcome != "already imported" {
 		t.Fatal("absent fields changed the profile")
+	}
+}
+
+func TestProfileCatalogRecoveryMessage(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	if err := os.MkdirAll(c.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.path, []byte(`{"schema":"dot.ai.profiles/future","profiles":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.List()
+	if err == nil || !strings.Contains(err.Error(), c.path) || !strings.Contains(err.Error(), "newer dot") || !strings.Contains(err.Error(), "move") {
+		t.Fatal("catalog error must name the file, reason and recovery step")
 	}
 }
