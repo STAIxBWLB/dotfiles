@@ -7,11 +7,16 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -447,6 +452,274 @@ func TestAIGatewayDoctorNextStepsOmitAwkwardHome(t *testing.T) {
 		all := out + diag + err.Error()
 		if strings.Contains(all, "it's a") || strings.Contains(all, `\"home\"`) || !strings.Contains(all, "same --gateway, --config and --home") {
 			t.Fatalf("%v: next steps must name flags, never the home path:\n%s", args, all)
+		}
+	}
+}
+
+// recordingGateway is a recording proxy in front of a fixture gateway.
+type recordingGateway struct {
+	URL  string
+	mu   sync.Mutex
+	seen []string
+	next func()
+}
+
+// log returns the requests so far: method and path, in order.
+func (g *recordingGateway) log() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seen)
+}
+
+// beforeNextManagement arms f to run once, before the next authenticated
+// management request is served: by then the command has built its status
+// report. nil disarms.
+func (g *recordingGateway) beforeNextManagement(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.next = f
+}
+
+func newRecordingGateway(t *testing.T, upstream string) *recordingGateway {
+	t.Helper()
+	target, err := url.Parse(upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	g := &recordingGateway{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.seen = append(g.seen, r.Method+" "+r.URL.RequestURI())
+		var hook func()
+		if r.Header.Get("Authorization") != "" {
+			hook, g.next = g.next, nil
+		}
+		g.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	g.URL = server.URL
+	return g
+}
+
+// doctorFixtureHome prepares a fixture home whose default gateway is the
+// given URL, with no agent config. bin holds the fake omniroute and a
+// launchctl and systemctl that fail the test when run.
+func doctorFixtureHome(t *testing.T, home, bin, gatewayURL string) {
+	t.Helper()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	for _, supervisor := range []string{"launchctl", "systemctl"} {
+		writeCLITestFile(t, filepath.Join(bin, supervisor), "#!/bin/sh\ntouch \"$(dirname \"$0\")/supervisor-called\"\nexit 1\n")
+		if err := os.Chmod(filepath.Join(bin, supervisor), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		if _, err := os.Stat(filepath.Join(bin, "supervisor-called")); err == nil {
+			t.Error("doctor ran the service supervisor under a fixture home")
+		}
+	})
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+gatewayURL+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+}
+
+// Issue #713, spec #665: on macOS the doctor command itself prints the bind
+// finding and exits 1, judged from the status report it prints, whatever the
+// service state becomes while the checks run. The command takes its platform
+// from the running OS, so elsewhere the same fixture proves the finding is
+// macOS-only.
+func TestAIGatewayDoctorExitsOneOnMacOSBind(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	state := filepath.Join(home, ".local", "share", "dotfiles", "ai", "gateway", "state.json")
+	enrolled := func(listen string) string {
+		return `{"gateway":"lab","runs_here":true,"listen":"` + listen + `","port":"20128"}`
+	}
+	gateway := newRecordingGateway(t, installFakeGateway(t, bin))
+	doctorFixtureHome(t, home, bin, gateway.URL)
+	onMac := runtime.GOOS == "darwin"
+
+	// Control: a loopback bind is no finding, so exit 1 below is the bind's.
+	writeCLITestFile(t, state, enrolled("127.0.0.1"))
+	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil || strings.Contains(out+diag, "bound outside loopback") {
+		t.Fatalf("a loopback bind must pass doctor: %v %s %s", err, out, diag)
+	}
+
+	changes := []struct {
+		name   string
+		mutate func()
+	}{
+		{"unchanged", nil},
+		{"now loopback", func() { writeCLITestFile(t, state, enrolled("127.0.0.1")) }},
+		{"removed", func() { _ = os.Remove(state) }},
+		{"unreadable", func() { writeCLITestFile(t, state, "{not json") }},
+	}
+	for _, c := range changes {
+		name, mutate := c.name, c.mutate
+		for _, asJSON := range []bool{false, true} {
+			writeCLITestFile(t, state, enrolled("0.0.0.0"))
+			var changed atomic.Bool
+			gateway.beforeNextManagement(nil)
+			if mutate != nil {
+				gateway.beforeNextManagement(func() { mutate(); changed.Store(true) })
+			}
+			args := []string{"ai", "gateway", "doctor"}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			out, diag, err := runDotForTest(args...)
+			if mutate != nil && !changed.Load() {
+				t.Fatalf("%s %v: the state change never ran, so the case proves nothing", name, args)
+			}
+			if !onMac {
+				if err != nil || strings.Contains(out+diag, "bound outside loopback") {
+					t.Fatalf("%s %v: the bind finding is macOS-only: %v %s %s", name, args, err, out, diag)
+				}
+				continue
+			}
+			if ErrorExitCode(err) != 1 {
+				t.Fatalf("%s %v: a macOS bind outside loopback must exit 1: %v %s %s", name, args, err, out, diag)
+			}
+			if !asJSON {
+				all := out + diag
+				if !strings.Contains(all, "bind 0.0.0.0: macOS gateway is bound outside loopback") || !strings.Contains(all, "dot ai gateway setup --listen 127.0.0.1") {
+					t.Fatalf("%s: the bind finding with its next step must be printed:\n%s", name, all)
+				}
+				// The printed bind state is the one the finding judged.
+				if !regexp.MustCompile(`Bind address\W+0\.0\.0\.0`).MatchString(all) || !regexp.MustCompile(`Service\W+unavailable`).MatchString(all) {
+					t.Fatalf("%s: the printed status must show the judged bind and no supervisor read:\n%s", name, all)
+				}
+				continue
+			}
+			var report struct {
+				Status struct {
+					Listen       string `json:"listen"`
+					BindLoopback *bool  `json:"bind_loopback"`
+					Service      string `json:"service"`
+				} `json:"status"`
+				Findings []struct {
+					Check, Subject string
+					Fails          bool
+				} `json:"findings"`
+			}
+			if json.Unmarshal([]byte(out), &report) != nil {
+				t.Fatalf("%s: doctor --json must stay one JSON document: %s", name, out)
+			}
+			bind := 0
+			for _, f := range report.Findings {
+				if f.Check == "bind" && f.Subject == "0.0.0.0" && f.Fails {
+					bind++
+				}
+			}
+			if bind != 1 || report.Status.Listen != "0.0.0.0" || report.Status.BindLoopback == nil || *report.Status.BindLoopback || report.Status.Service != "unavailable" {
+				t.Fatalf("%s: the JSON report must carry one failing bind finding that matches its status: %s", name, out)
+			}
+		}
+	}
+}
+
+// Issue #713, spec #665: the unused location map keys are listed without any
+// request. The selected gateway's request log is the same with and without
+// them, through the command that discovers them.
+func TestAIGatewayDoctorSendsSameRequestsWithUnusedLocationKeys(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	gateway := newRecordingGateway(t, installFakeGateway(t, bin))
+	doctorFixtureHome(t, home, bin, gateway.URL)
+	locations := filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")
+	for _, args := range [][]string{{"ai", "gateway", "doctor"}, {"ai", "gateway", "doctor", "--json"}} {
+		run := func(wantKeys bool) []string {
+			before := len(gateway.log())
+			out, diag, err := runDotForTest(args...)
+			if err != nil {
+				t.Fatalf("%v: a clean fixture must pass doctor: %v %s %s", args, err, out, diag)
+			}
+			if listed := strings.Contains(out+diag, "stale-key") && strings.Contains(out+diag, "marked unused by dot ai models labels"); listed != wantKeys {
+				t.Fatalf("%v: unused keys listed = %v, want %v:\n%s%s", args, listed, wantKeys, out, diag)
+			}
+			return gateway.log()[before:]
+		}
+		_ = os.Remove(locations)
+		without := run(false)
+		writeCLITestFile(t, locations, "locations:\n  stale-key: Lab\n  g1: Lab\n  gpu1: Lab\n  \"http://10.0.0.1:8000/v1\": Lab\n")
+		with := run(true)
+		if len(without) == 0 || !slices.Equal(with, without) {
+			t.Fatalf("%v: unused location map keys changed the requests to the selected gateway:\nwithout: %v\nwith:    %v", args, without, with)
+		}
+	}
+}
+
+// Issue #713, spec #665: an agent config that cannot be read is named by its
+// path. Under a home with quotes and a tab the text output marks that path as
+// shown altered, the label item says the marking may be wrong, and the path
+// stays out of the recovery command.
+func TestAIGatewayDoctorMarksUnreadableAgentConfigPathAltered(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "it's a \"home\"\twith tab")
+	bin := t.TempDir()
+	doctorFixtureHome(t, home, bin, installFakeGateway(t, bin))
+	config := filepath.Join(home, ".qwen", "settings.json")
+	writeCLITestFile(t, config, "{not json")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml"), "locations:\n  stale-key: Lab\n")
+	const altered = "(shown altered: tabs, line breaks or line separators replaced by spaces)"
+	const mayBeWrong = "Some agent configs could not be read, so the marking may be wrong for keys those agents use"
+
+	out, diag, err := runDotForTest("ai", "gateway", "doctor", "--home", home)
+	if ErrorExitCode(err) != 1 {
+		t.Fatalf("an unreadable agent config must fail doctor: %v %s %s", err, out, diag)
+	}
+	shown := strings.ReplaceAll(config, "\t", " ")
+	var pathLine, labelLine string
+	for _, line := range strings.Split(out+diag, "\n") {
+		if strings.Contains(line, shown) {
+			pathLine = line
+		}
+		if strings.Contains(line, "labels stale-key") {
+			labelLine = line
+		}
+	}
+	if strings.Contains(out+diag, config) || !strings.Contains(pathLine, "inputs") || !strings.Contains(pathLine, altered) {
+		t.Fatalf("the item naming the config path must show it with the tab replaced and say so:\n%s%s", out, diag)
+	}
+	if !strings.Contains(labelLine, mayBeWrong) || strings.Contains(labelLine, altered) {
+		t.Fatalf("the label item must say the marking may be wrong, and is not itself altered:\n%s%s", out, diag)
+	}
+
+	jsonOut, _, jsonErr := runDotForTest("ai", "gateway", "doctor", "--home", home, "--json")
+	var report struct {
+		Findings []struct {
+			Check, Subject, Detail string
+			Fails                  bool
+		} `json:"findings"`
+	}
+	if ErrorExitCode(jsonErr) != 1 || json.Unmarshal([]byte(jsonOut), &report) != nil {
+		t.Fatalf("doctor --json must exit 1 with one JSON document: %v %s", jsonErr, jsonOut)
+	}
+	var exactPath, qualified bool
+	for _, f := range report.Findings {
+		// JSON carries the value exactly, so nothing is marked altered.
+		exactPath = exactPath || f.Check == "inputs" && f.Fails && strings.Contains(f.Detail, config) && !strings.Contains(f.Detail, "shown altered")
+		qualified = qualified || f.Check == "labels" && f.Subject == "stale-key" && !f.Fails && strings.Contains(f.Detail, mayBeWrong)
+	}
+	if !exactPath || !qualified {
+		t.Fatalf("the JSON report must name the exact path and qualify the marking: %s", jsonOut)
+	}
+
+	// The recovery command names flags and never carries the path.
+	for _, recovery := range []string{err.Error(), jsonErr.Error()} {
+		if strings.Contains(recovery, "it's a") || strings.Contains(recovery, "with tab") || strings.Contains(recovery, "settings.json") || !strings.Contains(recovery, "rerun dot ai gateway doctor with the same --gateway, --config and --home") {
+			t.Fatalf("the recovery command must name flags, never the path: %s", recovery)
 		}
 	}
 }
