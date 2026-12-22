@@ -48,6 +48,11 @@ type LaunchPlan struct {
 	BaseCommit string         `json:"base_commit"`
 	Version    string         `json:"dot_version"`
 	Settings   launchSettings `json:"settings"`
+	// Busy is set when every pool host was busy and --plan chose the best
+	// busy one: why that host has no room now. It is state, not part of the
+	// launch, so plan_id and the field diff leave it out; a saved busy plan
+	// matches once the host has room.
+	Busy string `json:"busy,omitempty"`
 }
 
 type launchSettings struct {
@@ -183,7 +188,7 @@ func (p LaunchPlan) validFields() bool {
 }
 
 func (p LaunchPlan) id() string {
-	p.PlanID = ""
+	p.PlanID, p.Busy = "", ""
 	data, err := json.Marshal(p)
 	if err != nil {
 		return ""
@@ -262,6 +267,7 @@ func (e planExpectation) compare(current LaunchPlan) error {
 }
 
 func planFields(plan LaunchPlan) map[string]string {
+	plan.Busy = ""
 	fields := make(map[string]string)
 	for prefix, record := range map[string]any{"": plan, "settings.": plan.Settings} {
 		data, err := json.Marshal(record)

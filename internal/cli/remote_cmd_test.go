@@ -496,23 +496,8 @@ func TestRemoteHoldGPUMinFreeNeedsGPUs(t *testing.T) {
 }
 
 func TestRemoteLaunchPlanCLI(t *testing.T) {
-	f := newRemoteCLIFixture(t)
-	f.writeConfig(t, "remote:\n"+
-		"  local_root: "+filepath.Join(f.home, "workspace")+"\n"+
-		"  default: buildbox\n"+
-		"  hosts:\n"+
-		"    buildbox:\n"+
-		"      ssh: fixture-destination\n"+
-		"      image:\n"+
-		"        ref: example.invalid/dev:1\n")
+	f := planCLIFixture(t)
 	digest := "sha256:" + strings.Repeat("a", 64)
-	ssh := "#!/bin/sh\ncase \"$*\" in\n" +
-		"  *'image inspect --format'*) echo '" + digest + " linux/amd64' ;;\n" +
-		"  *) echo 'unexpected ssh' >&2; exit 99 ;;\n" +
-		"esac\n"
-	if err := os.WriteFile(filepath.Join(f.home, "bin", "ssh"), []byte(ssh), 0700); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, operation := range []string{"run", "verify"} {
 		t.Run(operation, func(t *testing.T) {
@@ -557,3 +542,49 @@ func TestRemoteIgnoreKeepsEachSource(t *testing.T) {
 		t.Fatalf("set %+v from %+v, want pressure from the variable and slot from the override", set, from)
 	}
 }
+
+// planCLIFixture is a one-host remote config whose fake ssh resolves the image.
+func planCLIFixture(t *testing.T) remoteCLIFixture {
+	t.Helper()
+	f := newRemoteCLIFixture(t)
+	f.writeConfig(t, "remote:\n"+
+		"  local_root: "+filepath.Join(f.home, "workspace")+"\n"+
+		"  default: buildbox\n"+
+		"  hosts:\n"+
+		"    buildbox:\n"+
+		"      ssh: fixture-destination\n"+
+		"      image:\n"+
+		"        ref: example.invalid/dev:1\n")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	ssh := "#!/bin/sh\ncase \"$*\" in\n" +
+		"  *'image inspect --format'*) echo '" + digest + " linux/amd64' ;;\n" +
+		"  *) echo 'unexpected ssh' >&2; exit 99 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(f.home, "bin", "ssh"), []byte(ssh), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	return f
+}
+
+// planArgsCase checks one operation's --plan argument handling: one PATH
+// plans, a command after -- plans, and a command without -- is refused with
+// a message naming --plan and -- for that operation.
+func planArgsCase(t *testing.T, operation string) {
+	f := planCLIFixture(t)
+	for _, args := range [][]string{{f.checkout}, {f.checkout, "--", "make", "test"}} {
+		out, _, err := runDotForTest(append([]string{"remote", operation, "--plan", "--json"}, args...)...)
+		var plan remote.LaunchPlan
+		if err != nil || json.Unmarshal([]byte(out), &plan) != nil || plan.Operation != operation {
+			t.Fatalf("%s --plan %v: %v, %s", operation, args, err, out)
+		}
+	}
+	_, _, err := runDotForTest("remote", operation, "--plan", "--json", "make", "test")
+	want := "--plan takes at most one PATH; put the command after --: dot remote " + operation + " --plan [PATH] -- COMMAND"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("%s --plan with a command and no --: %v, want %q", operation, err, want)
+	}
+}
+
+func TestRemoteRunPlanArguments(t *testing.T)    { planArgsCase(t, "run") }
+func TestRemoteVerifyPlanArguments(t *testing.T) { planArgsCase(t, "verify") }

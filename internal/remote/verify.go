@@ -530,7 +530,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	}
 	if opts.Launch.Plan || expect.id != "" {
 		if len(pool) > 0 && expect.id == "" {
-			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
+			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, opts.Launch.Plan, timing)
 			if err != nil {
 				return err
 			}
@@ -553,6 +553,9 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 			return err
 		}
 		if opts.Launch.Plan {
+			if candidate.State == "busy" {
+				plan.Busy = candidate.Reason
+			}
 			return plan.write(d.out())
 		}
 		attempt.host(h)
@@ -572,7 +575,7 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	// still takes its leases before resolving the Git base.
 	if opts.DryRun {
 		if len(pool) > 0 {
-			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, timing)
+			candidate, err = d.previewPool(ctx, cfg, pool, checkout, rel, true, false, timing)
 			if err != nil {
 				return err
 			}

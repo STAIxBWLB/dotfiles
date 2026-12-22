@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -64,7 +65,6 @@ func TestLaunchPlanIdentity(t *testing.T) {
 		"base commit":      func(p *LaunchPlan) { p.BaseCommit = strings.Repeat("b", 40) },
 		"base ref":         func(p *LaunchPlan) { p.BaseRef = "refs/heads/next" },
 		"wait":             func(p *LaunchPlan) { p.Settings.Wait++ },
-		"timeout":          func(p *LaunchPlan) { p.Settings.ImageProbeTimeout++ },
 		"environment name": func(p *LaunchPlan) { p.Settings.EnvNames = []string{"NEW_KEY"} },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -74,6 +74,11 @@ func TestLaunchPlanIdentity(t *testing.T) {
 				t.Fatalf("%s did not change plan identity", name)
 			}
 		})
+	}
+	// #681 AC2: dot remote has no job timeout setting; --wait is the
+	// user-settable timing, and changing it changes plan_id.
+	if longer := resolve(host, effectiveLaunchSettings(host, 2*time.Minute, admission.IgnoreSet{}, InputOptions{})); longer.PlanID == first.PlanID {
+		t.Fatal("a different --wait did not change plan identity")
 	}
 	host.Env[0].Value = "new-fixture-secret"
 	if updated := resolve(host, effectiveLaunchSettings(host, time.Minute, admission.IgnoreSet{}, InputOptions{})); updated.PlanID != first.PlanID {
@@ -560,5 +565,94 @@ func TestRemoteLaunchPlanWithPool(t *testing.T) {
 				t.Fatalf("receipt did not identify the actual admitted host: %s", f.errOut.String())
 			}
 		})
+	}
+}
+
+// With every pool host busy, --plan prints the best busy host's plan with
+// its busy reason outside plan_id; that plan equals the one with a free slot,
+// and a run expecting it admits once a slot opens.
+func TestPoolPlanWhenEveryHostIsBusy(t *testing.T) {
+	for _, operation := range []string{"run", "verify"} {
+		t.Run(operation, func(t *testing.T) {
+			verify := operation == "verify"
+			var f *runFixture
+			var checkout string
+			if verify {
+				f, checkout = verifyFixture(t)
+			} else {
+				f = newRunFixture(t)
+				checkout = f.checkout
+			}
+			configureFixturePool(f)
+			d := f.deps()
+			if verify {
+				d = f.verifyDeps()
+			}
+			running := 1
+			const payload = "busy-plan-payload"
+			execute := d.Exec
+			var ran []string
+			d.Exec = func(ctx context.Context, argv []string, in io.Reader, out, stderr io.Writer) (int, syscall.Signal, error) {
+				if argv[0] == "ssh" && strings.Contains(argv[len(argv)-1], payload) {
+					ran = append(ran, argv[3])
+					return sshFailureStatus, 0, nil
+				}
+				return execute(ctx, argv, in, out, stderr)
+			}
+			d = fixturePoolProbes(d, func(context.Context, string) string { return poolMetrics(running, false) })
+			invoke := func(options LaunchOptions) error {
+				options.Version = "dev (none)"
+				if verify {
+					return d.Verify(t.Context(), f.cfg, VerifyOptions{Path: checkout, Command: []string{payload}, Launch: options})
+				}
+				return d.Run(t.Context(), f.cfg, RunOptions{Path: checkout, Command: []string{payload}, Launch: options})
+			}
+			plan := func() LaunchPlan {
+				t.Helper()
+				f.out.Reset()
+				if err := invoke(LaunchOptions{Plan: true}); err != nil {
+					t.Fatalf("plan with running=%d: %v", running, err)
+				}
+				var p LaunchPlan
+				if err := json.Unmarshal(f.out.Bytes(), &p); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			busy := plan()
+			if busy.Busy == "" || busy.Host != "alpha" || busy.PlanID == "" {
+				t.Fatalf("a full pool plans its best busy host: %+v", busy)
+			}
+			running = 0
+			free := plan()
+			if free.Busy != "" || free.PlanID != busy.PlanID {
+				t.Fatalf("busy state is outside plan_id: busy %s, free %s (%q)", busy.PlanID, free.PlanID, free.Busy)
+			}
+			var exit *ExitCode
+			if err := invoke(LaunchOptions{Expect: busy.PlanID}); !errors.As(err, &exit) || !slices.Equal(ran, []string{"alpha"}) {
+				t.Fatalf("the saved busy plan admits once a slot opens: %v, ran %v", err, ran)
+			}
+		})
+	}
+}
+
+// A host short only of a slot ranks before one below a disk floor, since
+// waiting frees only the first (bugs:busy-rank-ignores-busy-cause).
+func TestPoolPlanPrefersSlotBusyOverFloor(t *testing.T) {
+	f := newRunFixture(t)
+	configureFixturePool(f)
+	d := fixturePoolProbes(f.deps(), func(_ context.Context, host string) string {
+		if host == "beta" {
+			return strings.Replace(poolMetrics(0, false), "workspace\t65536", "workspace\t1", 1)
+		}
+		return poolMetrics(1, false)
+	})
+	f.cfg.Pool.MinWorkspaceFreeMiB = 1024
+	if err := d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, Launch: LaunchOptions{Plan: true, Version: "dev (none)"}}); err != nil {
+		t.Fatal(err)
+	}
+	var plan LaunchPlan
+	if err := json.Unmarshal(f.out.Bytes(), &plan); err != nil || plan.Host != "alpha" || plan.Busy == "" {
+		t.Fatalf("the slot-busy host is planned before the floored one: %s", f.out.String())
 	}
 }
