@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -63,7 +64,7 @@ type Total struct {
 	Category          string   `json:"category,omitempty"`
 	Cases             *int64   `json:"cases,omitempty"`
 	Passed            *int64   `json:"passed,omitempty"`
-	MedianWallSeconds *float64 `json:"median_wall_seconds,omitempty"`
+	MedianWallSeconds *decimal `json:"median_wall_seconds,omitempty"`
 }
 
 type Case struct {
@@ -81,12 +82,35 @@ type Case struct {
 	Requests              *int64   `json:"requests,omitempty"`
 	FailedRequests        *int64   `json:"failed_requests,omitempty"`
 	Concurrency           *int64   `json:"concurrency,omitempty"`
-	FirstOutputSeconds    *float64 `json:"first_output_seconds,omitempty"`
-	WallSeconds           *float64 `json:"wall_seconds,omitempty"`
-	LatencySeconds        *float64 `json:"latency_seconds,omitempty"`
-	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty"`
+	FirstOutputSeconds    *decimal `json:"first_output_seconds,omitempty"`
+	WallSeconds           *decimal `json:"wall_seconds,omitempty"`
+	LatencySeconds        *decimal `json:"latency_seconds,omitempty"`
+	OutputTokensPerSecond *decimal `json:"output_tokens_per_second,omitempty"`
 	MemoryAvailableBytes  *int64   `json:"memory_available_bytes,omitempty"`
 	Private               *Private `json:"private,omitempty"`
+}
+
+// Decimal fields use the shortest round-trip spelling in the exchange
+// format. Integer fields keep their exact integer representation.
+type decimal float64
+
+func (n decimal) MarshalJSON() ([]byte, error) {
+	if n == 0 {
+		return []byte("0"), nil
+	}
+	fixed := strconv.FormatFloat(float64(n), 'f', -1, 64)
+	mantissa, exponent, ok := strings.Cut(strconv.FormatFloat(float64(n), 'e', -1, 64), "e")
+	if !ok {
+		return nil, errors.New("cannot encode a non-finite evaluation number. Use a finite decimal value")
+	}
+	// FormatFloat pads the exponent and adds a plus sign for positive values.
+	scientific := mantissa + "e" + strings.TrimPrefix(exponent, "+")
+	scientific = strings.Replace(scientific, "e-0", "e-", 1)
+	scientific = strings.Replace(scientific, "e0", "e", 1)
+	if len(scientific) < len(fixed) {
+		return []byte(scientific), nil
+	}
+	return []byte(fixed), nil
 }
 
 type Private struct {

@@ -21,14 +21,16 @@ const (
 )
 
 type Store struct {
-	dir string
+	home string
+	dir  string
 }
 
 func NewStore(home string) Store {
 	if !filepath.IsAbs(home) {
 		return Store{}
 	}
-	return Store{dir: filepath.Join(home, ".local/share/dotfiles/ai/eval")}
+	home = filepath.Clean(home)
+	return Store{home: home, dir: filepath.Join(home, ".local/share/dotfiles/ai/eval")}
 }
 
 type StoredRun struct {
@@ -68,12 +70,9 @@ func (s Store) load() (records, error) {
 }
 
 func (s Store) loadSet(quarantined bool) (map[string]StoredRun, error) {
-	if err := checkPrivateDir(s.dir); err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
 	dir := s.setPath(quarantined)
 	found := make(map[string]StoredRun)
-	if err := checkPrivateDir(dir); err != nil {
+	if err := s.checkStoreDir(dir); err != nil {
 		if os.IsNotExist(err) {
 			return found, nil
 		}
@@ -113,33 +112,49 @@ func (s Store) setPath(quarantined bool) string {
 	return filepath.Join(s.dir, acceptedSet)
 }
 
-func checkPrivateDir(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
+// Inspect from the selected home down, stopping at the first symlink or
+// missing component. Checking only the leaf would follow symlinked parents.
+// ponytail: this preflight assumes the store tree is stable during the command.
+// If concurrent filesystem tampering must be supported, use os.Root throughout
+// the store, including its shared lock and atomic writer.
+func (s Store) checkStoreDir(path string) error {
+	relative, err := filepath.Rel(s.home, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return errors.New("evaluation store is outside the selected home. Check the --home path")
+	}
+	parent := s.home
+	for component := range strings.SplitSeq(relative, string(filepath.Separator)) {
+		parent = filepath.Join(parent, component)
+		info, err := os.Lstat(parent)
 		if os.IsNotExist(err) {
 			return err
 		}
-		return errors.New("cannot inspect the evaluation store directory. Check its parent directories and permissions")
-	}
-	if !info.IsDir() || info.Mode().Perm() != 0700 {
-		return errors.New("evaluation store requires private real directories. Use mode 0700 and remove any symlinks from the evaluation store")
+		if err != nil {
+			return errors.New("cannot inspect the evaluation store directory. Check its parent directories and permissions")
+		}
+		if !info.IsDir() {
+			return errors.New("evaluation store path contains a symlink or non-directory. Use real directories under the selected home")
+		}
+		if (parent == s.dir || parent == path) && info.Mode().Perm() != 0700 {
+			return errors.New("evaluation store requires private directories. Set the store and its record directories to mode 0700")
+		}
 	}
 	return nil
 }
 
-func makePrivateDir(path string) error {
-	err := checkPrivateDir(path)
+func (s Store) makePrivateDir(path string) error {
+	err := s.checkStoreDir(path)
 	if !os.IsNotExist(err) {
 		return err
 	}
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return errors.New("cannot create the evaluation store directory. Check its parent directory and permissions")
 	}
-	return checkPrivateDir(path)
+	return s.checkStoreDir(path)
 }
 
 func (s Store) lock() (func(), error) {
-	if err := makePrivateDir(s.dir); err != nil {
+	if err := s.makePrivateDir(s.dir); err != nil {
 		return nil, err
 	}
 	lockDir := filepath.Join(s.dir, ".import.lock")
@@ -159,7 +174,7 @@ func (s Store) lock() (func(), error) {
 
 func (s Store) save(change pendingRecord) error {
 	dir := s.setPath(change.quarantined)
-	if err := makePrivateDir(dir); err != nil {
+	if err := s.makePrivateDir(dir); err != nil {
 		return err
 	}
 	data, err := json.Marshal(change.record)

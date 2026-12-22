@@ -149,6 +149,60 @@ func emptyHome(t *testing.T, home string) {
 	}
 }
 
+func TestStoreRefusesSymlinkedAncestors(t *testing.T) {
+	input := fixtureFile(t, t.TempDir(), "input.json", evalJSON(`{"id":"new"}`))
+	for _, relative := range []string{".local", ".local/share", ".local/share/dotfiles", ".local/share/dotfiles/ai"} {
+		t.Run(relative, func(t *testing.T) {
+			home, outside := t.TempDir(), t.TempDir()
+			source := NewStore(outside)
+			requireOutcome(t, source, `{"id":"outside"}`, "stored")
+			before, _, err := source.Export(nil, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(home, relative)
+			if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, relative), link); err != nil {
+				t.Fatal(err)
+			}
+			store := NewStore(home)
+			check := func(err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), "symlink") {
+					t.Errorf("expected symlink refusal, got %v", err)
+				}
+			}
+			_, err = store.Show("", false)
+			check(err)
+			data, _, err := store.Export(nil, false, true)
+			check(err)
+			if data != nil {
+				t.Error("export returned data from outside the selected home")
+			}
+			for _, dryRun := range []bool{true, false} {
+				_, err := store.Import([]string{input}, dryRun)
+				check(err)
+			}
+			after, _, err := source.Export(nil, false, false)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Errorf("outside store changed: %v", err)
+			}
+		})
+	}
+	t.Run("before store creation", func(t *testing.T) {
+		home, outside := t.TempDir(), t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(home, ".local")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewStore(home).Import([]string{input}, false); err == nil {
+			t.Error("import followed a symlink to create the store")
+		}
+		emptyHome(t, outside)
+	})
+}
+
 func TestExportsRoundTripQuarantineAndPrivacy(t *testing.T) {
 	s := NewStore(t.TempDir())
 	requireOutcome(t, s, `{"id":"r","cases":[{"id":"c","kind":"service","status":"pass","private":{"patch":"fixture-private"}}]}`, "stored")

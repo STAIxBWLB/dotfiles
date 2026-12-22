@@ -1,7 +1,6 @@
 package aieval
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,14 +103,44 @@ func TestCSVRefusals(t *testing.T) {
 }
 
 func TestPublishedExamples(t *testing.T) {
-	for _, name := range []string{"history.json", "history.csv"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", "ai-eval", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, err := Decode(data, strings.HasSuffix(name, ".csv"))
-		if err != nil || len(doc.Runs) == 0 {
-			t.Fatalf("%s: %v", name, err)
-		}
+	for _, example := range []struct{ name, id string }{
+		{"history.json", "lab-cold"},
+		{"history.csv", "lab-warm"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			path := filepath.Join("..", "..", "docs", "examples", "ai-eval", example.name)
+			store := NewStore(t.TempDir())
+			summary, err := store.Import([]string{path}, false)
+			if err != nil || len(summary.Files) != 1 || summary.Files[0].Outcome != "applied" {
+				t.Fatalf("import = %+v, %v", summary, err)
+			}
+			runs, err := store.Show("", false)
+			if err != nil || len(runs) != 1 || runs[0].ID != example.id {
+				t.Fatalf("accepted runs = %+v, %v", runs, err)
+			}
+		})
+	}
+}
+
+func TestCanonicalDecimalRoundTrip(t *testing.T) {
+	const canonical = `{"cases":[{"first_output_seconds":0,"id":"c","kind":"load","latency_seconds":1e-6,"output_tokens_per_second":1e5,"status":"pass","wall_seconds":1e20}],"config":{"seed":9223372036854775807},"id":"r"}`
+	raw := evalJSON(`{"id":"r","checksum":"` + fileDigest([]byte(canonical)) + `","config":{"seed":9223372036854775807},"cases":[{"id":"c","kind":"load","status":"pass","first_output_seconds":-0,"wall_seconds":100000000000000000000,"latency_seconds":0.000001,"output_tokens_per_second":100000}]}`)
+	store := NewStore(t.TempDir())
+	path := fixtureFile(t, t.TempDir(), "numbers.json", raw)
+	summary, err := store.Import([]string{path}, false)
+	if err != nil || summary.Files[0].Runs[0].Outcome != "stored" {
+		t.Fatalf("import = %+v, %v", summary, err)
+	}
+	exported, _, err := store.Export(nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Decode(exported, false)
+	if err != nil || len(doc.Runs) != 1 {
+		t.Fatalf("decode export = %+v, %v", doc, err)
+	}
+	digest, err := doc.Runs[0].publicDigest()
+	if err != nil || digest != fileDigest([]byte(canonical)) {
+		t.Fatalf("exported digest = %s, %v", digest, err)
 	}
 }
