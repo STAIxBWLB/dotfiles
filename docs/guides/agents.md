@@ -578,6 +578,39 @@ and waits for health. If that step fails after the requested version was
 installed, retry the same command to reconcile the service. A downgrade
 requires `--allow-downgrade`, including when previewing with `--dry-run`.
 
+### Status and doctor
+
+`dot ai gateway status --gateway lab` reports the installed version against
+the pin, whether dot manages the binary, and the service state, bind address
+and health. It also reports the gateway and agent checks below. The health
+probe is anonymous and goes to the gateway origin. Use `--json` for a
+machine-readable report.
+
+`dot ai gateway doctor --gateway lab` exits with code 1 when it finds a
+problem. Both commands use stored connection results by default.
+
+- An unhealthy gateway fails doctor. A macOS gateway enrolled on this host
+  also fails doctor if the bind address shown in the status report is
+  outside loopback.
+- Enabled vision and audio modality bridges can send user media to outside
+  services. The report shows the vision bridge mode. Disable bridges that
+  should stay off in OmniRoute settings.
+- An inactive connection or a failing connection status fails doctor. The
+  report shows the stored status and when the connection was last tested.
+  Combo targets are listed for information.
+- Agent base URLs are checked against configured gateways, including
+  `alt_urls`. An agent using the selected gateway must name a listed model
+  or combo. The report flags unknown IDs.
+- The report lists location map keys marked unused by `dot ai models labels`
+  for information. If an agent config could not be read, the marking may
+  be wrong for keys that agent uses.
+
+Use `dot ai gateway doctor --gateway lab --test` to run fresh tests on active
+connections with an admin-scoped token. OmniRoute saves each result. A
+failure can start a routing cooldown, and a pass can clear it. A scope
+refusal fails the check. If a result is unknown, check status for the same
+gateway before retrying the test.
+
 ### Inspect and change routes
 
 `dot ai gateway routes` lists nodes, ordered combo targets and the model
