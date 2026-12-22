@@ -468,9 +468,10 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			}
 			judged = append(judged, conn.ID)
 			// --test results replace stored status; stored status is evidence
-			// of failure only, never of a pass. A test that was refused, was
-			// unavailable or errored settles nothing, so stored status still
-			// counts for it.
+			// of failure only, never of a pass. A skipped test settles
+			// nothing, and Checks ignores the stored status it leaves in
+			// place, so the combo does too. After a refused or errored test,
+			// which fails doctor by itself, stored status still counts.
 			if f, tested := fresh[conn.ID]; tested && conn.Active && !conn.Malformed {
 				switch f {
 				case "failed":
@@ -480,6 +481,9 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 					continue
 				}
 				unsettled = append(unsettled, conn.ID)
+				if f == "unavailable" {
+					continue
+				}
 			}
 			switch {
 			case conn.Malformed:

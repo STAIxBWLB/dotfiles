@@ -105,8 +105,8 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	conns, _ := f.m.connections(context.Background(), f.t)
 	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable"}, map[string]any{}, nil, add)
 	x, _ := comboFinding(got, "x")
-	if !x.Fails || !strings.Contains(x.Detail, "stored status error") {
-		t.Fatalf("an unavailable test leaves the stored error in force: %+v", x)
+	if x.Fails || !strings.Contains(x.Detail, "did not establish") || strings.Contains(x.Detail, "stored status") {
+		t.Fatalf("a skipped test settles nothing and does not revive the stored error: %+v", x)
 	}
 	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
 	conns, _ = f.m.connections(context.Background(), f.t)
@@ -114,6 +114,25 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, map[string]any{}, nil, add)
 	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
 		t.Fatalf("a refused test does not read as health: %+v", x)
+	}
+}
+
+// A skipped test on the first step's connection leaves doctor passing whatever
+// the stored status is (bugs:skipped-test-revives-stored-failure).
+func TestComboFirstSkippedTestKeepsDoctorPassing(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), firstFails, 0600)
+	put(t, filepath.Join(f.dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
+	put(t, filepath.Join(f.dir, "skip-conn1"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{RunTests: true})
+	if x, ok := comboFinding(got, "x"); !ok || !strings.Contains(x.Detail, "did not establish") {
+		t.Fatalf("the combo is judged and inconclusive: %+v", got)
+	}
+	for _, x := range got {
+		if x.Fails {
+			t.Errorf("a skipped test must not fail doctor: %+v", x)
+		}
 	}
 }
 
