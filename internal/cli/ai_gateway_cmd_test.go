@@ -619,21 +619,25 @@ func TestAIGatewayDoctorExitsOneOnMacOSBind(t *testing.T) {
 					Service      string `json:"service"`
 				} `json:"status"`
 				Findings []struct {
-					Check, Subject string
-					Fails          bool
+					Check, Subject, Detail string
+					Fails                  bool
 				} `json:"findings"`
 			}
 			if json.Unmarshal([]byte(out), &report) != nil {
 				t.Fatalf("%s: doctor --json must stay one JSON document: %s", name, out)
 			}
-			bind := 0
+			bind, nextStep := 0, false
 			for _, f := range report.Findings {
 				if f.Check == "bind" && f.Subject == "0.0.0.0" && f.Fails {
 					bind++
+					nextStep = strings.Contains(f.Detail, "dot ai gateway setup --listen 127.0.0.1")
 				}
 			}
 			if bind != 1 || report.Status.Listen != "0.0.0.0" || report.Status.BindLoopback == nil || *report.Status.BindLoopback || report.Status.Service != "unavailable" {
 				t.Fatalf("%s: the JSON report must carry one failing bind finding that matches its status: %s", name, out)
+			}
+			if !nextStep {
+				t.Fatalf("%s: the JSON bind finding must carry its next step: %s", name, out)
 			}
 		}
 	}
