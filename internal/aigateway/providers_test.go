@@ -368,6 +368,51 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 	}
 }
 
+// rotate and remove refuse a connection that someone edited after dot read
+// it, also when its ID stays the same.
+func TestProviderWritesRefuseChangedConnection(t *testing.T) {
+	const old = `{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"defaultModel":"a","updatedAt":"2026-12-21T00:00:00Z","apiKey":"x"}`
+	for name, tc := range map[string]struct {
+		next string
+		ok   bool
+	}{
+		"key rotated":   {strings.Replace(old, "12-21", "12-22", 1), false},
+		"default model": {strings.Replace(old, `"defaultModel":"a"`, `"defaultModel":"b"`, 1), false},
+		"replaced":      {strings.Replace(old, "c9", "c10", 1), false},
+		"unchanged":     {old, true},
+		"other row":     {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true},
+	} {
+		for _, write := range []string{"rotate", "remove"} {
+			t.Run(name+"/"+write, func(t *testing.T) {
+				f, status := providerFixture(t, `[`+old+`]`)
+				put(t, filepath.Join(f.dir, "connections-next.json"), `[`+tc.next+`]`, 0600)
+				var err error
+				method := "PATCH "
+				if write == "rotate" {
+					_, err = f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+				} else {
+					method = "DELETE "
+					_, err = f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+				}
+				if tc.ok {
+					if err != nil || !strings.Contains(f.requests(t), method) {
+						t.Fatalf("an unchanged connection must be written: %v", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "changed while") {
+					t.Errorf("want a refusal, got %v", err)
+				}
+				for _, sent := range []string{"PATCH ", "DELETE ", "POST ", "PUT "} {
+					if strings.Contains(f.requests(t), sent) {
+						t.Errorf("a write request was sent: %s", f.requests(t))
+					}
+				}
+			})
+		}
+	}
+}
+
 func fails(got []Finding, check string) []Finding {
 	return slices.DeleteFunc(slices.Clone(got), func(f Finding) bool { return !f.Fails || f.Check != check })
 }

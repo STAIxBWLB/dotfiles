@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -395,10 +396,12 @@ func (m *Manager) providerRow(ctx context.Context, t Target, name string, provid
 	return found[0], validID("connection", str(found[0], "id"))
 }
 
-// snapshotProvider stores the connection's metadata, then refuses when the
-// name no longer belongs to the same connection.
+// snapshotProvider stores the connection's metadata, then reads it again and
+// refuses on any difference. updatedAt is part of it, so a key that someone
+// else rotated in between counts too.
 func (m *Manager) snapshotProvider(ctx context.Context, t Target, change string, row map[string]any) (string, error) {
-	path, err := m.snapshot(t, change, map[string]any{"connections": providerMetadata([]map[string]any{row})})
+	before := providerMetadata([]map[string]any{row})
+	path, err := m.snapshot(t, change, map[string]any{"connections": before})
 	if err != nil {
 		return "", err
 	}
@@ -406,7 +409,7 @@ func (m *Manager) snapshotProvider(ctx context.Context, t Target, change string,
 	if err != nil {
 		return path, err
 	}
-	if str(now, "id") != str(row, "id") {
+	if !reflect.DeepEqual(providerMetadata([]map[string]any{now}), before) {
 		return path, errors.New("the provider connection changed while dot was preparing the update. Rerun the command to use its current state")
 	}
 	return path, nil

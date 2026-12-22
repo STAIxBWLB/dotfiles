@@ -235,6 +235,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 			emit(map[string]any{"connections": conns})
+			// "connections-next.json" is another writer's edit after this read.
+			if next, err := os.ReadFile(filepath.Join(dir, "connections-next.json")); err == nil {
+				os.Remove(filepath.Join(dir, "connections-next.json"))
+				os.WriteFile(filepath.Join(dir, "connections.json"), next, 0600)
+			}
 		case r.Method == "POST" && strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/test"):
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/providers/"), "/test")
 			if _, err := os.Stat(filepath.Join(dir, "refuse-"+id)); err == nil {
