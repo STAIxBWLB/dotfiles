@@ -531,9 +531,12 @@ func (m *Manager) nodesWithConns(ctx context.Context, t Target) ([]Node, []conne
 	}
 	var nodes []Node
 	for _, row := range rows {
-		if n := nodeFrom(row, conns); n.ID != "" {
-			nodes = append(nodes, n)
+		n := nodeFrom(row, conns)
+		if n.ID == "" {
+			// Dropping it would hide a prefix that it shares with a node.
+			return nil, nil, errors.New("gateway returned a provider node without an id. Check the gateway version and retry")
 		}
+		nodes = append(nodes, n)
 	}
 	return nodes, conns, nil
 }
@@ -549,9 +552,12 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	}
 	var combos []Combo
 	for _, row := range rows {
-		if c := comboFrom(row); c.ID != "" {
-			combos = append(combos, c)
+		c := comboFrom(row)
+		if c.ID == "" {
+			// Dropping it would hide its steps from the on-premises guard.
+			return nil, errors.New("gateway returned a combo without an id. Check the gateway version and retry")
 		}
+		combos = append(combos, c)
 	}
 	return combos, nil
 }

@@ -19,6 +19,8 @@ import (
 // cloud its cloud provider, "" when the step is only unproven.
 type stepProblem struct {
 	target, cloud, why string
+	// way replaces the usual next step, "" for that one.
+	way string
 }
 
 func (p *stepProblem) String() string {
@@ -32,6 +34,9 @@ func (p *stepProblem) String() string {
 func (p *stepProblem) next() string {
 	if p.cloud != "" {
 		return "Put cloud targets in a combo of their own"
+	}
+	if p.way != "" {
+		return p.way
 	}
 	return "Write each target as <node>/<model>, with a node prefix or ID shown by dot ai gateway routes"
 }
@@ -61,12 +66,15 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 	path = append(slices.Clone(path), name)
 	for _, step := range steps {
 		if ref, ok := j.reference(step); ok {
+			if ref == "" {
+				return &stepProblem{target: "of an unknown shape", why: "it names no combo"}
+			}
 			if j.proven[ref] {
 				continue
 			}
 			found := false
 			for _, c := range j.combos {
-				if c.Name != ref {
+				if strings.TrimSpace(c.Name) != ref {
 					continue
 				}
 				found = true
@@ -89,9 +97,9 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 
 // reference reads a step as a reference to another combo: a combo-ref step, or
 // the name of an existing combo in a step that names neither a kind nor a
-// provider (src/lib/combos/steps.ts normalizeComboStep). A combo name may hold
-// a slash. In a string step the combo name comes first; in an object the part
-// before the slash counts as a provider.
+// provider (src/lib/combos/steps.ts normalizeComboStep). A string that holds a
+// slash and equals a combo name is a reference too; model refuses it, because
+// it reads like a node and a model.
 func (j onpremJudge) reference(step any) (string, bool) {
 	name, _ := step.(string)
 	if row, ok := step.(map[string]any); ok {
@@ -101,13 +109,15 @@ func (j onpremJudge) reference(step any) (string, bool) {
 		if row["kind"] != nil || row["providerId"] != nil || row["provider"] != nil {
 			return "", false
 		}
-		if name = trimmed(row, "model"); strings.Contains(name, "/") {
-			return "", false
-		}
+		name = trimmed(row, "model")
 	}
 	name = strings.TrimSpace(name)
-	known := slices.ContainsFunc(j.combos, func(c Combo) bool { return c.Name == name })
-	return name, known && name != ""
+	return name, j.known(name) && !strings.Contains(name, "/")
+}
+
+// known reports whether a combo has this name, trimmed as OmniRoute does.
+func (j onpremJudge) known(name string) bool {
+	return name != "" && slices.ContainsFunc(j.combos, func(c Combo) bool { return strings.TrimSpace(c.Name) == name })
 }
 
 // model accepts <node>/<model> only, where <node> has one reading and every
@@ -133,9 +143,15 @@ func (j onpremJudge) model(step any) *stepProblem {
 	} else if !isString {
 		return refuse("it is not a plain model step")
 	}
-	prefix, model, ok := strings.Cut(strings.TrimSpace(id), "/")
-	if prefix = strings.TrimSpace(prefix); ok && slices.Contains(config.CloudProviders, prefix) {
-		return &stepProblem{target: id, cloud: prefix}
+	id = strings.TrimSpace(id)
+	prefix, model, ok := strings.Cut(id, "/")
+	if isString && ok && j.known(id) {
+		p := refuse("a combo has the same name, and OmniRoute reads the target as that combo")
+		p.way = "Name the combo with combo: before its name, or write the model with the node ID shown by dot ai gateway routes"
+		return p
+	}
+	if name := strings.TrimSpace(prefix); ok && slices.Contains(config.CloudProviders, name) {
+		return &stepProblem{target: id, cloud: name}
 	}
 	if !ok || strings.TrimSpace(model) == "" {
 		return refuse("it names no node, so the gateway's aliases and model lists decide where it goes")
@@ -153,7 +169,7 @@ func (j onpremJudge) model(step any) *stepProblem {
 			continue
 		}
 		name, _ := v.(string)
-		if named, _ := j.node(strings.TrimSpace(name)); named != node {
+		if named, _ := j.node(name); named != node {
 			return refuse("its provider field does not name node " + node)
 		}
 	}
@@ -169,37 +185,67 @@ func (j onpremJudge) model(step any) *stepProblem {
 		pins = append(pins, list...)
 	}
 	for _, pin := range pins {
-		if !slices.ContainsFunc(j.conns, func(c connection) bool { return c.ID == pin && c.Provider == node }) {
+		if !j.pinned(pin, node) {
 			return refuse("it is pinned to a connection that is not listed for node " + node)
 		}
 	}
 	return nil
 }
 
-// node returns the ID of the one compatible node a provider name reads as.
+// pinned reports whether pin is the ID of a listed connection and every row
+// with that ID belongs to node.
+func (j onpremJudge) pinned(pin any, node string) bool {
+	id, _ := pin.(string)
+	found := false
+	for _, c := range j.conns {
+		if c.ID != id {
+			continue
+		}
+		if c.Provider != node {
+			return false
+		}
+		found = true
+	}
+	return found && id != ""
+}
+
+// node returns the ID of the one compatible node a provider name reads as. A
+// name or an ID that is missing, or an ID that two rows share, proves nothing.
 func (j onpremJudge) node(name string) (string, string) {
+	if name == "" || name != strings.TrimSpace(name) {
+		return "", "its provider name is empty or has spaces around it"
+	}
 	id, why := providerReading(name, j.nodes)
 	if why != "" {
 		return "", why
 	}
-	for _, n := range j.nodes {
-		if n.ID != id {
-			continue
-		}
-		// getModelInfo looks up nodes of these two types only.
-		switch n.kind {
-		case "openai-compatible", "anthropic-compatible":
-			return id, ""
-		case "":
-			return "", "the gateway reports no type for node " + id
-		}
-		return "", "node " + id + " has type " + n.kind + ", which OmniRoute does not match by prefix"
+	if id == "" {
+		return "", "the gateway reports no ID for node " + name
 	}
-	return "", "provider " + name + " is built into OmniRoute and is no node"
+	var rows []Node
+	for _, n := range j.nodes {
+		if n.ID == id {
+			rows = append(rows, n)
+		}
+	}
+	switch {
+	case len(rows) == 0:
+		return "", "provider " + name + " is built into OmniRoute and is no node"
+	case len(rows) > 1:
+		return "", "the gateway lists node " + id + " more than once"
+	}
+	// getModelInfo looks up nodes of these two types only.
+	switch rows[0].kind {
+	case "openai-compatible", "anthropic-compatible":
+		return id, ""
+	case "":
+		return "", "the gateway reports no type for node " + id
+	}
+	return "", "node " + id + " has type " + rows[0].kind + ", which OmniRoute does not match by prefix"
 }
 
 func guarded(onprem []string, c Combo) bool {
-	return slices.Contains(onprem, c.Name) || slices.Contains(onprem, c.ID)
+	return slices.Contains(onprem, strings.TrimSpace(c.Name)) || slices.Contains(onprem, c.Name) || slices.Contains(onprem, c.ID)
 }
 
 // onpremFindings reports each on-premises combo with a step the guard does
@@ -219,20 +265,29 @@ func onpremFindings(entry config.GatewayConfig, r Routes) []Finding {
 }
 
 // comboReaches reports whether from leads to the combo named to. It follows
-// every step that could be a reference, so it may only guard too much.
+// every name in a step that could be a reference, so it may only guard too
+// much. seen holds combo names; combos that share one are all followed.
 func comboReaches(combos []Combo, from Combo, to string, seen map[string]bool) bool {
-	if seen[from.ID] {
-		return false
-	}
-	seen[from.ID] = true
 	for _, step := range anyList(from.raw["models"]) {
-		name := strings.TrimPrefix(targetOf(step), "combo:")
-		if name == to {
-			return true
+		names := []string{""}
+		switch v := step.(type) {
+		case string:
+			names[0] = strings.TrimSpace(v)
+		case map[string]any:
+			names = []string{trimmed(v, "comboName"), trimmed(v, "model")}
 		}
-		for _, c := range combos {
-			if c.Name == name && comboReaches(combos, c, to, seen) {
+		for _, name := range names {
+			if name == "" || seen[name] {
+				continue
+			}
+			if name == strings.TrimSpace(to) {
 				return true
+			}
+			seen[name] = true
+			for _, c := range combos {
+				if strings.TrimSpace(c.Name) == name && comboReaches(combos, c, to, seen) {
+					return true
+				}
 			}
 		}
 	}
