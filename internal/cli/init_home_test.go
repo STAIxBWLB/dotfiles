@@ -290,7 +290,7 @@ func TestStateWriterPreviews(t *testing.T) {
 	}
 	if runtime.GOOS == "darwin" {
 		cases = append(cases,
-			[]string{"apps", "install", "arc"},
+			[]string{"apps", "install", "raycast"},
 			[]string{"apps", "backup", "arc", "--to", t.TempDir()},
 			[]string{"tunnel", "setup", "--hostname", "ssh.example.invalid", "--name", "fixture"},
 			[]string{"tunnel", "uninstall"})

@@ -52,6 +52,11 @@ func TestLoadMacApps(t *testing.T) {
 	if !recommended["orca"] {
 		t.Error("orca should be a recommended app")
 	}
+	// Homebrew disabled the arc cask on 2026-12-22, and brew refuses the whole
+	// install command when one cask is disabled.
+	if present["arc"] || recommended["arc"] {
+		t.Error("arc is disabled in Homebrew and must not be offered")
+	}
 	if recommended["warp"] {
 		t.Error("warp should remain selectable but should not be recommended by default")
 	}
