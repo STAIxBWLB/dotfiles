@@ -222,17 +222,17 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		case "provider-wildcard":
 			return nil, "a provider wildcard step"
 		default:
-			return nil, "a step doctor does not recognise"
+			return nil, "a step doctor does not recognize"
 		}
 		raw = trimmed(v, "model")
 		provider = firstNonEmpty(trimmed(v, "providerId"), trimmed(v, "provider"))
 		id, pin = trimmed(v, "id"), trimmed(v, "connectionId")
 		allowed = anyList(v["allowedConnectionIds"])
 	default:
-		return nil, "a step doctor does not recognise"
+		return nil, "a step doctor does not recognize"
 	}
 	if raw == "" {
-		return nil, "a step doctor does not recognise"
+		return nil, "a step doctor does not recognize"
 	}
 	if comboNames[raw] || raw == comboName {
 		return nil, "a nested combo step"
