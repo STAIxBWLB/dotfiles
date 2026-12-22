@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -144,6 +145,9 @@ func Decode(data []byte, csv bool) (Document, error) {
 		if !json.Valid(data) {
 			return doc, errors.New("malformed evaluation JSON. Check the file syntax and retry")
 		}
+		if !validJSONSurrogates(data) {
+			return doc, errors.New("evaluation JSON contains an unpaired UTF-16 surrogate escape. Correct the affected string and retry")
+		}
 		if err := checkJSON(data, reflect.TypeFor[Document]()); err != nil {
 			return doc, err
 		}
@@ -170,6 +174,37 @@ func Decode(data []byte, csv bool) (Document, error) {
 		run.normalize()
 	}
 	return doc, nil
+}
+
+// Valid JSON syntax still permits an unpaired surrogate escape. Check the
+// original bytes before encoding/json replaces it with U+FFFD. The caller
+// has already validated the syntax, so every backslash begins a complete
+// string escape, including in object keys.
+func validJSONSurrogates(data []byte) bool {
+	const lowStart, lowEnd = 0xdc00, 0xdfff
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		i++ // Skip the escaped byte, including an escaped backslash.
+		if data[i] != 'u' {
+			continue
+		}
+		unit, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		i += 4
+		if !utf16.IsSurrogate(rune(unit)) {
+			continue
+		}
+		if unit >= lowStart || i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
+			return false
+		}
+		low, _ := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
+		if low < lowStart || low > lowEnd {
+			return false
+		}
+		i += 6
+	}
+	return true
 }
 
 // Check keys before unmarshaling because encoding/json also accepts aliases

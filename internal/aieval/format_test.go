@@ -1,9 +1,11 @@
 package aieval
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 func evalJSON(runs string) string {
@@ -44,6 +46,45 @@ func TestDecodeStrict(t *testing.T) {
 				t.Fatalf("decode error = %v", err)
 			}
 		})
+	}
+}
+
+func TestDecodeUnicodeEscapes(t *testing.T) {
+	escape := func(unit rune) string { return fmt.Sprintf(`\u%04x`, unit) }
+	const face = '😀'
+	high, low := utf16.EncodeRune(face)
+	for _, tc := range []struct {
+		name, run string
+	}{
+		{"lone high", `{"id":"r","config":{"scenario":"` + escape(high) + `"}}`},
+		{"lone low", `{"id":"r","config":{"scenario":"` + escape(low) + `"}}`},
+		{"high followed by high", `{"id":"r","config":{"scenario":"` + escape(high) + escape(high) + `"}}`},
+		{"unpaired escape in key", `{"id":"r","` + escape(low) + `":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Decode([]byte(evalJSON(tc.run)), false)
+			if err == nil || !strings.Contains(err.Error(), "unpaired UTF-16 surrogate") || !strings.Contains(err.Error(), "retry") {
+				t.Fatalf("decode error = %v", err)
+			}
+		})
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{escape(high) + escape(low), string(face)},
+		{`\` + escape(high), escape(high)},
+		{"�", "�"},
+	} {
+		doc, err := Decode([]byte(evalJSON(`{"id":"r","config":{"scenario":"`+tc.raw+`"}}`)), false)
+		if err != nil || doc.Runs[0].Config.Scenario != tc.want {
+			t.Fatalf("valid scenario did not survive decode: %v", err)
+		}
+	}
+}
+
+func TestDecodeCSVRejectsInvalidUTF8(t *testing.T) {
+	data := []byte("schema,run_id,case_id,kind,status,category\ndot.ai.eval/v1,r,c,service,pass,")
+	data = append(data, 0xff, '\n')
+	if _, err := Decode(data, true); err == nil || !strings.Contains(err.Error(), "not UTF-8") {
+		t.Fatalf("CSV decode error = %v", err)
 	}
 }
 
