@@ -61,6 +61,9 @@ type Routes struct {
 	// providers maps a listed provider/model ID to the catalog's provider
 	// ID, which can differ from the target prefix (friendli vs friendliai).
 	providers map[string]string
+	// owners keeps every provider the catalog names for a listed ID, in
+	// row order; doctor's combo check treats any disagreement as a veto.
+	owners map[string][]string
 }
 
 // Target selects the gateway a route command manages.
@@ -532,18 +535,18 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	return combos, nil
 }
 
-func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, map[string]string, map[string]string, error) {
+func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, map[string]string, map[string]string, map[string][]string, error) {
 	// /api/v1/models can require an inference key; /api/models is the
 	// management catalog the scoped token can read.
 	v, err := m.api(ctx, t, http.MethodGet, "/api/models", nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	rows, err := collection(v, "listed models", "models")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	aliases, providers := map[string]string{}, map[string]string{}
+	aliases, providers, owners := map[string]string{}, map[string]string{}, map[string][]string{}
 	// 3.8.53 lists {provider, model, fullModel, alias, available}. A model is
 	// served under provider/model and, for a node, under its prefix too.
 	prefix := map[string]string{}
@@ -558,6 +561,9 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 			ids = append(ids, id)
 			if p := str(row, "provider"); p != "" {
 				providers[id] = p
+				if !slices.Contains(owners[id], p) {
+					owners[id] = append(owners[id], p)
+				}
 			}
 		}
 		// A configured alias is listed too; 3.8.55 falls back to the bare
@@ -577,7 +583,7 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 	for _, n := range nodes {
 		manual, err := m.manualModels(ctx, t, n.ID)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for _, row := range manual {
 			id := str(row, "id")
@@ -591,7 +597,7 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		}
 	}
 	slices.Sort(ids)
-	return slices.Compact(ids), aliases, providers, nil
+	return slices.Compact(ids), aliases, providers, owners, nil
 }
 
 // Routes reads nodes, combos and served model IDs.
@@ -608,11 +614,11 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	}
 	// Combos read before a catalog failure are kept for the caller.
 	r.Combos = append(r.Combos, combos...)
-	models, aliases, providers, err := m.servedModels(ctx, t, nodes)
+	models, aliases, providers, owners, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
-	r.aliases, r.providers = aliases, providers
+	r.aliases, r.providers, r.owners = aliases, providers, owners
 	r.Nodes = append(r.Nodes, nodes...)
 	r.Models = append(r.Models, models...)
 	return r, nil

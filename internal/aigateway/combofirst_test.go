@@ -331,6 +331,9 @@ func TestComboFirstProviderRule(t *testing.T) {
 		{"prefix two nodes share", `"g1/qwen"`, firstFails, "shared by several nodes", files("nodes.json", twoNodes)},
 		{"id and alias", `"agy/m"`, `[{"id":"a1","provider":"antigravity","isActive":true,"testStatus":"error"}]`, "both a built-in provider id and an alias", files("models.json", row("agy", "agy/m"))},
 		{"model list names another provider", `"g1/qwen"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu2","model":"qwen","fullModel":"g1/qwen"}]`)},
+		// Any disagreeing row vetoes, in either order (bugs:catalog-provider-conflict-lost).
+		{"conflicting rows, agreeing row last", `"g1/qwen"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu2","model":"qwen","fullModel":"g1/qwen"},{"provider":"gpu1","model":"qwen","fullModel":"g1/qwen"}]`)},
+		{"conflicting rows, agreeing row first", `"g1/qwen"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu1","model":"qwen","fullModel":"g1/qwen"},{"provider":"gpu2","model":"qwen","fullModel":"g1/qwen"}]`)},
 		{"context suffix with a hidden entry", `"deepseek/v3[1m]"`, deepseekFails, "entries under deepseek", files("models.json", `[{"provider":"deepseek","model":"v3[1m]","fullModel":"deepseek/v3[1m]"}]`, "hidden.json", `{"deepseek":["v3"]}`)},
 	}
 	for _, c := range undetermined {
@@ -366,5 +369,41 @@ func TestComboFirstExitContribution(t *testing.T) {
 	bad := failing(run("deepseek/v3", func(dir string) { put(t, filepath.Join(dir, "models.json"), dsListed, 0600) }))
 	if len(bad) != 1 || bad[0].Check != "combo" || !strings.Contains(bad[0].Detail, "no connection") {
 		t.Fatalf("a judged first step with no connection is the only failure: %+v", bad)
+	}
+}
+
+// An object step with a provider is an explicit model even when its model
+// names a combo (steps.ts shouldTreatAsComboRef).
+func TestComboFirstProviderQualifiedStepIsNoComboRef(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":[{"kind":"model","providerId":"g1","model":"qwen"}]},{"id":"d","name":"qwen","models":["g2/qwen"]}]`, firstFails, nil)
+	if !x.Fails || !strings.Contains(x.Detail, "g1/qwen") {
+		t.Fatalf("a provider-qualified step named like a combo is judged: %+v", x)
+	}
+}
+
+// With --test, an active connection missing from the fresh results settles
+// nothing, and a failing row with an unknown outcome defers to the tests
+// finding instead of asking for another --test run.
+func TestComboFirstMissingFreshResultUnsettled(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
+	two := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"conn3","provider":"gpu1","isActive":true,"testStatus":"error"}]`
+	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
+	var got []Finding
+	add := func(check, subject, detail string, fails bool) {
+		got = append(got, Finding{check, subject, detail, fails})
+	}
+	routes, _ := f.m.Routes(context.Background(), f.t)
+	conns, _ := f.m.connections(context.Background(), f.t)
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{}, map[string]any{}, nil, add)
+	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
+		t.Fatalf("a connection with no fresh result is unsettled: %+v", x)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), two, 0600)
+	conns, _ = f.m.connections(context.Background(), f.t)
+	got = nil
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable", "conn3": "unavailable"}, map[string]any{}, nil, add)
+	if x, _ := comboFinding(got, "x"); !x.Fails || strings.Contains(x.Detail, "doctor --test") || !strings.Contains(x.Detail, "follow the tests finding") {
+		t.Fatalf("an unknown outcome defers retry guidance to the tests finding: %+v", x)
 	}
 }
