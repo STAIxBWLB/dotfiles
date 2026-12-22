@@ -109,7 +109,7 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 	case *r.BindLoopback && atListener(entry.URL, r):
 		return ""
 	case *r.BindLoopback:
-		return "dot could not read the bind address of the gateway URL, because the service enrolled on this machine listens on " + net.JoinHostPort(r.Listen, r.port) + " instead. Set url to that address, or enroll the new one with dot ai gateway setup"
+		return "the gateway URL points to a different listener than the service enrolled on this machine, which listens on " + net.JoinHostPort(r.Listen, r.port) + ", so its bind address is unproven. Correct url, or enroll the new address with dot ai gateway setup"
 	}
 	if _, err := netip.ParseAddr(r.Listen); err != nil {
 		return "the gateway's bind address is empty or cannot be parsed, which counts as outside loopback"
@@ -117,9 +117,9 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 	return "the gateway is bound to " + r.Listen + ", which is outside loopback"
 }
 
-// atListener reports whether a URL names exactly the enrolled address and port.
-// Another loopback port, or a name such as localhost that can resolve to
-// another address, may reach a tunnel instead.
+// atListener reports whether a URL names the enrolled port and address. Another
+// port or address may reach a tunnel instead. The name localhost counts as the
+// address of a loopback bind.
 func atListener(raw string, r Report) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -129,9 +129,15 @@ func atListener(raw string, r Report) bool {
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
-	host, hostErr := netip.ParseAddr(u.Hostname())
+	if port == "" || port != r.port {
+		return false
+	}
 	listen, listenErr := netip.ParseAddr(r.Listen)
-	return hostErr == nil && listenErr == nil && host == listen && port != "" && port == r.port
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		return listenErr == nil && listen.IsLoopback()
+	}
+	host, hostErr := netip.ParseAddr(u.Hostname())
+	return hostErr == nil && listenErr == nil && host == listen
 }
 
 // remoteURL is the first bind case, which needs no status report.

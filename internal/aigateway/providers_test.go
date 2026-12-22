@@ -253,10 +253,14 @@ func TestProviderBindProblem(t *testing.T) {
 		{local, Report{BindLoopback: &no}, "empty or cannot be parsed"},
 		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, ""},
 		{config.GatewayConfig{URL: "http://[::1]:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128"}, ""},
-		{config.GatewayConfig{URL: "http://127.0.0.1:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "listens on 127.0.0.1:20128 instead"},
-		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "could not read the bind address"},
-		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "could not read the bind address"},
-		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "Set url to that address"},
+		{config.GatewayConfig{URL: "http://127.0.0.1:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener than the service enrolled on this machine, which listens on 127.0.0.1:20128"},
+		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener"},
+		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "80"}, ""},
+		{config.GatewayConfig{URL: "https://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "443"}, ""},
+		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener"},
+		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, ""},
+		{config.GatewayConfig{URL: "http://localhost:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128"}, "different listener"},
+		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "0.0.0.0", BindLoopback: &no, port: "20128"}, "bound to 0.0.0.0"},
 	} {
 		if got := providerBindProblem(tc.entry, tc.r); !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
 			t.Errorf("got %q, want %q", got, tc.want)

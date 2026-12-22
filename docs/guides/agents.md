@@ -693,9 +693,9 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   cannot see an empty balance. A failed test exits nonzero and leaves the
   connection stored. Fix the cause and run `rotate` to test again.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
-  loopback. The address and port in `url` must be the enrolled ones, so use
-  `127.0.0.1` rather than `localhost`. Set `shared: true` on the entry only if
-  every client of that gateway may spend the key's credits.
+  loopback. The port and address in `url` must be the enrolled ones, and
+  `localhost` counts for a loopback bind. Set `shared: true` on the entry only
+  if every client of that gateway may spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
   provider share the label, so entries for one provider must agree.
 - `combo set` refuses Anthropic and OpenAI targets in the combos named by

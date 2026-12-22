@@ -83,7 +83,7 @@ func (m *Manager) keyFromKeychain(ctx context.Context, service string) (string, 
 	// security reads the login keychain of the account that runs dot, whatever
 	// home is selected, so a separate home must not use it.
 	if err := m.checkServiceHome(); err != nil {
-		return "", errors.New("key_keychain reads your login keychain, so it works only with your own home. Set key_file for this provider, or remove --home or DOTFILES_HOME and retry")
+		return "", errors.New("key_keychain reads the Keychain of the logged-in user, so it works only with that user's home. Set key_file for this provider, or run the command without --home and DOTFILES_HOME")
 	}
 	// The child gets no management token. Its output is the key, so neither
 	// the output nor the error is passed on.

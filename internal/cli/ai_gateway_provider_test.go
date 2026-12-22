@@ -375,8 +375,17 @@ func TestAIGatewayProviderKeychain(t *testing.T) {
 	}
 	// The fixture home is not the account's own, so the login keychain stays
 	// unread (TestKeySourceKeychain covers the read).
-	if err == nil || !strings.Contains(out, "your own home") || len(g.writes()) != 0 {
+	if err == nil || !strings.Contains(out, "logged-in user") || len(g.writes()) != 0 {
 		t.Fatalf("a separate home must be refused: %v %s", err, out)
+	}
+	// shared: true skips the bind check, never this one.
+	writeCLITestFile(t, config, strings.Replace(string(data), "key_file: ~/provider.key", "key_keychain: fixture-service\n          shared: true", 1))
+	if out, err := providerRun("add", "openai-credits"); err == nil || !strings.Contains(out, "logged-in user") || len(g.writes()) != 0 {
+		t.Fatalf("a shared entry must be refused too: %v %s", err, out)
+	}
+	g.conns = []map[string]any{{"id": "c1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true, "apiKey": "x"}}
+	if out, err := providerRun("rotate", "openai-credits"); err == nil || !strings.Contains(out, "logged-in user") || len(g.writes()) != 0 {
+		t.Fatalf("rotate must be refused too: %v %s", err, out)
 	}
 	if _, err := os.Stat(called); err == nil {
 		t.Fatal("security ran for a separate home")
@@ -390,12 +399,12 @@ func TestAIGatewayProviderRefusesOtherListener(t *testing.T) {
 	g.conns = []map[string]any{{"id": "c1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true, "testStatus": "active", "apiKey": "x"}}
 	g.enrollAt(t, home, "127.0.0.1", "1")
 	for _, action := range []string{"add", "rotate"} {
-		if out, err := providerRun(action, "openai-credits"); err == nil || !strings.Contains(out, "listens on 127.0.0.1:1 instead") || len(g.writes()) != 0 {
+		if out, err := providerRun(action, "openai-credits"); err == nil || !strings.Contains(out, "which listens on 127.0.0.1:1,") || len(g.writes()) != 0 {
 			t.Errorf("%s must refuse: %v %s", action, err, out)
 		}
 	}
 	out, diag, err := runDotForTest("ai", "gateway", "doctor")
-	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "listens on 127.0.0.1:1 instead") {
+	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "which listens on 127.0.0.1:1,") {
 		t.Errorf("doctor must fail: %v %s", err, out+diag)
 	}
 }
