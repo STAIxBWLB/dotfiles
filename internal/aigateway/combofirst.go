@@ -366,10 +366,14 @@ func providerIdentities(step comboStep, nodes []Node) map[string]bool {
 // the one the alias map was taken from, a step whose provider is no node doctor
 // read counts any entry.
 func hiddenUnder(step comboStep, env comboEnv) string {
+	// The expanded identity set is for hidden-key matching only. Whether the
+	// step is on a node comes from the prefix's own single reading.
 	ids := providerIdentities(step, env.nodes)
 	onNode := false
-	for _, n := range env.nodes {
-		onNode = onNode || ids[n.ID]
+	if id, why := providerReading(providerOf(step.model), env.nodes); why == "" {
+		for _, n := range env.nodes {
+			onNode = onNode || n.ID == id
+		}
 	}
 	keys := slices.Sorted(maps.Keys(env.hidden))
 	for _, k := range keys {

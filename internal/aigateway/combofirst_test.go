@@ -388,3 +388,34 @@ func TestComboFirstAgreeingCatalogRowsJudged(t *testing.T) {
 		}
 	}
 }
+
+// A configured alias records its row's provider, so an alias owned by
+// another provider vetoes, with or without a row for the alias's own
+// fullModel (bugs:alias-owner-veto).
+func TestComboFirstAliasRowOwnerVetoes(t *testing.T) {
+	openaiOK := `[{"id":"o1","provider":"openai","isActive":true,"testStatus":"active"}]`
+	aliasRow := `{"provider":"openai","model":"m","fullModel":"openai/m","alias":"ds/v3"}`
+	for _, rows := range []string{
+		`[` + aliasRow + `]`,
+		`[` + aliasRow + `,{"provider":"deepseek","model":"v3","fullModel":"ds/v3"}]`,
+	} {
+		x := comboCase(t, `[{"id":"c","name":"x","models":["ds/v3"]}]`, openaiOK, func(dir string) {
+			put(t, filepath.Join(dir, "models.json"), rows, 0600)
+		})
+		undeterminedFor(t, rows, x, "model list names provider openai")
+	}
+}
+
+// On another release, node membership comes from the prefix's own reading,
+// not the expanded identity set (bugs:alias-expansion-bypasses-release-guard).
+func TestComboFirstOtherReleaseAliasNotOnNode(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "running-version"), "3.9.0", 0600)
+	put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"gpu1","name":"GPU 1","prefix":"deepseek","baseUrl":"http://10.0.0.1:8000/v1"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["ds/v3"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), deepseekFails, 0600)
+	put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"ds","model":"v3","fullModel":"ds/v3"}]`, 0600)
+	put(t, filepath.Join(f.dir, "hidden.json"), `{"openai":["m"]}`, 0600)
+	x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{}), "x")
+	undeterminedFor(t, "alias step off-node on another release", x, "entries under openai")
+}
