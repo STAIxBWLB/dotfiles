@@ -85,9 +85,9 @@ func stepChatEligibility(s comboStep, listed func(model string) bool, release st
 	return eligibleChat
 }
 
-// hiddenLookup reports whether a step is hidden from combos, or nil when
-// the hidden-model list could not be read.
-type hiddenLookup func(provider, model string) bool
+// hiddenLookup reports whether a step is hidden from combos, or that dot
+// cannot tell, or is nil when the hidden-model list could not be read.
+type hiddenLookup func(provider, model string) (hidden, unknown bool)
 
 // declaredStrategy reports whether a strategy keeps the declared order.
 // normalizeRoutingStrategy (src/shared/constants/routingStrategies.ts:71)
@@ -410,7 +410,12 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(st
 				undetermined = "the hidden-model list could not be read"
 				return nil, true
 			}
-			if hidden(s.provider, s.model) {
+			isHidden, unknown := hidden(s.provider, s.model)
+			if unknown {
+				undetermined = "OmniRoute may hide " + s.model + " through a model alias compiled into the release, which dot does not carry"
+				return nil, true
+			}
+			if isHidden {
 				continue
 			}
 			return &s, false
@@ -480,7 +485,7 @@ const comboClaim = "Combo verdicts are for a fresh text chat request with no ses
 // getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,
 // the same list comboVisibility.ts isComboModelVisible checks. nil means the
 // read failed or the field is absent.
-func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node) hiddenLookup {
+func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node, release string) hiddenLookup {
 	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-models", nil)
 	if err != nil {
 		return nil
@@ -498,8 +503,18 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node) hidd
 			byPrefix[n.Prefix] = n.ID
 		}
 	}
+	// resolve keeps a registered provider id, and a custom node id, as given
+	// and turns a provider alias into its id (hiddenModelLookup.ts resolve:
+	// identity in PROVIDER_ID_TO_ALIAS ? identity : resolveProviderAlias).
+	// A node id is no alias key, so resolveProviderAlias returns it unchanged.
 	identity := func(p string) string {
 		if id := byPrefix[p]; id != "" {
+			p = id
+		}
+		if builtinProviderIDs[p] {
+			return p
+		}
+		if id := providerAliasIDs[p]; id != "" {
 			return id
 		}
 		return p
@@ -516,13 +531,29 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node) hidd
 			}
 		}
 	}
-	return func(provider, model string) bool {
+	builtinHidden := false
+	for provider, models := range hidden {
+		builtinHidden = builtinHidden || builtinProviderIDs[provider] && len(models) > 0
+	}
+	return func(provider, model string) (bool, bool) {
 		// isComboModelVisible compares the model without its provider
 		// prefix (parseModel), under the step's provider.
 		if p, rest, ok := strings.Cut(model, "/"); ok && (p == provider || identity(p) == identity(provider)) {
 			model = rest
 		}
-		return hidden[identity(provider)][model]
+		id := identity(provider)
+		if hidden[id][model] {
+			return true, false
+		}
+		// resolveCanonicalProviderModel also maps provider-scoped model
+		// aliases (PROVIDER_MODEL_ALIASES) on both sides, which dot does not
+		// carry. Without an equal entry, a provider with such aliases and
+		// hidden models cannot be judged, and on another release no built-in
+		// provider can once any of them has hidden models.
+		if release != providerAliasRelease {
+			return false, builtinProviderIDs[id] && builtinHidden
+		}
+		return false, modelAliasProviders[id] && len(hidden[id]) > 0
 	}
 }
 
@@ -530,7 +561,7 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node) hidd
 // that target's connections, or why it is undetermined or invalid.
 func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conns []connection, fresh map[string]string, add func(check, subject, detail string, fails bool)) {
 	add("combo", "", comboClaim, false)
-	hidden := m.hiddenModels(ctx, t, routes.Nodes)
+	hidden := m.hiddenModels(ctx, t, routes.Nodes, t.Entry.Version)
 	served := map[string]bool{}
 	for _, id := range routes.Models {
 		served[id] = true

@@ -186,3 +186,49 @@ func TestComboFirstHiddenThenFailingStep(t *testing.T) {
 		t.Fatalf("a first step hidden under its node prefix is skipped: %+v", x)
 	}
 }
+
+const deepseekConns = `[{"id":"ds1","provider":"deepseek","isActive":true,"testStatus":"active"},{"id":"conn2","provider":"gpu2","isActive":true,"testStatus":"error"}]`
+
+func TestComboFirstProviderAliasHiddenThenFailingStep(t *testing.T) {
+	// ds is deepseek's alias in 3.8.55; the hidden entry is stored under the id.
+	x := comboCase(t, `[{"id":"c","name":"x","models":["ds/v3","g2/qwen"]}]`, deepseekConns, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"deepseek":["v3"]}`, 0600)
+	})
+	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") || strings.Contains(x.Detail, "ds/v3") {
+		t.Fatalf("a step hidden under its provider alias is skipped: %+v", x)
+	}
+}
+
+func TestComboFirstModelAliasProviderUndetermined(t *testing.T) {
+	// deepseek has model aliases in 3.8.55, so v3 may equal a hidden entry
+	// through one that dot does not carry.
+	x := comboCase(t, `[{"id":"c","name":"x","models":["deepseek/v3","g2/qwen"]}]`, deepseekConns, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"deepseek":["other"]}`, 0600)
+	})
+	if x.Fails || !strings.Contains(x.Detail, "undetermined") || !strings.Contains(x.Detail, "model alias") {
+		t.Fatalf("a model-alias provider with hidden models is undetermined, exit unchanged: %+v", x)
+	}
+}
+
+func TestHiddenLookupReleaseAndNodeRules(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "hidden.json"), `{"deepseek":["other"],"gpu1":["qwen"]}`, 0600)
+	nodes := []Node{{ID: "gpu1", Prefix: "g1"}, {ID: "gpu2", Prefix: "g2"}}
+	for _, c := range []struct {
+		release, provider, model string
+		hidden, unknown          bool
+	}{
+		{"3.8.55", "g1", "qwen", true, false},       // node prefix, compared as given
+		{"3.8.55", "g2", "qwen", false, false},      // custom node, never undetermined
+		{"3.8.55", "kiro", "m", false, false},       // model aliases but no hidden models
+		{"3.8.55", "cerebras", "m", false, false},   // built-in, no model aliases
+		{"3.9.0", "cerebras", "m", false, true},     // another release, built-in hidden models exist
+		{"3.9.0", "g2", "qwen", false, false},       // another release, custom node
+		{"3.9.0", "deepseek", "other", true, false}, // an equal entry is hidden on any release
+	} {
+		hidden, unknown := f.m.hiddenModels(context.Background(), f.t, nodes, c.release)(c.provider, c.model)
+		if hidden != c.hidden || unknown != c.unknown {
+			t.Errorf("%s %s/%s = hidden %t unknown %t, want %t %t", c.release, c.provider, c.model, hidden, unknown, c.hidden, c.unknown)
+		}
+	}
+}

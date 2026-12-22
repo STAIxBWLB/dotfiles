@@ -1,0 +1,148 @@
+package aigateway
+
+// Code generated from the OmniRoute 3.8.55 npm package; DO NOT EDIT by hand.
+// Regenerate on a pin change by loading the release's TypeScript and reading
+// the values below, never by copying them.
+
+// providerAliasRelease is the release the provider maps were taken from.
+const providerAliasRelease = "3.8.55"
+
+// builtinProviderIDs are the keys of PROVIDER_ID_TO_ALIAS
+// (open-sse/config/providerModels.ts, generateAliasMap in providerRegistry.ts).
+// createHiddenModelLookup (src/lib/hiddenModelLookup.ts) keeps such an id as
+// given and resolves anything else through resolveProviderAlias.
+var builtinProviderIDs = map[string]bool{
+	"adapta-web": true, "agentrouter": true, "agnes": true, "agnes-cn": true, "agy": true,
+	"ai21": true, "aihorde": true, "aimlapi": true, "ainative": true, "ainetcafe": true,
+	"aion": true, "alibaba": true, "alibaba-cn": true, "amazon-nova": true,
+	"ant-ling": true, "anthropic": true, "antigravity": true, "anyapi": true,
+	"api-airforce": true, "apmix": true, "arcee-ai": true, "atlascloud": true,
+	"auggie": true, "auriko": true, "bai": true, "baichuan": true, "baidu": true,
+	"bailian-coding-plan": true, "baseten": true, "bazaarlink": true, "beatapi": true,
+	"bedrock": true, "bigmodel": true, "blackbox": true, "blackbox-web": true,
+	"bluesminds": true, "byteplus": true, "bytez": true, "cerebras": true,
+	"cerebrium": true, "charm-hyper": true, "chat-oripe": true, "chatanywhere": true,
+	"chatgpt": true, "chatgpt-web": true, "chatgpt-web-codex": true, "chatplayground": true,
+	"cheaperinference": true, "cheapllm-shop": true, "chenzk": true, "cherryin": true,
+	"chutes": true, "claude": true, "claude-web": true, "cline": true, "clinepass": true,
+	"cloudcode-one": true, "cloudflare-ai": true, "cloudflare-playground": true,
+	"cloudgpu": true, "clova-studio": true, "codebuddy-cn": true, "codebuddy-intl": true,
+	"codestral": true, "codex": true, "codex-app-server": true, "cohere": true,
+	"command-code": true, "conol-web": true, "copilot-m365-web": true, "copilot-web": true,
+	"coze": true, "crof": true, "cursor": true, "cursor-api": true, "dahl": true,
+	"daoxe": true, "databricks": true, "deepai": true, "deepinfra": true, "deepseek": true,
+	"deepseek-web": true, "demonroute": true, "devin-cli": true, "devin-cli-agentic": true,
+	"devin-desktop": true, "dgrid": true, "dify": true, "digitalocean": true, "dit": true,
+	"dothoosh": true, "doubao": true, "doubao-web": true, "duckduckgo-web": true,
+	"dxnt": true, "electronhub": true, "empiriolabs": true, "eurouter": true,
+	"factory": true, "fastrouter": true, "featherless-ai": true, "fireworks": true,
+	"free-ai": true, "freeaiapikey": true, "freebuff": true, "freeinference": true,
+	"freemodel-dev": true, "freetheai": true, "friendliai": true, "g4f-gemini": true,
+	"g4f-groq": true, "g4f-nvidia": true, "g4f-ollama": true, "g4f-pollinations": true,
+	"galadriel": true, "gemini": true, "gemini-web": true, "ghe-copilot": true,
+	"gigachat": true, "gisoo": true, "github": true, "gitlab-duo": true, "gitlawb": true,
+	"gitlawb-gmi": true, "gizmo": true, "glm": true, "glm-cn": true, "glmt": true,
+	"greenpt": true, "grok-cli": true, "grok-web": true, "grokified": true, "groq": true,
+	"haiper": true, "hcnsec": true, "helixmind": true, "helyxai": true, "heroku": true,
+	"hetzner": true, "huggingchat": true, "huggingface": true, "hyperagent": true,
+	"hyperbolic": true, "ideogram": true, "iflytek": true, "inception": true,
+	"inference-net": true, "inner-ai": true, "internlm": true, "jembatanai": true,
+	"kenari": true, "kie": true, "kilo-gateway": true, "kilocode": true, "kimi": true,
+	"kimi-coding": true, "kimi-coding-apikey": true, "kimi-web": true, "kiosapi": true,
+	"kiro": true, "lambda-ai": true, "leonardo": true, "liquid": true, "literouter": true,
+	"llamagate": true, "llm-kiwi": true, "llm7": true, "llmgateway": true, "llmtr": true,
+	"lmarena": true, "logfare": true, "longcat": true, "lucidity": true, "lyceum": true,
+	"maritalk": true, "maxai": true, "megabrain": true, "meganova-ai": true,
+	"meldport": true, "meta-llama": true, "minimax": true, "minimax-cn": true,
+	"minimax-code": true, "mistral": true, "mixlayer": true, "mlx-gemma": true,
+	"mlx-qwen": true, "mnn-ai": true, "modal": true, "modelscope": true, "monsterapi": true,
+	"moonshot": true, "morph": true, "muse-code": true, "muse-spark-web": true,
+	"naga-ac": true, "naga-ai": true, "nan": true, "nanogpt": true, "nara": true,
+	"navy": true, "nebius": true, "neosantara": true, "nlpcloud": true, "notion-web": true,
+	"notrack-web": true, "nous-research": true, "novita": true, "nscale": true,
+	"nube": true, "nvidia": true, "ofoxai": true, "ollama-cloud": true, "oneminai": true,
+	"onomeo": true, "openadapter": true, "openai": true, "opencode-go": true,
+	"opencode-server": true, "opencode-zen": true, "openference": true,
+	"openference-api": true, "openrouter": true, "openvecta": true, "opper": true,
+	"orcarouter": true, "ovhcloud": true, "paraloncloud": true, "perplexity": true,
+	"perplexity-agent": true, "perplexity-web": true, "pioneer": true, "plamo": true,
+	"plugsky": true, "poe": true, "poixe-ai": true, "pollinations": true, "poolside": true,
+	"predibase": true, "promptql": true, "publicai": true, "qianfan": true, "qiniu": true,
+	"qoder": true, "qwen-cloud": true, "qwen-cloud-token-plan": true, "regolo": true,
+	"reka": true, "replicate": true, "requesty": true, "routeway": true, "runcrate": true,
+	"sambanova": true, "sarvam": true, "scaleway": true, "sealion": true, "seekai": true,
+	"sensenova": true, "septor": true, "shengsuanyun": true, "siliconflow": true,
+	"snowflake": true, "sparkdesk": true, "speka": true, "stepfun": true, "subq": true,
+	"sumopod": true, "synthetic": true, "syntx": true, "t3-web": true, "tabitoken": true,
+	"tencent": true, "tencent-aistudio-web": true, "tinycms-web": true, "together": true,
+	"token-kiosk": true, "tokenharbor": true, "tokenmarket": true, "tokenreply": true,
+	"tokenrouter": true, "trae": true, "ttoken": true, "twinmind": true, "typhoon": true,
+	"uc": true, "uc-direct": true, "udio": true, "uncloseai": true, "unifically": true,
+	"unorouter": true, "upstage": true, "v0-vercel": true, "venice": true,
+	"veoaifree-web": true, "vercel-ai-gateway": true, "vertex": true,
+	"vertex-partner": true, "void-ai": true, "volcengine": true,
+	"volcengine-agent-plan": true, "volcengine-coding-plan": true, "wafer": true,
+	"wandb": true, "workbuddy": true, "writer": true, "x5lab": true, "xai": true,
+	"xai-oauth": true, "xiaomi-mimo": true, "xiaomi-mimo-token-plan": true, "xkiro": true,
+	"y-api": true, "yi": true, "yolo-auto": true, "yuanbao-web": true, "zai": true,
+	"zai-web": true, "zcode": true, "zed-hosted": true, "zenmux": true, "zenmux-free": true,
+	"zerolimitai": true, "zylo-api": true,
+}
+
+// providerAliasIDs maps each alias to the id resolveProviderAlias
+// (open-sse/services/providerAlias.ts) returns for it: ALIAS_TO_PROVIDER_ID,
+// built from PROVIDER_ID_TO_ALIAS plus its manual overrides, followed to the
+// first registered id. Aliases that resolve to themselves are left out.
+var providerAliasIDs = map[string]string{
+	"1min": "oneminai", "ac": "atlascloud", "adp-web": "adapta-web", "af": "api-airforce",
+	"agnescn": "agnes-cn", "agy": "antigravity", "aiml": "aimlapi", "ali": "alibaba",
+	"ali-cn": "alibaba-cn", "aq": "amazon-q", "arcee": "arcee-ai", "aug": "auggie",
+	"bb": "blackbox", "bb-web": "blackbox-web", "bcp": "bailian-coding-plan",
+	"bm": "bluesminds", "bpm": "byteplus", "bzl": "bazaarlink", "cbai": "codebuddy-intl",
+	"cbcn": "codebuddy-cn", "cc": "claude", "cf": "cloudflare-ai",
+	"cfp": "cloudflare-playground", "cgpt-codex": "chatgpt-web-codex", "cgpu": "cloudgpu",
+	"cinf": "cheaperinference", "cl": "cline", "clova": "clova-studio",
+	"cmd": "command-code", "cnl": "conol-web", "cp": "clinepass", "cpl": "chatplayground",
+	"cu": "cursor", "cua": "cursor-api", "cw": "claude-web", "cx": "codex",
+	"cxa": "codex-app-server", "dai": "dit", "db": "doubao-web", "ddgw": "duckduckgo-web",
+	"dh": "dothoosh", "ds": "deepseek", "ds-web": "deepseek-web", "dv": "devin-cli",
+	"dva": "devin-cli-agentic", "faik": "freeaiapikey", "fb": "freebuff",
+	"featherless": "featherless-ai", "fmd": "freemodel-dev", "friendli": "friendliai",
+	"fta": "freetheai", "g4fgem": "g4f-gemini", "g4fgroq": "g4f-groq",
+	"g4fnv": "g4f-nvidia", "g4foll": "g4f-ollama", "g4fpol": "g4f-pollinations",
+	"gc": "grok-cli", "gh": "github", "glb": "gitlawb", "glb-gmi": "gitlawb-gmi",
+	"gld": "gitlab-duo", "glmcn": "glm-cn", "gw": "grok-web", "gweb": "gemini-web",
+	"ha": "hyperagent", "hf": "huggingface", "hp": "haiper", "hyp": "hyperbolic",
+	"ideo": "ideogram", "if": "qoder", "in-ai": "inner-ai", "inet": "inference-net",
+	"jai": "jembatanai", "kc": "kilocode", "kg": "kilo-gateway", "kmc": "kimi-coding",
+	"kmca": "kimi-coding-apikey", "kr": "kiro", "lambda": "lambda-ai", "lc": "longcat",
+	"leo": "leonardo", "ling": "ant-ling", "llamacpp": "llama-cpp", "llmkiwi": "llm-kiwi",
+	"lma": "lmarena", "lt": "llmtr", "m365copilot": "copilot-m365-web", "mb": "megabrain",
+	"mc": "muse-code", "meta": "meta-llama", "mimo": "xiaomi-mimo",
+	"mimotp": "xiaomi-mimo-token-plan", "mmcode": "minimax-code", "monster": "monsterapi",
+	"ms": "modelscope", "ms-web": "muse-spark-web", "mx": "maxai", "naga": "naga-ac",
+	"nlpc": "nlpcloud", "nous": "nous-research", "ntw": "notrack-web", "nw": "notion-web",
+	"oad": "openadapter", "ocs": "opencode-server", "of": "openference",
+	"ofa": "openference-api", "ollamacloud": "ollama-cloud", "opencode": "opencode-zen",
+	"ovh": "ovhcloud", "paralon": "paraloncloud", "pn": "pioneer", "pol": "pollinations",
+	"pplx": "perplexity", "pplx-agent": "perplexity-agent", "pplx-web": "perplexity-web",
+	"pql": "promptql", "qct": "qwen-cloud-token-plan", "qwc": "qwen-cloud",
+	"samba": "sambanova", "scw": "scaleway", "ska": "seekai", "stx": "syntx",
+	"t3chat": "t3-web", "tasw": "tencent-aistudio-web", "tcw": "tinycms-web",
+	"tk": "token-kiosk", "tm": "twinmind", "tr": "trae", "trk": "tokenrouter",
+	"ucd": "uc-direct", "ucn": "uc", "unc": "uncloseai", "v0": "v0-vercel",
+	"vag": "vercel-ai-gateway", "veap": "volcengine-agent-plan",
+	"vecp": "volcengine-coding-plan", "veo-free": "veoaifree-web", "vp": "vertex-partner",
+	"wb": "workbuddy", "wbai": "workbuddy", "xao": "xai-oauth", "xiaomi": "xiaomi-mimo",
+	"ybw": "yuanbao-web", "zc": "zcode", "zm": "zenmux", "zmf": "zenmux-free",
+	"zw": "zai-web", "zylo": "zylo-api",
+}
+
+// modelAliasProviders are the providers with a non-empty map in
+// PROVIDER_MODEL_ALIASES (open-sse/services/modelCanonicalization.ts), whose
+// hidden entries OmniRoute also matches through model aliases. Only their ids
+// are carried, never the alias pairs.
+var modelAliasProviders = map[string]bool{
+	"anthropic": true, "deepseek": true, "gemini": true, "github": true, "kiro": true,
+	"nvidia": true, "openai": true, "synthetic": true, "zed-hosted": true,
+}
