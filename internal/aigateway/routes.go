@@ -31,6 +31,8 @@ type Node struct {
 	Active       bool   `json:"active"`
 	LastTest     string `json:"last_test"`
 	LastTestedAt string `json:"last_tested_at,omitempty"`
+	// HealthCheckAfterTest qualifies the stored status in text reports.
+	HealthCheckAfterTest bool `json:"-"`
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
@@ -305,8 +307,8 @@ func str(row map[string]any, keys ...string) string {
 
 // nodeFrom derives a node's state from its provider connections: 3.8.53
 // nodes carry no enabled flag, so a node is active when one of its
-// connections is. The last test is the newest recorded result among its
-// active connections, or among all its connections if none are active.
+// connections is. The report shows the stored status of the most recently
+// tested active connection, or considers all connections if none are active.
 func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
@@ -335,6 +337,8 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 		if n.LastTestedAt == "" || tested.After(latest) || (tested.Equal(latest) && c.ID < latestID) {
 			latest, latestID = tested, c.ID
 			n.LastTest, n.LastTestedAt = c.Test, c.Tested
+			checked, err := time.Parse(time.RFC3339Nano, c.Checked)
+			n.HealthCheckAfterTest = err == nil && checked.After(tested)
 		}
 	}
 	return n
@@ -469,7 +473,7 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 
 type connection struct {
 	ID, Provider, Test string
-	// Tested is when the stored test result was recorded (lastTested).
+	// Tested is when the last connection test ran (lastTested).
 	Tested string
 	// Checked is the last scheduled health check (lastHealthCheckAt), which
 	// can rewrite testStatus without a test.

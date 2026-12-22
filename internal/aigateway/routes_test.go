@@ -508,10 +508,11 @@ func TestRoutesPrefersActiveConnectionTests(t *testing.T) {
 func TestReplacementReplanIgnoresOnlyNodeTestMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, wantErr string
-		changeURL             bool
+		changeURL, check      bool
 	}{
 		{name: "new test time", status: "active"},
 		{name: "new test status and time", status: "error"},
+		{name: "later scheduled health check", status: "error", check: true},
 		{name: "new route", status: "active", changeURL: true, wantErr: "gateway routes changed after planning"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -526,7 +527,12 @@ func TestReplacementReplanIgnoresOnlyNodeTestMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			updated := strings.Replace(initial, `"testStatus":"active"`, fmt.Sprintf(`"testStatus":%q`, tc.status), 1)
-			put(t, path, strings.Replace(updated, "09:00:00", "10:00:00", 1), 0600)
+			if tc.check {
+				updated = strings.Replace(updated, `}]`, `,"lastHealthCheckAt":"2026-12-20T10:00:00Z"}]`, 1)
+			} else {
+				updated = strings.Replace(updated, "09:00:00", "10:00:00", 1)
+			}
+			put(t, path, updated, 0600)
 			if tc.changeURL {
 				nodes := filepath.Join(f.dir, "nodes.json")
 				put(t, nodes, strings.Replace(load(t, nodes), "http://10.0.0.1:8000/v1", "https://changed.example/v1", 1), 0600)

@@ -258,11 +258,14 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 		if !n.Active {
 			active = "inactive"
 		}
-		lastTest := modelCell(n.LastTest)
+		tested := "unknown"
 		if n.LastTestedAt != "" {
-			lastTest += " at " + n.LastTestedAt
+			tested = n.LastTestedAt
 		}
-		p.Line("  %s  prefix %s  %s  %s  last test %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, lastTest)
+		if n.HealthCheckAfterTest {
+			tested += " (a health check ran after that test)"
+		}
+		p.Line("  %s  prefix %s  %s  %s  status %s, last tested %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, modelCell(n.LastTest), tested)
 	}
 	p.Line("Combos:")
 	for _, c := range routes.Combos {

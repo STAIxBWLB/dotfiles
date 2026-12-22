@@ -252,8 +252,17 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 		t.Fatalf("routes: %v %s", err, out)
 	}
 	if out, _, err := runDotForTest("ai", "gateway", "routes"); err != nil ||
-		!strings.Contains(out, "last test active at 2026-12-20T10:00:00Z") {
-		t.Fatalf("routes text did not include the last-tested time: %v %s", err, out)
+		!strings.Contains(out, "status active, last tested 2026-12-20T10:00:00Z") || strings.Contains(out, "a health check ran after that test") {
+		t.Fatalf("routes text did not report the stored status and test time: %v %s", err, out)
+	}
+	healthCheck := filepath.Join(bin, "health-check-after-test")
+	writeCLITestFile(t, healthCheck, "")
+	if out, _, err := runDotForTest("ai", "gateway", "routes"); err != nil ||
+		!strings.Contains(out, "status error, last tested 2026-12-20T09:00:00Z (a health check ran after that test)") {
+		t.Fatalf("routes text did not distinguish a later health check from the test: %v %s", err, out)
+	}
+	if err := os.Remove(healthCheck); err != nil {
+		t.Fatal(err)
 	}
 	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); err != nil {
 		t.Fatalf("clean doctor failed: %v %s %s", err, out, diag)
@@ -354,7 +363,11 @@ func installFakeGateway(t *testing.T, bin string) string {
 			if _, err := os.Stat(filepath.Join(bin, "malformed-active")); err == nil {
 				active = "null"
 			}
-			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":%s,"testStatus":%q,"lastTested":"2026-12-20T10:00:00Z"}]}`, active, status)
+			tested, checked := "2026-12-20T10:00:00Z", ""
+			if _, err := os.Stat(filepath.Join(bin, "health-check-after-test")); err == nil {
+				status, tested, checked = "error", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z"
+			}
+			fmt.Fprintf(w, `{"connections":[{"id":"conn1","provider":"gpu1","isActive":%s,"testStatus":%q,"lastTested":%q,"lastHealthCheckAt":%q}]}`, active, status, tested, checked)
 		case "/api/providers/conn1/test":
 			if _, err := os.Stat(filepath.Join(bin, "fail-test")); err == nil {
 				fmt.Fprint(w, `{"valid":false,"error":"connection refused"}`)

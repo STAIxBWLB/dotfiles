@@ -620,6 +620,13 @@ IDs listed in the gateway's configured catalog. Use `--json` for
 `dot.ai.gateway.routes/v1`. The catalog does not confirm that a model can
 serve a request.
 
+For each node, `last_test` is the stored status of its most recently tested
+active connection, and `last_tested_at` is when that connection was tested.
+When no connection is active, dot considers all of the node's connections.
+A later health check can change the stored status after the test. The text
+report shows the status and test time separately and notes a later health
+check. Use `dot ai gateway doctor` to see every connection.
+
 ```bash
 dot ai gateway node set-url gpu1 https://new-node.example/v1 --dry-run
 dot ai gateway combo set coding gpu2/qwen3 gpu1/qwen3 --dry-run
@@ -629,11 +636,14 @@ dot ai gateway model add gpu1 qwen3-coder --context 131072 --dry-run
 Give `combo set` the full ordered target list. When applying a write,
 dot snapshots affected objects under
 `~/.local/share/dotfiles/ai/gateway/backups/`, sends the change and compares
-the read-back with the plan. A mismatch reports the snapshot path. Node URL
-writes test active connections, which requires an admin-scoped token. The
-node preview shows the URL in the form OmniRoute stores it. A concurrent
-edit after dot's pre-write comparison can be overwritten. Keep the
-snapshot for recovery.
+the read-back with the plan. A mismatch reports the snapshot path. A node URL
+write tests the connections that were active at preflight, which requires an
+admin-scoped token. A `partial` test result means at least one connection was
+skipped. The notes name the skipped connections and the command exits 0. Run
+`dot ai gateway doctor --test` to retest. A refused test request exits nonzero
+and still names skipped connections. The node preview shows the URL in the
+form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
+can be overwritten. Keep the snapshot for recovery.
 
 ### Replace a server, model or gateway URL
 
