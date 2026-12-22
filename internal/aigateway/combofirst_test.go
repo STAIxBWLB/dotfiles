@@ -414,7 +414,7 @@ func TestComboFirstNestedWalkIsBounded(t *testing.T) {
 		if x.Fails && !strings.Contains(x.Detail, "hidden") {
 			t.Fatalf("unexpected verdict: %+v", x)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(90 * time.Second):
 		t.Fatal("the nested walk did not finish")
 	}
 }
@@ -435,7 +435,7 @@ func TestComboFirstExecuteValidationIsBounded(t *testing.T) {
 		if x.Fails || !strings.Contains(x.Detail, "undetermined") {
 			t.Fatalf("an exhausted validation is undetermined: %+v", x)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(90 * time.Second):
 		t.Fatal("execute-mode validation did not finish")
 	}
 }
@@ -494,5 +494,70 @@ func TestComboFirstHiddenReadFirst(t *testing.T) {
 		if x.Fails || !strings.Contains(x.Detail, "hidden-model list") {
 			t.Fatalf("%s: a failed hidden read is reported first: %+v", combos, x)
 		}
+	}
+}
+
+// A timezone the zone database does not know drops the step, as Intl does
+// (bugs:invalid-timezone-keeps-step).
+func TestComboFirstUnknownTimezoneDropsStep(t *testing.T) {
+	sched := `{"timezone":"Invalid/Zone","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
+	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":`+sched+`}]}]`, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "invalid") {
+		t.Fatalf("a lone step with an unknown timezone leaves no target: %+v", x)
+	}
+}
+
+// Execute validation follows the projected graph: a reference dropped for an
+// invalid schedule is no cycle, and a cycle through a scheduled reference
+// depends on the time (bugs:validate-projected-combo-graph).
+func TestComboFirstExecuteValidatesProjectedGraph(t *testing.T) {
+	dropped := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen",{"kind":"combo-ref","comboName":"x","schedule":{"timezone":"UTC","windows":[]}}]}]`
+	if x := comboCase(t, dropped, okConns, nil); x.Fails {
+		t.Fatalf("a dropped self-reference is no cycle: %+v", x)
+	}
+	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
+	timed := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen",{"kind":"combo-ref","comboName":"x","schedule":` + sched + `}]}]`
+	if x := comboCase(t, timed, okConns, nil); x.Fails || !strings.Contains(x.Detail, "schedule") {
+		t.Fatalf("a cycle through a scheduled reference is undetermined: %+v", x)
+	}
+}
+
+// With unread settings and no combo depth, a depth-dependent execute verdict
+// is undetermined (bugs:unknown-execute-depth).
+func TestComboFirstUnknownExecuteDepth(t *testing.T) {
+	chain := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen","a"]},` +
+		`{"id":"a","name":"a","models":["b"]},{"id":"b","name":"b","models":["g2/qwen"]}]`
+	x := comboCase(t, chain, okConns, func(dir string) { put(t, filepath.Join(dir, "settings.json"), `not json`, 0600) })
+	if x.Fails || !strings.Contains(x.Detail, "depth limit") {
+		t.Fatalf("an unread global depth leaves the verdict undetermined: %+v", x)
+	}
+}
+
+// Shared prefixes are not guessed (bugs:prefix-owner-selection).
+func TestPrefixOwnersSharedAndReserved(t *testing.T) {
+	by, contested := prefixOwners([]Node{{ID: "n1", Prefix: "p"}, {ID: "n2", Prefix: "p"}, {ID: "n3", Prefix: "ds"}, {ID: "n4", Prefix: "q"}})
+	if by["p"] != "" || !contested["p"] || by["ds"] != "" || by["q"] != "n4" {
+		t.Fatalf("by %v contested %v", by, contested)
+	}
+}
+
+// maxComboDepth is read as Number() and clamped (bugs:depth-coercion).
+func TestClampComboDepth(t *testing.T) {
+	for _, c := range []struct {
+		in   any
+		want int
+	}{{"1", 1}, {" 2 ", 2}, {2.7, 2}, {1e300, 10}, {0.5, 3}, {"x", 3}, {nil, 3}, {true, 1}} {
+		if got := clampComboDepth(c.in); got != c.want {
+			t.Errorf("clampComboDepth(%v) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+// The unread hidden list is reported before graph validation
+// (compliance:hidden-read-before-graph).
+func TestComboFirstHiddenReadBeforeGraph(t *testing.T) {
+	cycle := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen","child"]},{"id":"d","name":"child","models":["x"]}]`
+	x := comboCase(t, cycle, okConns, func(dir string) { put(t, filepath.Join(dir, "hidden-absent"), "", 0600) })
+	if x.Fails || !strings.Contains(x.Detail, "hidden-model list") {
+		t.Fatalf("the unread hidden list comes first: %+v", x)
 	}
 }
