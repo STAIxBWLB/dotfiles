@@ -257,7 +257,7 @@ func (s Store) Import(paths []string, dryRun bool) (ImportSummary, error) {
 			}
 		}
 		provenance := Provenance{
-			SourceName: outcome.File, SourceSHA256: fileDigest(data),
+			SourceName: outcome.File, SourceSHA256: FileDigest(data),
 			ImportedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		}
 		outcome.Outcome = "applied"

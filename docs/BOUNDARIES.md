@@ -262,6 +262,11 @@ Dot-owned state trees:
   and directories. Only `dot ai eval import` writes the store. Dry runs,
   show, compare and export leave it untouched. Export writes only its explicit
   `--output` file when supplied and omits private case content by default.
+- `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
+  profiles outside the backup and sync sets, as one owner-only file. Only
+  `dot ai models profiles import` writes the catalog. Dry runs, list, show
+  and export leave it untouched. Export writes only its explicit `--output`
+  file when supplied, and only to a new file.
 - `~/Library/LaunchAgents/io.dotfiles.omniroute.plist` and
   `~/.config/systemd/user/dot-omniroute.service` are the OmniRoute service
   files installed by `dot ai gateway setup` on macOS and Linux, respectively.
