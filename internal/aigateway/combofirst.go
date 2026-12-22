@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // This file reproduces, from the combo rows alone, which target OmniRoute
@@ -245,8 +246,10 @@ func normalizeStep(entry any, comboName string, index int, comboNames map[string
 	}
 	// readScheduleMeta: an absent schedule is none; any other value must
 	// pass comboTargetScheduleSchema or the step is dropped. null fails it.
+	// readScheduleMeta: an absent schedule is none; any other value must
+	// pass comboTargetScheduleSchema or the step is dropped.
 	sched, hasSchedule := row["schedule"]
-	if hasSchedule && sched == nil {
+	if hasSchedule && scheduleShape(sched) == scheduleInvalid {
 		return nil
 	}
 	step := &comboStep{id: trimmed(row, "id"), scheduled: hasSchedule}
@@ -430,14 +433,30 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	// Execute mode applies only to strategies whose runtime units keep the
 	// declared order (strategyRegistry.ts runtimeUnitOrder); of the declared
 	// strategies that is priority, while context-relay flattens.
-	execute := modeKnown && modeRaw == "execute" && strategy == "priority"
-	if execute {
-		// resolveComboRuntimeUnits runs validateComboDAG over every reachable
-		// reference before dispatch (comboStructure.ts:391) and throws on a
-		// cycle or past maxComboDepth, so OmniRoute rejects the request.
-		if reason := validateComboDAG(c.Name, byName, map[string]bool{}, 0, maxDepth); reason != "" {
+	// tryRuntimeUnitDispatch (dispatchPrelude.ts:1208) forces execute mode
+	// for jev and validates the graph (resolveComboRuntimeUnits ->
+	// validateComboDAG) before it checks whether the strategy supports
+	// runtime units, so a rejected graph fails the request for any strategy.
+	executeMode := strategy == "jev" || modeKnown && modeRaw == "execute"
+	if executeMode || !modeKnown {
+		validated := maxComboWalk
+		reason := validateComboDAG(c.Name, byName, map[string]bool{}, 0, maxDepth, &validated)
+		switch {
+		case reason == dagBudgetSpent:
+			return comboFirst{outcome: comboUndetermined, reason: "its nested combos fan out past what doctor walks"}
+		case reason != "" && executeMode:
 			return comboFirst{outcome: comboInvalid, reason: reason}
+		case reason != "":
+			return comboFirst{outcome: comboUndetermined, reason: "the global combo defaults could not be read, and in execute mode OmniRoute rejects this combo: " + reason}
 		}
+	}
+	// Runtime units then keep the declared order only for priority; other
+	// strategies, context-relay included, flatten.
+	execute := executeMode && strategy == "priority"
+	// The hidden-model list decides which steps exist at all (#699): without
+	// it every combo is undetermined.
+	if hidden == nil {
+		return comboFirst{outcome: comboUndetermined, reason: "the hidden-model list could not be read"}
 	}
 	// budget bounds the walk: repeated references can multiply paths, and
 	// past it the order is reported as undetermined.
@@ -478,6 +497,15 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 			}
 		}
 		for _, s := range steps {
+			// resolveComboTargets filters hidden targets before schedules and
+			// endpoint eligibility, so a step that is certainly hidden is
+			// skipped first.
+			if s.kind == "model" {
+				if isHidden, unknown := hidden(s.provider, s.model); isHidden && !unknown {
+					sawChat = true
+					continue
+				}
+			}
 			if s.scheduled {
 				undetermined = "step " + s.id + " has a schedule, so whether it is active depends on the request time"
 				return nil, true
@@ -522,17 +550,9 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 				return nil, true
 			}
 			sawChat = true
-			if hidden == nil {
-				undetermined = "the hidden-model list could not be read"
-				return nil, true
-			}
-			isHidden, unknown := hidden(s.provider, s.model)
-			if unknown {
+			if _, unknown := hidden(s.provider, s.model); unknown {
 				undetermined = "OmniRoute may hide " + s.model + " through a model alias compiled into the release, which dot does not carry"
 				return nil, true
-			}
-			if isHidden {
-				continue
 			}
 			return &s, false
 		}
@@ -560,6 +580,79 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 // maxComboDepth is MAX_COMBO_DEPTH in 3.8.55 (comboPredicates.ts:170).
 const maxComboDepth = 3
 
+// dagBudgetSpent is validateComboDAG's result when its visit budget ran out.
+const dagBudgetSpent = "budget spent"
+
+// scheduleShape classifies a stored step schedule against targetSchedule.ts
+// comboTargetScheduleSchema: a strict object with a timezone (trimmed, 1 to
+// 80 characters, known to Intl), an optional mode "allow_only" and 1 to
+// MAX_COMBO_SCHEDULE_WINDOWS (32) windows. Each window is strict: days are 1
+// to 7 of Sun..Sat, start is HH:mm, end is HH:mm or 24:00, and they differ.
+// dot cannot ask Intl, so a timezone Go does not know is scheduleUnknown.
+type scheduleCheck int
+
+const (
+	scheduleValid scheduleCheck = iota
+	scheduleInvalid
+	scheduleUnknown
+)
+
+var clockTime = regexp.MustCompile(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+func scheduleShape(v any) scheduleCheck {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return scheduleInvalid
+	}
+	for k := range obj {
+		if k != "timezone" && k != "mode" && k != "windows" {
+			return scheduleInvalid
+		}
+	}
+	if mode, has := obj["mode"]; has && mode != "allow_only" {
+		return scheduleInvalid
+	}
+	windows, ok := obj["windows"].([]any)
+	if !ok || len(windows) < 1 || len(windows) > 32 {
+		return scheduleInvalid
+	}
+	days := map[string]bool{"Sun": true, "Mon": true, "Tue": true, "Wed": true, "Thu": true, "Fri": true, "Sat": true}
+	for _, w := range windows {
+		win, ok := w.(map[string]any)
+		if !ok {
+			return scheduleInvalid
+		}
+		for k := range win {
+			if k != "days" && k != "start" && k != "end" {
+				return scheduleInvalid
+			}
+		}
+		list, ok := win["days"].([]any)
+		if !ok || len(list) < 1 || len(list) > 7 {
+			return scheduleInvalid
+		}
+		for _, d := range list {
+			if name, _ := d.(string); !days[name] {
+				return scheduleInvalid
+			}
+		}
+		start, _ := win["start"].(string)
+		end, okEnd := win["end"].(string)
+		if !clockTime.MatchString(start) || !okEnd || end != "24:00" && !clockTime.MatchString(end) || start == end {
+			return scheduleInvalid
+		}
+	}
+	tzRaw, ok := obj["timezone"].(string)
+	tz := strings.TrimSpace(tzRaw)
+	if !ok || tz == "" || len([]rune(tz)) > 80 {
+		return scheduleInvalid
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return scheduleUnknown
+	}
+	return scheduleValid
+}
+
 // maxComboWalk bounds how many nested combo references one resolution visits.
 const maxComboWalk = 10000
 
@@ -567,7 +660,11 @@ const maxComboWalk = 10000
 // target (steps.ts getComboStepTarget) that names a combo is followed, and a
 // depth past maxDepth or a combo already on the path is rejected. It returns
 // the rejection, or "".
-func validateComboDAG(name string, byName map[string]Combo, visited map[string]bool, depth, maxDepth int) string {
+// budget counts visits; when it runs out the result is dagBudgetSpent.
+func validateComboDAG(name string, byName map[string]Combo, visited map[string]bool, depth, maxDepth int, budget *int) string {
+	if *budget--; *budget < 0 {
+		return dagBudgetSpent
+	}
 	if depth > maxDepth {
 		return fmt.Sprintf("nested combos exceed maxComboDepth %d at %s, so OmniRoute rejects the request in execute mode", maxDepth, name)
 	}
@@ -598,7 +695,7 @@ func validateComboDAG(name string, byName map[string]Combo, visited map[string]b
 		for k := range visited {
 			next[k] = true
 		}
-		if reason := validateComboDAG(target, byName, next, depth+1, maxDepth); reason != "" {
+		if reason := validateComboDAG(target, byName, next, depth+1, maxDepth, budget); reason != "" {
 			return reason
 		}
 	}

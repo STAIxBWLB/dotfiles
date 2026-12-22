@@ -418,3 +418,81 @@ func TestComboFirstNestedWalkIsBounded(t *testing.T) {
 		t.Fatal("the nested walk did not finish")
 	}
 }
+
+// Execute-mode validation is bounded too (bugs:execute-dag-fanout).
+func TestComboFirstExecuteValidationIsBounded(t *testing.T) {
+	var combos []string
+	for level := 0; level < 10; level++ {
+		refs := strings.Repeat(`"l`+strconv.Itoa(level+1)+`",`, 20)
+		combos = append(combos, `{"id":"l`+strconv.Itoa(level)+`","name":"l`+strconv.Itoa(level)+`","models":[`+strings.TrimSuffix(refs, ",")+`]}`)
+	}
+	combos = append(combos, `{"id":"l10","name":"l10","models":["g1/qwen"]}`)
+	combos[0] = `{"id":"c","name":"x","config":{"nestedComboMode":"execute","maxComboDepth":10},"models":[` + strings.Repeat(`"l1",`, 19) + `"l1"]}`
+	done := make(chan Finding, 1)
+	go func() { done <- comboCase(t, "["+strings.Join(combos, ",")+"]", okConns, nil) }()
+	select {
+	case x := <-done:
+		if x.Fails || !strings.Contains(x.Detail, "undetermined") {
+			t.Fatalf("an exhausted validation is undetermined: %+v", x)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("execute-mode validation did not finish")
+	}
+}
+
+// The graph is validated before strategy support, and jev forces execute
+// mode (bugs:execute-validation-strategy).
+func TestComboFirstExecuteValidationBeforeStrategy(t *testing.T) {
+	for _, head := range []string{
+		`"strategy":"round-robin","config":{"nestedComboMode":"execute","maxComboDepth":1}`,
+		`"strategy":"jev","config":{"maxComboDepth":1}`,
+	} {
+		combos := `[{"id":"c","name":"x",` + head + `,"models":["g1/qwen","child"]},` +
+			`{"id":"d","name":"child","models":["grand"]},{"id":"e","name":"grand","models":["g2/qwen"]}]`
+		if x := comboCase(t, combos, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "maxComboDepth") {
+			t.Fatalf("%s: a rejected graph is invalid for any strategy: %+v", head, x)
+		}
+	}
+}
+
+// A certainly hidden step is skipped before schedule and media uncertainty
+// (bugs:hidden-step-before-uncertainty).
+func TestComboFirstHiddenBeforeUncertainty(t *testing.T) {
+	sched := `{"timezone":"UTC","windows":[{"days":["Mon"],"start":"09:00","end":"17:00"}]}`
+	noConn := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"}]`
+	x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":`+sched+`},"g2/qwen"]}]`, noConn, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"]}`, 0600)
+	})
+	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
+		t.Fatalf("a hidden scheduled step is skipped and the next target judged: %+v", x)
+	}
+}
+
+// A schedule the release's schema rejects drops its step
+// (bugs:invalid-schedule-retained).
+func TestComboFirstInvalidScheduleDropsStep(t *testing.T) {
+	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":{}}]}]`, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "invalid") {
+		t.Fatalf("a lone step with an invalid schedule leaves no target: %+v", x)
+	}
+	bad := `{"timezone":"UTC","windows":[]}`
+	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/qwen","schedule":`+bad+`},"g2/qwen"]}]`, secondFails, nil); !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
+		t.Fatalf("a step with no windows is dropped and the next one judged: %+v", x)
+	}
+}
+
+// Without the hidden-model list every combo is undetermined, whatever its
+// strategy or listing (compliance:hidden-read-precedence).
+func TestComboFirstHiddenReadFirst(t *testing.T) {
+	for _, combos := range []string{
+		`[{"id":"c","name":"x","models":["g9/unlisted"]}]`,
+		`[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen"]}]`,
+	} {
+		x := comboCase(t, combos, okConns, func(dir string) {
+			put(t, filepath.Join(dir, "hidden-absent"), "", 0600)
+			put(t, filepath.Join(dir, "models.json"), `[]`, 0600)
+		})
+		if x.Fails || !strings.Contains(x.Detail, "hidden-model list") {
+			t.Fatalf("%s: a failed hidden read is reported first: %+v", combos, x)
+		}
+	}
+}
