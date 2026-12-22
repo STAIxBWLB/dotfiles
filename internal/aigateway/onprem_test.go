@@ -1,0 +1,143 @@
+package aigateway
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestComboSetRefusesCloudTargetOnPrem(t *testing.T) {
+	const conns = `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true},{"id":"conn1","provider":"gpu1","isActive":true}]`
+	const settings = `{"modelAliases":{"smart":"anthropic/claude-x"},"wildcardAliases":[{"pattern":"team-*","target":"openai/gpt-x"}]}`
+	for _, target := range []string{"anthropic/claude-x", "openai/gpt-x", "gpt-9", "claude-new", "smart", "team-a", "combo:cloud", "cloud"} {
+		f, _ := providerFixture(t, conns)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "settings.json"), settings, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"cloud","models":["anthropic/claude-x"]}]`, 0600)
+		_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", target}, false)
+		if err == nil || !strings.Contains(err.Error(), "onprem_combos") {
+			t.Errorf("%s must be refused: %v", target, err)
+		}
+		if strings.Contains(f.requests(t), "PATCH") || stateFiles(t, f) != "" {
+			t.Errorf("%s: the refusal must come before any snapshot or write", target)
+		}
+	}
+	f, _ := providerFixture(t, conns)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen",{"kind":"combo-ref","comboName":"inner"}]},{"id":"c2","name":"inner","models":["g1/qwen"]},{"id":"c3","name":"cloud","models":["g1/qwen"]}]`, 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
+		t.Errorf("a combo an on-premises combo reaches must be guarded: %v", err)
+	}
+	// A stored bare name counts as a reference too.
+	refs := load(t, filepath.Join(f.dir, "combos.json"))
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(refs, `{"kind":"combo-ref","comboName":"inner"}`, `"inner"`, 1), 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
+		t.Errorf("a bare reference must be guarded: %v", err)
+	}
+	put(t, filepath.Join(f.dir, "combos.json"), refs, 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g2/qwen"}, false); err != nil {
+		t.Errorf("a node target must pass: %v", err)
+	}
+	if _, err := f.m.ComboSet(t.Context(), f.t, "cloud", []string{"anthropic/claude-x"}, false); err != nil {
+		t.Errorf("a combo outside onprem_combos may go to the cloud: %v", err)
+	}
+}
+
+// combo set and doctor accept the same steps, and neither reads an alias route.
+// The settings and the alias table here would send several refused names to a
+// cloud provider, and must not turn an accepted step away.
+func TestOnPremGuardAcceptsOnlyProof(t *testing.T) {
+	const (
+		cloud    = "is served by the cloud provider"
+		unproven = "is not proven to be on-premises"
+	)
+	const nodes = `[{"id":"gpu1","type":"openai-compatible","prefix":"g1"},{"id":"gpu2","type":"anthropic-compatible","prefix":"g2"},
+		{"id":"n-alias","type":"openai-compatible","prefix":"cc"},{"id":"n-id","type":"openai-compatible","prefix":"deepseek"},
+		{"id":"n-space","type":"openai-compatible","prefix":"Meta-Llama"},{"id":"twin1","type":"openai-compatible","prefix":"twin"},
+		{"id":"twin2","type":"openai-compatible","prefix":"twin"},{"id":"sys","type":"systemone-compatible","prefix":"s1"}]`
+	const conns = `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true},{"id":"a1","provider":"anthropic","isActive":true}]`
+	const settings = `{"stripModelPrefix":true,"modelAliases":{"Team*":"openai/gpt-4o","qwen":"openai/gpt-4o"},"wildcardAliases":[{"pattern":"*","target":"openai/gpt-4o"}]}`
+	for _, tc := range []struct{ name, step, want string }{
+		{"node prefix", `"g1/qwen"`, ""},
+		{"node ID", `"gpu1/qwen"`, ""},
+		{"node of the other type", `"g2/qwen"`, ""},
+		{"model ID with a slash", `"g1/openai/gpt-oss"`, ""},
+		{"ID of a node with a catalog prefix", `"n-space/llama"`, ""},
+		{"provider field by ID", `{"model":"g1/qwen","providerId":"gpu1"}`, ""},
+		{"provider field by prefix", `{"kind":"model","model":"gpu1/qwen","provider":"g1"}`, ""},
+		{"pinned to its node", `{"model":"g1/qwen","connectionId":"conn1","allowedConnectionIds":["conn1"]}`, ""},
+		{"null fields", `{"model":"g1/qwen","providerId":null,"connectionId":null,"allowedConnectionIds":null}`, ""},
+		{"reference to proven steps", `{"kind":"combo-ref","comboName":"local"}`, ""},
+		{"bare reference", `"local"`, ""},
+		{"cloud provider", `"openai/gpt-4o"`, cloud},
+		{"reference to a cloud step", `{"kind":"combo-ref","comboName":"cloud"}`, cloud},
+		{"bare model", `"qwen-7b"`, unproven},
+		{"stored alias", `"team-fast"`, unproven},
+		{"wildcard key in modelAliases", `"teamfast"`, unproven},
+		{"unknown prefix", `"nope/qwen"`, unproven},
+		{"built-in provider", `"mistral/large"`, unproven},
+		{"node prefix that is a built-in alias", `"cc/qwen"`, unproven},
+		{"node prefix that is a built-in ID", `"deepseek/v3"`, unproven},
+		{"node prefix that is a catalog namespace", `"Meta-Llama/llama"`, unproven},
+		{"prefix of two nodes", `"twin/qwen"`, unproven},
+		{"node of a type OmniRoute does not match", `"s1/qwen"`, unproven},
+		{"no model", `"g1/"`, unproven},
+		{"wildcard", `"g1/*"`, unproven},
+		{"provider field of another node", `{"model":"g1/qwen","providerId":"gpu2"}`, unproven},
+		{"cloud provider field", `{"model":"g1/qwen","provider":"openai"}`, unproven},
+		{"provider field that is no string", `{"model":"g1/qwen","provider":7}`, unproven},
+		{"bare model with a provider field", `{"model":"qwen","providerId":"gpu1"}`, unproven},
+		{"pinned to another node", `{"model":"g1/qwen","connectionId":"conn2"}`, unproven},
+		{"allowed on an unlisted connection", `{"model":"g1/qwen","allowedConnectionIds":["conn1","gone"]}`, unproven},
+		{"malformed pin", `{"model":"g1/qwen","allowedConnectionIds":"conn1"}`, unproven},
+		{"unknown kind", `{"kind":"router","model":"g1/qwen"}`, unproven},
+		{"unknown shape", `7`, unproven},
+		{"reference to an empty combo", `{"kind":"combo-ref","comboName":"empty"}`, unproven},
+		{"reference to no combo", `{"kind":"combo-ref","comboName":"gone"}`, unproven},
+		{"reference to an unproven step", `{"kind":"combo-ref","comboName":"loose"}`, unproven},
+		{"cycle", `{"kind":"combo-ref","comboName":"loop"}`, unproven},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, conns)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "nodes.json"), nodes, 0600)
+			put(t, filepath.Join(f.dir, "settings.json"), settings, 0600)
+			put(t, filepath.Join(f.dir, "aliases.json"), `{"team-fast":"openai/gpt-4o"}`, 0600)
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/first",`+tc.step+`]},
+				{"id":"c2","name":"local","models":["g1/qwen","gpu2/qwen"]},{"id":"c3","name":"cloud","models":["anthropic/claude-x"]},
+				{"id":"c4","name":"empty","models":[]},{"id":"c5","name":"loose","models":["qwen-7b"]},
+				{"id":"c6","name":"loop","models":[{"kind":"combo-ref","comboName":"loop"}]}]`, 0600)
+			got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || !strings.Contains(got[0].Detail, tc.want)) {
+				t.Errorf("doctor: want %q, got %+v", tc.want, got)
+			}
+			combos, err := f.m.combos(t.Context(), f.t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = f.m.onpremGuard(t.Context(), f.t, combos, combos[0], anyList(combos[0].raw["models"]))
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("guard: want %q, got %v", tc.want, err)
+			}
+			if strings.Contains(f.requests(t), "/alias") {
+				t.Error("an alias route was read")
+			}
+		})
+	}
+}
+
+// The command itself takes plain targets.
+func TestComboSetOnPremWithAliasesAndStripping(t *testing.T) {
+	for target, ok := range map[string]bool{"g2/qwen": true, "gpu2/qwen": true, "combo:local": true, "team-fast": false, "teamfast": false, "openai/gpt-4o": false} {
+		f, _ := providerFixture(t, `[{"id":"conn1","provider":"gpu1","isActive":true}]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "settings.json"), `{"stripModelPrefix":true,"modelAliases":{"Team*":"openai/gpt-4o"}}`, 0600)
+		put(t, filepath.Join(f.dir, "aliases.json"), `{"team-fast":"openai/gpt-4o"}`, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"local","models":["g1/qwen"]}]`, 0600)
+		_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", target}, false)
+		if (err == nil) != ok || strings.Contains(f.requests(t), "PATCH") != ok || strings.Contains(f.requests(t), "/alias") {
+			t.Errorf("%s: want accepted %v, got %v\n%s", target, ok, err, f.requests(t))
+		}
+	}
+}

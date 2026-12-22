@@ -313,14 +313,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		add("connection", id, creditDetail(id, credit[id]), false)
 	}
 	out = append(out, providerFindings(t.Entry, conns)...)
-	// Combos are listed, never judged: which target runs first depends on
-	// runtime state (spec #665 item 2b; judging is follow-up #699).
-	for _, c := range routes.Combos {
-		targets := "no targets"
-		if len(c.Targets) > 0 {
-			targets = "targets " + strings.Join(c.Targets, ", ")
-		}
-		add("combo", c.label(), targets+" (listed only; combo routing is not judged)", false)
+	if len(routes.Combos) > 0 {
+		// Combos survive only a catalog read failure (Routes keeps them).
+		m.judgeCombos(ctx, t, routes, conns, fresh, settings, err, add)
 	}
 	if err != nil {
 		add("routes", "", err.Error(), true)
@@ -332,7 +327,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		return out
 	}
-	out = append(out, onpremFindings(t.Entry, routes, settings, m.dbAliases(ctx, t))...)
+	out = append(out, onpremFindings(t.Entry, routes)...)
 	served := map[string]bool{}
 	for _, id := range routes.Models {
 		served[id] = true

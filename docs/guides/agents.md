@@ -597,8 +597,47 @@ problem. Both commands use stored connection results by default.
   should stay off in OmniRoute settings.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
-  A `banned` status counts as failing. Combo targets are listed for
-  information.
+  A `banned` status counts as failing.
+- Doctor judges a plain priority combo: strategy priority (or none), no
+  combo setting that could choose another first target, and every step a
+  plain provider/model step with no schedule. It takes the combo as one OmniRoute accepts and the gateway's
+  model list as naming the chat models it serves, and judges the combo for
+  a fresh text chat request with no session, tags or cache history and with
+  the provider healthy. It reads the first step as written, a provider
+  prefix and then a model. OmniRoute can read a model string another way
+  that doctor does not check (as one model id from its own catalogs, a
+  model alias or a retired provider), and then the provider doctor judges
+  is not the one that serves the request. What OmniRoute decides from the
+  request, from runtime history or from routing rules kept outside the combo
+  is outside the claim. Examples, not a full list: an open circuit breaker,
+  connection cooldowns, model lockouts and quota cutoffs, its model
+  availability pre-screen, its check that a target fits the request (tools,
+  images, context and output size), session continuity, prompt-cache
+  affinity, task-aware ordering, request tags and reasoning routing rules.
+- Doctor reads the combo's `config` and the gateway's `comboDefaults`. It
+  knows which settings do not choose the first target, such as retries and
+  timeouts. Any other setting leaves the combo undetermined, whatever its
+  value, and the report names it. Examples are `contextRequirements` and
+  `evalRouting`. The settings the OmniRoute dashboard stores by default pass.
+  `connectionAwareExpansion` turned on in the gateway settings leaves every
+  combo undetermined.
+- Doctor looks at the first step only and never skips a step. It judges
+  that step when the gateway lists its model, the hidden-model list has no
+  entry under any provider id the step could have, and everything doctor
+  reads names one provider for it: the prefix reads as exactly one node, one
+  built-in provider id or one alias of a built-in id, the step's provider
+  field (if any) is that prefix or that id, the model list names no other
+  provider for the model, and `stripModelPrefix` is off. It then fails when
+  that provider's connection is failing or inactive, or when it has no
+  connection. Any other combo is reported as undetermined, with the reason,
+  and does not change the result: another strategy, a setting doctor does
+  not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
+  (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
+  model part anywhere in its steps, no
+  step at all, a first step the gateway does not list, has hidden entries
+  under its provider or whose provider does not read as one id, gateway
+  settings that could not be read, or a hidden-model list or model catalog
+  that could not be read.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
@@ -606,9 +645,9 @@ problem. Both commands use stored connection results by default.
   reported for information. An inactive one fails doctor. A passing test
   does not prove that credits remain.
 - A configured provider that is missing from the gateway, a subscription
-  login, or a cloud target in an `onprem_combos` combo fails doctor. So does
-  a provider without `shared: true` when dot cannot show that the gateway is
-  bound to loopback.
+  login, or a target in an `onprem_combos` combo that is not proven to be
+  on-premises fails doctor. So does a provider without `shared: true` when
+  dot cannot show that the gateway is running and bound to loopback.
 - The report lists location map keys marked unused by `dot ai models labels`
   for information. If an agent config could not be read, the marking may
   be wrong for keys that agent uses.
@@ -618,7 +657,9 @@ connections with an admin-scoped token. OmniRoute saves each result. A
 failure can start a routing cooldown, and a pass can clear it. A scope
 refusal fails the check. A response that OmniRoute's test format does not
 define is reported as an unknown outcome. Check status for the same gateway
-before retrying a test with an unknown outcome.
+before retrying a test with an unknown outcome. A combo whose first target
+has a connection without a settled result is reported as not established,
+unless a stored failure already fails it.
 
 ### Inspect and change routes
 
@@ -700,9 +741,17 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
   provider share the label, so entries for one provider must agree.
-- `combo set` refuses Anthropic and OpenAI targets in the combos named by
-  `onprem_combos`, also through aliases and nested combos. Put cloud targets
-  in a combo of their own.
+- `combo set` accepts only targets it can prove to be on-premises in the combos
+  named by `onprem_combos`. Write each as `<node>/<model>`, with a node prefix
+  or ID from `dot ai gateway routes`, or name another combo whose targets all
+  pass. dot refuses bare model names, aliases and wildcards, and a node prefix
+  that OmniRoute also uses for a provider or in its own model IDs. Use the node
+  ID there. `doctor` applies the same rule. Put cloud targets in a combo of
+  their own.
+- The rule covers the targets of a combo only. It does not check other combo
+  settings that can name a model, such as a judge model, a handoff model or an
+  automatic candidate pool, nor the gateway-wide modality bridges. It follows
+  OmniRoute 3.8.55.
 - dot refuses the `claude`, `codex` and `claude-web` providers because they
   reuse a personal subscription login.
 
@@ -881,3 +930,9 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 `dot ai eval import` stores dot.ai.eval/v1 JSON or CSV evaluation runs locally. `dot ai eval show` lists accepted runs, and `dot ai eval export` writes deterministic JSON without private prompts, outputs, or patches unless `--include-private` is given. Quarantined records stay separate: they are listed only with `--quarantined`, and `export --quarantined` writes them without private content, refusing only records quarantined solely for a private checksum mismatch.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; a quarantined or unknown ID is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
+
+## AI model profiles
+
+Model profiles record what was known about a model on a variant: declared capabilities, task judgments, observations, and limitations. They say nothing about current health, and the profile commands are offline and read no agent configuration. `dot ai models profiles import` stores a `dot.ai.profiles/v1` JSON file in the host-local catalog at `~/.local/share/dotfiles/ai/model-profiles.json`. A file is judged whole and applied whole: one refused profile refuses the file and writes nothing. Reimporting equal content reports the profile as already imported and leaves the catalog untouched; changed content under a known ID is refused, and the changed profile goes in under a new ID with `supersedes`. `--dry-run` reports the same outcomes without writing anything. `list` and `show` report profiles in ID order with their current or superseded status; with `--json` each run evidence entry also carries a status against the accepted evaluation runs (`available`, `changed`, `missing`, or `unreadable`), and an unreadable evaluation store never fails the command. `export` writes deterministic `dot.ai.profiles/v1` JSON to stdout, or to a new file with `--output`, refusing an existing file. A synthetic example ships in `docs/examples/model-profiles/`.
+
+Import refuses text that looks like a credential (a private key header, a Bearer value, or a token starting with `sk-`, `ghp_`, `github_pat_`, `xoxb-`, or `AKIA`) and URLs carrying user information or a query. The refusal names the profile and field and never repeats the value. This catches common mistakes; it is not a proof that a file is free of secrets.

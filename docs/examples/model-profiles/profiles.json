@@ -1,0 +1,75 @@
+{
+  "schema": "dot.ai.profiles/v1",
+  "profiles": [
+    {
+      "id": "example-model-a-gpu0",
+      "model": "example/model-a",
+      "aliases": ["model-a"],
+      "variant": {
+        "revision": "example-rev-1",
+        "quantization": "q4_k_m",
+        "devices": ["gpu0"],
+        "context_tokens": 32768
+      },
+      "declared": {
+        "locality": "local",
+        "input_modalities": ["text"],
+        "output_modalities": ["text"],
+        "tools": true,
+        "streaming": true
+      },
+      "judgments": [
+        {
+          "task": "coding",
+          "fit": "suitable",
+          "reason": "Example judgment recorded for illustration only.",
+          "date": "2026-01-02",
+          "evidence": [
+            {
+              "reference": "Example note: local coding trial, January 2026."
+            }
+          ]
+        }
+      ],
+      "observations": [
+        {
+          "metric": "cases",
+          "cases": 10,
+          "passed": 7,
+          "state": "unverified"
+        }
+      ],
+      "limitations": [
+        {
+          "text": "Example limitation: behavior outside the recorded variant is unknown.",
+          "date": "2026-01-02"
+        }
+      ]
+    },
+    {
+      "id": "example-model-a-gpu1",
+      "model": "example/model-a",
+      "variant": {
+        "revision": "example-rev-1",
+        "quantization": "q4_k_m",
+        "devices": ["gpu1"],
+        "context_tokens": 32768
+      },
+      "declared": {
+        "locality": "local",
+        "input_modalities": ["text"],
+        "output_modalities": ["text"],
+        "tools": true,
+        "streaming": true
+      },
+      "judgments": [
+        {
+          "task": "long-context",
+          "fit": "limited",
+          "reason": "Example judgment recorded for illustration only.",
+          "date": "2026-01-02"
+        }
+      ]
+    }
+  ]
+}

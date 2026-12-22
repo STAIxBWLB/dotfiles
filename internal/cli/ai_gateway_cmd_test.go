@@ -379,7 +379,7 @@ func installFakeGateway(t *testing.T, bin string) string {
 		case "/api/models":
 			fmt.Fprint(w, `{"models":[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true}]}`)
 		case "/api/provider-models":
-			fmt.Fprint(w, `{"models":[]}`)
+			fmt.Fprint(w, `{"models":[],"hiddenModelsByProvider":{}}`)
 		case "/api/cli/tokens":
 			if _, err := os.Stat(filepath.Join(bin, "scope-refused")); err == nil {
 				w.WriteHeader(http.StatusForbidden)

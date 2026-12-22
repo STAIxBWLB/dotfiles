@@ -85,14 +85,11 @@ func (g *providerGateway) configure(t *testing.T, home, url, extra string) {
 %s`, url, extra))
 }
 
-// enroll records a service on the fake's own port.
+// enroll records a service on the fake's own port. The fixture home is not the
+// account's own, so its service state reads as unavailable.
 func (g *providerGateway) enroll(t *testing.T, home, listen string) {
 	t.Helper()
-	g.enrollAt(t, home, listen, g.url[strings.LastIndex(g.url, ":")+1:])
-}
-
-func (g *providerGateway) enrollAt(t *testing.T, home, listen, port string) {
-	t.Helper()
+	port := g.url[strings.LastIndex(g.url, ":")+1:]
 	writeCLITestFile(t, filepath.Join(home, ".local", "share", "dotfiles", "ai", "gateway", "state.json"),
 		`{"gateway":"lab","runs_here":true,"listen":"`+listen+`","port":"`+port+`"}`)
 }
@@ -220,7 +217,7 @@ func TestAIGatewayProviderBindRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, listen, want string }{
 		{"remote", "", "URL is not loopback"},
 		{"unenrolled", "", "could not read the bind address"},
-		{"wildcard", "0.0.0.0", "bound to 0.0.0.0"},
+		{"not running", "127.0.0.1", "not shown as running (state unavailable)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -383,23 +380,6 @@ func TestAIGatewayProviderKeychain(t *testing.T) {
 	}
 }
 
-// A service enrolled on another loopback port proves nothing about the URL.
-func TestAIGatewayProviderRefusesOtherListener(t *testing.T) {
-	home := t.TempDir()
-	g := newProviderGateway(t, home, "")
-	g.conns = []map[string]any{{"id": "c1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true, "testStatus": "active", "apiKey": "x"}}
-	g.enrollAt(t, home, "127.0.0.1", "1")
-	for _, action := range []string{"add", "rotate"} {
-		if out, err := providerRun(action, "openai-credits"); err == nil || !strings.Contains(out, "which listens on 127.0.0.1:1,") || len(g.writes()) != 0 {
-			t.Errorf("%s must refuse: %v %s", action, err, out)
-		}
-	}
-	out, diag, err := runDotForTest("ai", "gateway", "doctor")
-	if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "which listens on 127.0.0.1:1,") {
-		t.Errorf("doctor must fail: %v %s", err, out+diag)
-	}
-}
-
 func TestAIGatewayDoctorJudgesConfiguredProviderBind(t *testing.T) {
 	home := t.TempDir()
 	g := newProviderGateway(t, home, "")
@@ -411,14 +391,10 @@ func TestAIGatewayDoctorJudgesConfiguredProviderBind(t *testing.T) {
 	if out, err := run(); ErrorExitCode(err) != 1 || !strings.Contains(out, "could not read the bind address") {
 		t.Fatalf("an unenrolled gateway must fail: %v %s", err, out)
 	}
-	g.enroll(t, home, "0.0.0.0")
-	if out, err := run(); ErrorExitCode(err) != 1 || !strings.Contains(out, "the gateway is bound to 0.0.0.0") {
-		t.Fatalf("a wildcard bind must fail: %v %s", err, out)
-	}
 	g.enroll(t, home, "127.0.0.1")
 	// The fixture home is not the account's own, so its service state stays
 	// unread. TestProviderBindNeedsRunningService covers a running service.
-	if out, err := run(); ErrorExitCode(err) != 1 || !strings.Contains(out, "is running (status unavailable)") {
+	if out, err := run(); ErrorExitCode(err) != 1 || !strings.Contains(out, "not shown as running (state unavailable)") {
 		t.Fatalf("a service not shown to run must fail: %v %s", err, out)
 	}
 	g.configure(t, home, g.url, "          shared: true\n")

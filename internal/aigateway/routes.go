@@ -36,6 +36,8 @@ type Node struct {
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
+	// kind is the stored node type, "" when the gateway names none.
+	kind string
 }
 
 // Combo is one routing combo with its ordered targets.
@@ -64,6 +66,9 @@ type Routes struct {
 	// providers maps a listed provider/model ID to the catalog's provider
 	// ID, which can differ from the target prefix (friendli vs friendliai).
 	providers map[string]string
+	// owners keeps every provider the catalog names for a listed ID, in
+	// row order; doctor's combo check treats any disagreement as a veto.
+	owners map[string][]string
 }
 
 // Target selects the gateway a route command manages.
@@ -167,6 +172,10 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 		return nil, fmt.Errorf("gateway response to %s %s is unreadable or larger than 8 MiB. Check the gateway and retry", method, pathOnly(path))
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
+		// A read with no document must not pass for an empty object.
+		if method == http.MethodGet {
+			return nil, fmt.Errorf("gateway response to %s %s is empty. Check the gateway version and retry", method, pathOnly(path))
+		}
 		return map[string]any{}, nil
 	}
 	if json.Unmarshal(data, &v) != nil {
@@ -315,7 +324,7 @@ func str(row map[string]any, keys ...string) string {
 func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
-		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
+		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown", kind: str(row, "type"),
 	}
 	for _, c := range conns {
 		if c.Provider != n.ID {
@@ -544,18 +553,18 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	return combos, nil
 }
 
-func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, map[string]string, map[string]string, error) {
+func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]string, map[string]string, map[string]string, map[string][]string, error) {
 	// /api/v1/models can require an inference key; /api/models is the
 	// management catalog the scoped token can read.
 	v, err := m.api(ctx, t, http.MethodGet, "/api/models", nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	rows, err := collection(v, "listed models", "models")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	aliases, providers := map[string]string{}, map[string]string{}
+	aliases, providers, owners := map[string]string{}, map[string]string{}, map[string][]string{}
 	// 3.8.53 lists {provider, model, fullModel, alias, available}. A model is
 	// served under provider/model and, for a node, under its prefix too.
 	prefix := map[string]string{}
@@ -563,6 +572,13 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		prefix[n.ID] = n.Prefix
 	}
 	var ids []string
+	// own records a row's provider under every string that row lists, so a
+	// check reads all of them whatever the row order. It resolves nothing.
+	own := func(id, p string) {
+		if id != "" && p != "" && !slices.Contains(owners[id], p) {
+			owners[id] = append(owners[id], p)
+		}
+	}
 	for _, row := range rows {
 		// A row with available false is still listed; listing is what
 		// routes and doctor report, not availability.
@@ -570,12 +586,14 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 			ids = append(ids, id)
 			if p := str(row, "provider"); p != "" {
 				providers[id] = p
+				own(id, p)
 			}
 		}
 		// A configured alias is listed too; 3.8.55 falls back to the bare
 		// model name, which is not an alias.
 		if alias := str(row, "alias"); alias != "" && alias != str(row, "model") {
 			ids = append(ids, alias)
+			own(alias, str(row, "provider"))
 			if full := str(row, "fullModel", "id"); full != "" {
 				aliases[alias] = full
 			}
@@ -583,13 +601,14 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		provider, model := str(row, "provider"), str(row, "model")
 		if p := prefix[provider]; p != "" && model != "" {
 			ids = append(ids, p+"/"+model)
+			own(p+"/"+model, provider)
 		}
 	}
 	// /api/models omits manual provider models; read each node's list.
 	for _, n := range nodes {
 		manual, err := m.manualModels(ctx, t, n.ID)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for _, row := range manual {
 			id := str(row, "id")
@@ -597,13 +616,15 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 				continue
 			}
 			ids = append(ids, n.ID+"/"+id)
+			own(n.ID+"/"+id, n.ID)
 			if n.Prefix != "" {
 				ids = append(ids, n.Prefix+"/"+id)
+				own(n.Prefix+"/"+id, n.ID)
 			}
 		}
 	}
 	slices.Sort(ids)
-	return slices.Compact(ids), aliases, providers, nil
+	return slices.Compact(ids), aliases, providers, owners, nil
 }
 
 // Routes reads nodes, combos and served model IDs.
@@ -621,11 +642,11 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	}
 	// Combos read before a catalog failure are kept for the caller.
 	r.Combos = append(r.Combos, combos...)
-	models, aliases, providers, err := m.servedModels(ctx, t, nodes)
+	models, aliases, providers, owners, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
-	r.aliases, r.providers = aliases, providers
+	r.aliases, r.providers, r.owners = aliases, providers, owners
 	r.Nodes = append(r.Nodes, nodes...)
 	r.Models = append(r.Models, models...)
 	return r, nil

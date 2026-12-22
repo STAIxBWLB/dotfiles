@@ -80,7 +80,7 @@ func (s Store) Export(ids []string, quarantined, includePrivate bool) ([]byte, i
 	if len(refused) > 0 {
 		return nil, 0, fmt.Errorf("cannot preserve private-checksum quarantine for %s without private content. Add --include-private", strings.Join(refused, ", "))
 	}
-	data, err := canonicalJSON(doc, true)
+	data, err := CanonicalJSON(doc, true)
 	if err != nil {
 		return nil, 0, errors.New("cannot encode the evaluation export. Check the evaluation store records")
 	}
@@ -97,29 +97,60 @@ func (r Run) Aggregate(total Total) bool {
 	return count == 0
 }
 
-// WriteExport publishes the completed document exclusively. Link makes the
-// existence check atomic with publication, including against dangling links.
-func WriteExport(path string, data []byte) error {
+// CheckExportPath checks for an existing destination without creating a file.
+func CheckExportPath(path, artifact string) error {
 	if _, err := os.Lstat(path); err == nil {
-		return errors.New("evaluation output already exists. Choose a new --output path")
+		return errors.New(artifact + " already exists. Choose a new --output path")
 	} else if !os.IsNotExist(err) {
-		return errors.New("cannot inspect evaluation output. Check its parent directory and permissions")
+		return errors.New("cannot inspect " + artifact + ". Check its parent directory and permissions")
+	}
+	return nil
+}
+
+// WriteExport publishes an evaluation document exclusively.
+func WriteExport(path string, data []byte) error {
+	return WriteExportAs(path, data, "evaluation output")
+}
+
+// WriteExportAs names the artifact in errors. Link makes the existence
+// check atomic with publication, including against dangling links.
+func WriteExportAs(path string, data []byte, artifact string) error {
+	if err := CheckExportPath(path, artifact); err != nil {
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".dot-eval-*")
 	if err != nil {
-		return errors.New("cannot prepare evaluation output. Check its parent directory and permissions")
+		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(data)
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil {
-		return errors.New("cannot write evaluation output. Check disk space and permissions")
+		return errors.New("cannot write " + artifact + ". Check disk space and permissions")
 	}
 	if err := os.Link(tmp.Name(), path); err != nil {
 		if os.IsExist(err) {
-			return errors.New("evaluation output already exists. Choose a new --output path")
+			return errors.New(artifact + " already exists. Choose a new --output path")
 		}
-		return errors.New("cannot publish evaluation output. Check the output directory or omit --output to use stdout")
+		return errors.New("cannot publish " + artifact + ". Check the output directory or omit --output to use stdout")
 	}
 	return nil
+}
+
+// AcceptedChecksums returns the checksum of each accepted run by ID. It
+// reads only the accepted set; a read failure is returned so callers can
+// treat evidence status as unreadable without failing their own command.
+func (s Store) AcceptedChecksums() (map[string]string, error) {
+	if err := s.checkHome(); err != nil {
+		return nil, err
+	}
+	set, err := s.loadSet(false)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(set))
+	for id, r := range set {
+		out[id] = r.Checksum
+	}
+	return out, nil
 }
