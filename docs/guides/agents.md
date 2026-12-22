@@ -597,8 +597,15 @@ problem. Both commands use stored connection results by default.
   should stay off in OmniRoute settings.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
-  A `banned` status counts as failing. Combo targets are listed for
-  information.
+  A `banned` status counts as failing.
+- Each combo is judged by the target OmniRoute would try first for a fresh
+  text chat request with no session, tags or cache history and with the
+  provider healthy. Doctor fails when that target's connection is failing or
+  inactive, when it has no connection, or when OmniRoute would reject the
+  combo. A combo whose first target depends on what doctor cannot read is
+  reported as undetermined and does not change the result: an active
+  schedule, a strategy other than priority, a model that may be media-only
+  or hidden through a model alias, or an unreadable hidden-model list.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
