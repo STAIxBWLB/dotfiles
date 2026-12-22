@@ -1,0 +1,125 @@
+package aieval
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+func (s Store) Show(id string, quarantined bool) ([]StoredRun, error) {
+	var ids []string
+	if id != "" {
+		ids = []string{id}
+	}
+	selected, err := s.selectRuns(ids, quarantined)
+	for i := range selected {
+		selected[i].Run, _ = selected[i].withoutPrivate()
+	}
+	return selected, err
+}
+
+func (s Store) selectRuns(ids []string, quarantined bool) ([]StoredRun, error) {
+	for _, id := range ids {
+		if !validID.MatchString(id) {
+			return nil, errors.New("invalid evaluation run ID. Use an ID listed by dot ai eval show")
+		}
+	}
+	if err := s.checkHome(); err != nil {
+		return nil, err
+	}
+	set, err := s.loadSet(quarantined)
+	if err != nil {
+		return nil, err
+	}
+	selected := make([]StoredRun, 0, len(set))
+	if len(ids) == 0 {
+		for _, r := range set {
+			selected = append(selected, r)
+		}
+	} else {
+		seen := make(map[string]bool)
+		for _, id := range ids {
+			r, found := set[id]
+			if !found {
+				return nil, fmt.Errorf("evaluation run %s is absent from the selected set. List runs with dot ai eval show or dot ai eval show --quarantined", id)
+			}
+			if !seen[id] {
+				selected = append(selected, r)
+				seen[id] = true
+			}
+		}
+	}
+	slices.SortFunc(selected, func(a, b StoredRun) int { return strings.Compare(a.ID, b.ID) })
+	return selected, nil
+}
+
+func (s Store) Export(ids []string, quarantined, includePrivate bool) ([]byte, int, error) {
+	selected, err := s.selectRuns(ids, quarantined)
+	if err != nil {
+		return nil, 0, err
+	}
+	doc := Document{Schema: Schema, Runs: make([]Run, 0, len(selected))}
+	var omitted int
+	var refused []string
+	for _, record := range selected {
+		run := record.Run
+		if !includePrivate {
+			if len(record.Reasons) == 1 && record.Reasons[0] == privateChecksumMismatch {
+				refused = append(refused, run.ID)
+				continue
+			}
+			var removed int
+			run, removed = run.withoutPrivate()
+			omitted += removed
+		}
+		doc.Runs = append(doc.Runs, run)
+	}
+	if len(refused) > 0 {
+		return nil, 0, fmt.Errorf("cannot preserve private-checksum quarantine for %s without private content. Add --include-private", strings.Join(refused, ", "))
+	}
+	data, err := canonicalJSON(doc, true)
+	if err != nil {
+		return nil, 0, errors.New("cannot encode the evaluation export. Check the evaluation store records")
+	}
+	return data, omitted, nil
+}
+
+func (r Run) Incomplete() bool {
+	return (len(r.Cases) == 0 && len(r.Totals) == 0) ||
+		slices.ContainsFunc(r.Cases, func(c Case) bool { return c.Status == "missing" })
+}
+
+func (r Run) Aggregate(total Total) bool {
+	count, _ := countCases(r.Cases, total)
+	return count == 0
+}
+
+// WriteExport publishes the completed document exclusively. Link makes the
+// existence check atomic with publication, including against dangling links.
+func WriteExport(path string, data []byte) error {
+	if _, err := os.Lstat(path); err == nil {
+		return errors.New("evaluation output already exists. Choose a new --output path")
+	} else if !os.IsNotExist(err) {
+		return errors.New("cannot inspect evaluation output. Check its parent directory and permissions")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".dot-eval-*")
+	if err != nil {
+		return errors.New("cannot prepare evaluation output. Check its parent directory and permissions")
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	closeErr := tmp.Close()
+	if err != nil || closeErr != nil {
+		return errors.New("cannot write evaluation output. Check disk space and permissions")
+	}
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if os.IsExist(err) {
+			return errors.New("evaluation output already exists. Choose a new --output path")
+		}
+		return errors.New("cannot publish evaluation output. Check the output directory or omit --output to use stdout")
+	}
+	return nil
+}

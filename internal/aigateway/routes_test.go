@@ -471,6 +471,100 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	}
 }
 
+func TestRoutesReportsLatestRecordedNodeTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	// Compare parsed times: the passing test looks later by lexical order.
+	put(t, filepath.Join(f.dir, "connections.json"), `[
+		{"id":"recent","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T09:30:00Z"},
+		{"id":"old","provider":"gpu1","isActive":true,"testStatus":"ok","lastTested":"2026-12-20T10:00:00+02:00"},
+		{"id":"untested","provider":"gpu2","isActive":true,"testStatus":"active"}
+	]`, 0600)
+	report, err := f.m.Routes(t.Context(), f.t)
+	if err != nil || len(report.Nodes) != 2 {
+		t.Fatalf("routes: %v", err)
+	}
+	if got := report.Nodes[0]; !got.Active || got.LastTest != "error" || got.LastTestedAt != "2026-12-20T09:30:00Z" {
+		t.Fatalf("latest test = %+v", got)
+	}
+	if got := report.Nodes[1]; !got.Active || got.LastTest != "unknown" || got.LastTestedAt != "" {
+		t.Fatalf("untested active node = %+v", got)
+	} else if data, err := json.Marshal(got); err != nil || strings.Contains(string(data), "last_tested_at") {
+		t.Fatalf("untested node has a timestamp: %s (%v)", data, err)
+	}
+}
+
+func TestRoutesPrefersActiveConnectionTests(t *testing.T) {
+	const oldTime, newTime = "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z"
+	for _, tc := range []struct {
+		name, oldTest, newTest, wantTest, wantTime string
+		oldActive                                  bool
+	}{
+		{"active pass", "ok", "error", "ok", oldTime, true},
+		{"active failure", "error", "ok", "error", oldTime, true},
+		{"no active connections", "ok", "error", "error", newTime, false},
+		{"active without a recorded test", "", "ok", "unknown", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouteFixture(t, "linux")
+			put(t, filepath.Join(f.dir, "connections.json"), fmt.Sprintf(`[
+				{"id":"old","provider":"gpu1","isActive":%t,"testStatus":%q,"lastTested":%q},
+				{"id":"new","provider":"gpu1","isActive":false,"testStatus":%q,"lastTested":%q}
+			]`, tc.oldActive, tc.oldTest, oldTime, tc.newTest, newTime), 0600)
+			report, err := f.m.Routes(t.Context(), f.t)
+			if err != nil || len(report.Nodes) != 2 {
+				t.Fatalf("routes: %v", err)
+			}
+			if node := report.Nodes[0]; node.Active != tc.oldActive || node.LastTest != tc.wantTest || node.LastTestedAt != tc.wantTime {
+				t.Fatalf("unexpected node summary: %+v", node)
+			}
+		})
+	}
+}
+
+func TestReplacementReplanIgnoresOnlyNodeTestMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, wantErr string
+		changeURL, check      bool
+	}{
+		{name: "new test time", status: "active"},
+		{name: "new test status and time", status: "error"},
+		{name: "later scheduled health check", status: "error", check: true},
+		{name: "new route", status: "active", changeURL: true, wantErr: "gateway routes changed after planning"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouteFixture(t, "linux")
+			path := filepath.Join(f.dir, "connections.json")
+			const initial = `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T09:00:00Z"}]`
+			put(t, path, initial, 0600)
+			plan, err := f.m.PlanReplacement(t.Context(), f.t, ReplacementRequest{
+				Action: "replace-server", Old: "gpu1", New: "https://standby.example/v1",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated := strings.Replace(initial, `"testStatus":"active"`, fmt.Sprintf(`"testStatus":%q`, tc.status), 1)
+			if tc.check {
+				updated = strings.Replace(updated, `}]`, `,"lastHealthCheckAt":"2026-12-20T10:00:00Z"}]`, 1)
+			} else {
+				updated = strings.Replace(updated, "09:00:00", "10:00:00", 1)
+			}
+			put(t, path, updated, 0600)
+			if tc.changeURL {
+				nodes := filepath.Join(f.dir, "nodes.json")
+				put(t, nodes, strings.Replace(load(t, nodes), "http://10.0.0.1:8000/v1", "https://changed.example/v1", 1), 0600)
+			}
+			result, err := f.m.ApplyReplacement(t.Context(), plan)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(f.requests(t), "PUT /api/provider-nodes/") {
+					t.Fatalf("expected route drift refusal before writes, got %v", err)
+				}
+			} else if err != nil || len(result.Writes) != 1 || result.Writes[0].Snapshot == "" {
+				t.Fatalf("expected one applied write after a retest, got %v", err)
+			}
+		})
+	}
+}
+
 func TestComboSetSendsCompleteArrayAndKeepsFields(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	ctx := context.Background()
