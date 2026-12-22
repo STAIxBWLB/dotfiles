@@ -394,8 +394,9 @@ func (m *Manager) nodeRows(ctx context.Context, t Target) ([]map[string]any, err
 		// A bare array has no total; a two-value assertion keeps it from
 		// panicking (OmniRoute may answer either shape).
 		obj, _ := v.(map[string]any)
-		total, _ := obj["total"].(float64)
-		if len(rows) < pageSize || float64(len(all)) >= total {
+		total, hasTotal := obj["total"].(float64)
+		// Without a total, only a short page ends the list.
+		if len(rows) < pageSize || hasTotal && float64(len(all)) >= total {
 			return all, nil
 		}
 	}

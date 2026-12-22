@@ -1477,3 +1477,27 @@ func TestTestNodeKeepsFailureWithMalformedRowInEitherOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestTestNodeUnknownReplyIsNotVerified(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"a","provider":"gpu1","isActive":true},{"id":"b","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "odd-b"), "", 0600)
+	got, err := f.m.TestNode(context.Background(), f.t, "gpu1", nil)
+	if got == "ok" || err == nil || !strings.Contains(err.Error(), "b returned no result") {
+		t.Fatalf("one ok must not pass a node whose other test gave no result: %q %v", got, err)
+	}
+}
+
+func TestBareNodePagesContinueUntilShortPage(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	var rows []string
+	for i := range pageSize + 1 {
+		rows = append(rows, fmt.Sprintf(`{"id":"n%d","name":"n%d","prefix":"p%d"}`, i, i, i))
+	}
+	put(t, filepath.Join(f.dir, "nodes.json"), "["+strings.Join(rows, ",")+"]", 0600)
+	put(t, filepath.Join(f.dir, "nodes-bare"), "", 0600)
+	all, err := f.m.nodeRows(context.Background(), f.t)
+	if err != nil || len(all) != pageSize+1 {
+		t.Fatalf("a full bare page must fetch the next one: %d %v", len(all), err)
+	}
+}

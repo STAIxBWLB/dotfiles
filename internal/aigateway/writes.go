@@ -224,6 +224,12 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 		case "failed":
 			tested++
 			failed = true
+		default:
+			// A reply without a boolean valid is no result: verification is
+			// incomplete, never passed by another connection's ok.
+			if skipped, _ := v["skipped"].(bool); !skipped {
+				reqErr = errors.Join(reqErr, fmt.Errorf("the test of connection %s returned no result OmniRoute 3.8.55 defines, so it could not be verified. Check the gateway version", c.ID))
+			}
 		}
 	}
 	switch {
