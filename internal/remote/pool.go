@@ -291,12 +291,24 @@ func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkou
 		return ranked[0], nil
 	}
 	if busyOK {
-		var busy []poolCandidate
+		// A host short only of a slot or load headroom frees up as runs end;
+		// one below a memory or disk floor waits for someone to free space,
+		// so it ranks after them.
+		var transient, floored []poolCandidate
 		for _, report := range reports {
-			if report.State == "busy" {
-				report.State = "eligible"
-				busy = append(busy, report)
+			if report.State != "busy" {
+				continue
 			}
+			report.State = "eligible"
+			if strings.Contains(report.Reason, "below the pool floor") {
+				floored = append(floored, report)
+			} else {
+				transient = append(transient, report)
+			}
+		}
+		busy := transient
+		if len(busy) == 0 {
+			busy = floored
 		}
 		if ranked := poolRank(busy, verify); len(ranked) > 0 {
 			best := ranked[0]

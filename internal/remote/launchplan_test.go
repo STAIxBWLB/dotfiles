@@ -635,3 +635,24 @@ func TestPoolPlanWhenEveryHostIsBusy(t *testing.T) {
 		})
 	}
 }
+
+// A host short only of a slot ranks before one below a disk floor, since
+// waiting frees only the first (bugs:busy-rank-ignores-busy-cause).
+func TestPoolPlanPrefersSlotBusyOverFloor(t *testing.T) {
+	f := newRunFixture(t)
+	configureFixturePool(f)
+	d := fixturePoolProbes(f.deps(), func(_ context.Context, host string) string {
+		if host == "beta" {
+			return strings.Replace(poolMetrics(0, false), "workspace\t65536", "workspace\t1", 1)
+		}
+		return poolMetrics(1, false)
+	})
+	f.cfg.Pool.MinWorkspaceFreeMiB = 1024
+	if err := d.Run(t.Context(), f.cfg, RunOptions{Path: f.checkout, Command: []string{"x"}, Launch: LaunchOptions{Plan: true, Version: "dev (none)"}}); err != nil {
+		t.Fatal(err)
+	}
+	var plan LaunchPlan
+	if err := json.Unmarshal(f.out.Bytes(), &plan); err != nil || plan.Host != "alpha" || plan.Busy == "" {
+		t.Fatalf("the slot-busy host is planned before the floored one: %s", f.out.String())
+	}
+}

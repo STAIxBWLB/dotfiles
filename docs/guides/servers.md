@@ -342,7 +342,7 @@ Dry runs probe and show the choice without taking leases or mutating hosts.
 Normal runs and verifies hold the same checkout lease across candidates, take
 a host slot atomically within one `--wait` budget, and recheck readiness before
 remote work begins. Pool admission always enforces slot and load checks. A
-pool with no eligible hosts defers with exit 75 when capacity is exhausted or
+pool with no eligible hosts defers a run with exit 75 when capacity is exhausted or
 eligibility needs missing telemetry. Invalid configuration and incompatible
 images are reported separately. Once remote work starts, a lost connection or
 a command failure never triggers a submission to another host.
@@ -351,8 +351,14 @@ a command failure never triggers a submission to another host.
 
 Use `--plan --json` to inspect the environment for a future run or verify. Dot
 uses the configured host or the best eligible pool candidate and reports its
-local image metadata. Verify also resolves the checkout's base branch. The
-plan claims no slot, starts no container and sends no source.
+local image metadata. When every pool host is busy, `--plan` still exits 0 and
+prints the plan for the best busy host: hosts short only of a slot or load
+headroom come before hosts below a memory or disk floor. That plan carries a
+`busy` field with the reason, so exit 0 does not mean a host has room now.
+`busy` is left out of `plan_id` and of the `--expect-plan` field diff, so the
+saved plan matches once the host has room. Verify also resolves the
+checkout's base branch. The plan claims no slot, starts no container and
+sends no source.
 
 ```sh
 dot remote verify --plan --json > plan.json
