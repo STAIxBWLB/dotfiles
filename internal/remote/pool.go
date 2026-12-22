@@ -193,8 +193,8 @@ func (p *poolProbe) assess(h Host, pool config.UserRemotePool, reference poolIma
 }
 
 func (d Deps) poolReports(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool) ([]poolCandidate, error) {
-	if d.Store == nil {
-		return nil, fmt.Errorf("remote pool needs the local admission store; check `dot admit status`")
+	if err := d.poolStoreError(); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, poolRoundTimeout)
 	defer cancel()

@@ -502,6 +502,8 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 		if err != nil {
 			return err
 		}
+	} else if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc); err != nil {
+		return err
 	}
 	if err := cfg.RefuseRoots(checkout, resolveExisting(opts.Home)); err != nil {
 		return err

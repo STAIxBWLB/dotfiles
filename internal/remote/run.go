@@ -97,6 +97,8 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 		if err != nil {
 			return err
 		}
+	} else if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc); err != nil {
+		return err
 	}
 	if err := cfg.RefuseRoots(path, resolveExisting(opts.Home)); err != nil {
 		return err
@@ -163,7 +165,7 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	}
 	var leases *Leases
 	if len(pool) > 0 {
-		options := admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, Timing: timing}
+		options := admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc, Timing: timing}
 		if expect.id != "" {
 			planned := candidate
 			options.PlannedHost = &planned

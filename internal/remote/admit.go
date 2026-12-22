@@ -115,11 +115,11 @@ func (d Deps) admitFixedRun(ctx context.Context, h Host, checkout string, opts R
 // admitPool holds one checkout lease across candidates. Attempts that lose a
 // host slot race or the read-only recheck are discarded before remote mutation.
 func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, opts admitOptions) (poolCandidate, *Leases, error) {
-	if d.Store == nil {
-		return poolCandidate{}, nil, fmt.Errorf("remote pool needs the local admission store; check `dot admit status`")
+	if err := d.poolStoreError(); err != nil {
+		return poolCandidate{}, nil, err
 	}
-	if opts.Ignore.Slot || opts.Ignore.RemoteLoad {
-		return poolCandidate{}, nil, fmt.Errorf("the remote pool requires slot and load checks; drop the ignore rules or select an explicit --host")
+	if err := poolIgnoreRefusal(opts.Ignore, opts.IgnoreSrc); err != nil {
+		return poolCandidate{}, nil, err
 	}
 	runner := d.Runner
 	if runner == nil {
@@ -134,7 +134,7 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 	pathSlot, err := AcquirePath(ctx, d.Store, self, Host{}, checkout, opts.Wait)
 	stop()
 	if err != nil {
-		return poolCandidate{}, nil, err
+		return poolCandidate{}, nil, poolPathBusy(err, hosts)
 	}
 	leases := &Leases{Path: pathSlot}
 	defer func() {
@@ -155,7 +155,7 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 			return poolCandidate{}, nil, ctx.Err()
 		}
 		if budget.Err() != nil {
-			return poolCandidate{}, nil, deferFor(PathScope(checkout), "remote pool wait budget expired before a host could be admitted; check `dot remote status`", 2*time.Second)
+			return poolCandidate{}, nil, poolBudgetDeferral(checkout, hosts, reports)
 		}
 		if err != nil {
 			return poolCandidate{}, nil, err
@@ -188,6 +188,82 @@ func (d Deps) admitPool(ctx context.Context, cfg Config, hosts []Host, checkout,
 			}
 		}
 	}
+}
+
+// poolStoreError is the pool's form of the fixed-host store error: it keeps the
+// cause the store failed to open with.
+func (d Deps) poolStoreError() error {
+	if d.Store != nil {
+		return nil
+	}
+	if d.StoreErr != nil {
+		return fmt.Errorf("the admission store is unavailable (%w), so the remote pool cannot hold its leases: make sure the state directory is writable (`dot admit status` opens the same store and reports the same error)", d.StoreErr)
+	}
+	return errors.New("the admission store is unavailable, so the remote pool cannot hold its leases: run `dot admit status` to open and check the store")
+}
+
+// poolIgnoreRefusal is the one guard pool run and verify, dry-run, plan and
+// execution all pass: the pool ranks hosts by their slots and load, so a rule
+// that skips either check refuses the pool. It names where the rule comes from
+// and how to clear it, since nothing else tells the person.
+func poolIgnoreRefusal(ignore admission.IgnoreSet, source string) error {
+	var rules []string
+	if ignore.Slot {
+		rules = append(rules, "slot")
+	}
+	if ignore.RemoteLoad {
+		rules = append(rules, "remote-load")
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	from, clear := "an admission ignore rule", "drop the ignore rule"
+	switch source {
+	case admission.IgnoreEnv:
+		from, clear = "the environment variable "+admission.IgnoreEnv, "unset "+admission.IgnoreEnv
+	case "dot admit relax":
+		from, clear = "the durable override set by `dot admit relax`", "run `dot admit relax --clear`"
+	}
+	return fmt.Errorf("the remote pool needs its slot and load checks, but %s skips %s: %s, or select an explicit --host",
+		from, strings.Join(rules, " and "), clear)
+}
+
+// poolPathBusy keeps a path-wait deferral and names every candidate, none of
+// which was probed while the checkout path stayed busy.
+func poolPathBusy(err error, hosts []Host) error {
+	var deferred *Deferred
+	if !errors.As(err, &deferred) {
+		return err
+	}
+	reasons := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		reasons = append(reasons, h.Name+": not probed, the checkout path stayed busy")
+	}
+	outcome := deferred.Outcome
+	outcome.Reason = fmt.Sprintf("%s (%s)", outcome.Reason, strings.Join(reasons, "; "))
+	return &Deferred{Outcome: outcome}
+}
+
+// poolBudgetDeferral is the exit-75 deferral when --wait runs out mid-round.
+// It keeps each host's exclusion reason from the round that was cut short.
+func poolBudgetDeferral(checkout string, hosts []Host, reports []poolCandidate) error {
+	reasons := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		reason := "not probed before the --wait budget expired"
+		for _, report := range reports {
+			if report.Host != h.Name {
+				continue
+			}
+			switch {
+			case report.Reason != "":
+				reason = report.Reason
+			case report.State == "eligible":
+				reason = "eligible, but the --wait budget expired before its slot was taken"
+			}
+		}
+		reasons = append(reasons, h.Name+": "+reason)
+	}
+	return deferFor(PathScope(checkout), "remote pool wait budget expired before a host could be admitted ("+strings.Join(reasons, "; ")+"); check `dot remote status`", 2*time.Second)
 }
 
 func (d Deps) tryPoolHosts(ctx context.Context, cfg Config, hosts []Host, rel string, verify bool, self admission.Lease, leases *Leases, opts admitOptions) (poolCandidate, []poolCandidate, error) {
