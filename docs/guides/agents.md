@@ -648,9 +648,10 @@ dot ai gateway move lab --url https://new-gateway.example/v1 --dry-run
   remove that node's targets. If this would empty a combo, add a
   replacement target with `combo set` first.
 - Use `replace-model` when the gateway lists the new model ID. It
-  updates combo targets, model references for agents using this gateway,
-  and matching location and display-name entries. Same-ID references
-  using another backend are reported as skipped.
+  updates combo targets and matching location and display-name entries.
+  It updates an agent model reference only if the agent's base URL exactly
+  matches the selected gateway's primary `url`. The plan lists same-ID
+  references using `alt_urls` or other endpoints as skipped.
 - Use `move` when the gateway address changes. It updates the gateway
   definition, matching location entries and agent URLs equal to the old
   URL. Longer URLs that share its prefix stay untouched. The plan names
