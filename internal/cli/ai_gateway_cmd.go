@@ -295,11 +295,14 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 		}
 		result, err = m.ModelAdd(ctx, target, args[0], args[1], window, dry)
 	}
-	if err != nil {
+	if err != nil && len(result.Notes) == 0 {
 		return err
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+		if encodeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); encodeErr != nil {
+			return errors.Join(err, encodeErr)
+		}
+		return err
 	}
 	p := printerFrom(cmd)
 	if dry {
@@ -311,9 +314,14 @@ func runAIGatewayWrite(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	p.Line("Applied %s. Snapshot: %s", result.Change, result.Snapshot)
+	if err == nil {
+		p.Line("Applied %s. Snapshot: %s", result.Change, result.Snapshot)
+	}
 	for _, note := range result.Notes {
 		p.Warn("%s", modelCell(note))
+	}
+	if err != nil {
+		return err
 	}
 	if result.Test != "" {
 		p.Line("Node test: %s", result.Test)

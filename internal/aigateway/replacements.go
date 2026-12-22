@@ -157,7 +157,7 @@ func (m *Manager) ApplyReplacement(ctx context.Context, plan ReplacementPlan) (R
 	if err != nil {
 		return result, err
 	}
-	if !reflect.DeepEqual(plan.Operations, fresh.Operations) || !reflect.DeepEqual(plan.combos, fresh.combos) ||
+	if !slices.EqualFunc(plan.Operations, fresh.Operations, sameReplacementOperation) || !reflect.DeepEqual(plan.combos, fresh.combos) ||
 		!slices.Equal(plan.LocationKeys, fresh.LocationKeys) {
 		return result, errors.New("gateway routes changed after planning. Rerun the replacement to review the current routes")
 	}
@@ -177,6 +177,17 @@ func (m *Manager) ApplyReplacement(ctx context.Context, plan ReplacementPlan) (R
 		}
 	}
 	return result, nil
+}
+
+func sameReplacementOperation(before, after WriteResult) bool {
+	// Test observations can change without changing the route or its activation.
+	for _, value := range []*any{&before.Before, &before.After, &after.Before, &after.After} {
+		if node, ok := (*value).(Node); ok {
+			node.LastTest, node.LastTestedAt = "", ""
+			*value = node
+		}
+	}
+	return reflect.DeepEqual(before, after)
 }
 
 // RecordReplacement stores only operation names and recovery paths, never

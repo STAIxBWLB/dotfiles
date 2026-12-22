@@ -389,6 +389,69 @@ func installFakeGateway(t *testing.T, bin string) string {
 	return server.URL
 }
 
+func TestAIGatewayNodeWriteReportsSkippedConnectionsOnTestError(t *testing.T) {
+	for _, mode := range []string{"text", "json"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("PATH", "/usr/bin:/bin")
+			const token = "oma_fixture-route-token"
+			const rejectedBody = "fixture-private-error"
+			t.Setenv("OMNIROUTE_LAB_TOKEN", token)
+			var mu sync.Mutex
+			nodeURL := "https://node.example/v1"
+			const newURL = "https://standby.example/v1"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+token {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/provider-nodes":
+					fmt.Fprintf(w, `{"nodes":[{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":%q}],"total":1}`, nodeURL)
+				case "GET /api/providers":
+					fmt.Fprintf(w, `[{"id":"leased","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":%q}},
+						{"id":"refused","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":%q}}]`, nodeURL, nodeURL)
+				case "GET /api/cli/tokens":
+					fmt.Fprint(w, `{"tokens":[]}`)
+				case "PUT /api/provider-nodes/gpu1":
+					nodeURL = newURL
+					fmt.Fprint(w, `{}`)
+				case "POST /api/providers/leased/test":
+					fmt.Fprint(w, `{"skipped":true}`)
+				case "POST /api/providers/refused/test":
+					http.Error(w, rejectedBody, http.StatusForbidden)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), fmt.Sprintf("ai:\n  gateways:\n    default: lab\n    lab:\n      url: %s/v1\n      version: 3.8.55\n      token_env: OMNIROUTE_LAB_TOKEN\n", server.URL))
+			args := []string{"--home", home, "ai", "gateway", "node", "set-url", "gpu1", newURL}
+			if mode == "json" {
+				args = append(args, "--json")
+			}
+			out, diag, err := runDotForTest(args...)
+			if err == nil || ErrorExitCode(err) == 0 || !strings.Contains(err.Error(), "a connection test could not run") {
+				t.Fatalf("the refused test must fail the command: %v", err)
+			}
+			if mode == "json" {
+				var report struct{ Notes []string }
+				if err := json.Unmarshal([]byte(out), &report); err != nil || !strings.Contains(strings.Join(report.Notes, "\n"), "Skipped: leased") {
+					t.Fatalf("JSON must name the skipped connection: %v, %s", err, out)
+				}
+			} else if !strings.Contains(out+diag, "Skipped: leased") {
+				t.Fatalf("text must name the skipped connection: %s%s", out, diag)
+			}
+			if displayed := out + diag + err.Error(); strings.Contains(displayed, rejectedBody) || strings.Contains(displayed, token) {
+				t.Fatal("the failed write report leaked fixture credentials or an HTTP response body")
+			}
+		})
+	}
+}
+
 func TestUnusedLabelsFollowTheMarking(t *testing.T) {
 	keys := unusedLabels([]aimodels.LabelRow{
 		{Key: "stale", Location: "lab", Unused: true},

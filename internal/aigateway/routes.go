@@ -305,20 +305,29 @@ func str(row map[string]any, keys ...string) string {
 
 // nodeFrom derives a node's state from its provider connections: 3.8.53
 // nodes carry no enabled flag, so a node is active when one of its
-// connections is, and its last test is the best active connection's status.
+// connections is. The last test is the newest recorded result among its
+// active connections, or among all its connections if none are active.
 func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
 		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
 	}
-	var latest time.Time
-	var latestID string
 	for _, c := range conns {
 		if c.Provider != n.ID {
 			continue
 		}
 		n.unknown = n.unknown || c.Malformed
 		n.Active = n.Active || c.Active
+	}
+	if n.Active {
+		n.unknown = false
+	}
+	var latest time.Time
+	var latestID string
+	for _, c := range conns {
+		if c.Provider != n.ID || (n.Active && !c.Active) {
+			continue
+		}
 		tested, err := time.Parse(time.RFC3339Nano, c.Tested)
 		if err != nil || c.Test == "" {
 			continue
@@ -327,9 +336,6 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 			latest, latestID = tested, c.ID
 			n.LastTest, n.LastTestedAt = c.Test, c.Tested
 		}
-	}
-	if n.Active {
-		n.unknown = false
 	}
 	return n
 }
