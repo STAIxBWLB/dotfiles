@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 )
 
@@ -559,30 +558,39 @@ func TestAIGatewayDoctorExitsOneOnMacOSBind(t *testing.T) {
 	}
 
 	changes := []struct {
-		name   string
-		mutate func()
+		name string
+		// mutate runs on the fake gateway's handler goroutine, so it reports
+		// its error instead of failing the test from there.
+		mutate func() error
 	}{
 		{"unchanged", nil},
-		{"now loopback", func() { writeCLITestFile(t, state, enrolled("127.0.0.1")) }},
-		{"removed", func() { _ = os.Remove(state) }},
-		{"unreadable", func() { writeCLITestFile(t, state, "{not json") }},
+		{"now loopback", func() error { return os.WriteFile(state, []byte(enrolled("127.0.0.1")), 0o644) }},
+		{"removed", func() error { return os.Remove(state) }},
+		{"unreadable", func() error { return os.WriteFile(state, []byte("{not json"), 0o644) }},
 	}
 	for _, c := range changes {
 		name, mutate := c.name, c.mutate
 		for _, asJSON := range []bool{false, true} {
 			writeCLITestFile(t, state, enrolled("0.0.0.0"))
-			var changed atomic.Bool
+			changed := make(chan error, 1)
 			gateway.beforeNextManagement(nil)
 			if mutate != nil {
-				gateway.beforeNextManagement(func() { mutate(); changed.Store(true) })
+				gateway.beforeNextManagement(func() { changed <- mutate() })
 			}
 			args := []string{"ai", "gateway", "doctor"}
 			if asJSON {
 				args = append(args, "--json")
 			}
 			out, diag, err := runDotForTest(args...)
-			if mutate != nil && !changed.Load() {
-				t.Fatalf("%s %v: the state change never ran, so the case proves nothing", name, args)
+			if mutate != nil {
+				select {
+				case changeErr := <-changed:
+					if changeErr != nil {
+						t.Fatalf("%s %v: the state change failed, so the case proves nothing: %v", name, args, changeErr)
+					}
+				default:
+					t.Fatalf("%s %v: the state change never ran, so the case proves nothing", name, args)
+				}
 			}
 			if !onMac {
 				if err != nil || strings.Contains(out+diag, "bound outside loopback") {
@@ -651,7 +659,9 @@ func TestAIGatewayDoctorSendsSameRequestsWithUnusedLocationKeys(t *testing.T) {
 			}
 			return gateway.log()[before:]
 		}
-		_ = os.Remove(locations)
+		if err := os.Remove(locations); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("%v: remove the location map before the control run: %v", args, err)
+		}
 		without := run(false)
 		writeCLITestFile(t, locations, "locations:\n  stale-key: Lab\n  g1: Lab\n  gpu1: Lab\n  \"http://10.0.0.1:8000/v1\": Lab\n")
 		with := run(true)
