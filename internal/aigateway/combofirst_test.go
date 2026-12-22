@@ -4,8 +4,10 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // comboFinding returns the combo finding for name.
@@ -348,5 +350,71 @@ func TestComboFirstInconclusiveFreshTest(t *testing.T) {
 	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, map[string]any{}, nil, add)
 	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
 		t.Fatalf("a refused test does not read as health: %+v", x)
+	}
+}
+
+// The catalog lists a model under its provider's alias; that owner is
+// resolved to the id the connections carry (round 2 of
+// bugs:provider-alias-connection).
+func TestComboFirstListedAliasModelFindsItsConnections(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["ds/v4"]}]`, deepseekConns, func(dir string) {
+		put(t, filepath.Join(dir, "models.json"), `[{"provider":"ds","model":"v4","fullModel":"ds/v4"}]`, 0600)
+	})
+	if x.Fails || !strings.Contains(x.Detail, "no failing or inactive connection") {
+		t.Fatalf("a listed ds/v4 is judged by the deepseek connections: %+v", x)
+	}
+}
+
+// In execute mode OmniRoute validates every reachable reference first and
+// rejects a graph past maxComboDepth (bugs:execute-depth-validation).
+func TestComboFirstExecuteModeRejectsDeepGraph(t *testing.T) {
+	combos := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute","maxComboDepth":1},"models":["g1/qwen","child"]},` +
+		`{"id":"d","name":"child","models":["grand"]},{"id":"e","name":"grand","models":["g2/qwen"]}]`
+	if x := comboCase(t, combos, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "maxComboDepth") {
+		t.Fatalf("a graph past maxComboDepth is invalid in execute mode: %+v", x)
+	}
+	cycle := `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["g1/qwen","child"]},{"id":"d","name":"child","models":["x"]}]`
+	if x := comboCase(t, cycle, okConns, nil); !x.Fails || !strings.Contains(x.Detail, "refers back") {
+		t.Fatalf("a cycle is invalid in execute mode: %+v", x)
+	}
+}
+
+// Hidden targets are filtered before any strategy picks, so a round-robin
+// combo whose every chat step is hidden is invalid (bugs:all-hidden-strategy).
+func TestComboFirstAllHiddenInvalidForAnyStrategy(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}]`, okConns, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"],"gpu2":["qwen"]}`, 0600)
+	})
+	if !x.Fails || !strings.Contains(x.Detail, "every chat step is hidden") {
+		t.Fatalf("an all-hidden round-robin combo is invalid: %+v", x)
+	}
+	if x := comboCase(t, `[{"id":"c","name":"x","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}]`, okConns, nil); x.Fails || !strings.Contains(x.Detail, "round-robin") {
+		t.Fatalf("a round-robin combo with a visible step stays undetermined: %+v", x)
+	}
+}
+
+// Repeated references cannot make the walk unbounded (bugs:nested-path-expansion).
+func TestComboFirstNestedWalkIsBounded(t *testing.T) {
+	var combos []string
+	for level := 0; level < 8; level++ {
+		refs := strings.Repeat(`"l`+strconv.Itoa(level+1)+`",`, 10)
+		combos = append(combos, `{"id":"l`+strconv.Itoa(level)+`","name":"l`+strconv.Itoa(level)+`","config":{"maxComboDepth":10},"models":[`+strings.TrimSuffix(refs, ",")+`]}`)
+	}
+	combos = append(combos, `{"id":"l8","name":"l8","models":["g1/qwen"]}`)
+	combos[0] = strings.Replace(combos[0], `"name":"l0"`, `"name":"x"`, 1)
+	combos[0] = strings.Replace(combos[0], `"id":"l0"`, `"id":"c"`, 1)
+	done := make(chan Finding, 1)
+	go func() {
+		done <- comboCase(t, "["+strings.Join(combos, ",")+"]", okConns, func(dir string) {
+			put(t, filepath.Join(dir, "hidden.json"), `{"gpu1":["qwen"]}`, 0600)
+		})
+	}()
+	select {
+	case x := <-done:
+		if x.Fails && !strings.Contains(x.Detail, "hidden") {
+			t.Fatalf("unexpected verdict: %+v", x)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the nested walk did not finish")
 	}
 }

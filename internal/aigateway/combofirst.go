@@ -2,6 +2,7 @@ package aigateway
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -406,9 +407,6 @@ func tierOrder(config map[string]any, keys []string) (order []string, ordered bo
 func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	hidden, listed, release, canon := env.hidden, env.listed, env.release, env.canon
 	strategy, declared := declaredStrategy(str(c.raw, "strategy"))
-	if !declared {
-		return comboFirst{outcome: comboUndetermined, reason: "strategy " + strategy + " picks its order at request time"}
-	}
 	names := map[string]bool{}
 	byName := map[string]Combo{}
 	for _, o := range all {
@@ -429,6 +427,21 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		maxDepth = min(int(f), 10)
 	}
 	modeRaw, modeKnown := env.setting(cfg, "nestedComboMode")
+	// Execute mode applies only to strategies whose runtime units keep the
+	// declared order (strategyRegistry.ts runtimeUnitOrder); of the declared
+	// strategies that is priority, while context-relay flattens.
+	execute := modeKnown && modeRaw == "execute" && strategy == "priority"
+	if execute {
+		// resolveComboRuntimeUnits runs validateComboDAG over every reachable
+		// reference before dispatch (comboStructure.ts:391) and throws on a
+		// cycle or past maxComboDepth, so OmniRoute rejects the request.
+		if reason := validateComboDAG(c.Name, byName, map[string]bool{}, 0, maxDepth); reason != "" {
+			return comboFirst{outcome: comboInvalid, reason: reason}
+		}
+	}
+	// budget bounds the walk: repeated references can multiply paths, and
+	// past it the order is reported as undetermined.
+	budget := maxComboWalk
 	var undetermined string
 	sawChat := false
 	var walk func(c Combo, visited map[string]bool, depth int) (*comboStep, bool)
@@ -483,11 +496,15 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 				// In execute mode dispatchPrelude.ts tryRuntimeUnitDispatch
 				// runs a nested combo as its own unit with its own strategy,
 				// after validateComboDAG.
+				if budget--; budget < 0 {
+					undetermined = "its nested combos fan out past what doctor walks"
+					return nil, true
+				}
 				if !modeKnown || !depthKnown {
 					undetermined = "the global combo defaults could not be read, and they set how nested combo " + s.comboName + " runs"
 					return nil, true
 				}
-				if modeRaw == "execute" {
+				if execute {
 					undetermined = "nested combo " + s.comboName + " runs as its own unit with its own strategy (nestedComboMode execute)"
 					return nil, true
 				}
@@ -522,6 +539,13 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		return nil, false
 	}
 	first, _ := walk(c, map[string]bool{}, 0)
+	// Hidden targets are filtered before any strategy orders them
+	// (resolveComboTargets), and combo.ts rejects an empty set, so an empty
+	// set is invalid whatever the strategy. Otherwise a strategy that picks
+	// at request time leaves the first target undetermined.
+	if !declared && (undetermined != "" || first != nil) {
+		return comboFirst{outcome: comboUndetermined, reason: "strategy " + strategy + " picks its order at request time"}
+	}
 	switch {
 	case undetermined != "":
 		return comboFirst{outcome: comboUndetermined, reason: undetermined}
@@ -535,6 +559,51 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 
 // maxComboDepth is MAX_COMBO_DEPTH in 3.8.55 (comboPredicates.ts:170).
 const maxComboDepth = 3
+
+// maxComboWalk bounds how many nested combo references one resolution visits.
+const maxComboWalk = 10000
+
+// validateComboDAG follows comboStructure.ts validateComboDAG: each entry's
+// target (steps.ts getComboStepTarget) that names a combo is followed, and a
+// depth past maxDepth or a combo already on the path is rejected. It returns
+// the rejection, or "".
+func validateComboDAG(name string, byName map[string]Combo, visited map[string]bool, depth, maxDepth int) string {
+	if depth > maxDepth {
+		return fmt.Sprintf("nested combos exceed maxComboDepth %d at %s, so OmniRoute rejects the request in execute mode", maxDepth, name)
+	}
+	if visited[name] {
+		return "nested combo " + name + " refers back to itself, so OmniRoute rejects the request in execute mode"
+	}
+	visited[name] = true
+	c, ok := byName[name]
+	if !ok {
+		return ""
+	}
+	for _, entry := range anyList(c.raw["models"]) {
+		target := ""
+		switch v := entry.(type) {
+		case string:
+			target = strings.TrimSpace(v)
+		case map[string]any:
+			if v["kind"] == "combo-ref" {
+				target = trimmed(v, "comboName")
+			} else if v["kind"] != "provider-wildcard" {
+				target = trimmed(v, "model")
+			}
+		}
+		if _, nested := byName[target]; !nested {
+			continue
+		}
+		next := map[string]bool{}
+		for k := range visited {
+			next[k] = true
+		}
+		if reason := validateComboDAG(target, byName, next, depth+1, maxDepth); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
 
 // orderByTiers follows orderRuntimeStepsByCompositeTiers (262-287): steps
 // in tier order, then untiered steps in array order. Steps are found by id
@@ -682,10 +751,12 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		// The connection inventory names canonical provider ids, so the step's
 		// prefix or alias is resolved first; the catalog's own owner wins.
 		provider := env.canon(r.step.provider)
+		// The catalog lists a model under the provider's alias
+		// (providerRegistry.ts generateModels), so its owner is resolved too.
 		if full := routes.aliases[r.step.model]; full != "" && routes.providers[full] != "" {
-			provider = routes.providers[full]
+			provider = env.canon(routes.providers[full])
 		} else if p := routes.providers[r.step.model]; p != "" {
-			provider = p
+			provider = env.canon(p)
 		}
 		var bad, unsettled, judged []string
 		for _, conn := range conns {
