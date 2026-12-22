@@ -350,12 +350,12 @@ func gatewayDoctorInput(cmd *cobra.Command, settings config.GatewaysConfig) aiga
 	return in
 }
 
-// unusedLabels lists the location map keys #663 marks unused, for doctor
-// to show for information.
+// unusedLabels lists every location map key #663 marks unused (location
+// lookup only; a display name may still be in use), for doctor to show.
 func unusedLabels(rows []aimodels.LabelRow) []string {
 	var keys []string
 	for _, row := range rows {
-		if row.Unused && row.Location != "" {
+		if row.Unused {
 			keys = append(keys, row.Key)
 		}
 	}

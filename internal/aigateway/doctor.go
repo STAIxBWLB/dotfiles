@@ -72,6 +72,21 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	for _, msg := range in.InputErrors {
 		add("inputs", "", msg+". Fix the file so doctor can check it", true)
 	}
+	// Spec #665: location map keys #663 marks unused are listed for
+	// information only. doctor adds no judgement, sends no request for them
+	// and never fails on them. They come first, so a failed gateway read
+	// below cannot drop them.
+	for _, key := range in.UnusedLabels {
+		shown := labelShown(key)
+		detail := "location map key is marked unused by dot ai models labels: no agent config read on this host uses it for location lookup"
+		if in.AgentsIncomplete {
+			detail += ". Some agent configs could not be read, so the marking may be wrong for keys those agents use"
+		}
+		if note := alteredNote(key, shown); note != "" {
+			detail += ". " + note
+		}
+		add("labels", shown, detail, false)
+	}
 	v, err := m.api(ctx, t, http.MethodGet, "/api/settings", nil)
 	var settings map[string]any
 	if err == nil {
@@ -299,20 +314,6 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			add("agent", a.Agent, fmt.Sprintf("model %s is not listed by the gateway %s (its configured catalog). Change the agent model or add it to the gateway", a.Model, t.Name), true)
 		}
 	}
-	// Spec #665: location map keys #663 marks unused are listed for
-	// information only. doctor adds no judgement, sends no request for them
-	// and never fails on them.
-	for _, key := range in.UnusedLabels {
-		shown := labelShown(key)
-		detail := "location map key is marked unused by dot ai models labels: no agent config read on this host uses its location"
-		if in.AgentsIncomplete {
-			detail += ". Some agent configs could not be read, so the marking may be wrong for keys those agents use"
-		}
-		if note := alteredNote(key, shown); note != "" {
-			detail += ". " + note
-		}
-		add("labels", shown, detail, false)
-	}
 	slices.SortStableFunc(out, func(a, b Finding) int { return strings.Compare(a.Check, b.Check) })
 	return out
 }
@@ -409,7 +410,9 @@ func testFailure(err error) string {
 	if errors.As(err, &he) {
 		return fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
 	}
-	return err.Error()
+	// Transport and decode errors carry the request helper's retry advice,
+	// which must wait for the status check; name the cause without it.
+	return "the reply was lost or could not be read"
 }
 
 // BindFinding judges the macOS bind from the status report doctor prints,

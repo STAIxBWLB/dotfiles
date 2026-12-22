@@ -388,8 +388,8 @@ func TestUnusedLabelsFollowTheMarking(t *testing.T) {
 		{Key: "mixed", Location: "lab", ProviderName: "GPU", Unused: true},
 		{Key: "used", Location: "lab"},
 	})
-	if !slices.Equal(keys, []string{"stale", "mixed"}) {
-		t.Fatalf("keys whose location #663 marks unused are listed: %v", keys)
+	if !slices.Equal(keys, []string{"stale", "named", "mixed"}) {
+		t.Fatalf("every key #663 marks unused is listed, as dot ai models labels shows it: %v", keys)
 	}
 }
 

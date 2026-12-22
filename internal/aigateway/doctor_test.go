@@ -411,7 +411,7 @@ func TestDoctorBindUsesPrintedReport(t *testing.T) {
 }
 
 func TestDoctorUnknownTestOutcomesShareStatusFirstStep(t *testing.T) {
-	for _, marker := range []string{"test-status-500", "odd-conn1"} {
+	for _, marker := range []string{"test-status-500", "odd-conn1", "badjson-conn1"} {
 		f := newRouteFixture(t, "linux")
 		put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true}]`, 0600)
 		put(t, filepath.Join(f.dir, marker), "", 0600)
@@ -424,5 +424,19 @@ func TestDoctorUnknownTestOutcomesShareStatusFirstStep(t *testing.T) {
 				t.Fatalf("%s: no generic retry hint: %+v", marker, x)
 			}
 		}
+	}
+}
+
+func TestDoctorListsUnusedLabelsWhenGatewayReadFails(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos-fail"), "", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"k"}, AgentsIncomplete: true})
+	if !hasLabelInfo(got, "k", "marking may be wrong") {
+		t.Fatalf("labels come from local state and survive a failed gateway read: %+v", got)
+	}
+	f.t.Entry.TokenEnv = "OMNIROUTE_UNSET_TOKEN"
+	got = f.m.Checks(context.Background(), f.t, DoctorInput{UnusedLabels: []string{"k"}})
+	if !hasLabelInfo(got, "k", "marked unused") {
+		t.Fatalf("labels survive a missing management token: %+v", got)
 	}
 }

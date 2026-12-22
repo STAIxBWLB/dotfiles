@@ -243,6 +243,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+			if _, err := os.Stat(filepath.Join(dir, "badjson-"+id)); err == nil {
+				_, _ = w.Write([]byte(`{"valid":`))
+				return
+			}
 			if _, err := os.Stat(filepath.Join(dir, "odd-"+id)); err == nil {
 				emit(map[string]any{})
 				return
