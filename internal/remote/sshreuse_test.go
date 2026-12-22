@@ -224,8 +224,8 @@ func TestSSHReuseSlowDestinationDoesNotBlockOthers(t *testing.T) {
 	s.start = func(context.Context, []string) bool { return true }
 	go s.ensure(context.Background(), "slow")
 	<-entered
-	done := make(chan bool)
-	go func() { done <- s.ensure(context.Background(), "fast") }()
+	done := make(chan struct{})
+	go func() { s.ensure(context.Background(), "fast"); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
@@ -273,6 +273,47 @@ func TestSSHReuseKeepsRsyncRSH(t *testing.T) {
 	t.Setenv("RSYNC_RSH", "rsh")
 	if got := s.apply([]string{"rsync", "-a", "src/", "lab:dst/"}); slices.Contains(got, "-e") {
 		t.Fatalf("a non-ssh RSYNC_RSH is left alone: %v", got)
+	}
+}
+
+func TestSSHReuseCanceledLockWait(t *testing.T) {
+	s := testReuse(t)
+	unlock, err := s.lockDest(t.Context(), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probed := make(chan struct{})
+	s.probe = func(context.Context, string) bool {
+		close(probed)
+		return false
+	}
+	calls := 0
+	s.alive = func(context.Context, []string) bool { calls++; return false }
+	s.start = s.alive
+	run := reuseExecer(s, func(context.Context, []string, io.Reader, io.Writer, io.Writer) (int, syscall.Signal, error) {
+		calls++
+		return 0, 0, nil
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := run(ctx, []string{"ssh", "lab", "true"}, nil, io.Discard, io.Discard)
+		done <- err
+	}()
+	<-probed
+	time.Sleep(50 * time.Millisecond) // let the waiter reach the held lock
+	cancel()
+	select {
+	case err := <-done:
+		unlock()
+		if err != context.Canceled || calls != 0 {
+			t.Fatalf("canceled waiter: err=%v, SSH calls=%d", err, calls)
+		}
+	case <-time.After(time.Second):
+		unlock()
+		<-done
+		t.Fatal("canceled waiter blocked until the start lock was released")
 	}
 }
 
