@@ -52,21 +52,36 @@ type comboFirst struct {
 }
 
 // chatEligibility answers whether a model step can serve chat. 3.8.55
-// drops a media-only step before ordering (endpointCapabilities.ts
-// targetSupportsEndpoint, isMediaOnlyTarget), using registries compiled into
-// the release that the management API does not expose.
+// drops a media-only step before ordering (endpointCapabilities.ts:103
+// targetSupportsEndpoint, :92 isMediaOnlyTarget). Ruling of 2026-12-22 on
+// #699: dot carries no media model lists.
 type chatEligibility int
 
 const (
 	eligibleChat chatEligibility = iota
-	eligibleMediaOnly
 	eligibleUnknown
 )
 
 // stepChatEligibility is the one place that decides chat eligibility.
-// Pending the person's ruling on the media-only rule, every model step is
-// taken as chat-capable.
-func stepChatEligibility(comboStep) chatEligibility {
+//   - A model the gateway lists in GET /api/models is a chat model. That
+//     list is built from PROVIDER_MODELS (dist chunks/81653.js module 572262,
+//     Object.entries(PROVIDER_MODELS)), the registry isMediaOnlyTarget checks
+//     first through getModelsByProviderId (providerModels.ts:439), so a
+//     listed model is never dropped as media-only.
+//   - An unlisted model on a provider with a media, search or fetch catalog
+//     may be media-only: dot cannot tell.
+//   - targetProvider resolves a provider by id or alias and otherwise keeps
+//     the raw id (comboStructure.ts:68 resolveComboProviderId), so a custom
+//     node id has no media catalog and its models are chat models.
+//   - Without a provider prefix the image alias table could still match,
+//     and on another release the catalog list may differ: dot cannot tell.
+func stepChatEligibility(s comboStep, listed func(model string) bool, release string) chatEligibility {
+	if listed(s.model) {
+		return eligibleChat
+	}
+	if release != mediaCatalogRelease || s.provider == "" || mediaCatalogProviders[s.provider] {
+		return eligibleUnknown
+	}
 	return eligibleChat
 }
 
@@ -305,7 +320,7 @@ func tierOrder(config map[string]any) (chain []string, rest map[string]bool, ok 
 
 // resolveComboFirst resolves combo c among all, following comboStructure.ts
 // resolveNestedComboTargets (322-356) and resolveComboTargets (1054-1068).
-func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup) comboFirst {
+func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(string) bool, release string) comboFirst {
 	strategy, declared := declaredStrategy(str(c.raw, "strategy"))
 	if !declared {
 		return comboFirst{outcome: comboUndetermined, reason: "strategy " + strategy + " picks its order at request time"}
@@ -386,11 +401,8 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup) comboFirst {
 				}
 				continue
 			}
-			switch stepChatEligibility(s) {
-			case eligibleMediaOnly:
-				continue
-			case eligibleUnknown:
-				undetermined = "dot cannot tell whether " + s.model + " serves chat"
+			if stepChatEligibility(s, listed, release) == eligibleUnknown {
+				undetermined = "the gateway does not list " + s.model + " as a chat model, and OmniRoute may skip it as media-only (dot carries no media model lists)"
 				return nil, true
 			}
 			sawChat = true
@@ -519,6 +531,11 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node) hidd
 func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conns []connection, fresh map[string]string, add func(check, subject, detail string, fails bool)) {
 	add("combo", "", comboClaim, false)
 	hidden := m.hiddenModels(ctx, t, routes.Nodes)
+	served := map[string]bool{}
+	for _, id := range routes.Models {
+		served[id] = true
+	}
+	listed := func(model string) bool { return served[model] }
 	byPrefix := map[string]string{}
 	for _, n := range routes.Nodes {
 		if n.Prefix != "" {
@@ -526,7 +543,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		}
 	}
 	for _, c := range routes.Combos {
-		r := resolveComboFirst(c, routes.Combos, hidden)
+		r := resolveComboFirst(c, routes.Combos, hidden, listed, t.Entry.Version)
 		switch r.outcome {
 		case comboUndetermined:
 			add("combo", c.label(), "first target undetermined: "+r.reason, false)

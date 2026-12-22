@@ -92,9 +92,9 @@ func TestComboFirstScheduleAndStrategyUndetermined(t *testing.T) {
 func TestComboFirstCompositeTiers(t *testing.T) {
 	steps := `[{"id":"a","model":"g1/qwen"},{"id":"b","model":"g2/qwen"}]`
 	cases := []struct {
-		name, tiers, conns string
+		name, tiers, conns  string
 		fails, undetermined bool
-		first          string
+		first               string
 	}{
 		{"default tier set", `{"defaultTier":"slow","tiers":{"fast":{"stepId":"a"},"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
 		{"keys with spaces", `{"defaultTier":" slow ","tiers":{" fast ":{"stepId":" a "}," slow ":{"stepId":" b "}}}`, secondFails, true, false, "g2/qwen"},
@@ -143,5 +143,46 @@ func TestComboClaimStatedOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("the claim is stated once: %d in %+v", n, got)
+	}
+}
+
+func TestComboFirstMediaCatalogRule(t *testing.T) {
+	// openai has image and speech catalogs in 3.8.55; gpu2 is a custom node.
+	unlistedMedia := `[{"id":"c","name":"x","models":["openai/new-model","g2/qwen"]}]`
+	f := func(combos, conns, version string) Finding {
+		t.Helper()
+		fx := newRouteFixture(t, "linux")
+		fx.t.Entry.Version = version
+		put(t, filepath.Join(fx.dir, "combos.json"), combos, 0600)
+		put(t, filepath.Join(fx.dir, "connections.json"), conns, 0600)
+		x, ok := comboFinding(fx.m.Checks(context.Background(), fx.t, DoctorInput{}), "x")
+		if !ok {
+			t.Fatal("no combo finding")
+		}
+		return x
+	}
+	if x := f(unlistedMedia, secondFails, "3.8.55"); x.Fails || !strings.Contains(x.Detail, "undetermined") {
+		t.Fatalf("an unlisted step on a media provider is undetermined, exit unchanged: %+v", x)
+	}
+	// The same unlisted step on a node with no media catalog is chat.
+	if x := f(`[{"id":"c","name":"x","models":["gpu2/unlisted","g1/qwen"]}]`, secondFails, "3.8.55"); !x.Fails || !strings.Contains(x.Detail, "gpu2/unlisted") {
+		t.Fatalf("an unlisted step on a provider without a media catalog is judged: %+v", x)
+	}
+	// On another release the provider list does not apply.
+	if x := f(`[{"id":"c","name":"x","models":["gpu2/unlisted"]}]`, secondFails, "3.9.0"); x.Fails || !strings.Contains(x.Detail, "undetermined") {
+		t.Fatalf("another release leaves an unlisted step undetermined: %+v", x)
+	}
+	// A listed model is chat even on a media provider's release list.
+	if x := f(`[{"id":"c","name":"x","models":["g2/qwen"]}]`, secondFails, "3.9.0"); !x.Fails {
+		t.Fatalf("a listed model is a chat model on any release: %+v", x)
+	}
+}
+
+func TestComboFirstHiddenThenFailingStep(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen","g2/qwen"]}]`, secondFails, func(dir string) {
+		put(t, filepath.Join(dir, "hidden.json"), `{"g1":["qwen"]}`, 0600)
+	})
+	if !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
+		t.Fatalf("a first step hidden under its node prefix is skipped: %+v", x)
 	}
 }
