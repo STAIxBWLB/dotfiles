@@ -597,8 +597,47 @@ problem. Both commands use stored connection results by default.
   should stay off in OmniRoute settings.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
-  A `banned` status counts as failing. Combo targets are listed for
-  information.
+  A `banned` status counts as failing.
+- Doctor judges a plain priority combo: strategy priority (or none), no
+  combo setting that could choose another first target, and every step a
+  plain provider/model step with no schedule. It takes the combo as one OmniRoute accepts and the gateway's
+  model list as naming the chat models it serves, and judges the combo for
+  a fresh text chat request with no session, tags or cache history and with
+  the provider healthy. It reads the first step as written, a provider
+  prefix and then a model. OmniRoute can read a model string another way
+  that doctor does not check (as one model id from its own catalogs, a
+  model alias or a retired provider), and then the provider doctor judges
+  is not the one that serves the request. What OmniRoute decides from the
+  request, from runtime history or from routing rules kept outside the combo
+  is outside the claim. Examples, not a full list: an open circuit breaker,
+  connection cooldowns, model lockouts and quota cutoffs, its model
+  availability pre-screen, its check that a target fits the request (tools,
+  images, context and output size), session continuity, prompt-cache
+  affinity, task-aware ordering, request tags and reasoning routing rules.
+- Doctor reads the combo's `config` and the gateway's `comboDefaults`. It
+  knows which settings do not choose the first target, such as retries and
+  timeouts. Any other setting leaves the combo undetermined, whatever its
+  value, and the report names it. Examples are `contextRequirements` and
+  `evalRouting`. The settings the OmniRoute dashboard stores by default pass.
+  `connectionAwareExpansion` turned on in the gateway settings leaves every
+  combo undetermined.
+- Doctor looks at the first step only and never skips a step. It judges
+  that step when the gateway lists its model, the hidden-model list has no
+  entry under any provider id the step could have, and everything doctor
+  reads names one provider for it: the prefix reads as exactly one node, one
+  built-in provider id or one alias of a built-in id, the step's provider
+  field (if any) is that prefix or that id, the model list names no other
+  provider for the model, and `stripModelPrefix` is off. It then fails when
+  that provider's connection is failing or inactive, or when it has no
+  connection. Any other combo is reported as undetermined, with the reason,
+  and does not change the result: another strategy, a setting doctor does
+  not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
+  (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
+  model part anywhere in its steps, no
+  step at all, a first step the gateway does not list, has hidden entries
+  under its provider or whose provider does not read as one id, gateway
+  settings that could not be read, or a hidden-model list or model catalog
+  that could not be read.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
@@ -611,7 +650,9 @@ connections with an admin-scoped token. OmniRoute saves each result. A
 failure can start a routing cooldown, and a pass can clear it. A scope
 refusal fails the check. A response that OmniRoute's test format does not
 define is reported as an unknown outcome. Check status for the same gateway
-before retrying a test with an unknown outcome.
+before retrying a test with an unknown outcome. A combo whose first target
+has a connection without a settled result is reported as not established,
+unless a stored failure already fails it.
 
 ### Inspect and change routes
 

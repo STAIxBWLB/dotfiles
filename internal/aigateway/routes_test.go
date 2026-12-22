@@ -343,6 +343,12 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			emit(map[string]any{"ok": true})
 		case r.Method == "GET" && path == "/api/models":
+			// "models-status" fails the catalog read with that status.
+			if code, err := os.ReadFile(filepath.Join(dir, "models-status")); err == nil {
+				n, _ := strconv.Atoi(strings.TrimSpace(string(code)))
+				w.WriteHeader(n)
+				return
+			}
 			emit(map[string]any{"models": read("models.json")})
 		case r.Method == "GET" && path == "/api/cli/tokens":
 			// 3.8.55 reserves this route for the admin scope.
@@ -357,6 +363,13 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			// Not JSON, with a marker: the probe must not read or print it.
 			fmt.Fprint(w, "TOKEN-LIST-MARKER not json")
 		case r.Method == "GET" && path == "/api/settings":
+			if raw, err := os.ReadFile(filepath.Join(dir, "settings-raw")); err == nil {
+				if len(raw) == 0 {
+					w.WriteHeader(http.StatusNoContent)
+				}
+				_, _ = w.Write(raw)
+				return
+			}
 			emit(read("settings.json"))
 		case r.Method == "GET" && path == "/api/provider-models":
 			all, _ := read("manual.json").([]any)
@@ -366,7 +379,22 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 					list = append(list, row)
 				}
 			}
-			emit(map[string]any{"models": list})
+			// 3.8.55 also returns hiddenModelsByProvider (getHiddenModelsByProvider);
+			// hidden.json sets it, "hidden-absent" drops the field.
+			// "hidden-fail" fails the unscoped read doctor makes for that list.
+			if _, err := os.Stat(filepath.Join(dir, "hidden-fail")); err == nil && r.URL.Query().Get("provider") == "" {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
+			out := map[string]any{"models": list}
+			if _, err := os.Stat(filepath.Join(dir, "hidden-absent")); err != nil {
+				hidden := read("hidden.json")
+				if hidden == nil {
+					hidden = map[string]any{}
+				}
+				out["hiddenModelsByProvider"] = hidden
+			}
+			emit(out)
 		case r.Method == "POST" && path == "/api/provider-models":
 			list, _ := read("manual.json").([]any)
 			if !frozen() {
@@ -416,7 +444,7 @@ func newRouteFixture(t *testing.T, platform string) routeFixture {
  {"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","apiKey":"`+routeSecret+`","providerSpecificData":{"baseUrl":"http://10.0.0.1:8000/v1","nodeName":"old","apiKey":"`+routeSecret+`","extraApiKeys":["`+routeSecret+`-2",{"value":"`+routeSecret+`-3"}],"x-api-key":"`+routeSecret+`-4","oauth":{"refresh":"`+routeSecret+`-5"}}},
  {"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	put(t, filepath.Join(dir, "combos.json"), `[
- {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"retries":2}},
+ {"id":"c1","name":"coding","strategy":"priority","models":[{"model":"g1/qwen","weight":3},{"model":"g2/qwen"}],"config":{"maxRetries":2}},
  {"id":"c2","name":"fast","models":["g1/small"]}]`, 0600)
 	put(t, filepath.Join(dir, "models.json"), `[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true},{"provider":"gpu2","model":"qwen","fullModel":"gpu2/qwen","available":true},{"provider":"gpu1","model":"small","fullModel":"gpu1/small","available":true},{"provider":"gpu1","model":"off","fullModel":"gpu1/off","available":false}]`, 0600)
 	put(t, filepath.Join(dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
@@ -1072,17 +1100,18 @@ func TestDoctorJudgesFreshOutcomeNotStoredStatus(t *testing.T) {
 	}
 }
 
-func TestDoctorFailsInactiveConnectionAndListsCombos(t *testing.T) {
+func TestDoctorFailsInactiveConnectionAndJudgesCombos(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active","lastTested":"2026-12-20T10:00:00Z"},{"id":"conn2","provider":"gpu2","isActive":false}]`, 0600)
 	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
 	if !hasFailing(got, "connection", "conn2", "inactive") {
 		t.Fatalf("an inactive connection fails doctor: %+v", got)
 	}
+	// coding's first target g1/qwen runs on active conn1; conn2 is second.
 	if slices.ContainsFunc(got, func(x Finding) bool { return x.Check == "combo" && x.Fails }) || !slices.ContainsFunc(got, func(x Finding) bool {
-		return x.Check == "combo" && x.Subject == "coding" && strings.Contains(x.Detail, "g1/qwen, g2/qwen")
+		return x.Check == "combo" && x.Subject == "coding" && strings.Contains(x.Detail, "first target g1/qwen")
 	}) {
-		t.Fatalf("combos are listed with their targets and never fail: %+v", got)
+		t.Fatalf("combos are judged by their first target only: %+v", got)
 	}
 }
 
