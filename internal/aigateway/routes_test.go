@@ -128,6 +128,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 			end := min(len(nodes), offset+limit)
+			if _, err := os.Stat(filepath.Join(dir, "nodes-bare")); err == nil {
+				emit(nodes[min(offset, end):end])
+				return
+			}
 			emit(map[string]any{"nodes": nodes[min(offset, end):end], "total": len(nodes)})
 		case r.Method == "PUT" && strings.HasPrefix(path, "/api/provider-nodes/"):
 			// 3.8.53 replaces these fields and requires name and prefix.

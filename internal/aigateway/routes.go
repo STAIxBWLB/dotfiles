@@ -391,7 +391,10 @@ func (m *Manager) nodeRows(ctx context.Context, t Target) ([]map[string]any, err
 			return nil, err
 		}
 		all = append(all, rows...)
-		total, _ := v.(map[string]any)["total"].(float64)
+		// A bare array has no total; a two-value assertion keeps it from
+		// panicking (OmniRoute may answer either shape).
+		obj, _ := v.(map[string]any)
+		total, _ := obj["total"].(float64)
 		if len(rows) < pageSize || float64(len(all)) >= total {
 			return all, nil
 		}

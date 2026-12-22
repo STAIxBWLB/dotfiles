@@ -246,13 +246,14 @@ func testOutcome(v map[string]any) string {
 	if b, _ := v["skipped"].(bool); b {
 		return "unavailable"
 	}
-	for _, key := range []string{"valid", "ok", "success", "healthy"} {
-		if b, isBool := v[key].(bool); isBool {
-			if b {
-				return "ok"
-			}
-			return "failed"
+	// OmniRoute 3.8.55 answers a connection test with a boolean valid
+	// (chunks/81901.js). ok, success or healthy alone is not a test result,
+	// so such a reply is an unknown outcome, never a pass.
+	if b, isBool := v["valid"].(bool); isBool {
+		if b {
+			return "ok"
 		}
+		return "failed"
 	}
 	return "unavailable"
 }

@@ -440,3 +440,25 @@ func TestDoctorListsUnusedLabelsWhenGatewayReadFails(t *testing.T) {
 		t.Fatalf("labels survive a missing management token: %+v", got)
 	}
 }
+
+func TestDoctorTreatsNonValidTestReplyAsUnknown(t *testing.T) {
+	if got := testOutcome(map[string]any{"ok": true}); got != "unavailable" {
+		t.Fatalf("a reply without valid is not a pass: %s", got)
+	}
+	if testOutcome(map[string]any{"valid": true}) != "ok" || testOutcome(map[string]any{"valid": false}) != "failed" {
+		t.Fatal("valid decides the outcome")
+	}
+}
+
+func TestNodeRowsAcceptBareArray(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "nodes-bare"), "", 0600)
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a bare node array must not panic: %v", r)
+		}
+	}()
+	if _, err := f.m.Routes(context.Background(), f.t); err != nil {
+		t.Fatalf("a bare node array is a valid collection: %v", err)
+	}
+}
