@@ -75,14 +75,60 @@ const (
 //     node id has no media catalog and its models are chat models.
 //   - Without a provider prefix the image alias table could still match,
 //     and on another release the catalog list may differ: dot cannot tell.
-func stepChatEligibility(s comboStep, listed func(model string) bool, release string) chatEligibility {
+//   - endpointCapabilities.ts resolves a provider alias to its id before it
+//     checks the catalogs, so membership is tested on the canonical id.
+func stepChatEligibility(s comboStep, listed func(model string) bool, release string, canon func(string) string) chatEligibility {
 	if listed(s.model) {
 		return eligibleChat
 	}
-	if release != mediaCatalogRelease || s.provider == "" || mediaCatalogProviders[s.provider] {
+	if release != mediaCatalogRelease || s.provider == "" || mediaCatalogProviders[s.provider] || mediaCatalogProviders[canon(s.provider)] {
 		return eligibleUnknown
 	}
 	return eligibleChat
+}
+
+// comboEnv is what combo resolution reads besides the combo rows.
+type comboEnv struct {
+	hidden  hiddenLookup
+	listed  func(model string) bool
+	release string
+	canon   func(provider string) string
+	// defaults is settings.comboDefaults; defaultsRead is false when
+	// GET /api/settings failed.
+	defaults     map[string]any
+	defaultsRead bool
+}
+
+// setting returns a combo config key after the cascade, and whether it is
+// known: a value set on the combo wins, then the global default.
+func (e comboEnv) setting(config map[string]any, key string) (any, bool) {
+	if v, ok := config[key]; ok && v != nil {
+		return v, true
+	}
+	if !e.defaultsRead {
+		return nil, false
+	}
+	if v, ok := e.defaults[key]; ok && v != nil {
+		return v, true
+	}
+	return nil, true
+}
+
+// canonicalProvider follows hiddenModelLookup.ts resolve: a node prefix
+// becomes its node id; a registered provider id, or a custom node id, stays as
+// given; a provider alias becomes its id (resolveProviderAlias). A node id is
+// no alias key, so it passes through unchanged.
+func canonicalProvider(p string, byPrefix map[string]string) string {
+	if id := byPrefix[p]; id != "" {
+		p = id
+	}
+	if builtinProviderIDs[p] {
+		return p
+	}
+	if id := providerAliasIDs[p]; id != "" {
+		return id
+	}
+	return p
 }
 
 // hiddenLookup reports whether a step is hidden from combos, or that dot
@@ -221,14 +267,32 @@ func normalizeStep(entry any, comboName string, index int, comboNames map[string
 			return nil
 		}
 		if step.id == "" {
-			pattern := firstNonEmpty(trimmed(row, "modelPattern"), "*")
-			step.id = stepID("provider-wildcard", comboName, index, step.provider+"/"+pattern)
+			seed := step.provider + "/" + firstNonEmpty(trimmed(row, "modelPattern"), "*")
+			if pin := trimmed(row, "connectionId"); pin != "" {
+				seed += ":" + pin
+			}
+			step.id = stepID("provider-wildcard", comboName, index, seed)
 		}
 		return step
 	}
 	raw := trimmed(row, "model")
 	if raw == "" {
 		return nil
+	}
+	// A null connectionId is no pin; a blank one is none either.
+	pin := trimmed(row, "connectionId")
+	// parseProviderWildcardPattern applies to an object's model too
+	// (steps.ts:402), before the combo-reference check.
+	if p, pattern, ok := strings.Cut(raw, "/"); ok && strings.TrimSpace(p) != "" && strings.Contains(pattern, "*") {
+		step.kind, step.provider = "provider-wildcard", strings.TrimSpace(p)
+		if step.id == "" {
+			seed := step.provider + "/" + strings.TrimSpace(pattern)
+			if pin != "" {
+				seed += ":" + pin
+			}
+			step.id = stepID("provider-wildcard", comboName, index, seed)
+		}
+		return step
 	}
 	provider := firstNonEmpty(trimmed(row, "providerId"), trimmed(row, "provider"), providerOf(raw))
 	// A non-explicit model step naming a combo is a combo reference.
@@ -241,7 +305,12 @@ func normalizeStep(entry any, comboName string, index int, comboNames map[string
 	}
 	step.kind, step.model, step.provider = "model", fullModel(raw, provider), provider
 	if step.id == "" {
-		step.id = stepID("model", comboName, index, step.model)
+		// buildStepId seeds a pinned step with model:connectionId (steps.ts:459).
+		seed := step.model
+		if pin != "" {
+			seed += ":" + pin
+		}
+		step.id = stepID("model", comboName, index, seed)
 	}
 	// implicitPinAllowlist: a non-empty allowlist wins, else the pin.
 	for _, id := range anyList(row["allowedConnectionIds"]) {
@@ -249,10 +318,8 @@ func normalizeStep(entry any, comboName string, index int, comboNames map[string
 			step.pins = append(step.pins, strings.TrimSpace(s))
 		}
 	}
-	if len(step.pins) == 0 {
-		if pin := trimmed(row, "connectionId"); pin != "" {
-			step.pins = []string{pin}
-		}
+	if len(step.pins) == 0 && pin != "" {
+		step.pins = []string{pin}
 	}
 	return step
 }
@@ -267,35 +334,44 @@ func firstNonEmpty(vs ...string) string {
 }
 
 // tierOrder follows comboStructure.ts getCompositeTierStepOrder (208-256):
-// tier names, defaultTier, stepId and fallbackTier are trimmed, and the
-// default tier's fallbackTier chain comes first. The remaining tiers follow
-// in Object.entries order of the stored JSON, which a Go map does not keep,
-// so they are returned as a set. ok is false without a usable defaultTier
-// or tiers map: then OmniRoute keeps the array order.
-func tierOrder(config map[string]any) (chain []string, rest map[string]bool, ok bool) {
+// tier names, defaultTier, stepId and fallbackTier are trimmed; tiers are
+// read in Object.entries order (keys, from the stored JSON) into a Map keyed
+// by the trimmed name, so a name keeps its first position and its last
+// value. The default tier's fallbackTier chain comes first, then the other
+// tiers' steps in that order. An empty result means array order
+// (hasCompositeTierRuntimeOrder). ordered is false when the key order is not
+// known.
+func tierOrder(config map[string]any, keys []string) (order []string, ordered bool) {
 	ct, _ := config["compositeTiers"].(map[string]any)
 	if ct == nil {
-		return nil, nil, false
+		return nil, true
 	}
 	def, _ := ct["defaultTier"].(string)
 	def = strings.TrimSpace(def)
 	tiers, _ := ct["tiers"].(map[string]any)
 	if def == "" || tiers == nil {
-		return nil, nil, false
+		return nil, true
+	}
+	ordered = keys != nil
+	if !ordered {
+		for k := range tiers {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
 	}
 	type tier struct{ step, fallback string }
 	entries := map[string]tier{}
-	for name, v := range tiers {
-		raw, _ := v.(map[string]any)
+	var names []string
+	for _, name := range keys {
+		raw, _ := tiers[name].(map[string]any)
 		n, step := strings.TrimSpace(name), trimmed(raw, "stepId")
 		if raw == nil || n == "" || step == "" {
 			continue
 		}
+		if _, dup := entries[n]; !dup {
+			names = append(names, n)
+		}
 		entries[n] = tier{step, trimmed(raw, "fallbackTier")}
-	}
-	// hasCompositeTierRuntimeOrder: an empty order means array order.
-	if len(entries) == 0 {
-		return nil, nil, false
 	}
 	seen, visited := map[string]bool{}, map[string]bool{}
 	for cur := def; cur != ""; {
@@ -305,22 +381,30 @@ func tierOrder(config map[string]any) (chain []string, rest map[string]bool, ok 
 		}
 		visited[cur] = true
 		if !seen[e.step] {
-			chain, seen[e.step] = append(chain, e.step), true
+			order, seen[e.step] = append(order, e.step), true
 		}
 		cur = e.fallback
 	}
-	rest = map[string]bool{}
-	for _, e := range entries {
-		if !seen[e.step] {
-			rest[e.step] = true
+	chained := len(order)
+	rest := 0
+	for _, n := range names {
+		if e := entries[n]; !seen[e.step] {
+			order, seen[e.step] = append(order, e.step), true
+			rest++
 		}
 	}
-	return chain, rest, true
+	// Without the key order only a chain that names a step, or a single
+	// remaining tier, fixes the first step.
+	return order, ordered || chained > 0 || rest <= 1
 }
 
 // resolveComboFirst resolves combo c among all, following comboStructure.ts
 // resolveNestedComboTargets (322-356) and resolveComboTargets (1054-1068).
-func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(string) bool, release string) comboFirst {
+//
+// env.release is the release the gateway was verified to serve, "" when
+// unknown; the release-specific rules then take their conservative branch.
+func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
+	hidden, listed, release, canon := env.hidden, env.listed, env.release, env.canon
 	strategy, declared := declaredStrategy(str(c.raw, "strategy"))
 	if !declared {
 		return comboFirst{outcome: comboUndetermined, reason: "strategy " + strategy + " picks its order at request time"}
@@ -335,12 +419,16 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(st
 	}
 	// clampComboDepth (comboPredicates.ts:212): config.maxComboDepth floored,
 	// 3 when missing or below 1, at most 10.
+	// The value cascades from the combo's config over settings.comboDefaults
+	// over the default (comboConfig.ts resolveComboConfig, null and undefined
+	// dropped), as does nestedComboMode.
+	cfg, _ := c.raw["config"].(map[string]any)
+	depthRaw, depthKnown := env.setting(cfg, "maxComboDepth")
 	maxDepth := maxComboDepth
-	if cfg, _ := c.raw["config"].(map[string]any); cfg != nil {
-		if f, ok := cfg["maxComboDepth"].(float64); ok && f >= 1 {
-			maxDepth = min(int(f), 10)
-		}
+	if f, ok := depthRaw.(float64); ok && f >= 1 {
+		maxDepth = min(int(f), 10)
 	}
+	modeRaw, modeKnown := env.setting(cfg, "nestedComboMode")
 	var undetermined string
 	sawChat := false
 	var walk func(c Combo, visited map[string]bool, depth int) (*comboStep, bool)
@@ -371,8 +459,8 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(st
 			steps = direct
 		} else {
 			var unknown bool
-			if steps, unknown = orderByTiers(steps, config); unknown {
-				undetermined = "its default tier names no step, and the other tiers follow the stored key order"
+			if steps, unknown = orderByTiers(steps, config, c.tierKeys); unknown {
+				undetermined = "its tier order follows the stored key order, which dot could not read"
 				return nil, true
 			}
 		}
@@ -392,6 +480,17 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(st
 				if !ok || visited[s.comboName] {
 					continue
 				}
+				// In execute mode dispatchPrelude.ts tryRuntimeUnitDispatch
+				// runs a nested combo as its own unit with its own strategy,
+				// after validateComboDAG.
+				if !modeKnown || !depthKnown {
+					undetermined = "the global combo defaults could not be read, and they set how nested combo " + s.comboName + " runs"
+					return nil, true
+				}
+				if modeRaw == "execute" {
+					undetermined = "nested combo " + s.comboName + " runs as its own unit with its own strategy (nestedComboMode execute)"
+					return nil, true
+				}
 				next := map[string]bool{}
 				for k := range visited {
 					next[k] = true
@@ -401,7 +500,7 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(st
 				}
 				continue
 			}
-			if stepChatEligibility(s, listed, release) == eligibleUnknown {
+			if stepChatEligibility(s, listed, release, canon) == eligibleUnknown {
 				undetermined = "the gateway does not list " + s.model + " as a chat model, and OmniRoute may skip it as media-only (dot carries no media model lists)"
 				return nil, true
 			}
@@ -437,48 +536,38 @@ func resolveComboFirst(c Combo, all []Combo, hidden hiddenLookup, listed func(st
 // maxComboDepth is MAX_COMBO_DEPTH in 3.8.55 (comboPredicates.ts:170).
 const maxComboDepth = 3
 
-// orderByTiers follows orderRuntimeStepsByCompositeTiers (262-287): the
-// default chain's steps, then the other tiered steps, then untiered steps in
-// array order. unknown is set when the first step falls among the other
-// tiered steps and more than one of them exists, since their order is the
-// stored key order.
-func orderByTiers(steps []comboStep, config map[string]any) (out []comboStep, unknown bool) {
-	chain, rest, ok := tierOrder(config)
-	if !ok {
+// orderByTiers follows orderRuntimeStepsByCompositeTiers (262-287): steps
+// in tier order, then untiered steps in array order. Steps are found by id
+// through a Map, so the last step with an id stands for it. unknown is set
+// when the first step depends on a key order dot could not read.
+func orderByTiers(steps []comboStep, config map[string]any, keys []string) (out []comboStep, unknown bool) {
+	order, ordered := tierOrder(config, keys)
+	if !ordered {
+		return nil, true
+	}
+	if len(order) == 0 {
 		return steps, false
 	}
 	byID := map[string]int{}
 	for i, s := range steps {
-		if _, dup := byID[s.id]; !dup {
-			byID[s.id] = i
-		}
+		byID[s.id] = i
 	}
 	used := map[string]bool{}
-	for _, id := range chain {
+	for _, id := range order {
 		if i, found := byID[id]; found && !used[id] {
 			out, used[id] = append(out, steps[i]), true
 		}
 	}
-	var middle []comboStep
-	for _, s := range steps {
-		if rest[s.id] && !used[s.id] {
-			middle, used[s.id] = append(middle, s), true
-		}
-	}
-	if len(out) == 0 && len(middle) > 1 {
-		unknown = true
-	}
-	out = append(out, middle...)
 	for _, s := range steps {
 		if !used[s.id] {
 			out, used[s.id] = append(out, s), true
 		}
 	}
-	return out, unknown
+	return out, false
 }
 
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed; runtime reordering is outside them"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed; the model availability pre-screen, session continuity, prompt-cache affinity and task-aware ordering are outside them"
 
 // hiddenModels reads the hidden-model list combos honor: GET
 // /api/provider-models returns hiddenModelsByProvider, built by
@@ -503,22 +592,7 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node, rele
 			byPrefix[n.Prefix] = n.ID
 		}
 	}
-	// resolve keeps a registered provider id, and a custom node id, as given
-	// and turns a provider alias into its id (hiddenModelLookup.ts resolve:
-	// identity in PROVIDER_ID_TO_ALIAS ? identity : resolveProviderAlias).
-	// A node id is no alias key, so resolveProviderAlias returns it unchanged.
-	identity := func(p string) string {
-		if id := byPrefix[p]; id != "" {
-			p = id
-		}
-		if builtinProviderIDs[p] {
-			return p
-		}
-		if id := providerAliasIDs[p]; id != "" {
-			return id
-		}
-		return p
-	}
+	identity := func(p string) string { return canonicalProvider(p, byPrefix) }
 	hidden := map[string]map[string]bool{}
 	for provider, list := range raw {
 		key := identity(provider)
@@ -559,22 +633,44 @@ func (m *Manager) hiddenModels(ctx context.Context, t Target, nodes []Node, rele
 
 // judgeCombos adds one finding per combo: its first target and the state of
 // that target's connections, or why it is undetermined or invalid.
-func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conns []connection, fresh map[string]string, add func(check, subject, detail string, fails bool)) {
+// The release-specific rules apply only when the gateway reports it serves
+// that release (runningVersion); otherwise they take their conservative
+// branch. settings is
+// GET /api/settings, nil when it failed. catalogErr is set when the node or
+// model catalog could not be read, which leaves no prefix or model to match.
+func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conns []connection, fresh map[string]string, settings map[string]any, catalogErr error, add func(check, subject, detail string, fails bool)) {
 	add("combo", "", comboClaim, false)
-	hidden := m.hiddenModels(ctx, t, routes.Nodes, t.Entry.Version)
+	if catalogErr != nil {
+		for _, c := range routes.Combos {
+			add("combo", c.label(), "first target undetermined: the gateway's node and model catalog could not be read (see the routes finding)", false)
+		}
+		return
+	}
+	// The release the server reports, not the configured pin: a remote or
+	// mismatched installation may run another one.
+	release, _ := m.runningVersion(ctx, t)
+	hidden := m.hiddenModels(ctx, t, routes.Nodes, release)
 	served := map[string]bool{}
 	for _, id := range routes.Models {
 		served[id] = true
 	}
-	listed := func(model string) bool { return served[model] }
 	byPrefix := map[string]string{}
 	for _, n := range routes.Nodes {
 		if n.Prefix != "" {
 			byPrefix[n.Prefix] = n.ID
 		}
 	}
+	defaults, _ := settings["comboDefaults"].(map[string]any)
+	env := comboEnv{
+		hidden:       hidden,
+		listed:       func(model string) bool { return served[model] },
+		release:      release,
+		canon:        func(p string) string { return canonicalProvider(p, byPrefix) },
+		defaults:     defaults,
+		defaultsRead: settings != nil,
+	}
 	for _, c := range routes.Combos {
-		r := resolveComboFirst(c, routes.Combos, hidden, listed, t.Entry.Version)
+		r := resolveComboFirst(c, routes.Combos, env)
 		switch r.outcome {
 		case comboUndetermined:
 			add("combo", c.label(), "first target undetermined: "+r.reason, false)
@@ -583,28 +679,33 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), "invalid for chat: "+r.reason+". Fix its steps in OmniRoute", true)
 			continue
 		}
-		provider := r.step.provider
-		if id := byPrefix[provider]; id != "" {
-			provider = id
-		}
+		// The connection inventory names canonical provider ids, so the step's
+		// prefix or alias is resolved first; the catalog's own owner wins.
+		provider := env.canon(r.step.provider)
 		if full := routes.aliases[r.step.model]; full != "" && routes.providers[full] != "" {
 			provider = routes.providers[full]
 		} else if p := routes.providers[r.step.model]; p != "" {
 			provider = p
 		}
-		var bad, judged []string
+		var bad, unsettled, judged []string
 		for _, conn := range conns {
 			if conn.Provider != provider || len(r.step.pins) > 0 && !slices.Contains(r.step.pins, conn.ID) {
 				continue
 			}
 			judged = append(judged, conn.ID)
 			// --test results replace stored status; stored status is evidence
-			// of failure only, never of a pass.
+			// of failure only, never of a pass. A test that was refused, was
+			// unavailable or errored settles nothing, so stored status still
+			// counts for it.
 			if f, tested := fresh[conn.ID]; tested && conn.Active && !conn.Malformed {
-				if f == "failed" {
+				switch f {
+				case "failed":
 					bad = append(bad, conn.ID+" failed its fresh test")
+					continue
+				case "ok":
+					continue
 				}
-				continue
+				unsettled = append(unsettled, conn.ID)
 			}
 			switch {
 			case conn.Malformed:
@@ -621,6 +722,8 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), first+" has no connection in the gateway inventory. Add a connection for "+provider+" in OmniRoute or change the combo", true)
 		case len(bad) > 0:
 			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". Fix the connection, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command", true)
+		case len(unsettled) > 0:
+			add("combo", c.label(), first+": the fresh test of connection "+strings.Join(unsettled, ", ")+" did not establish its health (see the tests finding)", false)
 		default:
 			add("combo", c.label(), first+": no failing or inactive connection", false)
 		}

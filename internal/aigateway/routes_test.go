@@ -277,7 +277,15 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			combos := read("combos.json")
 			// 3.8.55 recomputes hiddenMembers on every GET
 			// (chunks/92185.js); "derive-hidden" mimics that.
-			if _, err := os.Stat(filepath.Join(dir, "derive-hidden")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "derive-hidden")); err != nil {
+				// The stored bytes as-is: re-encoding a map would sort keys
+				// that OmniRoute reads in stored order (compositeTiers.tiers).
+				if raw, err := os.ReadFile(filepath.Join(dir, "combos.json")); err == nil {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"combos":%s}`, raw)
+					return
+				}
+			} else {
 				list, _ := combos.([]any)
 				for _, c := range list {
 					m := c.(map[string]any)
@@ -343,6 +351,12 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			emit(map[string]any{"ok": true})
 		case r.Method == "GET" && path == "/api/models":
+			// "models-status" fails the catalog read with that status.
+			if code, err := os.ReadFile(filepath.Join(dir, "models-status")); err == nil {
+				n, _ := strconv.Atoi(strings.TrimSpace(string(code)))
+				w.WriteHeader(n)
+				return
+			}
 			emit(map[string]any{"models": read("models.json")})
 		case r.Method == "GET" && path == "/api/cli/tokens":
 			// 3.8.55 reserves this route for the admin scope.

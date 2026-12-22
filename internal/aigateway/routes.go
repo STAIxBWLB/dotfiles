@@ -41,6 +41,9 @@ type Combo struct {
 	Name    string   `json:"name,omitempty"`
 	Targets []string `json:"targets"`
 	raw     map[string]any
+	// tierKeys are config.compositeTiers.tiers keys in JavaScript
+	// Object.entries order, which a Go map does not keep.
+	tierKeys []string
 }
 
 // Routes is the dot.ai.gateway.routes/v1 report.
@@ -90,38 +93,46 @@ const maxResponse = 8 << 20
 // api sends one management request to the gateway origin with the token from
 // token_env and decodes the JSON response. It never runs the OmniRoute CLI.
 func (m *Manager) api(ctx context.Context, t Target, method, path string, body any) (any, error) {
-	return m.request(ctx, t, method, path, body, false)
+	v, _, err := m.requestData(ctx, t, method, path, body, false)
+	return v, err
+}
+
+func (m *Manager) request(ctx context.Context, t Target, method, path string, body any, discard bool) (any, error) {
+	v, _, err := m.requestData(ctx, t, method, path, body, discard)
+	return v, err
 }
 
 // request sends one management request. With discard it checks only the
 // status and closes the body unread, for probes whose content dot must not
 // see or print.
-func (m *Manager) request(ctx context.Context, t Target, method, path string, body any, discard bool) (any, error) {
+// requestData also returns the response bytes, for readers that need what
+// a decoded map loses, such as key order.
+func (m *Manager) requestData(ctx context.Context, t Target, method, path string, body any, discard bool) (any, []byte, error) {
 	if t.Entry.TokenEnv == "" {
-		return nil, fmt.Errorf("gateway %s has no token_env. Set ai.gateways.%s.token_env to the variable holding a scoped OmniRoute token", t.Name, t.Name)
+		return nil, nil, fmt.Errorf("gateway %s has no token_env. Set ai.gateways.%s.token_env to the variable holding a scoped OmniRoute token", t.Name, t.Name)
 	}
 	token := os.Getenv(t.Entry.TokenEnv)
 	if err := scopedToken(t.Entry.TokenEnv, token); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	origin, err := gatewayOrigin(t.Entry.URL)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := tokenTransportAllowed(t); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		reader = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, origin+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("invalid gateway request %s %s. Check the ID and retry", method, pathOnly(path))
+		return nil, nil, fmt.Errorf("invalid gateway request %s %s. Check the ID and retry", method, pathOnly(path))
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -135,9 +146,9 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("gateway request %s %s failed to connect. Check that the gateway at %s is reachable", method, pathOnly(path), origin)
+		return nil, nil, fmt.Errorf("gateway request %s %s failed to connect. Check that the gateway at %s is reachable", method, pathOnly(path), origin)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
@@ -150,23 +161,23 @@ func (m *Manager) request(ctx context.Context, t Target, method, path string, bo
 		case res.StatusCode == http.StatusNotFound:
 			hint = "Check the ID with dot ai gateway routes"
 		}
-		return nil, &HTTPError{Method: method, Path: pathOnly(path), Status: res.StatusCode, hint: hint}
+		return nil, nil, &HTTPError{Method: method, Path: pathOnly(path), Status: res.StatusCode, hint: hint}
 	}
 	if discard {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var v any
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil || len(data) > maxResponse {
-		return nil, fmt.Errorf("gateway response to %s %s is unreadable or larger than 8 MiB. Check the gateway and retry", method, pathOnly(path))
+		return nil, nil, fmt.Errorf("gateway response to %s %s is unreadable or larger than 8 MiB. Check the gateway and retry", method, pathOnly(path))
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return map[string]any{}, nil
+		return map[string]any{}, data, nil
 	}
 	if json.Unmarshal(data, &v) != nil {
-		return nil, fmt.Errorf("gateway response to %s %s is not JSON. Check the gateway version and retry", method, pathOnly(path))
+		return nil, nil, fmt.Errorf("gateway response to %s %s is not JSON. Check the gateway version and retry", method, pathOnly(path))
 	}
-	return v, nil
+	return v, data, nil
 }
 
 // Preflight validates the transport and, when token_env is set, that the
@@ -499,7 +510,7 @@ func (m *Manager) nodesWithConns(ctx context.Context, t Target) ([]Node, []conne
 }
 
 func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
-	v, err := m.api(ctx, t, http.MethodGet, "/api/combos", nil)
+	v, data, err := m.requestData(ctx, t, http.MethodGet, "/api/combos", nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -507,9 +518,11 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	if err != nil {
 		return nil, err
 	}
+	tiers := tierKeysByRow(data, len(rows))
 	var combos []Combo
-	for _, row := range rows {
+	for i, row := range rows {
 		if c := comboFrom(row); c.ID != "" {
+			c.tierKeys = tiers[i]
 			combos = append(combos, c)
 		}
 	}

@@ -99,7 +99,13 @@ func TestComboFirstCompositeTiers(t *testing.T) {
 		{"default tier set", `{"defaultTier":"slow","tiers":{"fast":{"stepId":"a"},"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
 		{"keys with spaces", `{"defaultTier":" slow ","tiers":{" fast ":{"stepId":" a "}," slow ":{"stepId":" b "}}}`, secondFails, true, false, "g2/qwen"},
 		{"default step fails while array first passes", `{"defaultTier":"slow","tiers":{"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
-		{"default tier missing", `{"defaultTier":"gone","tiers":{"fast":{"stepId":"a"},"slow":{"stepId":"b"}}}`, okConns, false, true, ""},
+		// The other tiers follow the stored key order, not the array order.
+		{"default tier missing", `{"defaultTier":"gone","tiers":{"slow":{"stepId":"b"},"fast":{"stepId":"a"}}}`, secondFails, true, false, "g2/qwen"},
+		{"default step missing, stored order", `{"defaultTier":"fast","tiers":{"fast":{"stepId":"gone"},"slow":{"stepId":"b"},"other":{"stepId":"a"}}}`, secondFails, true, false, "g2/qwen"},
+		// Object.entries puts array-index keys first, in numeric order.
+		{"index keys first", `{"defaultTier":"gone","tiers":{"z":{"stepId":"a"},"10":{"stepId":"a"},"2":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
+		// A repeated trimmed name keeps its first position and last value.
+		{"trimmed names alike", `{"defaultTier":"gone","tiers":{"t":{"stepId":"a"},"u":{"stepId":"a"}," t ":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
 		{"default tier missing, one tier", `{"defaultTier":"gone","tiers":{"slow":{"stepId":"b"}}}`, secondFails, true, false, "g2/qwen"},
 		{"empty tier", `{"defaultTier":"slow","tiers":{"slow":{"stepId":"  "}}}`, firstFails, true, false, "g1/qwen"},
 	}
@@ -152,7 +158,8 @@ func TestComboFirstMediaCatalogRule(t *testing.T) {
 	f := func(combos, conns, version string) Finding {
 		t.Helper()
 		fx := newRouteFixture(t, "linux")
-		fx.t.Entry.Version = version
+		// The release the server reports decides, not the pin.
+		put(t, filepath.Join(fx.dir, "running-version"), version, 0600)
 		put(t, filepath.Join(fx.dir, "combos.json"), combos, 0600)
 		put(t, filepath.Join(fx.dir, "connections.json"), conns, 0600)
 		x, ok := comboFinding(fx.m.Checks(context.Background(), fx.t, DoctorInput{}), "x")
@@ -230,5 +237,116 @@ func TestHiddenLookupReleaseAndNodeRules(t *testing.T) {
 		if hidden != c.hidden || unknown != c.unknown {
 			t.Errorf("%s %s/%s = hidden %t unknown %t, want %t %t", c.release, c.provider, c.model, hidden, unknown, c.hidden, c.unknown)
 		}
+	}
+}
+
+// An unlisted step given by a provider alias is matched to the provider's
+// connections by its id (bugs:provider-alias-connection).
+func TestComboFirstAliasStepFindsItsConnections(t *testing.T) {
+	x := comboCase(t, `[{"id":"c","name":"x","models":["ds/v3"]}]`, deepseekConns, nil)
+	if x.Fails || !strings.Contains(x.Detail, "no failing or inactive connection") {
+		t.Fatalf("ds/v3 is judged by the deepseek connections: %+v", x)
+	}
+}
+
+// The media guard checks the canonical provider id (bugs:media-provider-alias).
+func TestComboFirstMediaAliasUndetermined(t *testing.T) {
+	alias := ""
+	for a, id := range providerAliasIDs {
+		if id == "codex" && !mediaCatalogProviders[a] {
+			alias = a
+		}
+	}
+	if alias == "" || !mediaCatalogProviders["codex"] {
+		t.Fatal("the fixture needs a codex alias missing from the media list")
+	}
+	x := comboCase(t, `[{"id":"c","name":"x","models":["`+alias+`/unlisted","g2/qwen"]}]`, secondFails, nil)
+	if x.Fails || !strings.Contains(x.Detail, "undetermined") {
+		t.Fatalf("an unlisted step on a media provider's alias is undetermined: %+v", x)
+	}
+}
+
+// A pinned step's generated id includes the pin (bugs:pinned-step-generated-id).
+func TestComboFirstPinnedStepID(t *testing.T) {
+	combos := `[{"id":"c","name":"x","models":[{"model":"g1/qwen"},{"model":"g2/qwen","connectionId":"conn2"}],` +
+		`"config":{"compositeTiers":{"defaultTier":"d","tiers":{"d":{"stepId":"x-model-2-g2-qwen-conn2"}}}}}]`
+	if x := comboCase(t, combos, secondFails, nil); !x.Fails || !strings.Contains(x.Detail, "g2/qwen") {
+		t.Fatalf("the default tier names the pinned step by its generated id: %+v", x)
+	}
+}
+
+// An object step whose model is a wildcard is a wildcard (bugs:object-wildcard).
+func TestComboFirstObjectWildcard(t *testing.T) {
+	if x := comboCase(t, `[{"id":"c","name":"x","models":[{"model":"g1/*"}]}]`, firstFails, nil); x.Fails || !strings.Contains(x.Detail, "wildcard") {
+		t.Fatalf("an object wildcard is undetermined like the string form: %+v", x)
+	}
+}
+
+// Without the model catalog no prefix maps to a node, so combos are
+// undetermined rather than missing a connection (bugs:partial-catalog-verdict).
+func TestComboFirstCatalogFailureUndetermined(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
+	put(t, filepath.Join(f.dir, "models-status"), "500", 0600)
+	got := f.m.Checks(context.Background(), f.t, DoctorInput{})
+	x, ok := comboFinding(got, "x")
+	if !ok || x.Fails || !strings.Contains(x.Detail, "undetermined") || !slices.ContainsFunc(got, func(f Finding) bool { return f.Check == "routes" && f.Fails }) {
+		t.Fatalf("a catalog failure leaves combos undetermined and keeps the routes failure: %+v", got)
+	}
+}
+
+// The release rules follow what the server reports, not the pin
+// (bugs:release-pin-as-runtime).
+func TestComboFirstReleaseFromServer(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	f.t.Entry.Version = "3.8.55"
+	put(t, filepath.Join(f.dir, "running-version"), "3.9.0", 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["gpu2/unlisted"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), secondFails, 0600)
+	x, _ := comboFinding(f.m.Checks(context.Background(), f.t, DoctorInput{}), "x")
+	if x.Fails || !strings.Contains(x.Detail, "undetermined") {
+		t.Fatalf("a server on another release than the pin gets the conservative rule: %+v", x)
+	}
+}
+
+// Execute mode runs a nested combo with its own strategy, and the global
+// default can set it (bugs:execute-mode-child-strategy).
+func TestComboFirstNestedExecuteMode(t *testing.T) {
+	nested := `{"id":"d","name":"inner","strategy":"round-robin","models":["g1/qwen","g2/qwen"]}`
+	if x := comboCase(t, `[{"id":"c","name":"x","config":{"nestedComboMode":"execute"},"models":["inner"]},`+nested+`]`, okConns, nil); x.Fails || !strings.Contains(x.Detail, "own strategy") {
+		t.Fatalf("an execute-mode child is undetermined: %+v", x)
+	}
+	x := comboCase(t, `[{"id":"c","name":"x","models":["inner"]},`+nested+`]`, okConns, func(dir string) {
+		put(t, filepath.Join(dir, "settings.json"), `{"comboDefaults":{"nestedComboMode":"execute"}}`, 0600)
+	})
+	if x.Fails || !strings.Contains(x.Detail, "own strategy") {
+		t.Fatalf("the global default execute mode applies: %+v", x)
+	}
+}
+
+// A fresh test that settled nothing is not reported as health
+// (bugs:inconclusive-fresh-results).
+func TestComboFirstInconclusiveFreshTest(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "connections.json"), firstFails, 0600)
+	var got []Finding
+	add := func(check, subject, detail string, fails bool) {
+		got = append(got, Finding{check, subject, detail, fails})
+	}
+	routes, _ := f.m.Routes(context.Background(), f.t)
+	conns, _ := f.m.connections(context.Background(), f.t)
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable"}, map[string]any{}, nil, add)
+	x, _ := comboFinding(got, "x")
+	if !x.Fails || !strings.Contains(x.Detail, "stored status error") {
+		t.Fatalf("an unavailable test leaves the stored error in force: %+v", x)
+	}
+	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
+	conns, _ = f.m.connections(context.Background(), f.t)
+	got = nil
+	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "refused"}, map[string]any{}, nil, add)
+	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
+		t.Fatalf("a refused test does not read as health: %+v", x)
 	}
 }

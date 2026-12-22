@@ -269,7 +269,8 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 	}
 	if len(routes.Combos) > 0 {
-		m.judgeCombos(ctx, t, routes, conns, fresh, add)
+		// Combos survive only a catalog read failure (Routes keeps them).
+		m.judgeCombos(ctx, t, routes, conns, fresh, settings, err, add)
 	}
 	if err != nil {
 		add("routes", "", err.Error(), true)

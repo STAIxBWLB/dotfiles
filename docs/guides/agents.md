@@ -600,12 +600,17 @@ problem. Both commands use stored connection results by default.
   A `banned` status counts as failing.
 - Each combo is judged by the target OmniRoute would try first for a fresh
   text chat request with no session, tags or cache history and with the
-  provider healthy. Doctor fails when that target's connection is failing or
+  provider healthy. What OmniRoute decides from request or runtime history
+  is outside that claim: an open circuit breaker, its model availability
+  pre-screen, session continuity, prompt-cache affinity and task-aware
+  ordering. Doctor fails when that target's connection is failing or
   inactive, when it has no connection, or when OmniRoute would reject the
   combo. A combo whose first target depends on what doctor cannot read is
-  reported as undetermined and does not change the result: an active
-  schedule, a strategy other than priority, a model that may be media-only
-  or hidden through a model alias, or an unreadable hidden-model list.
+  reported as undetermined and does not change the result: a schedule, a
+  strategy other than priority or context-relay, a provider wildcard, a
+  nested combo run in execute mode, a model that may be media-only or hidden
+  through a model alias, or a hidden-model list, settings or model catalog
+  that could not be read.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
