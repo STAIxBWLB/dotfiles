@@ -738,6 +738,11 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 	if now, ok := comboByID(fresh, combo.ID); !ok || !reflect.DeepEqual(now.raw, combo.raw) {
 		return res, fmt.Errorf("combo %s changed while dot was preparing the update. Rerun the command to use its current steps", key)
 	}
+	// Another combo may have changed since the first check: one a target
+	// refers to, or an on-premises combo that now reaches this one.
+	if err := m.onpremGuard(ctx, t, fresh, combo, models); err != nil {
+		return res, err
+	}
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/combos/"+url.PathEscape(combo.ID), map[string]any{"models": models}); err != nil {
 		return res, mutationError(err, res.Snapshot)
 	}

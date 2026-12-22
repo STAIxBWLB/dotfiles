@@ -40,6 +40,13 @@ type onpremJudge struct {
 	nodes  []Node
 	conns  []connection
 	combos []Combo
+	// proven names the combos that passed in this evaluation, so a combo that
+	// several steps reach is read once.
+	proven map[string]bool
+}
+
+func newOnpremJudge(nodes []Node, conns []connection, combos []Combo) onpremJudge {
+	return onpremJudge{nodes, conns, combos, map[string]bool{}}
 }
 
 // combo judges the steps of the combo called name. path holds the combos that
@@ -54,6 +61,9 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 	path = append(slices.Clone(path), name)
 	for _, step := range steps {
 		if ref, ok := j.reference(step); ok {
+			if j.proven[ref] {
+				continue
+			}
 			found := false
 			for _, c := range j.combos {
 				if c.Name != ref {
@@ -67,6 +77,7 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 			if !found {
 				return &stepProblem{target: "combo:" + ref, why: "the gateway has no such combo"}
 			}
+			j.proven[ref] = true
 			continue
 		}
 		if p := j.model(step); p != nil {
@@ -77,8 +88,10 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 }
 
 // reference reads a step as a reference to another combo: a combo-ref step, or
-// a bare name of an existing combo in a step that names neither a kind nor a
-// provider (src/lib/combos/steps.ts normalizeComboStep).
+// the name of an existing combo in a step that names neither a kind nor a
+// provider (src/lib/combos/steps.ts normalizeComboStep). A combo name may hold
+// a slash. In a string step the combo name comes first; in an object the part
+// before the slash counts as a provider.
 func (j onpremJudge) reference(step any) (string, bool) {
 	name, _ := step.(string)
 	if row, ok := step.(map[string]any); ok {
@@ -88,11 +101,13 @@ func (j onpremJudge) reference(step any) (string, bool) {
 		if row["kind"] != nil || row["providerId"] != nil || row["provider"] != nil {
 			return "", false
 		}
-		name = trimmed(row, "model")
+		if name = trimmed(row, "model"); strings.Contains(name, "/") {
+			return "", false
+		}
 	}
 	name = strings.TrimSpace(name)
 	known := slices.ContainsFunc(j.combos, func(c Combo) bool { return c.Name == name })
-	return name, known && name != "" && !strings.Contains(name, "/")
+	return name, known && name != ""
 }
 
 // model accepts <node>/<model> only, where <node> has one reading and every
@@ -172,10 +187,13 @@ func (j onpremJudge) node(name string) (string, string) {
 			continue
 		}
 		// getModelInfo looks up nodes of these two types only.
-		if n.kind != "" && n.kind != "openai-compatible" && n.kind != "anthropic-compatible" {
-			return "", "node " + id + " has type " + n.kind + ", which OmniRoute does not match by prefix"
+		switch n.kind {
+		case "openai-compatible", "anthropic-compatible":
+			return id, ""
+		case "":
+			return "", "the gateway reports no type for node " + id
 		}
-		return id, ""
+		return "", "node " + id + " has type " + n.kind + ", which OmniRoute does not match by prefix"
 	}
 	return "", "provider " + name + " is built into OmniRoute and is no node"
 }
@@ -188,7 +206,7 @@ func guarded(onprem []string, c Combo) bool {
 // not accept.
 func onpremFindings(entry config.GatewayConfig, r Routes) []Finding {
 	var out []Finding
-	j := onpremJudge{r.Nodes, r.conns, r.Combos}
+	j := newOnpremJudge(r.Nodes, r.conns, r.Combos)
 	for _, c := range r.Combos {
 		if !guarded(entry.OnpremCombos, c) {
 			continue
@@ -238,7 +256,7 @@ func (m *Manager) onpremGuard(ctx context.Context, t Target, combos []Combo, com
 	if err != nil {
 		return err
 	}
-	if p := (onpremJudge{nodes, conns, combos}).combo(combo.Name, models, nil); p != nil {
+	if p := newOnpremJudge(nodes, conns, combos).combo(combo.Name, models, nil); p != nil {
 		return fmt.Errorf("combo %s was not changed: %s, and combo %s is in onprem_combos. %s", combo.label(), p, guard, p.next())
 	}
 	return nil

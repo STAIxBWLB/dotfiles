@@ -574,7 +574,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			continue
 		}
 		provider := r.provider
-		var bad, unsettled, judged []string
+		var bad, unsettled, judged, spent []string
 		for _, conn := range conns {
 			// Every connection of the provider is judged; pinned steps are
 			// undetermined by presence (spec #699).
@@ -582,6 +582,16 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 				continue
 			}
 			judged = append(judged, conn.ID)
+			// An active connection out of credits is reported, not failed
+			// (spec #665), so neither its failed test nor its stored status
+			// counts here.
+			if conn.noCredit {
+				spent = append(spent, conn.ID)
+				if f := fresh[conn.ID]; fresh != nil && f != "failed" && f != "ok" {
+					unsettled = append(unsettled, conn.ID)
+				}
+				continue
+			}
 			// --test results replace stored status; stored status is evidence
 			// of failure only, never of a pass. A skipped test settles
 			// nothing, and Checks ignores the stored status it leaves in
@@ -611,6 +621,9 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			}
 		}
 		first := "first target " + r.step.model + " (step " + r.step.id + ")"
+		if len(spent) > 0 {
+			first += ", out of credits on connection " + strings.Join(spent, ", ")
+		}
 		switch {
 		case len(judged) == 0:
 			detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
@@ -622,6 +635,8 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". "+next, true)
 		case len(unsettled) > 0:
 			add("combo", c.label(), first+": the fresh tests did not establish the health of connection "+strings.Join(unsettled, ", ")+" (see the tests finding)", false)
+		case len(spent) > 0:
+			add("combo", c.label(), first+": no other problem with its connections", false)
 		default:
 			add("combo", c.label(), first+": no failing or inactive connection", false)
 		}

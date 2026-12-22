@@ -341,6 +341,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 			emit(map[string]any{"combos": combos})
+			// "combos-next.json" is another writer's edit after this read.
+			if next, err := os.ReadFile(filepath.Join(dir, "combos-next.json")); err == nil {
+				os.Remove(filepath.Join(dir, "combos-next.json"))
+				os.WriteFile(filepath.Join(dir, "combos.json"), next, 0600)
+			}
 		case r.Method == "GET" && (path == "/api/system/version" || path == "/api/monitoring/health"):
 			// 3.8.55 refuses a scoped token on /api/system/version;
 			// "system-version-refused" mimics that.

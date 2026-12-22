@@ -25,6 +25,11 @@ func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, 
 	put(t, filepath.Join(f.dir, "connections.json"), conns, 0600)
 	put(t, filepath.Join(f.dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
 	put(t, filepath.Join(f.home, "key"), providerSecret+"\n", 0600)
+	nodes := load(t, filepath.Join(f.dir, "nodes.json"))
+	for _, id := range []string{"gpu1", "gpu2"} {
+		nodes = strings.Replace(nodes, `"id":"`+id+`"`, `"id":"`+id+`","type":"openai-compatible"`, 1)
+	}
+	put(t, filepath.Join(f.dir, "nodes.json"), nodes, 0600)
 	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
 	loopback := true
 	u, err := url.Parse(f.t.Entry.URL)

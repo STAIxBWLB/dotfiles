@@ -237,7 +237,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	}
 	// Stored connection state is current status, never a passed test. A
 	// connection --test just tested is reported by its fresh result above.
-	for _, c := range conns {
+	for i, c := range conns {
 		if c.ID == "" {
 			continue
 		}
@@ -266,6 +266,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			continue
 		}
 		if outOfCredit && c.Active {
+			conns[i].noCredit = true
 			add("connection", c.ID, creditDetail(c.ID, c.Provider), false)
 		}
 		// A fresh result replaces the stored status, but never hides a

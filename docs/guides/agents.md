@@ -642,8 +642,8 @@ problem. Both commands use stored connection results by default.
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
 - An active Anthropic or OpenAI connection that is out of credits is
-  reported for information. An inactive one fails doctor. A passing test
-  does not prove that credits remain.
+  reported for information, also when a combo tries it first. An inactive
+  one fails doctor. A passing test does not prove that credits remain.
 - A configured provider that is missing from the gateway, a subscription
   login, or a target in an `onprem_combos` combo that is not proven to be
   on-premises fails doctor. So does a provider without `shared: true` when

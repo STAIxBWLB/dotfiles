@@ -2,8 +2,10 @@ package aigateway
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestComboSetRefusesCloudTargetOnPrem(t *testing.T) {
@@ -139,5 +141,97 @@ func TestComboSetOnPremWithAliasesAndStripping(t *testing.T) {
 		if (err == nil) != ok || strings.Contains(f.requests(t), "PATCH") != ok || strings.Contains(f.requests(t), "/alias") {
 			t.Errorf("%s: want accepted %v, got %v\n%s", target, ok, err, f.requests(t))
 		}
+	}
+}
+
+// A string step that equals a combo name is a reference, also with a slash.
+func TestOnPremGuardFollowsSlashReferences(t *testing.T) {
+	for _, tc := range []struct{ name, inner, step, want string }{
+		{"string to a cloud combo", `"openai/gpt-4o"`, `"g1/chat"`, "served by the cloud provider openai"},
+		{"string to a proven combo", `"g2/qwen"`, `"g1/chat"`, ""},
+		{"object is a model", `"openai/gpt-4o"`, `{"model":"g1/chat"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen",`+tc.step+`]},{"id":"c2","name":"g1/chat","models":[`+tc.inner+`]}]`, 0600)
+			got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			if (len(got) != 0) != (tc.want != "") || len(got) > 0 && !strings.Contains(got[0].Detail, tc.want) {
+				t.Errorf("doctor: want %q, got %+v", tc.want, got)
+			}
+			_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/chat"}, true)
+			if (err != nil) != (tc.want != "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("combo set: want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// Only a node that states one of the two compatible types proves a route.
+func TestOnPremGuardNeedsNodeType(t *testing.T) {
+	for typ, ok := range map[string]bool{`"type":"openai-compatible",`: true, "": false, `"type":"",`: false, `"type":7,`: false, `"type":null,`: false} {
+		for _, target := range []string{"g1/qwen", "gpu1/qwen"} {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"gpu1",`+typ+`"prefix":"g1"}]`, 0600)
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["`+target+`"]}]`, 0600)
+			if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); (len(got) == 0) != ok {
+				t.Errorf("doctor, %s with %q: %+v", target, typ, got)
+			}
+			if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{target}, false); (err == nil) != ok || strings.Contains(f.requests(t), "PATCH") != ok {
+				t.Errorf("combo set, %s with %q: %v", target, typ, err)
+			}
+		}
+	}
+}
+
+// The guard reads the combos again before the write, so an edit made after
+// the first check counts.
+func TestOnPremGuardUsesFreshCombos(t *testing.T) {
+	const (
+		coding = `{"id":"c1","name":"coding","models":["g1/qwen"]}`
+		inner  = `{"id":"c2","name":"inner","models":["g1/qwen"]}`
+	)
+	for _, tc := range []struct{ name, key, target, next string }{
+		{"the target turned to the cloud", "coding", "combo:inner", `[` + coding + `,{"id":"c2","name":"inner","models":["openai/gpt-4o"]}]`},
+		{"the combo became reachable", "inner", "openai/gpt-4o", `[{"id":"c1","name":"coding","models":["g1/qwen","inner"]},` + inner + `]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[`+coding+`,`+inner+`]`, 0600)
+			put(t, filepath.Join(f.dir, "combos-next.json"), tc.next, 0600)
+			_, err := f.m.ComboSet(t.Context(), f.t, tc.key, []string{tc.target}, false)
+			if err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+				t.Errorf("want a refusal without a write, got %v", err)
+			}
+		})
+	}
+}
+
+// A combo that many steps reach is judged once.
+func TestOnPremGuardSharedReferences(t *testing.T) {
+	var combos []Combo
+	for i := range 60 {
+		next := "c" + strconv.Itoa(i+1)
+		steps := []any{next, next}
+		if i == 59 {
+			steps = []any{"g1/qwen"}
+		}
+		combos = append(combos, Combo{Name: "c" + strconv.Itoa(i), raw: map[string]any{"models": steps}})
+	}
+	done := make(chan *stepProblem, 1)
+	go func() {
+		done <- newOnpremJudge([]Node{{ID: "gpu1", Prefix: "g1", kind: "openai-compatible"}}, nil, combos).combo("top", []any{"c0"}, nil)
+	}()
+	select {
+	case p := <-done:
+		if p != nil {
+			t.Fatalf("every combo here is proven: %s", p)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("shared references are expanded again for every path")
 	}
 }

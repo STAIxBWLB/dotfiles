@@ -26,7 +26,11 @@ type providerGateway struct {
 	seen      []string
 	echo      int    // answer a create or rotate with this status and the body
 	testError string // error text of every connection test
-	onTest    func() // runs during a connection test
+	// testErrorID limits testError to one connection.
+	testErrorID string
+	onTest      func() // runs during a connection test
+	combos      []any
+	models      []any
 }
 
 // newProviderGateway serves the fake for the fixture home, with one
@@ -113,9 +117,11 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/provider-nodes":
 		emit(map[string]any{"nodes": []any{}, "total": 0})
 	case r.URL.Path == "/api/combos":
-		emit(map[string]any{"combos": []any{}})
+		emit(map[string]any{"combos": append([]any{}, g.combos...)})
 	case r.URL.Path == "/api/models":
-		emit(map[string]any{"models": []any{}})
+		emit(map[string]any{"models": append([]any{}, g.models...)})
+	case r.URL.Path == "/api/provider-models":
+		emit(map[string]any{"models": []any{}, "hiddenModelsByProvider": map[string]any{}})
 	case r.URL.Path == "/api/cli/tokens":
 		emit(map[string]any{"tokens": []any{}})
 	case r.URL.Path == "/api/settings":
@@ -135,7 +141,7 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 			if row["id"] != id {
 				continue
 			}
-			if g.testError != "" {
+			if g.testError != "" && (g.testErrorID == "" || g.testErrorID == id) {
 				row["testStatus"], row["lastError"] = "error", g.testError
 				emit(map[string]any{"valid": false, "error": g.testError})
 			} else {
@@ -400,5 +406,46 @@ func TestAIGatewayDoctorJudgesConfiguredProviderBind(t *testing.T) {
 	g.configure(t, home, g.url, "          shared: true\n")
 	if out, err := run(); err != nil {
 		t.Fatalf("shared: true must pass: %v %s", err, out)
+	}
+}
+
+// Doctor exits 0 when an active connection only lacks credits, also when a
+// combo starts on it, and 1 for any other failure of that connection.
+func TestAIGatewayDoctorCreditExitCode(t *testing.T) {
+	const credit = "Upstream reports the credit balance is too low for this key"
+	for _, tc := range []struct {
+		name, status, stored, fresh string
+		test                        bool
+		code                        int
+	}{
+		{"stored text", "error", credit, "", false, 0},
+		{"stored exhausted", "credits_exhausted", "", "", false, 0},
+		{"fresh text", "active", "", credit, true, 0},
+		{"exhausted, fresh pass", "credits_exhausted", "", "", true, 0},
+		{"stored other error", "error", "other-upstream", "", false, 1},
+		{"fresh other error", "error", credit, "other-upstream", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newProviderGateway(t, t.TempDir(), "          shared: true\n")
+			g.testError, g.testErrorID = tc.fresh, "a1"
+			g.conns = []map[string]any{
+				{"id": "o1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true, "testStatus": "active"},
+				{"id": "a1", "provider": "anthropic", "name": "claude", "authType": "apikey", "isActive": true, "testStatus": tc.status, "lastError": tc.stored},
+			}
+			g.combos = []any{map[string]any{"id": "c1", "name": "cloud", "strategy": "priority", "models": []any{"anthropic/claude-x"}}}
+			g.models = []any{map[string]any{"provider": "anthropic", "model": "claude-x", "fullModel": "anthropic/claude-x", "available": true}}
+			args := []string{"ai", "gateway", "doctor"}
+			if tc.test {
+				args = append(args, "--test")
+			}
+			out, diag, err := runDotForTest(args...)
+			out += diag
+			if ErrorExitCode(err) != tc.code || !strings.Contains(out, "first target anthropic/claude-x") || strings.Contains(out, "undetermined") {
+				t.Fatalf("want exit %d with a judged combo, got %v: %s", tc.code, err, out)
+			}
+			if strings.Contains(out, credit) || strings.Contains(out, "other-upstream") {
+				t.Fatal("the gateway's error text was printed")
+			}
+		})
 	}
 }

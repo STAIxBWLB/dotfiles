@@ -502,6 +502,9 @@ type connection struct {
 	// lastError is upstream text. It is matched for the credit signals and
 	// never printed, logged or stored.
 	lastError string
+	// noCredit is set by Checks on an active connection it reports as out
+	// of credits.
+	noCredit bool
 }
 
 // activation reads isActive (or is_active) as a JSON boolean.
