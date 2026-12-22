@@ -438,6 +438,60 @@ to measure install, build and test separately inside the container.
 dot remote verify --timings -- 'time make install && time make build && time make test'
 ```
 
+### Reuse SSH connections
+
+A warm `dot remote run` opens several SSH connections: the admission check,
+the sync passes, the run and the cleanup. Set `remote.ssh_reuse: true` in the
+user state to let them share one authenticated connection per destination:
+
+```yaml
+remote:
+  ssh_reuse: true
+```
+
+With it on, every ssh dot starts for remote work, the remote shell rsync uses
+and the ssh `git push` uses for `dot remote verify` carry the same OpenSSH
+options: `ControlMaster=no` and a `ControlPath` in `/tmp/dot-ssh-<uid>/`. On the
+first command for a host dot starts one detached master
+(`ssh -o ControlMaster=yes -o ControlPersist=60s -f -N <host>`) with no pipes
+attached, and every command joins it. Each configured host name gets its own
+socket, named by a hash of that name. Two aliases for the same server never
+share a master, so one alias's commands never run over a connection made
+with another alias's key, proxy or options. The master carries
+`ControlPersist=60s`, so OpenSSH closes it 60 seconds after its last session
+ends. dot checks for a live master (`ssh -O check`) and takes a lock file
+beside the socket around that check and the start, so concurrent `dot`
+processes on this machine share one master per host instead of starting two.
+
+Reuse applies only to commands that change the host: `dot remote status`,
+`dot remote job check`, `dot remote prune` without `--yes`, `--dry-run`
+(`run`, `verify`, `setup`) and `--plan` use ordinary ssh and
+neither create the socket directory nor start or join a master.
+
+- `BatchMode`, host key checking and authentication stay exactly as your SSH
+  configuration sets them. dot adds no trust and does not edit `~/.ssh`.
+- A host whose own SSH configuration already sets `ControlMaster` or
+  `ControlPath` (as `ssh -G` shows) is left to it: dot adds nothing there,
+  so no master nests in yours.
+- When the socket directory cannot be made private to you (another owner,
+  wider permissions, a link) or its socket paths would be too long, dot says
+  so on stderr and uses ordinary ssh.
+- An `RSYNC_RSH` with any ssh option other than `-q` or `-v` (`-p`, `-F`,
+  `-i`, `-C`, `-o` and so on) is left as it is: the master was opened for the
+  plain host, so rsync connects directly with your options.
+- A run with `--port` forwards opens its own connection: a forward opened
+  through a master would outlive the run.
+- When a master cannot start or refuses another session (the server's
+  `MaxSessions`, 10 by default), OpenSSH falls back to a direct connection
+  before the command runs, so parallel commands still run once each.
+- A command is never sent twice. If a multiplexed session fails after the
+  command was dispatched (exit 255), dot reports the failure as it would
+  without reuse; rerun the command after checking the host.
+
+To turn reuse off, remove the setting or set it to `false`. To drop a master
+before it times out, run
+`for s in /tmp/dot-ssh-$(id -u)/*.sock; do ssh -O exit -o ControlPath="$s" x; done`.
+
 ### Cache exclusions and supplemental inputs
 
 For Git checkouts, `run` and `verify --dirty` skip untracked subtrees marked

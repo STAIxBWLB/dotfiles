@@ -105,7 +105,35 @@ func remoteBase(cmd *cobra.Command) (remote.Config, remote.Deps, error) {
 	}
 	deps := remote.DefaultDeps(watchdogRunner(false))
 	deps.In, deps.Out, deps.Err = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+	// Reuse writes the socket directory and starts a master, so read-only
+	// and preview paths never turn it on (REVIEW.md: no service or state
+	// from a read-only or dry-run command).
+	if remoteReuseAllowed(cmd) {
+		if note := deps.EnableSSHReuse(cfg); note != "" {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), note)
+		}
+	}
 	return cfg, deps, nil
+}
+
+// remoteReuseAllowed reports whether cmd may write the ssh socket directory
+// and start a master: not status, job check or a prune listing (no --yes),
+// and not under --dry-run or --plan.
+func remoteReuseAllowed(cmd *cobra.Command) bool {
+	switch cmd.Name() {
+	case "status", "check":
+		return false
+	case "prune":
+		if f := cmd.Flags().Lookup("yes"); f == nil || f.Value.String() != "true" {
+			return false
+		}
+	}
+	for _, flag := range []string{"dry-run", "plan"} {
+		if f := cmd.Flags().Lookup(flag); f != nil && f.Value.String() == "true" {
+			return false
+		}
+	}
+	return true
 }
 
 // remoteIgnore resolves the rules a remote run steps past. It reads only the
