@@ -462,3 +462,19 @@ func TestNodeRowsAcceptBareArray(t *testing.T) {
 		t.Fatalf("a bare node array is a valid collection: %v", err)
 	}
 }
+
+func TestDoctorFailsBannedConnection(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"banned","lastTested":"2026-12-20T10:00:00Z"}]`, 0600)
+	if got := f.m.Checks(context.Background(), f.t, DoctorInput{}); !hasFailing(got, "connection", "conn1", "banned") {
+		t.Fatalf("a banned connection fails doctor: %+v", got)
+	}
+}
+
+func TestLabelShownHidesCredentialsInHostlessURL(t *testing.T) {
+	for _, key := range []string{"http:///user:" + "s3cr3t@host/v1", "https:////u:s3cr3t@h"} {
+		if shown := labelShown(key); strings.Contains(shown, "s3cr3t") {
+			t.Fatalf("%q shown with credentials: %q", key, shown)
+		}
+	}
+}

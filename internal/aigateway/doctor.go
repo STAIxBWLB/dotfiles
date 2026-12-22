@@ -347,8 +347,12 @@ func labelShown(key string) string {
 	if !strings.Contains(trimmed, "://") && !strings.HasPrefix(trimmed, "//") {
 		return key
 	}
-	if shown := redactURL(trimmed); shown != "" {
-		return shown
+	// A URL with no host (http:///user:pass@h) keeps any credentials in
+	// its path, so only a URL with a host is shown.
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
+		if shown := redactURL(trimmed); shown != "" {
+			return shown
+		}
 	}
 	return "(unparseable URL key)"
 }
@@ -372,10 +376,10 @@ func comboByName(combos []Combo, name string) (Combo, bool) {
 }
 
 // failingStatus reports a stored testStatus that marks a connection as
-// failing now (3.8.55 writes error, failed, expired or invalid).
+// failing now (3.8.55 writes error, failed, expired, invalid or banned).
 func failingStatus(status string) bool {
 	switch strings.ToLower(status) {
-	case "error", "failed", "expired", "invalid":
+	case "error", "failed", "expired", "invalid", "banned":
 		return true
 	}
 	return false

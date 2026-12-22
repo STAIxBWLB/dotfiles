@@ -418,3 +418,35 @@ func TestAIGatewayRoutesRefusesUnknownActivation(t *testing.T) {
 		}
 	}
 }
+
+// Spec #665 acceptance: a home with spaces, quotes and a tab never appears
+// inside a printed next step.
+func TestAIGatewayDoctorNextStepsOmitAwkwardHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "it's a \"home\"\twith tab")
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
+	for _, args := range [][]string{{"ai", "gateway", "doctor", "--home", home}, {"ai", "gateway", "doctor", "--home", home, "--json"}} {
+		out, diag, err := runDotForTest(args...)
+		if ErrorExitCode(err) != 1 {
+			t.Fatalf("%v: a failing connection must fail doctor: %v %s %s", args, err, out, diag)
+		}
+		all := out + diag + err.Error()
+		if strings.Contains(all, "it's a") || strings.Contains(all, `\"home\"`) || !strings.Contains(all, "same --gateway, --config and --home") {
+			t.Fatalf("%v: next steps must name flags, never the home path:\n%s", args, all)
+		}
+	}
+}
