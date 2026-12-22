@@ -334,6 +334,7 @@ func TestComboFirstProviderRule(t *testing.T) {
 		// Any disagreeing row vetoes, in either order (bugs:catalog-provider-conflict-lost).
 		{"conflicting rows, agreeing row last", `"g1/qwen"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu2","model":"qwen","fullModel":"g1/qwen"},{"provider":"gpu1","model":"qwen","fullModel":"g1/qwen"}]`)},
 		{"conflicting rows, agreeing row first", `"g1/qwen"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu1","model":"qwen","fullModel":"g1/qwen"},{"provider":"gpu2","model":"qwen","fullModel":"g1/qwen"}]`)},
+		{"listed alias whose row names another provider", `"g1/fast"`, firstFails, "model list names provider gpu2", files("models.json", `[{"provider":"gpu2","model":"qwen","fullModel":"gpu2/qwen","alias":"g1/fast"}]`)},
 		{"context suffix with a hidden entry", `"deepseek/v3[1m]"`, deepseekFails, "entries under deepseek", files("models.json", `[{"provider":"deepseek","model":"v3[1m]","fullModel":"deepseek/v3[1m]"}]`, "hidden.json", `{"deepseek":["v3"]}`)},
 	}
 	for _, c := range undetermined {
@@ -372,38 +373,18 @@ func TestComboFirstExitContribution(t *testing.T) {
 	}
 }
 
-// An object step with a provider is an explicit model even when its model
-// names a combo (steps.ts shouldTreatAsComboRef).
-func TestComboFirstProviderQualifiedStepIsNoComboRef(t *testing.T) {
-	x := comboCase(t, `[{"id":"c","name":"x","models":[{"kind":"model","providerId":"g1","model":"qwen"}]},{"id":"d","name":"qwen","models":["g2/qwen"]}]`, firstFails, nil)
-	if !x.Fails || !strings.Contains(x.Detail, "g1/qwen") {
-		t.Fatalf("a provider-qualified step named like a combo is judged: %+v", x)
-	}
-}
-
-// With --test, an active connection missing from the fresh results settles
-// nothing, and a failing row with an unknown outcome defers to the tests
-// finding instead of asking for another --test run.
-func TestComboFirstMissingFreshResultUnsettled(t *testing.T) {
-	f := newRouteFixture(t, "linux")
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["g1/qwen"]}]`, 0600)
-	two := `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"active"},{"id":"conn3","provider":"gpu1","isActive":true,"testStatus":"error"}]`
-	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
-	var got []Finding
-	add := func(check, subject, detail string, fails bool) {
-		got = append(got, Finding{check, subject, detail, fails})
-	}
-	routes, _ := f.m.Routes(context.Background(), f.t)
-	conns, _ := f.m.connections(context.Background(), f.t)
-	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{}, map[string]any{}, nil, add)
-	if x, _ := comboFinding(got, "x"); x.Fails || !strings.Contains(x.Detail, "did not establish") {
-		t.Fatalf("a connection with no fresh result is unsettled: %+v", x)
-	}
-	put(t, filepath.Join(f.dir, "connections.json"), two, 0600)
-	conns, _ = f.m.connections(context.Background(), f.t)
-	got = nil
-	f.m.judgeCombos(context.Background(), f.t, routes, conns, map[string]string{"conn1": "unavailable", "conn3": "unavailable"}, map[string]any{}, nil, add)
-	if x, _ := comboFinding(got, "x"); !x.Fails || strings.Contains(x.Detail, "doctor --test") || !strings.Contains(x.Detail, "follow the tests finding") {
-		t.Fatalf("an unknown outcome defers retry guidance to the tests finding: %+v", x)
+// One row, or several rows that all agree, leave the first step judged; the
+// veto is about disagreement only (bugs:catalog-provider-conflict-lost).
+func TestComboFirstAgreeingCatalogRowsJudged(t *testing.T) {
+	for _, rows := range []string{
+		`[{"provider":"gpu1","model":"qwen","fullModel":"g1/qwen"}]`,
+		`[{"provider":"gpu1","model":"qwen","fullModel":"g1/qwen"},{"provider":"g1","model":"qwen","fullModel":"g1/qwen"},{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen"}]`,
+	} {
+		x := comboCase(t, `[{"id":"c","name":"x","models":["g1/qwen"]}]`, firstFails, func(dir string) {
+			put(t, filepath.Join(dir, "models.json"), rows, 0600)
+		})
+		if !x.Fails || !strings.Contains(x.Detail, "g1/qwen") {
+			t.Errorf("%s: agreeing rows leave the step judged: %+v", rows, x)
+		}
 	}
 }

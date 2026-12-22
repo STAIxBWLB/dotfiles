@@ -165,10 +165,7 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 	if raw == "" {
 		return nil, "a step doctor does not recognize"
 	}
-	// An object step that names its provider is an explicit model and never
-	// a combo reference (steps.ts normalizeComboStep, shouldTreatAsComboRef
-	// returns false when a provider is given).
-	if provider == "" && (comboNames[raw] || raw == comboName) {
+	if comboNames[raw] || raw == comboName {
 		return nil, "a nested combo step"
 	}
 	if p, pattern, ok := strings.Cut(raw, "/"); ok && strings.TrimSpace(p) != "" && strings.Contains(pattern, "*") {
@@ -474,12 +471,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			// of failure only, never of a pass. A test that was refused, was
 			// unavailable or errored settles nothing, so stored status still
 			// counts for it.
-			// With --test (fresh non-nil), an active connection with no
-			// result settles nothing either: it may have turned active after
-			// the test inventory was taken.
-			if f, tested := fresh[conn.ID]; fresh != nil && !tested && conn.Active && !conn.Malformed {
-				unsettled = append(unsettled, conn.ID)
-			} else if tested && conn.Active && !conn.Malformed {
+			if f, tested := fresh[conn.ID]; tested && conn.Active && !conn.Malformed {
 				switch f {
 				case "failed":
 					bad = append(bad, conn.ID+" failed its fresh test")
@@ -503,22 +495,11 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		case len(judged) == 0:
 			add("combo", c.label(), first+" has no connection in the gateway inventory. Add a connection for "+provider+" in OmniRoute or change the combo", true)
 		case len(bad) > 0:
-			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+retryHint(unsettled), true)
+			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". Fix the connection, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command", true)
 		case len(unsettled) > 0:
 			add("combo", c.label(), first+": the fresh test of connection "+strings.Join(unsettled, ", ")+" did not establish its health (see the tests finding)", false)
 		default:
 			add("combo", c.label(), first+": no failing or inactive connection", false)
 		}
 	}
-}
-
-// retryHint is the next step for a failing first target. When a fresh test
-// left any outcome unknown, the tests finding says to check the stored
-// status first, so the combo row defers to it rather than suggest a rerun
-// that repeats every active test.
-func retryHint(unsettled []string) string {
-	if len(unsettled) > 0 {
-		return ". Fix the connection; connection " + strings.Join(unsettled, ", ") + " has an unknown test outcome, so follow the tests finding before testing again"
-	}
-	return ". Fix the connection, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command"
 }

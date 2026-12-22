@@ -554,6 +554,13 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		prefix[n.ID] = n.Prefix
 	}
 	var ids []string
+	// own records a row's provider under every string that row lists, so a
+	// check reads all of them whatever the row order. It resolves nothing.
+	own := func(id, p string) {
+		if id != "" && p != "" && !slices.Contains(owners[id], p) {
+			owners[id] = append(owners[id], p)
+		}
+	}
 	for _, row := range rows {
 		// A row with available false is still listed; listing is what
 		// routes and doctor report, not availability.
@@ -561,15 +568,14 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 			ids = append(ids, id)
 			if p := str(row, "provider"); p != "" {
 				providers[id] = p
-				if !slices.Contains(owners[id], p) {
-					owners[id] = append(owners[id], p)
-				}
+				own(id, p)
 			}
 		}
 		// A configured alias is listed too; 3.8.55 falls back to the bare
 		// model name, which is not an alias.
 		if alias := str(row, "alias"); alias != "" && alias != str(row, "model") {
 			ids = append(ids, alias)
+			own(alias, str(row, "provider"))
 			if full := str(row, "fullModel", "id"); full != "" {
 				aliases[alias] = full
 			}
@@ -577,6 +583,7 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 		provider, model := str(row, "provider"), str(row, "model")
 		if p := prefix[provider]; p != "" && model != "" {
 			ids = append(ids, p+"/"+model)
+			own(p+"/"+model, provider)
 		}
 	}
 	// /api/models omits manual provider models; read each node's list.
@@ -591,8 +598,10 @@ func (m *Manager) servedModels(ctx context.Context, t Target, nodes []Node) ([]s
 				continue
 			}
 			ids = append(ids, n.ID+"/"+id)
+			own(n.ID+"/"+id, n.ID)
 			if n.Prefix != "" {
 				ids = append(ids, n.Prefix+"/"+id)
+				own(n.Prefix+"/"+id, n.ID)
 			}
 		}
 	}
