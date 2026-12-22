@@ -274,7 +274,11 @@ func poolRefusal(checkout string, reports []poolCandidate) error {
 	return fmt.Errorf("%s; check `dot remote status` and the pool configuration", reason)
 }
 
-func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify bool, timing *Timings) (poolCandidate, error) {
+// previewPool picks the host a run would take now. With busyOK (--plan) and
+// no eligible host, it picks the best busy host instead, so a plan can be
+// saved and waited on while the pool is full; busy hosts passed every image
+// check, so their image resolves.
+func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkout, rel string, verify, busyOK bool, timing *Timings) (poolCandidate, error) {
 	defer timing.begin(phaseLoad)()
 	reports, err := d.poolReports(ctx, cfg, hosts, rel, verify)
 	if err != nil {
@@ -285,6 +289,23 @@ func (d Deps) previewPool(ctx context.Context, cfg Config, hosts []Host, checkou
 	}
 	if ranked := poolRank(reports, verify); len(ranked) > 0 {
 		return ranked[0], nil
+	}
+	if busyOK {
+		var busy []poolCandidate
+		for _, report := range reports {
+			if report.State == "busy" {
+				report.State = "eligible"
+				busy = append(busy, report)
+			}
+		}
+		if ranked := poolRank(busy, verify); len(ranked) > 0 {
+			best := ranked[0]
+			for _, report := range reports {
+				if report.Host == best.Host {
+					return report, nil
+				}
+			}
+		}
 	}
 	return poolCandidate{}, poolRefusal(checkout, reports)
 }

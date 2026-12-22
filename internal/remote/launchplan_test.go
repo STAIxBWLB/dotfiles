@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -562,6 +563,74 @@ func TestRemoteLaunchPlanWithPool(t *testing.T) {
 			}
 			if receipt := readReceipt(); receipt.Host != "alpha" || *receipt.PlanID == plan.PlanID || submissions != 4 {
 				t.Fatalf("receipt did not identify the actual admitted host: %s", f.errOut.String())
+			}
+		})
+	}
+}
+
+// With every pool host busy, --plan prints the best busy host's plan with
+// its busy reason outside plan_id; that plan equals the one with a free slot,
+// and a run expecting it admits once a slot opens.
+func TestPoolPlanWhenEveryHostIsBusy(t *testing.T) {
+	for _, operation := range []string{"run", "verify"} {
+		t.Run(operation, func(t *testing.T) {
+			verify := operation == "verify"
+			var f *runFixture
+			var checkout string
+			if verify {
+				f, checkout = verifyFixture(t)
+			} else {
+				f = newRunFixture(t)
+				checkout = f.checkout
+			}
+			configureFixturePool(f)
+			d := f.deps()
+			if verify {
+				d = f.verifyDeps()
+			}
+			running := 1
+			const payload = "busy-plan-payload"
+			execute := d.Exec
+			var ran []string
+			d.Exec = func(ctx context.Context, argv []string, in io.Reader, out, stderr io.Writer) (int, syscall.Signal, error) {
+				if argv[0] == "ssh" && strings.Contains(argv[len(argv)-1], payload) {
+					ran = append(ran, argv[3])
+					return sshFailureStatus, 0, nil
+				}
+				return execute(ctx, argv, in, out, stderr)
+			}
+			d = fixturePoolProbes(d, func(context.Context, string) string { return poolMetrics(running, false) })
+			invoke := func(options LaunchOptions) error {
+				options.Version = "dev (none)"
+				if verify {
+					return d.Verify(t.Context(), f.cfg, VerifyOptions{Path: checkout, Command: []string{payload}, Launch: options})
+				}
+				return d.Run(t.Context(), f.cfg, RunOptions{Path: checkout, Command: []string{payload}, Launch: options})
+			}
+			plan := func() LaunchPlan {
+				t.Helper()
+				f.out.Reset()
+				if err := invoke(LaunchOptions{Plan: true}); err != nil {
+					t.Fatalf("plan with running=%d: %v", running, err)
+				}
+				var p LaunchPlan
+				if err := json.Unmarshal(f.out.Bytes(), &p); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			busy := plan()
+			if busy.Busy == "" || busy.Host != "alpha" || busy.PlanID == "" {
+				t.Fatalf("a full pool plans its best busy host: %+v", busy)
+			}
+			running = 0
+			free := plan()
+			if free.Busy != "" || free.PlanID != busy.PlanID {
+				t.Fatalf("busy state is outside plan_id: busy %s, free %s (%q)", busy.PlanID, free.PlanID, free.Busy)
+			}
+			var exit *ExitCode
+			if err := invoke(LaunchOptions{Expect: busy.PlanID}); !errors.As(err, &exit) || !slices.Equal(ran, []string{"alpha"}) {
+				t.Fatalf("the saved busy plan admits once a slot opens: %v, ran %v", err, ran)
 			}
 		})
 	}
