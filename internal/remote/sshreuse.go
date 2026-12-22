@@ -99,18 +99,31 @@ func (s *sshReuse) masterArgv(dest string) []string {
 // starting that socket's master serializes and other destinations never
 // wait. Without a lock file the start goes ahead unlocked: the lock
 // prevents a leaked duplicate, never a command.
-func (s *sshReuse) lockDest(dest string) func() {
+func (s *sshReuse) lockDest(ctx context.Context, dest string) (func(), error) {
 	f, err := os.OpenFile(strings.TrimSuffix(s.socket(dest), ".sock")+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return func() {}
+		return func() {}, nil
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return func() {}
-	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
+	for {
+		if err := ctx.Err(); err != nil {
+			f.Close()
+			return nil, err
+		}
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				f.Close()
+			}, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			f.Close()
+			return func() {}, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 }
 
@@ -122,7 +135,7 @@ func (s *sshReuse) checkArgv(dest string) []string {
 // ensure starts dest's master once. false means leave this command alone:
 // the destination multiplexes on its own, or no master could start, so the
 // command runs as ordinary ssh.
-func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
+func (s *sshReuse) ensure(ctx context.Context, dest string) (bool, error) {
 	// One entry per destination: its probe and master start run once, and a
 	// slow destination never holds up another (pool probes run in parallel).
 	s.mu.Lock()
@@ -132,6 +145,8 @@ func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
 		s.ready[dest] = e
 	}
 	s.mu.Unlock()
+	// Cancellation belongs to the waiter, not to later users of this entry.
+	var waitErr error
 	e.once.Do(func() {
 		if s.probe != nil && s.probe(ctx, dest) {
 			return
@@ -144,10 +159,20 @@ func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
 		// Another dot process may start the same master at the same moment.
 		// A file lock per socket serializes check-then-start across
 		// processes, so the loser joins the winner's master.
-		unlock := s.lockDest(dest)
+		unlock, err := s.lockDest(ctx, dest)
+		if err != nil {
+			waitErr = err
+			return
+		}
 		defer unlock()
+		if waitErr = ctx.Err(); waitErr != nil {
+			return
+		}
 		if s.alive != nil && s.alive(ctx, s.checkArgv(dest)) {
 			e.ok = true
+			return
+		}
+		if waitErr = ctx.Err(); waitErr != nil {
 			return
 		}
 		if s.start != nil {
@@ -155,7 +180,7 @@ func (s *sshReuse) ensure(ctx context.Context, dest string) bool {
 		}
 		e.ok = true
 	})
-	return e.ok
+	return e.ok, waitErr
 }
 
 type reuseEntry struct {
@@ -268,7 +293,14 @@ func (s *sshReuse) namesExternal(argv []string) bool {
 func reuseExecer(s *sshReuse, next Execer) Execer {
 	return func(ctx context.Context, argv []string, in io.Reader, out, errOut io.Writer) (int, syscall.Signal, error) {
 		dest := s.destOf(argv)
-		if dest == "" || !s.ensure(ctx, dest) {
+		if dest == "" {
+			return next(ctx, argv, in, out, errOut)
+		}
+		reuse, err := s.ensure(ctx, dest)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !reuse {
 			return next(ctx, argv, in, out, errOut)
 		}
 		// A master at MaxSessions refuses the session before the remote
