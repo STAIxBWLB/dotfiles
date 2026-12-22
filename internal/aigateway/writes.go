@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -186,34 +187,54 @@ func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]
 	return nil, fmt.Errorf("gateway has no node %s. Check the ID with dot ai gateway routes", id)
 }
 
-// TestNode tests the active provider connections of a node, limited to
-// allowed when it is set, with POST /api/providers/{id}/test. The result is
-// ok when every tested connection passes, failed when one reports a failed
-// test, and unavailable when no test ran (no active connection, a skipped
-// test). A refused or failed test request is returned as an error, alongside
-// "failed" when another connection's test failed.
+// TestNode tests active connections, restricted to allowed when non-nil.
 func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []string) (string, error) {
+	result, _, err := m.testNode(ctx, t, id, allowed)
+	return result, err
+}
+
+func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []string) (string, []string, error) {
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return "unavailable", err
+		return "unavailable", nil, err
 	}
 	tested, failed := 0, false
+	var skipped []string
+	covered := make(map[string]bool, len(allowed))
+	for _, cid := range allowed {
+		covered[cid] = false
+	}
 	var reqErr error
 	for _, c := range conns {
-		// A malformed in-scope row makes verification incomplete; it is not
-		// an inactive connection to skip.
-		// It joins reqErr, so a definitive failure elsewhere still wins.
-		if c.Provider == id && c.Malformed && (len(allowed) == 0 || slices.Contains(allowed, c.ID)) {
+		if c.Provider != id || c.ID == "" {
+			continue
+		}
+		if allowed != nil {
+			seen, ok := covered[c.ID]
+			if !ok {
+				if c.Active || c.Malformed {
+					skipped = append(skipped, c.ID)
+				}
+				continue
+			}
+			if seen {
+				continue
+			}
+			covered[c.ID] = true
+		}
+		if c.Malformed {
 			reqErr = errors.Join(reqErr, fmt.Errorf("connection %s has no boolean isActive after the change, so it could not be verified. Check it in OmniRoute and the gateway version", c.ID))
 			continue
 		}
-		if c.Provider != id || !c.Active || c.ID == "" || len(allowed) > 0 && !slices.Contains(allowed, c.ID) {
+		if !c.Active {
+			if allowed != nil {
+				skipped = append(skipped, c.ID)
+			}
 			continue
 		}
 		raw, err := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(c.ID)+"/test", map[string]any{})
 		if err != nil {
-			// Keep testing: a refused request must not hide a definitive
-			// failure from another connection.
+			// Keep a definitive failure even if another test is refused.
 			reqErr = errors.Join(reqErr, err)
 			continue
 		}
@@ -225,22 +246,30 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 			tested++
 			failed = true
 		default:
-			// A reply without a boolean valid is no result: verification is
-			// incomplete, never passed by another connection's ok.
-			if skipped, _ := v["skipped"].(bool); !skipped {
+			if skippedByGateway, _ := v["skipped"].(bool); skippedByGateway {
+				skipped = append(skipped, c.ID)
+			} else {
 				reqErr = errors.Join(reqErr, fmt.Errorf("the test of connection %s returned no result OmniRoute 3.8.55 defines, so it could not be verified. Check the gateway version", c.ID))
 			}
 		}
 	}
+	for cid, seen := range covered {
+		if !seen {
+			skipped = append(skipped, cid)
+		}
+	}
+	slices.Sort(skipped)
+	skipped = slices.Compact(skipped)
 	switch {
 	case failed:
-		return "failed", reqErr
-	case reqErr != nil:
-		return "unavailable", reqErr
-	case tested == 0:
-		return "unavailable", nil
+		return "failed", skipped, reqErr
+	case reqErr != nil || tested == 0:
+		return "unavailable", skipped, reqErr
+	case len(skipped) > 0:
+		return "partial", skipped, nil
+	default:
+		return "ok", nil, nil
 	}
-	return "ok", nil
 }
 
 // testOutcome reads a connection test response. A skipped test, or one with
@@ -396,8 +425,8 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// anything is written so a write-scoped token cannot leave a half-done
 	// change behind.
 	// The decision uses the same rows as the snapshot and the drift check.
-	needsAdmin := false
-	for _, row := range attachedRows(connRows, id) {
+	covered := make([]string, 0) // A non-nil empty set authorizes no tests.
+	for cid, row := range attachedRows(connRows, id) {
 		// The same decoder as the post-PUT test: a malformed activation is
 		// refused before any write, so no change is left half verified.
 		active, ok := activation(row)
@@ -405,10 +434,10 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 			return res, fmt.Errorf("node %s was not changed: connection %s has no boolean isActive. Check it in OmniRoute and the gateway version", id, str(row, "id"))
 		}
 		if active {
-			needsAdmin = true
+			covered = append(covered, cid)
 		}
 	}
-	if !dryRun && needsAdmin {
+	if !dryRun && len(covered) > 0 {
 		if err := m.checkTestScope(ctx, t); err != nil {
 			return res, fmt.Errorf("node %s was not changed: %w", id, err)
 		}
@@ -488,7 +517,11 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	}
 	// A failed test stays in res.Test; a refused test request still fails
 	// the command so automation sees a nonzero exit.
-	res.Test, err = m.TestNode(ctx, t, id, nil)
+	var skipped []string
+	res.Test, skipped, err = m.testNode(ctx, t, id, covered)
+	if len(skipped) > 0 {
+		res.Notes = append(res.Notes, "connection test coverage is incomplete. Skipped: "+strings.Join(skipped, ", "))
+	}
 	if err != nil {
 		return res, fmt.Errorf("node %s was updated (test result: %s), but a connection test could not run: %w. Snapshot %s holds the prior state", id, res.Test, err, res.Snapshot)
 	}
@@ -512,13 +545,17 @@ var (
 // connection, unreadable answer) is ambiguous: OmniRoute 3.8.55 can persist a
 // node before a later step fails, so the operator compares before retrying.
 func mutationError(err error, snapshot string) error {
-	var he *HTTPError
-	if errors.As(err, &he) && he.Status >= 400 && he.Status < 500 {
-		return fmt.Errorf("%w. Nothing was changed; snapshot %s holds the state dot read", err, snapshot)
-	}
 	what := "the request failed"
+	var he *HTTPError
 	if errors.As(err, &he) {
-		what = fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
+		switch {
+		case he.Status >= 400 && he.Status < 500:
+			return fmt.Errorf("%w. Nothing was changed; snapshot %s holds the state dot read", err, snapshot)
+		case he.Status >= 300 && he.Status < 400:
+			return fmt.Errorf("%w. Verify the current state against snapshot %s before retrying", err, snapshot)
+		default:
+			what = fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
+		}
 	}
 	return fmt.Errorf("gateway write result is uncertain: %s, and the change may be partly applied. Compare dot ai gateway routes with snapshot %s before running the command again", what, snapshot)
 }
@@ -842,30 +879,35 @@ func sameExcept(a, b map[string]any, skip ...string) bool {
 
 // ModelAdd adds a manual model entry to a node's provider.
 func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, contextWindow int, dryRun bool) (WriteResult, error) {
-	res := WriteResult{Change: "model-add-" + node + "-" + model, DryRun: dryRun}
+	res := WriteResult{DryRun: dryRun}
 	if err := validID("node", node); err != nil {
-		return res, err
-	}
-	if err := validID("model", model); err != nil {
 		return res, err
 	}
 	if contextWindow < 0 || contextWindow > 1<<53-1 {
 		return res, errors.New("invalid --context. Pass a positive token count")
 	}
-	// 3.8.53 stores a manual model without its node prefix.
+	// Strip a pasted node prefix before validating the bare model ID.
 	nodeBefore, err := m.nodeRaw(ctx, t, node)
-	if raw := nodeBefore; err == nil {
-		if prefix := str(raw, "prefix"); prefix != "" {
-			for strings.HasPrefix(model, prefix+"/") {
-				model = strings.TrimPrefix(model, prefix+"/")
-			}
-			if model == "" {
-				return res, fmt.Errorf("model ID is empty after the node prefix %s/. Pass the model name, e.g. %s/<model>", prefix, prefix)
-			}
-		}
-	} else {
+	if err != nil {
 		return res, err
 	}
+	model = strings.TrimSpace(model)
+	if prefix := str(nodeBefore, "prefix"); prefix != "" {
+		for strings.HasPrefix(model, prefix+"/") {
+			model = strings.TrimPrefix(model, prefix+"/")
+		}
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return res, errors.New("model ID is empty after removing the node prefix. Pass the upstream model ID")
+	}
+	// OmniRoute 3.8.55 src/shared/validation/schemas/provider.ts
+	// (providerModelMutationSchema) caps modelId at 240 UTF-16 code units.
+	// Model IDs travel in JSON, so the node's URL-path rule does not apply.
+	if !utf8.ValidString(model) || len(utf16.Encode([]rune(model))) > 240 || strings.ContainsFunc(model, unicode.IsControl) {
+		return res, errors.New("invalid model ID. Pass an upstream model ID of at most 240 UTF-16 code units without control characters")
+	}
+	res.Change = "model-add-" + node + "-" + model
 	before, err := m.manualModels(ctx, t, node)
 	if err != nil {
 		return res, err

@@ -283,8 +283,8 @@ Dot-owned state trees:
   OmniRoute state under `DATA_DIR`. Snapshots drop every field whose
   name can carry a credential (keys, tokens, headers, passwords) and the
   userinfo and query of URLs. Dot never restores a snapshot on its own.
-  Replacement receipts under `changes/<id>.json` list the operations
-  and backup paths without storing the config bytes or credentials.
+  Replacement receipts under `changes/<id>.json` record the action, gateway,
+  completion status and backup paths. They store no config bytes or credentials.
 - `~/.local/share/dotfiles/ai/tooling-state.json` — private machine-local
   installation receipts: adopted provider/path/version/status/check time.
   Native provider files remain native-installer owned.
