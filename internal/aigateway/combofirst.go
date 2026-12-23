@@ -372,16 +372,20 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	return comboFirst{outcome: comboResolved, step: first, provider: provider}
 }
 
-// providerReading reads a provider name without precedence (spec #699). It
-// has one reading when exactly one of these holds: it is the id or prefix of
+// providerReading reads a provider name without precedence (specs #699 and
+// #737). It has one reading when exactly one of these holds: it is the id or prefix of
 // exactly one node doctor read; it is a built-in provider id of the pinned
 // release; it is a provider alias of that release whose target is a built-in
-// id. Doctor ports none of the release's node precedence, reserved-prefix or
+// id. A node prefix that begins model IDs in the release's catalog has none,
+// because parseModel may read the whole string as one model; a node ID does.
+// Doctor ports none of the release's node precedence, reserved-prefix or
 // grandfathering rules (reservedProviderPrefixes.ts,
 // providerPrefixCollision.ts): any overlap is reported, never resolved.
 func providerReading(name string, nodes []Node) (string, string) {
 	var nodeIDs []string
+	byID := false
 	for _, n := range nodes {
+		byID = byID || n.ID == name
 		if (n.ID == name || n.Prefix == name) && !slices.Contains(nodeIDs, n.ID) {
 			nodeIDs = append(nodeIDs, n.ID)
 		}
@@ -393,6 +397,8 @@ func providerReading(name string, nodes []Node) (string, string) {
 		return "", "provider " + name + " is shared by several nodes (" + strings.Join(nodeIDs, ", ") + ")"
 	case len(nodeIDs) == 1 && (builtin || target != ""):
 		return "", "provider " + name + " names node " + nodeIDs[0] + " and is also a built-in provider id or alias"
+	case len(nodeIDs) == 1 && !byID && catalogNamespaces[strings.ToLower(name)]:
+		return "", "provider " + name + " is the prefix of node " + nodeIDs[0] + " and also begins model IDs in OmniRoute's own catalog"
 	case len(nodeIDs) == 1:
 		return nodeIDs[0], ""
 	case builtin && target != "" && target != name:

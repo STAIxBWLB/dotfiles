@@ -695,10 +695,59 @@ admin-scoped token. A `partial` test result means at least one connection was
 skipped. The command exits 0 for partial coverage. Both `node set-url`
 and `replace-server --url` name skipped connections, explain why each was
 skipped and show the retest command for the selected gateway, for example
-`dot ai gateway doctor --test --gateway lab`. A refused test request exits
+`dot ai gateway doctor --test --gateway lab`. Use the same `--gateway`,
+`--config` and `--home` as the original command. A later health check stays
+in the report if the connection behind `last_test` skipped its retest,
+even if another connection passed. A refused test request exits
 nonzero and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
+
+### Keep a combo on premises
+
+List combo names in `ai.gateways.<gateway>.onprem_combos`, for example
+`onprem_combos: [coding, fast]`. Use 1-100 ASCII letters, digits, internal
+spaces or `_ / . - [ ]`. Use `<node ID>/<model>` for each model step. Copy
+the ID from `dot ai gateway routes`. It must identify exactly one compatible
+node and cannot be another node's prefix. A provider field must give that
+same ID. A step may also refer to a combo whose steps meet the same rule.
+Use `combo:<name>` for a reference when the name contains a slash.
+
+OmniRoute generates IDs starting with `openai-compatible-chat-`,
+`openai-compatible-responses-`, `anthropic-compatible-` or
+`anthropic-compatible-cc-`, followed by one or more ASCII letters, digits,
+underscores, dots or hyphens. The guard requires lowercase beginnings.
+A prefix such as `jina-ai` can select a local node for chat and a cloud
+provider for embeddings. The guard refuses even ordinary node prefixes.
+In OmniRoute 3.8.55, embeddings find custom nodes only by prefix, so a
+node ID can fail there. Leave combos that need prefix-only endpoints
+out of this list and verify their routing separately.
+
+The guard checks `models` and every `routes.<endpoint>.models` list together,
+including unknown endpoints. Only `routes.chat` is ignored because it mirrors
+`models`. Every list in a referenced combo must also pass, even if the
+reference came from a different endpoint. Absent or null `routes` adds
+nothing. Malformed routes and empty step lists fail the check. `combo set`
+and replacements change only `models`. Change endpoint routes in the
+OmniRoute dashboard. When replacing a target shared by a combo and a
+nested combo, update the nested combo first.
+
+The guard requires trimmed printable ASCII.
+It refuses cloud targets, bare model IDs, aliases, wildcards, cycles,
+ambiguous IDs and connection pins outside the node. A prefix that also
+begins model IDs in OmniRoute's catalog still makes the separate
+first-target check inconclusive.
+
+`combo set` and replacements that change combo steps check the changed
+combo and protect indirect references before the snapshot and again before
+writing. `doctor` exits 1 for missing listed combos, cloud targets and
+unproven steps, even if the model catalog is unavailable. Changes in the
+dashboard bypass the write check. Run `doctor` afterwards.
+
+This check covers only combo steps in OmniRoute 3.8.55. It does not follow
+alias tables, wildcard expansion or `stripModelPrefix`. It leaves judge and
+handoff models, automatic candidate pools and gateway-wide modality bridges
+outside the policy.
 
 ### Cloud API-key providers
 
@@ -711,6 +760,7 @@ ai:
       url: http://127.0.0.1:20128/v1
       token_env: OMNIROUTE_PERSONAL_TOKEN
       version: 3.8.55
+      onprem_combos: [coding, fast]
       providers:
         claude-credits:
           provider: anthropic

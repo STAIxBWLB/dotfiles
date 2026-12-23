@@ -343,6 +343,7 @@ func TestComboFirstProviderRule(t *testing.T) {
 		{"stripModelPrefix true", `"deepseek/v3"`, deepseekFails, "stripModelPrefix is on", files("models.json", dsListed, "settings.json", `{"stripModelPrefix":true}`)},
 		{"provider field names a node", `{"providerId":"gpu1","model":"deepseek/v3"}`, firstFails, "names provider gpu1", ds},
 		{"provider field is another alias", `{"providerId":"ds","model":"deepseek/v3"}`, deepseekFails, "names provider ds", ds},
+		{"node prefix starts a catalog model ID", `"Meta-Llama/m"`, firstFails, "also begins model IDs", files("nodes.json", node("Meta-Llama"), "models.json", row("gpu1", "Meta-Llama/m"))},
 		{"node prefix is a built-in id", `"openai/m"`, firstFails, "names node gpu1", files("nodes.json", node("openai"), "models.json", row("gpu1", "openai/m"))},
 		{"node prefix is an alias", `"ds/m"`, firstFails, "names node gpu1", files("nodes.json", node("ds"), "models.json", row("gpu1", "ds/m"))},
 		{"node prefix is an alias with no built-in target", `"aq/m"`, firstFails, "names node gpu1", files("nodes.json", node("aq"), "models.json", row("gpu1", "aq/m"))},
