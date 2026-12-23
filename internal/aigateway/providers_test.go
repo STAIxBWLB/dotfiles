@@ -526,21 +526,25 @@ func TestProviderReportsOtherKeyOnReadBack(t *testing.T) {
 }
 
 func TestProviderNameOfAnotherProvider(t *testing.T) {
-	f, status := providerFixture(t, `[{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`)
-	_, add := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
-	_, rotate := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
-	bound, _ := status()
-	var doctor error
-	for _, x := range fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &bound}), "provider") {
-		doctor = errors.Join(doctor, errors.New(x.Detail))
-	}
-	for name, err := range map[string]error{"add": add, "rotate": rotate, "doctor": doctor} {
-		if err == nil || !strings.Contains(err.Error(), "belongs to the provider openai") || !strings.Contains(err.Error(), "Rename the entry") || strings.Contains(err.Error(), "dot ai gateway provider") {
-			t.Errorf("%s must name the conflict and no other command: %v", name, err)
+	const own = `{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"y"}`
+	const other = `{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}`
+	for _, conns := range []string{other, own + "," + other, other + "," + own} {
+		f, status := providerFixture(t, "["+conns+"]")
+		_, add := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+		_, rotate := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+		bound, _ := status()
+		var doctor error
+		for _, x := range fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &bound}), "provider") {
+			doctor = errors.Join(doctor, errors.New(x.Detail))
 		}
-	}
-	if log := f.requests(t); strings.Contains(log, "POST ") || strings.Contains(log, "PATCH ") {
-		t.Errorf("a name conflict sent a write: %s", log)
+		for name, err := range map[string]error{"add": add, "rotate": rotate, "doctor": doctor} {
+			if err == nil || !strings.Contains(err.Error(), "belongs to the provider openai") || !strings.Contains(err.Error(), "Rename the entry") || strings.Contains(err.Error(), "dot ai gateway provider") {
+				t.Errorf("%s must name the conflict and no other command: %v", name, err)
+			}
+		}
+		if log := f.requests(t); strings.Contains(log, "POST ") || strings.Contains(log, "PATCH ") {
+			t.Errorf("a name conflict sent a write: %s", log)
+		}
 	}
 }
 
@@ -699,22 +703,23 @@ func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 		ok    bool
 		first string // the first read, when it is not old
 	}{
-		"key rotated":   {strings.Replace(old, "12-21", "12-22", 1), false, ""},
-		"default model": {strings.Replace(old, `"defaultModel":"a"`, `"defaultModel":"b"`, 1), false, ""},
-		"replaced":      {strings.Replace(old, "c9", "c10", 1), false, ""},
-		"renamed":       {strings.Replace(old, `"name":"credits"`, `"name":"renamed"`, 1), false, ""},
-		"deleted":       {"", false, ""},
-		"unchanged":     {old, true, ""},
-		"name taken":    {old + `,{"id":"c8","provider":"anthropic","name":"credits","authType":"apikey","isActive":true}`, false, ""},
-		"other row":     {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true, ""},
-		"auth_type":     {strings.Replace(snake, `"auth_type":"apikey"`, `"auth_type":"oauth"`, 1), false, snake},
-		"is_active":     {strings.Replace(snake, `"is_active":true`, `"is_active":false`, 1), false, snake},
-		"updated_at":    {strings.Replace(snake, "}", `,"updated_at":"2026-12-22T00:00:00Z"}`, 1), false, snake},
-		"masked key":    {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"y"`, 1), false, snake},
-		"api_key":       {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"x","api_key":"y"`, 1), false, snake},
-		"lastTestedAt":  {strings.Replace(old, "}", `,"lastTestedAt":"2026-12-22T00:00:00Z"}`, 1), false, ""},
-		"group":         {strings.Replace(old, "}", `,"group":"team"}`, 1), false, ""},
-		"same, snake":   {snake, true, snake},
+		"key rotated":    {strings.Replace(old, "12-21", "12-22", 1), false, ""},
+		"default model":  {strings.Replace(old, `"defaultModel":"a"`, `"defaultModel":"b"`, 1), false, ""},
+		"replaced":       {strings.Replace(old, "c9", "c10", 1), false, ""},
+		"renamed":        {strings.Replace(old, `"name":"credits"`, `"name":"renamed"`, 1), false, ""},
+		"deleted":        {"", false, ""},
+		"unchanged":      {old, true, ""},
+		"name taken":     {old + `,{"id":"c8","provider":"anthropic","name":"credits","authType":"apikey","isActive":true}`, false, ""},
+		"other provider": {old + `,{"id":"o8","provider":"openai","name":"credits","authType":"apikey","isActive":true}`, false, ""},
+		"other row":      {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true, ""},
+		"auth_type":      {strings.Replace(snake, `"auth_type":"apikey"`, `"auth_type":"oauth"`, 1), false, snake},
+		"is_active":      {strings.Replace(snake, `"is_active":true`, `"is_active":false`, 1), false, snake},
+		"updated_at":     {strings.Replace(snake, "}", `,"updated_at":"2026-12-22T00:00:00Z"}`, 1), false, snake},
+		"masked key":     {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"y"`, 1), false, snake},
+		"api_key":        {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"x","api_key":"y"`, 1), false, snake},
+		"lastTestedAt":   {strings.Replace(old, "}", `,"lastTestedAt":"2026-12-22T00:00:00Z"}`, 1), false, ""},
+		"group":          {strings.Replace(old, "}", `,"group":"team"}`, 1), false, ""},
+		"same, snake":    {snake, true, snake},
 	} {
 		if tc.first == "" {
 			tc.first = old
