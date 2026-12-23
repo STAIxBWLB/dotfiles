@@ -77,7 +77,6 @@ type toolFunction struct {
 }
 
 type chatReply struct {
-	Model   string `json:"model"`
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 		Message      struct {
@@ -97,7 +96,6 @@ type chatReply struct {
 }
 
 type streamChunk struct {
-	Model   string `json:"model"`
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
@@ -135,8 +133,9 @@ type replyOutcome struct {
 	status       string // pass, fail, or error
 	failureType  string
 	finishReason string
-	models       []string // distinct served models the reply reported
-	gatewayModel string   // X-Omniroute-Model header on a gateway route
+	// models are the distinct served models the reply reported, in its body
+	// and, on a gateway route, in its X-Omniroute-Model headers.
+	models       []string
 	content      string
 	toolCalls    []toolCallOut
 	inputTokens  *int64
@@ -300,17 +299,21 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (r
 		return out, nil
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxReplyBytes))
-		out.wallSeconds = decimal(time.Since(start).Seconds())
-		out.status, out.failureType = "error", "http-"+strconv.Itoa(resp.StatusCode)
-		return out, nil
-	}
 	if e.plan.Route == "gateway" {
-		out.gatewayModel = resp.Header.Get("X-Omniroute-Model")
+		for _, name := range resp.Header.Values("X-Omniroute-Model") {
+			out.addModel(name)
+		}
 	}
 	capped := &cappedReader{r: resp.Body, left: maxReplyBytes}
-	if stream {
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		data, err := io.ReadAll(capped)
+		out.addModels(data)
+		out.status, out.failureType = "error", "http-"+strconv.Itoa(resp.StatusCode)
+		if err != nil && ctx.Err() != nil {
+			// The interrupt or the total timeout cut the reply short.
+			out.failRead(err)
+		}
+	} else if stream {
 		readStream(capped, start, &out)
 	} else {
 		readReply(capped, &out)
@@ -366,16 +369,54 @@ func (out *replyOutcome) addModel(name string) {
 	}
 }
 
+// addModels adds every model name at the top level of a JSON reply. Decoding
+// into a struct keeps only the last of two model fields and nothing of a reply
+// that is cut or broken, so the names are read token by token.
+func (out *replyOutcome) addModels(data []byte) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	depth, key, isKey := 0, "", false
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return
+		}
+		switch token := token.(type) {
+		case json.Delim:
+			if token == '{' || token == '[' {
+				depth++
+				isKey = depth == 1 && token == '{'
+				if depth == 1 && token == '[' {
+					return // Not a reply object.
+				}
+				continue
+			}
+			depth--
+		case string:
+			if depth == 1 && isKey {
+				key, isKey = token, false
+				continue
+			}
+			// encoding/json ignores the case of a field name too.
+			if depth == 1 && strings.EqualFold(key, "model") {
+				out.addModel(token)
+			}
+		}
+		if depth == 1 {
+			isKey = true // A value of the reply object has ended.
+		}
+	}
+}
+
 func readReply(body io.Reader, out *replyOutcome) {
 	data, err := io.ReadAll(body)
+	// A reply that is cut or broken may still name another model.
+	out.addModels(data)
 	if err != nil {
 		out.failRead(err)
 		return
 	}
 	var reply chatReply
 	err = json.Unmarshal(data, &reply)
-	// A reply that breaks elsewhere may still name another model.
-	out.addModel(reply.Model)
 	if err != nil || len(reply.Choices) == 0 {
 		out.status, out.failureType = "error", "invalid-reply"
 		return
@@ -425,31 +466,40 @@ func applyUsage(out *replyOutcome, u *chatReplyUsage) {
 }
 
 // readStream reads server-sent events as they arrive, so the first output is
-// timed when it comes in and not when the reply is complete.
+// timed when it comes in and not when the reply is complete. After a broken
+// event it reads on, but only for the model names.
 func readStream(body io.Reader, start time.Time, out *replyOutcome) {
 	invalid := func() { out.status, out.failureType = "error", "invalid-reply" }
 	tools := map[int]*toolCallOut{}
 	var content strings.Builder
+	var plain bytes.Buffer // a reply that is no event stream
+	broken, events := false, false
 	lines := bufio.NewReader(body)
 	for {
 		line, err := lines.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
+		data, isData := strings.CutPrefix(strings.TrimSpace(line), "data:")
+		data = strings.TrimSpace(data)
+		if isData {
+			events = true
+			out.addModels([]byte(data))
+		} else if !events {
+			plain.WriteString(line)
+		}
+		if err != nil && !events {
+			out.addModels(plain.Bytes())
+		}
+		if err != nil && !errors.Is(err, io.EOF) && !broken {
 			out.failRead(err)
 			return
 		}
-		data, isData := strings.CutPrefix(strings.TrimSpace(line), "data:")
-		data = strings.TrimSpace(data)
 		if isData && data == "[DONE]" {
 			break
 		}
-		if isData {
-			var chunk streamChunk
-			decodeErr := json.Unmarshal([]byte(data), &chunk)
-			out.addModel(chunk.Model)
-			if decodeErr != nil {
-				invalid()
-				return
-			}
+		var chunk streamChunk
+		if isData && json.Unmarshal([]byte(data), &chunk) != nil {
+			broken = true
+		}
+		if isData && !broken {
 			applyUsage(out, chunk.Usage)
 			for _, choice := range chunk.Choices {
 				if choice.FinishReason != "" {
@@ -481,7 +531,7 @@ func readStream(body io.Reader, start time.Time, out *replyOutcome) {
 			return
 		}
 	}
-	if out.finishReason == "" {
+	if broken || out.finishReason == "" {
 		invalid()
 		return
 	}

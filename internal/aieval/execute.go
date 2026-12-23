@@ -45,19 +45,16 @@ func (e *executor) baseRequest(tc TrialCase, stream bool) chatRequest {
 }
 
 // checkIdentity judges every model name a reply reported, also when the reply
-// failed in another way: a reply from another model must end the trial. On a
-// gateway route the X-Omniroute-Model header counts too.
+// failed in another way: a reply from another model must end the trial. It
+// keeps every name, so the run has a served model only when all replies agree.
 func (e *executor) checkIdentity(out *replyOutcome) {
-	for _, name := range append([]string{out.gatewayModel}, out.models...) {
-		if name != "" && !slices.Contains(e.plan.Trial.AcceptServed, name) {
+	for _, name := range out.models {
+		if !slices.Contains(e.plan.Trial.AcceptServed, name) {
 			out.status, out.failureType, out.stop = "error", "served-not-accepted", true
 			return
 		}
 	}
-	if out.status == "error" {
-		return
-	}
-	if len(out.models) == 0 && out.gatewayModel == "" {
+	if len(out.models) == 0 && out.status != "error" {
 		out.status, out.failureType, out.stop = "error", "served-unknown", true
 		return
 	}

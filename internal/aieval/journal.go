@@ -38,11 +38,46 @@ func (s Store) runLockDir(id string) string {
 	return filepath.Join(s.dir, journalDir, "."+id+".lock")
 }
 
-// journaledIDs lists the run IDs that have a journal, except owner.
-func (s Store) journaledIDs(owner string) (map[string]bool, error) {
-	entries, err := os.ReadDir(filepath.Join(s.dir, journalDir))
+// journalEntries lists the journal directory, which must be a real directory of
+// the store.
+func (s Store) journalEntries() ([]os.DirEntry, error) {
+	dir := filepath.Join(s.dir, journalDir)
+	if err := s.checkStoreDir(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, errors.New("cannot list evaluation journals. Check the evaluation store permissions")
+	}
+	return entries, nil
+}
+
+// readJournal reads one journal. A link could show another store, and a FIFO
+// would never answer.
+func (s Store) readJournal(id string) ([]byte, error) {
+	path := s.journalPath(id)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("the journal of run %s is not a regular file. Move %s aside and restore the journal from a copy", id, path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, errors.New("cannot read an evaluation journal. Check the evaluation store permissions")
+	}
+	return data, err
+}
+
+// journaledIDs lists the run IDs that have a journal, except owner.
+func (s Store) journaledIDs(owner string) (map[string]bool, error) {
+	entries, err := s.journalEntries()
+	if err != nil {
+		return nil, err
 	}
 	ids := make(map[string]bool)
 	for _, entry := range entries {
@@ -80,7 +115,7 @@ func (s Store) RefuseDuplicate(id string) error { return s.refuseDuplicate(id) }
 
 // refuseDuplicate refuses a run ID that is already stored or journaled.
 func (s Store) refuseDuplicate(id string) error {
-	if _, err := os.Stat(s.journalPath(id)); err == nil {
+	if _, err := os.Lstat(s.journalPath(id)); err == nil {
 		return fmt.Errorf("run %s already has a journal. Run dot ai eval status and close it with run --close first", id)
 	}
 	loaded, err := s.load()
@@ -322,13 +357,9 @@ type StatusReport struct {
 // Status lists journal entries. A journal whose lock is held is
 // running; one with no holder is interrupted.
 func (s Store) Status(id string) ([]StatusEntry, error) {
-	dir := filepath.Join(s.dir, journalDir)
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+	entries, err := s.journalEntries()
 	if err != nil {
-		return nil, errors.New("cannot list evaluation journals. Check the evaluation store permissions")
+		return nil, err
 	}
 	var out []StatusEntry
 	for _, entry := range entries {
@@ -340,9 +371,12 @@ func (s Store) Status(id string) ([]StatusEntry, error) {
 		if id != "" && id != runID {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := s.readJournal(runID)
+		if os.IsNotExist(err) {
+			continue // The run ended after the listing.
+		}
 		if err != nil {
-			return nil, errors.New("cannot read an evaluation journal. Check the evaluation store permissions")
+			return nil, err
 		}
 		var state journalState
 		if json.Unmarshal(data, &state) != nil {
@@ -379,7 +413,7 @@ func (s Store) CloseRun(plan Plan) error {
 		return err
 	}
 	none := fmt.Errorf("no journal for run %s. Nothing to close", id)
-	if _, err := os.Stat(s.journalPath(id)); os.IsNotExist(err) {
+	if _, err := os.Lstat(s.journalPath(id)); os.IsNotExist(err) {
 		return none
 	}
 	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
@@ -393,12 +427,12 @@ func (s Store) CloseRun(plan Plan) error {
 		return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
 	}
 	defer release()
-	data, err := os.ReadFile(s.journalPath(id))
+	data, err := s.readJournal(id)
 	if os.IsNotExist(err) {
 		return none
 	}
 	if err != nil {
-		return errors.New("cannot read the evaluation journal. Check the evaluation store permissions")
+		return err
 	}
 	var state journalState
 	if json.Unmarshal(data, &state) != nil {

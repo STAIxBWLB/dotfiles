@@ -276,7 +276,7 @@ func (c TrialCase) unusedField() error {
 		checks []string
 	}{
 		{"prompt", c.Prompt != "", []string{"text", "stream", "structured", tool}},
-		{"expect_contains", len(c.ExpectContains) > 0, []string{"text", "stream", tool, retrieval}},
+		{"expect_contains", c.ExpectContains != nil, []string{"text", "stream", tool, retrieval}},
 		{"expect_json", given(c.ExpectJSON), []string{"structured"}},
 		{"tool", c.Tool != nil, []string{tool}},
 		{"expect_arguments", given(c.ExpectArgs), []string{tool}},

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -96,16 +97,23 @@ func TestUnacceptedModelStopsTrialInEveryReplyForm(t *testing.T) {
 	const good = `{"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`
 	const other = `{"model":"other","choices":[{"delta":{"content":"hi"}}]}`
 	for name, tc := range map[string]struct{ first, body string }{
-		"stream, other first":     {streamCaseJSON, streamReply(other, good)},
-		"stream, other last":      {streamCaseJSON, streamReply(good, other)},
-		"stream, then cut":        {streamCaseJSON, "data: " + other + "\n\n"},
-		"stream, then broken":     {streamCaseJSON, streamReply(other, `{`)},
-		"stream, then too large":  {streamCaseJSON, "data: " + other + "\n\n" + strings.Repeat("x", maxReplyBytes)},
-		"stream, bad usage":       {streamCaseJSON, streamReply(other, withUsage(good, `{"prompt_tokens":-1}`))},
-		"reply without a choice":  {textCaseJSON, `{"model":"other","choices":[]}`},
-		"reply with bad usage":    {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":-1}`)},
-		"tool, first reply":       {toolCaseJSON, `{"model":"other","choices":[]}`},
-		"reply with broken usage": {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":1.5}`)},
+		"stream, other first":      {streamCaseJSON, streamReply(other, good)},
+		"stream, other last":       {streamCaseJSON, streamReply(good, other)},
+		"stream, then cut":         {streamCaseJSON, "data: " + other + "\n\n"},
+		"stream, then broken":      {streamCaseJSON, streamReply(other, `{`)},
+		"stream, then too large":   {streamCaseJSON, "data: " + other + "\n\n" + strings.Repeat("x", maxReplyBytes)},
+		"stream, bad usage":        {streamCaseJSON, streamReply(other, withUsage(good, `{"prompt_tokens":-1}`))},
+		"stream, name after break": {streamCaseJSON, streamReply(good, `{`, other)},
+		"stream, cut in the event": {streamCaseJSON, `data: {"model":"other","choices":[{"del`},
+		"stream, two names":        {streamCaseJSON, streamReply(`{"model":"other","model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`)},
+		"stream, plain reply":      {streamCaseJSON, "{\n  \"model\":\n  \"other\"\n}"},
+		"reply with two names":     {textCaseJSON, `{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"Model":"served-model"}`},
+		"reply cut":                {textCaseJSON, `{"model":"other","choices":[{"mess`},
+		"reply too large":          {textCaseJSON, `{"model":"other","choices":[{"message":{"content":"` + strings.Repeat("x", maxReplyBytes) + `"}}]}`},
+		"reply without a choice":   {textCaseJSON, `{"model":"other","choices":[]}`},
+		"reply with bad usage":     {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":-1}`)},
+		"tool, first reply":        {toolCaseJSON, `{"model":"other","choices":[]}`},
+		"reply with broken usage":  {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":1.5}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -514,5 +522,164 @@ func TestInterruptMarksTheOpenCaseMissing(t *testing.T) {
 	}
 	if c := storedCase(t, home, "run-stop", "t1"); c.Status != "missing" || c.Requests != nil {
 		t.Fatalf("t1 = %+v", c)
+	}
+}
+
+func gatewayPlan(t *testing.T, url, id, cases string, accept ...string) Plan {
+	t.Helper()
+	trial := trialFor(t, url, id, cases, "")
+	trial.Endpoint.URL, trial.Endpoint.Gateway = "", "gw"
+	trial.AcceptServed = accept
+	resolved, err := ResolveTrial(trial, func(string) (string, error) { return url + "/v1", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := NewPlan(resolved, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func TestGatewayHeaderNamesCountOnEveryStatus(t *testing.T) {
+	ok := chatReplyJSON("a", "ok", "stop", -1, -1)
+	two := textCaseJSON + "," + strings.Replace(textCaseJSON, "x1", "last", 1)
+	for name, tc := range map[string]struct {
+		status  int
+		headers []string
+		body    string
+		failure string // of the first case
+		served  string // of the run
+	}{
+		"all agree":              {200, []string{"a"}, ok, "", "a"},
+		"other in an HTTP error": {503, []string{"other"}, "down", "served-not-accepted", ""},
+		"other in an error body": {503, nil, `{"model":"other"}`, "served-not-accepted", ""},
+		"other in a second line": {200, []string{"a", "other"}, ok, "served-not-accepted", ""},
+		"header and body differ": {200, []string{"b"}, ok, "", ""},
+		"two accepted headers":   {200, []string{"a", "b"}, ok, "", ""},
+		"header only":            {200, []string{"b"}, chatReplyJSON("", "ok", "stop", -1, -1), "", "b"},
+		"accepted, HTTP error":   {503, []string{"a"}, "down", "http-503", "a"},
+		"HTTP error, no name":    {503, nil, "down", "http-503", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			m := &mock{respond: func(int, recordedRequest) (int, http.Header, string) {
+				return tc.status, http.Header{"X-Omniroute-Model": tc.headers}, tc.body
+			}}
+			srv := httptest.NewServer(m)
+			defer srv.Close()
+			err := runPlan(t, home, gatewayPlan(t, srv.URL, "run-gw", two, "a", "b"), RunOptions{})
+			stopped := tc.failure == "served-not-accepted"
+			if (err != nil) != stopped || m.count() != map[bool]int{true: 1, false: 2}[stopped] {
+				t.Fatalf("sent %d: %v", m.count(), err)
+			}
+			runs, err := NewStore(home).Show("run-gw", false)
+			if err != nil || runs[0].Config.ServedModel != tc.served || storedCase(t, home, "run-gw", "x1").FailureType != tc.failure {
+				t.Fatalf("run = %+v, %v", runs, err)
+			}
+		})
+	}
+}
+
+// Closing an interrupted run judges the served model from the journal.
+func TestCloseKeepsDisagreeingServedNames(t *testing.T) {
+	plan := gatewayPlan(t, "http://127.0.0.1:9", "run-served", textCaseJSON, "a", "b")
+	for served, want := range map[string]string{"a": "a", "b,a": ""} {
+		state := journalState{Served: strings.Split(served, ","), StartedAt: time.Now()}
+		run := buildRun(plan, state, []Case{{ID: "x1", Kind: "service", Status: "pass", Requests: ptrInt64(1)}})
+		if run.Config.ServedModel != want {
+			t.Errorf("%s: served model %q, want %q", served, run.Config.ServedModel, want)
+		}
+	}
+}
+
+// The status line of the last reply has arrived, but its body never ends.
+func TestTotalTimeoutInAnErrorBody(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "down")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	trial := trialFor(t, srv.URL, "run-stall", textCaseJSON, "")
+	trial.TotalTimeoutSecs = ptrInt64(1)
+	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("a trial cut by its total timeout must fail: %v", err)
+	}
+	if c := storedCase(t, home, "run-stall", "x1"); c.Status != "missing" || c.FailureType != "" {
+		t.Fatalf("x1 = %+v", c)
+	}
+}
+
+func TestJournalMustBeARegularFileInTheStore(t *testing.T) {
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-link", textCaseJSON, ""))
+	refused := func(t *testing.T, home string) {
+		t.Helper()
+		done := make(chan [2]error, 1)
+		go func() {
+			_, err := NewStore(home).Status("")
+			done <- [2]error{err, NewStore(home).CloseRun(plan)}
+		}()
+		select {
+		case errs := <-done:
+			if errs[0] == nil || errs[1] == nil {
+				t.Errorf("status: %v, close: %v", errs[0], errs[1])
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("reading the journal does not end")
+		}
+	}
+	other := NewStore(t.TempDir())
+	if err := other.makePrivateDir(filepath.Join(other.dir, journalDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.writeJournal(journalState{PlanID: "run-link", Checksum: plan.Checksum, Plan: plan}); err != nil {
+		t.Fatal(err)
+	}
+	for name, place := range map[string]func(path string) error{
+		"link": func(path string) error { return os.Symlink(other.journalPath("run-link"), path) },
+		"FIFO": func(path string) error { return syscall.Mkfifo(path, 0600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			store := NewStore(home)
+			if err := store.makePrivateDir(filepath.Join(store.dir, journalDir)); err != nil {
+				t.Fatal(err)
+			}
+			if err := place(store.journalPath("run-link")); err != nil {
+				t.Fatal(err)
+			}
+			refused(t, home)
+		})
+	}
+	t.Run("linked directory", func(t *testing.T) {
+		home := t.TempDir()
+		store := NewStore(home)
+		if err := store.makePrivateDir(store.dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(other.dir, journalDir), filepath.Join(store.dir, journalDir)); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, home)
+	})
+	if entries, err := other.Status(""); err != nil || len(entries) != 1 {
+		t.Fatalf("the journal behind the links must stay: %+v, %v", entries, err)
+	}
+}
+
+func TestUnusedEmptyListIsRefused(t *testing.T) {
+	const structured = `{"id":"j","kind":"service","check":"structured","category":"structured","prompt":"p","expect_json":{"a":1}`
+	for extra, ok := range map[string]bool{"": true, `,"expect_contains":null`: true, `,"expect_contains":[]`: false} {
+		data := strings.Replace(baseTrialJSON, `"cases": [`, `"cases": [`+structured+extra+`},`, 1)
+		if data == baseTrialJSON {
+			t.Fatal("the base trial has no case list")
+		}
+		if _, err := DecodeTrial([]byte(data)); (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "expect_contains does not apply") {
+			t.Errorf("%q: %v", extra, err)
+		}
 	}
 }
