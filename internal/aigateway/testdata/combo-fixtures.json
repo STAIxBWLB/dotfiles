@@ -74,12 +74,9 @@
     },
     {
       "name": "provider-wildcard",
-      "dispatch": {
-        "model": "codex/gpt-6.2-sol",
-        "stepId": "wild-model-1-codex-gpt-6-2-sol",
-        "provider": "codex",
-        "connectionId": null,
-        "allowedConnectionIds": null
+      "rejection": {
+        "status": 503,
+        "errorCode": "ALL_TARGETS_SKIPPED"
       }
     },
     {
@@ -126,12 +123,9 @@
     },
     {
       "name": "provider-field-is-combo-name",
-      "dispatch": {
-        "model": "codex/inner",
-        "stepId": "comboish-model-1-codex-inner",
-        "provider": "codex",
-        "connectionId": null,
-        "allowedConnectionIds": null
+      "rejection": {
+        "status": 503,
+        "errorCode": "ALL_TARGETS_SKIPPED"
       }
     },
     {
@@ -146,12 +140,9 @@
     },
     {
       "name": "unlisted-first-step",
-      "dispatch": {
-        "model": "codex/mystery",
-        "stepId": "unlisted-model-1-codex-mystery",
-        "provider": "codex",
-        "connectionId": null,
-        "allowedConnectionIds": null
+      "rejection": {
+        "status": 503,
+        "errorCode": "ALL_TARGETS_SKIPPED"
       }
     },
     {

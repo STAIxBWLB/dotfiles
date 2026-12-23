@@ -4,7 +4,9 @@
 from the hand-written `internal/aigateway/testdata/combo-scenarios.json` by
 calling the pinned OmniRoute 3.8.55 release's own `handleComboChat`
 (`open-sse/services/combo.ts`) with a recording dispatch that returns a
-canned success. No provider is called, no resolution rule is reimplemented,
+canned success. The probe uses each scenario's `listedModels` as its
+catalog. For an absent model it returns `model_not_in_catalog` to the
+release, which decides whether to try another step. No provider is called, no resolution rule is reimplemented,
 and the generator installs or downloads nothing.
 
 Run it by hand, never from make, CI or the dot binary:
@@ -20,7 +22,7 @@ Each probe has 120000 ms to load the package and resolve one scenario.
 On a slower machine, pass `--timeout-ms 240000` before the package root.
 The value must be a decimal integer from 1 to 2147483647. A timeout stops
 generation, removes the temporary workspace and leaves the output untouched.
-Run the offline failure checks by hand with
+Run the offline generator checks by hand with
 `node --test tools/combofixtures/generate.test.mjs`.
 
 Each scenario runs in a fresh temporary data directory and home that are

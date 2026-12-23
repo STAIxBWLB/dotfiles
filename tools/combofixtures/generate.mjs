@@ -10,7 +10,7 @@
 //   output-file     default internal/aigateway/testdata/combo-fixtures.json
 // Never run this from make, CI or the dot binary. See README.md here.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -65,7 +65,8 @@ for (const scenario of scenarios) {
   const data = path.join(work, "data");
   const stage = path.join(work, "probe");
   try {
-    cpSync(probe, path.join(stage, "probe.mts"));
+    mkdirSync(stage);
+    copyFileSync(probe, path.join(stage, "probe.mts"));
     const child = spawnSync(
       process.execPath,
       ["--import", "node:module", "--import", pathToFileURL(guard).href, "--input-type=module", "-e",

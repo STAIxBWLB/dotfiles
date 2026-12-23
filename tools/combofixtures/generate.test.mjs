@@ -9,24 +9,42 @@ import { fileURLToPath } from "node:url";
 
 const generator = fileURLToPath(new URL("./generate.mjs", import.meta.url));
 
-function run(t, source, args = [], version = "3.8.55") {
+function generate(t, source, args = [], version = "3.8.55") {
   const root = mkdtempSync(path.join(tmpdir(), "combo-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const loader = path.join(root, "node_modules/tsx/dist/esm");
   const scratch = path.join(root, "tmp");
   mkdirSync(loader, { recursive: true });
   mkdirSync(scratch);
-  writeFileSync(path.join(root, "package.json"), JSON.stringify({ version }));
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ version, type: "module" }));
   writeFileSync(path.join(loader, "index.mjs"), source);
-  writeFileSync(path.join(root, "scenarios.json"), '[{"name":"example"}]');
+  mkdirSync(path.join(root, "open-sse/utils"), { recursive: true });
+  mkdirSync(path.join(root, "open-sse/services"));
+  writeFileSync(path.join(root, "open-sse/utils/setupPolyfill.ts"), "");
+  writeFileSync(path.join(root, "open-sse/services/combo.ts"), `
+    import assert from "node:assert/strict";
+    export async function handleComboChat({ isModelAvailable, handleSingleModel }) {
+      assert.equal(await isModelAvailable("lab/missing"), "model_not_in_catalog");
+      assert.equal(await isModelAvailable("lab/listed"), true);
+      return handleSingleModel({}, "lab/listed");
+    }
+  `);
+  writeFileSync(path.join(root, "scenarios.json"), JSON.stringify([
+    { name: "example", combo: { name: "sample" }, listedModels: ["lab/listed"] },
+  ]));
   writeFileSync(path.join(root, "output.json"), "unchanged");
   const child = spawnSync(process.execPath, [generator, ...args, root, "scenarios.json", "output.json"], {
     cwd: root, env: { HOME: root, TMPDIR: scratch }, encoding: "utf8", timeout: 10000,
   });
   assert.ifError(child.error);
   assert.deepEqual(readdirSync(scratch).filter(name => name.startsWith("combofixtures-")), []);
+  return { child, output: readFileSync(path.join(root, "output.json"), "utf8") };
+}
+
+function run(t, ...args) {
+  const { child, output } = generate(t, ...args);
   assert.notEqual(child.status, 0);
-  assert.equal(readFileSync(path.join(root, "output.json"), "utf8"), "unchanged");
+  assert.equal(output, "unchanged");
   return child.stderr;
 }
 
@@ -53,4 +71,12 @@ test("invalid timeout and package version are refused before probing", t => {
     assert.match(run(t, "", ["--timeout-ms", value]), /--timeout-ms.*integer/);
   }
   assert.match(run(t, "", [], "0.0.0"), /expected pinned/);
+});
+
+test("the staged probe reports catalog misses and dispatches listed models", t => {
+  const { child, output } = generate(t, "");
+  assert.equal(child.status, 0, child.stderr);
+  const fixture = JSON.parse(output);
+  assert.equal(fixture.scenarios.length, 1);
+  assert.equal(fixture.scenarios[0].dispatch.model, "lab/listed");
 });

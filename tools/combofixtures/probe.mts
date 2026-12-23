@@ -9,6 +9,7 @@ const { handleComboChat } = await import(
 );
 
 const scenario = JSON.parse(process.env.SCENARIO_JSON);
+const listed = new Set<string>(scenario.listedModels);
 const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 let first: any = null;
 
@@ -31,7 +32,8 @@ const resp = await handleComboChat(
         headers: { "content-type": "application/json" },
       });
     },
-    isModelAvailable: async () => true,
+    isModelAvailable: async (model: string) =>
+      listed.has(model) ? true : "model_not_in_catalog",
     log,
     settings: scenario.settings ?? {},
     allCombos: scenario.allCombos ?? [],
