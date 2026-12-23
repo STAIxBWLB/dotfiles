@@ -1815,7 +1815,8 @@ func TestDiscoveryAttribution(t *testing.T) {
 			if dir == "relative" && !strings.Contains(err.Error(), vars[i]) {
 				t.Errorf("missing override for %s", name)
 			}
-			if got := reflect.ValueOf(err); got.Kind() != reflect.Pointer || got.Elem().Type().Name() != "DiscoveryError" || got.Elem().FieldByName("Agent").String() != name {
+			var got *DiscoveryError
+			if !errors.As(err, &got) || got.Agent != name {
 				t.Errorf("missing attribution for %s", name)
 			}
 		}
