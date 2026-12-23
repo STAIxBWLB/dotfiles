@@ -658,9 +658,11 @@ connections with an admin-scoped token. OmniRoute saves each result. A
 failure can start a routing cooldown, and a pass can clear it. A scope
 refusal fails the check. A response that OmniRoute's test format does not
 define is reported as an unknown outcome. Check status for the same gateway
-before retrying a test with an unknown outcome. A combo whose first target
-has a connection without a settled result is reported as not established,
-unless a stored failure already fails it.
+before retrying a test with an unknown outcome. Any failing connection
+decides the combo, whether the failure is from a fresh test or stored. A
+combo whose first target has a connection without a settled result is
+reported as not established. A skipped test ignores that connection's stored
+status.
 
 ### Inspect and change routes
 
@@ -673,9 +675,10 @@ serve a request. Connections to built-in providers are listed under
 For each node, `last_test` is the stored status of its most recently tested
 active connection, and `last_tested_at` is when that connection was tested.
 When no connection is active, dot considers all of the node's connections.
-A later health check can change the stored status after the test. The text
-report shows the status and test time separately and notes a later health
-check. Use `dot ai gateway doctor` to see every connection.
+A later health check can change the stored status after the test. Only
+when that same connection has a newer health check does the JSON include
+`health_checked_at`, in the same format as `last_tested_at`. The text
+report flags the same condition. Use `dot ai gateway doctor` to see every connection.
 
 ```bash
 dot ai gateway node set-url gpu1 https://new-node.example/v1 --dry-run
@@ -689,9 +692,11 @@ dot snapshots affected objects under
 the read-back with the plan. A mismatch reports the snapshot path. A node URL
 write tests the connections that were active at preflight, which requires an
 admin-scoped token. A `partial` test result means at least one connection was
-skipped. The notes name the skipped connections and the command exits 0. Run
-`dot ai gateway doctor --test` to retest. A refused test request exits nonzero
-and still names skipped connections. The node preview shows the URL in the
+skipped. The command exits 0 for partial coverage. Both `node set-url`
+and `replace-server --url` name skipped connections, explain why each was
+skipped and show the retest command for the selected gateway, for example
+`dot ai gateway doctor --test --gateway lab`. A refused test request exits
+nonzero and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
 

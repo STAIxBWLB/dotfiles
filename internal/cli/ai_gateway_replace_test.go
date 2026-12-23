@@ -263,7 +263,21 @@ func TestAIGatewayReplacementAppliesServerAndMove(t *testing.T) {
 						nodeURL = newNodeURL
 					}
 					fmt.Fprintf(w, `{"nodes":[{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":%q}],"total":1}`, nodeURL)
-				case "GET /api/providers", "GET /api/combos", "GET /api/provider-models":
+				case "GET /api/providers":
+					if tc.action == "replace-server" && !tc.location {
+						nodeURL := originalNodeURL
+						if writes.Load() > 0 {
+							nodeURL = newNodeURL
+						}
+						fmt.Fprintf(w, `[{"id":"leased","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":%q}}]`, nodeURL)
+					} else {
+						fmt.Fprint(w, `[]`)
+					}
+				case "GET /api/cli/tokens":
+					fmt.Fprint(w, `{"tokens":[]}`)
+				case "POST /api/providers/leased/test":
+					fmt.Fprint(w, `{"skipped":true}`)
+				case "GET /api/combos", "GET /api/provider-models":
 					fmt.Fprint(w, `[]`)
 				case "GET /api/models":
 					catalogReads.Add(1)
@@ -324,6 +338,9 @@ func TestAIGatewayReplacementAppliesServerAndMove(t *testing.T) {
 			out, diag, err := runDotForTest(args...)
 			if err != nil || !strings.Contains(out, "Change record") || strings.Contains(out, "Probe differs") {
 				t.Fatalf("apply or probe did not match the plan: %v\n%s%s", err, out, diag)
+			}
+			if tc.action == "replace-server" && !tc.location && !strings.Contains(out, skippedTestNote) {
+				t.Fatal("replacement omitted skipped connection reason or retest command")
 			}
 			files, err := filepath.Glob(filepath.Join(home, ".local/share/dotfiles/ai/gateway/changes", "*.json"))
 			if err != nil || len(files) != 1 {
