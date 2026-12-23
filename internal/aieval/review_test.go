@@ -748,7 +748,7 @@ func TestCloseKeepsTheSourceAndCountsResults(t *testing.T) {
 	}))
 	defer srv.Close()
 	ex := &executor{client: srv.Client(), url: srv.URL + "/v1", plan: plan, started: time.Now().UTC(), cachedCases: map[string]bool{}}
-	// The import fails, so the journal stays with the cancelled case in it.
+	// The import fails, so the journal stays with the canceled case in it.
 	broken := plan
 	broken.SourceDigest = "not a digest"
 	if stored, err := store.runTrial(ctx, broken, ex); stored || err == nil {
@@ -756,7 +756,7 @@ func TestCloseKeepsTheSourceAndCountsResults(t *testing.T) {
 	}
 	entries, err := store.Status("run-src")
 	if err != nil || len(entries) != 1 || entries[0].Finished != 0 || entries[0].Total != 1 {
-		t.Fatalf("a cancelled case is not finished: %+v, %v", entries, err)
+		t.Fatalf("a canceled case is not finished: %+v, %v", entries, err)
 	}
 	// Give the journal its real source, as a normal run writes it.
 	data, err := store.readJournal("run-src")

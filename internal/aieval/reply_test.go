@@ -180,6 +180,7 @@ func TestModelNames(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"model":"a","x":1e400,"MODEL":"b"}`:                          "a b",
 		`{"model":"a","meta":{"model":"nested"},"list":["model","x"]}`: "a",
+		`{"model":"a","x":1e400,"meta":{"model":"nested"}}`:            "a",
 		`{"model":"a"} {"model":"b"}`:                                  "a b",
 		`{"model":"a","text":"\"model\":\"quoted\""}`:                  "a",
 		`{"a":oops,"model":"b"}`:                                       "b",
