@@ -1,11 +1,11 @@
 ## dot ai models profiles
 
-Import, list, show and export host-local model profiles
+Import, set, list, show and export host-local model profiles
 
 ### Synopsis
 
 Model profiles record what was known about a model on a variant:
-declared capabilities, judgments, observations and limitations.
+routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
 offline and read no agent configuration.
 
@@ -33,5 +33,6 @@ offline and read no agent configuration.
 * [dot ai models profiles export](dot_ai_models_profiles_export.md)	 - Export deterministic dot.ai.profiles/v1 JSON
 * [dot ai models profiles import](dot_ai_models_profiles_import.md)	 - Import a dot.ai.profiles/v1 JSON file
 * [dot ai models profiles list](dot_ai_models_profiles_list.md)	 - List catalog profiles in ID order
+* [dot ai models profiles set](dot_ai_models_profiles_set.md)	 - Store a changed copy that supersedes a current profile
 * [dot ai models profiles show](dot_ai_models_profiles_show.md)	 - Show one catalog profile
 

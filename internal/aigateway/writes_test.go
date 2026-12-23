@@ -50,7 +50,7 @@ func TestNodeWriteTestsOnlyPreflightConnections(t *testing.T) {
 			// on the inventory read that precedes the connection tests.
 			put(t, filepath.Join(f.dir, "activate-on"), "/api/providers 6", 0600)
 			res, err := f.m.NodeSetURL(t.Context(), f.t, "gpu1", "https://standby.example/v1", false)
-			if err != nil || res.Test != test.wantTest || !strings.Contains(strings.Join(res.Notes, "\n"), "Skipped: late") {
+			if err != nil || res.Test != test.wantTest || !strings.Contains(strings.Join(res.Notes, "\n"), "Skipped: late (became active after preflight)") {
 				t.Fatalf("test=%q notes=%v error=%v", res.Test, res.Notes, err)
 			}
 			requests := f.requests(t)
@@ -70,7 +70,7 @@ func TestNodeWriteReportsPartialTestCoverage(t *testing.T) {
 		`[{"id":"pass","provider":"gpu1","isActive":true},{"id":"leased","provider":"gpu1","isActive":true}]`, 0600)
 	put(t, filepath.Join(f.dir, "skip-leased"), "", 0600)
 	res, err := f.m.NodeSetURL(t.Context(), f.t, "gpu1", "https://standby.example/v1", false)
-	if err != nil || res.Test != "partial" || !strings.Contains(strings.Join(res.Notes, "\n"), "Skipped: leased") {
+	if err != nil || res.Test != "partial" || !strings.Contains(strings.Join(res.Notes, "\n"), "Skipped: leased (gateway skipped the test)") {
 		t.Fatalf("test=%q notes=%v error=%v", res.Test, res.Notes, err)
 	}
 }
@@ -86,4 +86,47 @@ func TestRedirectedWriteKeepsGatewayOriginGuidance(t *testing.T) {
 		res.Snapshot == "" || !strings.Contains(err.Error(), res.Snapshot) {
 		t.Fatalf("redirect did not preserve the HTTP refusal and snapshot: %v", err)
 	}
+}
+
+func assertRetestedHealthTime(t *testing.T, write WriteResult) {
+	t.Helper()
+	before, err := json.Marshal(write.Before)
+	if err != nil || !strings.Contains(string(before), `"health_checked_at"`) {
+		t.Fatal("missing scheduled check in pre-write report")
+	}
+	after, err := json.Marshal(write.After)
+	if err != nil || strings.Contains(string(after), `"health_checked_at"`) {
+		t.Fatal("fresh test retained stale health check")
+	}
+}
+
+func TestNodeURLRetestClearsHealthTime(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"conn1","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T09:00:00Z","lastHealthCheckAt":"2026-12-20T10:00:00Z"}]`, 0600)
+	write, err := f.m.NodeSetURL(t.Context(), f.t, "gpu1", "https://standby.example/v1", false)
+	if err != nil || write.Test != "ok" {
+		t.Fatalf("retest: %s, %v", write.Test, err)
+	}
+	assertRetestedHealthTime(t, write)
+}
+
+func TestNodeSkipReasonsFollowConnectionIDs(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"inactive","provider":"gpu1","isActive":false},{"id":"changed","provider":"gpu1","isActive":null}]`, 0600)
+	_, skipped, _, err := f.m.testNode(t.Context(), f.t, "gpu1", []string{"missing", "inactive"})
+	const want = "changed (activation unknown after preflight), inactive (no longer active), missing (no longer listed on this node)"
+	if err != nil || strings.Join(skipped, ", ") != want {
+		t.Fatalf("skipped %v, error %v", skipped, err)
+	}
+}
+
+func TestNodeURLMixedRetestClearsHealthTime(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"pass","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-12-20T09:00:00Z","lastHealthCheckAt":"2026-12-20T10:00:00Z"},{"id":"gone","provider":"gpu1","isActive":true}]`, 0600)
+	put(t, filepath.Join(f.dir, "refuse-gone"), "", 0600)
+	write, err := f.m.NodeSetURL(t.Context(), f.t, "gpu1", "https://standby.example/v1", false)
+	if err == nil || write.Test != "unavailable" {
+		t.Fatalf("mixed test: %s, %v", write.Test, err)
+	}
+	assertRetestedHealthTime(t, write)
 }

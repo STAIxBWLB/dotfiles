@@ -123,6 +123,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval status", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalTrialFixture},
 		{surface: "ai eval status", variant: "interrupted", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalJournalFixture},
 		{surface: "ai models profiles import", args: []string{"ai", "models", "profiles", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenProfilesInputFixture},
+		{surface: "ai models profiles set", args: []string{"ai", "models", "profiles", "set", "lab-a", "--new-id", "lab-c", "--role", "task=coding,role=primary", "--dry-run", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles list", args: []string{"ai", "models", "profiles", "list", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles show", args: []string{"ai", "models", "profiles", "show", "lab-a", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models", args: []string{"ai", "models", "--json"}, fixture: goldenAIModelsFixture},
@@ -140,6 +141,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai gateway use", args: []string{"ai", "gateway", "use", "local", "--dry-run", "--force", "--json"}, fixture: goldenAIGatewayUseFixture},
 		{surface: "ai gateway endpoint", args: []string{"ai", "gateway", "endpoint", "--json"}, fixture: goldenAIGatewayUseFixture},
 		{surface: "ai gateway routes", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway routes", variant: "health", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayHealthFixture},
 		{surface: "ai gateway routes", variant: "providers", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayProvidersFixture},
 		{surface: "ai gateway doctor", args: []string{"ai", "gateway", "doctor", "--json"}, wantExit: 1, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
@@ -351,6 +353,14 @@ func goldenAIGatewayUseFixture(t *testing.T) (home, root string) {
 }
 
 func goldenAIGatewayRoutesFixture(t *testing.T) (home, root string) {
+	return goldenGatewayRoutes(t, false)
+}
+
+func goldenAIGatewayHealthFixture(t *testing.T) (home, root string) {
+	return goldenGatewayRoutes(t, true)
+}
+
+func goldenGatewayRoutes(t *testing.T, laterHealth bool) (home, root string) {
 	home, root = goldenAIFixture(t)
 	// Agent discovery honors these; keep the caller's agent configs out.
 	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
@@ -362,6 +372,9 @@ func goldenAIGatewayRoutesFixture(t *testing.T) (home, root string) {
 	// The first combo target's connection has a stored failed test result,
 	// so doctor has a real exit-1 finding on every host.
 	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
+	if laterHealth {
+		writeCLITestFile(t, filepath.Join(bin, "health-check-after-test"), "")
+	}
 	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
   gateways:
     default: lab

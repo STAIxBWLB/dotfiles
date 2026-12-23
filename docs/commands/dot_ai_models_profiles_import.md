@@ -33,5 +33,5 @@ dot ai models profiles import profiles.json --dry-run
 
 ### SEE ALSO
 
-* [dot ai models profiles](dot_ai_models_profiles.md)	 - Import, list, show and export host-local model profiles
+* [dot ai models profiles](dot_ai_models_profiles.md)	 - Import, set, list, show and export host-local model profiles
 

@@ -508,3 +508,155 @@ func TestProfileIntegerMetricRange(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileRoutingValidation(t *testing.T) {
+	for field, want := range map[string]string{
+		`"routes":[{"model":"m"}]`:                                                                   "gateway",
+		`"routes":[{"gateway":"g"}]`:                                                                 "model",
+		`"routes":[{"gateway":"g","model":"m","fallback":"remote"}]`:                                 "fallback",
+		`"routes":[{"gateway":"g","model":"m","restricted":"yes"}]`:                                  "field types",
+		`"routes":[{"gateway":"g","model":"m"},{"gateway":"g","model":"m","restricted":true}]`:       "duplicate route",
+		`"routes":[{"gateway":"https://example.test/?mock","model":"m"}]`:                            "routes.gateway",
+		`"routes":[{"gateway":"g","model":"sk-1234567890abcdef123456"}]`:                             "routes.model",
+		`"roles":[{"role":"primary"}]`:                                                               "task",
+		`"roles":[{"task":"general"}]`:                                                               "primary",
+		`"roles":[{"task":"other","role":"primary"}]`:                                                "task",
+		`"roles":[{"task":"coding","role":"other"}]`:                                                 "primary",
+		`"roles":[{"task":"review","role":"primary","order":0}]`:                                     "omit order",
+		`"roles":[{"task":"review","role":"fallback"}]`:                                              "positive order",
+		`"roles":[{"task":"review","role":"fallback","order":0}]`:                                    "positive order",
+		`"roles":[{"task":"review","role":"fallback","order":-1}]`:                                   "positive order",
+		`"roles":[{"task":"review","role":"primary"},{"task":"review","role":"fallback","order":1}]`: "duplicate role",
+		`"roles":[{"task":"review","role":"https://example.test/?mock"}]`:                            "roles.role",
+		`"variant":{"draft_model":"sk-1234567890abcdef123456"}`:                                      "variant.draft_model",
+		`"variant":{"devices":["https://example.test/?mock"]}`:                                       "variant.devices",
+		`"variant":{"context_tokens":-101}`:                                                          "variant.context_tokens",
+		`"variant":{"tensor_parallel":-101}`:                                                         "variant.tensor_parallel",
+	} {
+		_, err := Decode([]byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m",` + field + `}]}`))
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "123456") || strings.Contains(err.Error(), "mock") || strings.Contains(err.Error(), "-101") {
+			t.Errorf("expected %s without a value, got %v", want, err)
+		}
+	}
+}
+
+func TestProfileSetCopiesAndSupersedes(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	input := writeInput(t, "input.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","aliases":["alias"],"roles":[{"task":"coding","role":"primary"},{"task":"general","role":"primary"}],"routes":[{"gateway":"former","model":"old"}],"judgments":[{"task":"coding","fit":"limited","reason":"old","date":"2026-01-01"}],"observations":[{"metric":"cases","cases":1,"passed":1,"state":"unverified","evidence":[{"reference":"lab"}]}]}]}`))
+	if _, err := c.Import(input, false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := c.Export([]string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	judgment, reason := "task=coding,fit=suitable", "new"
+	opts := SetOptions{NewID: "b", Routes: []string{"gateway=g,model=m,fallback=local,restricted=true", "gateway=g,model=other"}, Roles: []string{"task=coding,role=fallback,order=2", "task=review,role=primary"}, Judgment: &judgment, Reason: &reason}
+	release, err := c.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Set("a", opts)
+	release()
+	if err == nil || !strings.Contains(err.Error(), "catalog change is running") {
+		t.Fatalf("lock: %v", err)
+	}
+	if _, err := c.Set("a", opts); err != nil {
+		t.Fatal(err)
+	}
+	after, err := c.Export([]string{"a"})
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("original export changed: %v", err)
+	}
+	rows, err := c.ReportFor(nil)
+	if err != nil || len(rows) != 2 || rows[0].Current || rows[0].SupersededBy != "b" || !rows[1].Current {
+		t.Fatalf("status: %v %v", rows, err)
+	}
+	p := rows[1]
+	if p.Supersedes != "a" || p.Aliases[0] != "alias" || len(p.Roles) != 3 || *p.Roles[0].Order != 2 || p.Roles[1].Task != "general" || len(p.Routes) != 2 || !p.Routes[0].Restricted || p.Routes[1].Fallback != "" || len(p.Judgments) != 2 || p.Judgments[1].Date != p.Provenance.ImportedAt[:10] || p.Judgments[1].Reason != reason || p.Observations[0].Evidence[0].Reference != "lab" || p.Provenance.SourceSHA256 != "" || p.Provenance.SourceName != "dot ai models profiles set" {
+		t.Fatalf("copy: %+v", p)
+	}
+	if _, err := c.Set("a", opts); err == nil || !strings.Contains(err.Error(), "superseded by b") {
+		t.Fatalf("superseded: %v", err)
+	}
+	if _, err := c.Set("b", SetOptions{NewID: "c", ClearRoles: true, ClearRoutes: true}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := c.Show("c")
+	if err != nil || cleared[0].Roles != nil || cleared[0].Routes != nil {
+		t.Fatalf("clear: %v %v", cleared, err)
+	}
+}
+
+func TestProfileCatalogModeMessage(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	if err := os.MkdirAll(c.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(c.path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.List(); err == nil || !strings.Contains(err.Error(), c.path) || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("mode: %v", err)
+	}
+}
+
+func TestProfilePartOneExportBytes(t *testing.T) {
+	const original = `{
+  "profiles": [
+    {
+      "id": "a",
+      "model": "m",
+      "provenance": {
+        "imported_at": "2026-01-01T00:00:00Z",
+        "source_name": "example.json"
+      }
+    }
+  ],
+  "schema": "dot.ai.profiles/v1"
+}
+`
+	c := NewCatalog(t.TempDir())
+	if _, err := c.Import(writeInput(t, "original.json", []byte(original)), false); err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.Import(writeInput(t, "plain.json", profileJSON(t, "a", "m")), false)
+	if err != nil || result.Profiles[0].Outcome != "already imported" {
+		t.Fatalf("reimport: %v %v", result, err)
+	}
+	if got, err := c.Export(nil); err != nil || string(got) != original {
+		t.Fatalf("export: %s %v", got, err)
+	}
+}
+
+func TestProfileSetUnchangedAndConflicting(t *testing.T) {
+	c := NewCatalog(t.TempDir())
+	input := writeInput(t, "profiles.json", []byte(`{"schema":"dot.ai.profiles/v1","profiles":[{"id":"a","model":"m","roles":[{"task":"general","role":"fallback","order":2}],"routes":[{"gateway":"lab","model":"m"}],"supersedes":"missing"},{"id":"b","model":"other","supersedes":"gone","roles":[{"task":"general","role":"fallback","order":2}]}]}`))
+	if _, err := c.Import(input, false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := c.Export(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		opts SetOptions
+		want string
+	}{
+		{SetOptions{NewID: "c", Roles: []string{"task=general,role=fallback,order=2"}}, "no changes"},
+		{SetOptions{NewID: "c", Routes: []string{"gateway=lab,model=m,restricted=false"}}, "no changes"},
+		{SetOptions{NewID: "missing", ClearRoles: true}, "Choose another profile ID"},
+		{SetOptions{NewID: "gone", ClearRoles: true, DryRun: true}, "Choose another profile ID"},
+		{SetOptions{NewID: "gone", ClearRoles: true}, "Choose another profile ID"},
+	} {
+		if _, err := c.Set("a", tc.opts); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %s, got %v", tc.want, err)
+		}
+	}
+	if after, err := c.Export(nil); err != nil || string(after) != string(before) {
+		t.Fatalf("catalog changed on refusal: %v", err)
+	}
+}

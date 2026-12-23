@@ -658,9 +658,11 @@ connections with an admin-scoped token. OmniRoute saves each result. A
 failure can start a routing cooldown, and a pass can clear it. A scope
 refusal fails the check. A response that OmniRoute's test format does not
 define is reported as an unknown outcome. Check status for the same gateway
-before retrying a test with an unknown outcome. A combo whose first target
-has a connection without a settled result is reported as not established,
-unless a stored failure already fails it.
+before retrying a test with an unknown outcome. Any failing connection
+decides the combo, whether the failure is from a fresh test or stored. A
+combo whose first target has a connection without a settled result is
+reported as not established. A skipped test ignores that connection's stored
+status.
 
 ### Inspect and change routes
 
@@ -673,9 +675,10 @@ serve a request. Connections to built-in providers are listed under
 For each node, `last_test` is the stored status of its most recently tested
 active connection, and `last_tested_at` is when that connection was tested.
 When no connection is active, dot considers all of the node's connections.
-A later health check can change the stored status after the test. The text
-report shows the status and test time separately and notes a later health
-check. Use `dot ai gateway doctor` to see every connection.
+A later health check can change the stored status after the test. Only
+when that same connection has a newer health check does the JSON include
+`health_checked_at`, in the same format as `last_tested_at`. The text
+report flags the same condition. Use `dot ai gateway doctor` to see every connection.
 
 ```bash
 dot ai gateway node set-url gpu1 https://new-node.example/v1 --dry-run
@@ -689,9 +692,11 @@ dot snapshots affected objects under
 the read-back with the plan. A mismatch reports the snapshot path. A node URL
 write tests the connections that were active at preflight, which requires an
 admin-scoped token. A `partial` test result means at least one connection was
-skipped. The notes name the skipped connections and the command exits 0. Run
-`dot ai gateway doctor --test` to retest. A refused test request exits nonzero
-and still names skipped connections. The node preview shows the URL in the
+skipped. The command exits 0 for partial coverage. Both `node set-url`
+and `replace-server --url` name skipped connections, explain why each was
+skipped and show the retest command for the selected gateway, for example
+`dot ai gateway doctor --test --gateway lab`. A refused test request exits
+nonzero and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
 
@@ -974,5 +979,19 @@ synthetic trial ships in `docs/examples/ai-eval/trial-cold.json`.
 ## AI model profiles
 
 Model profiles record what was known about a model on a variant: declared capabilities, task judgments, observations, and limitations. They say nothing about current health, and the profile commands are offline and read no agent configuration. `dot ai models profiles import` stores a `dot.ai.profiles/v1` JSON file in the host-local catalog at `~/.local/share/dotfiles/ai/model-profiles.json`. A file is judged whole and applied whole: one refused profile refuses the file and writes nothing. Reimporting equal content reports the profile as already imported and leaves the catalog untouched; changed content under a known ID is refused, and the changed profile goes in under a new ID with `supersedes`. `--dry-run` reports the same outcomes without writing anything. `list` and `show` report profiles in ID order with their current or superseded status; with `--json` each run evidence entry also carries a status against the accepted evaluation runs (`available`, `changed`, `missing`, or `unreadable`), and an unreadable evaluation store never fails the command. `export` writes deterministic `dot.ai.profiles/v1` JSON to stdout, or to a new file with `--output`, refusing an existing file. A synthetic example ships in `docs/examples/model-profiles/`.
+
+Use `dot ai models profiles set` to copy a current profile under a new ID. The copy supersedes the old profile and takes over its aliases. The original, its observations and its evidence remain available by ID. The copy records the command and UTC time as its source. Preview the change with `--dry-run`, then remove that flag to store it. Add `--json` for a `dot.ai.profiles.set/v1` report.
+
+```sh
+dot ai models profiles set example-model-a-gpu0 --new-id example-model-a-v2 \
+  --route gateway=lab,model=example/model-a,fallback=local \
+  --role task=coding,role=primary \
+  --judgment task=coding,fit=preferred --reason "Passed the latest coding trial" --dry-run
+```
+
+- Each `--route` gives a gateway name and the model ID to request there. Together they replace all routes. Use `fallback=none` for no fallback, `local` for local hardware only or `any` for unrestricted fallback. Omission means unknown. Add `restricted=true` for work that explicitly requests this route. Import accepts gateway names from other hosts. For model IDs containing commas, use export and import.
+- Each `--role` changes one task. Use `role=primary` or `role=fallback,order=1` with a positive order. Tasks are `coding`, `bug-fix`, `review`, `long-context` and `general`. Different profiles can hold the same role.
+- Use `--clear-routes` or `--clear-roles` alone for that field to remove it. A judgment requires a reason and appends today's UTC date. Choose `preferred`, `suitable`, `limited` or `unsuitable` for the fit.
+- Older versions refuse profiles containing `routes` or `roles`. Profiles without these fields retain their export format.
 
 Import refuses text that looks like a credential (a private key header, a Bearer value, or a token starting with `sk-`, `ghp_`, `github_pat_`, `xoxb-`, or `AKIA`) and URLs carrying user information or a query. The refusal names the profile and field and never repeats the value. This catches common mistakes; it is not a proof that a file is free of secrets.

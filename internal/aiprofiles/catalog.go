@@ -144,15 +144,9 @@ func (c Catalog) Import(path string, dryRun bool) (result ImportResult, err erro
 		}
 		result.Profiles = append(result.Profiles, outcome)
 	}
-	if err := checkCrossCatalog(merged); err != nil {
+	if err := validateMerged(merged); err != nil {
 		result.Outcome, result.Reason = "refused", err.Error()
 		return result, ErrRefused
-	}
-	for _, p := range merged {
-		if err := p.validate(); err != nil {
-			result.Outcome, result.Reason = "refused", err.Error()
-			return result, ErrRefused
-		}
 	}
 	if changed && !dryRun {
 		if err := c.save(merged); err != nil {
@@ -162,6 +156,19 @@ func (c Catalog) Import(path string, dryRun bool) (result ImportResult, err erro
 	}
 	result.Outcome = "applied"
 	return result, nil
+}
+
+func validateMerged(merged []Profile) error {
+	if err := checkCrossCatalog(merged); err != nil {
+		return err
+	}
+	for _, p := range merged {
+		if err := p.validate(); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (c Catalog) load() ([]Profile, error) {
@@ -176,7 +183,7 @@ func (c Catalog) load() ([]Profile, error) {
 		return nil, errors.New("cannot inspect the model profile catalog. Check its permissions")
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
-		return nil, errors.New("model profile catalog is not a private regular file. Restore its file or permissions")
+		return nil, fmt.Errorf("model profile catalog %q must be a regular file with mode 0600. Restore its file or permissions", c.path)
 	}
 	data, err := os.ReadFile(c.path)
 	if err != nil {
@@ -205,10 +212,11 @@ func (c Catalog) lock() (func(), error) {
 		return nil, err
 	}
 	lockDir := filepath.Join(c.dir, ".model-profiles.lock")
-	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: "another model profile import is running"})
+	const busy = "another model profile catalog change is running"
+	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: busy})
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
-			return nil, errors.New("another model profile import is running. Retry when it finishes")
+			return nil, errors.New(busy + ". Retry when it finishes")
 		}
 		return nil, errors.New("cannot lock the model profile catalog. Check its permissions and retry")
 	}
