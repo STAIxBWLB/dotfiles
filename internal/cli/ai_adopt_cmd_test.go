@@ -14,6 +14,11 @@ import (
 
 func adoptionFixture(t *testing.T) (string, string) {
 	t.Helper()
+	return adoptionListing(t, `{"combos":[]}`, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`)
+}
+
+func adoptionListing(t *testing.T, combos, models string) (string, string) {
+	t.Helper()
 	home, _ := storedDecisionFixture(t)
 	t.Setenv("DOTFILES_HOME", home)
 	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
@@ -37,9 +42,9 @@ func adoptionFixture(t *testing.T) (string, string) {
 		case "/api/providers":
 			fmt.Fprint(w, `{"connections":[]}`)
 		case "/api/combos":
-			fmt.Fprint(w, `{"combos":[]}`)
+			fmt.Fprint(w, combos)
 		case "/api/models":
-			fmt.Fprint(w, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`)
+			fmt.Fprint(w, models)
 		case "/api/provider-models":
 			fmt.Fprint(w, `{"hiddenModelsByProvider":{}}`)
 		default:
@@ -117,5 +122,38 @@ func TestAdoptionOutcomes(t *testing.T) {
 	out, _, err = runDotForTest("--home", home, "ai", "eval", "adopt", "bad", "--deployment", file, "--json")
 	if ErrorExitCode(err) != 1 || !strings.Contains(out, "refused") {
 		t.Fatal(out, err)
+	}
+}
+
+// The listing rule shared with recommend accepts a combo name even
+// when it has no corresponding model row.
+func TestAdoptionComboRoute(t *testing.T) {
+	for _, tc := range []struct{ combos, outcome string }{
+		{`{"combos":[{"id":"x","name":"example/model-a-gpu0","models":[]}]}`, "adopted"},
+		{`{"combos":[]}`, "not-listed"},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			home, file := adoptionListing(t, tc.combos, `{"models":[]}`)
+			out, diag, err := runDotForTest("--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--dry-run", "--json")
+			if (err == nil) != (tc.outcome == "adopted") || !strings.Contains(out, tc.outcome) {
+				t.Fatal(out, diag, err)
+			}
+		})
+	}
+}
+
+func TestAdoptionPrivateReason(t *testing.T) {
+	home, _ := adoptionListing(t, `{"combos":[{"id":"x","name":"fast","strategy":"~/private-marker","models":[{"model":"example/model-a-gpu0"}]}]}`, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`)
+	file := filepath.Join(home, "deployment.json")
+	writeCLITestFile(t, file, `{"schema":"dot.ai.deployment/v1","scope":"example","bindings":[{"task":"coding","gateway":"lab","combo":"fast"}]}`)
+	for _, flag := range []string{"--json", "--json=false"} {
+		out, diag, err := runDotForTest("--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--observe", flag)
+		if err != nil || strings.Contains(out+diag, "private-marker") || !strings.Contains(out, "strategy") || !strings.Contains(out, "undetermined") {
+			t.Errorf("%s: unsafe or missing strategy explanation (%v)", flag, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".local/share/dotfiles/ai/adoptions.json"))
+	if err != nil || strings.Contains(string(data), "private-marker") {
+		t.Fatal("unsafe or missing receipts", err)
 	}
 }
