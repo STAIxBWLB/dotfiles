@@ -523,3 +523,34 @@ func TestAIGatewayProviderRemoveRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestAIGatewayProviderRemoveLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		peer, want  bool
+	}{
+		{"absent", "", false, false}, {"unrelated", "anthropic", false, false}, {"shared", "openai", true, false}, {"last", "openai", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			g := newProviderGateway(t, home, "")
+			g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}}
+			if tc.peer {
+				g.conns = append(g.conns, map[string]any{"id": "b", "name": "peer", "provider": "openai", "priority": 1})
+			}
+			file := filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")
+			data := "locations:\n  " + tc.label + ": Lab\n"
+			if tc.label != "" {
+				writeCLITestFile(t, file, data)
+			}
+			out, err := providerRun("remove", "openai-credits")
+			if err != nil || strings.Contains(out, "dot ai models labels") != tc.want {
+				t.Errorf("%v %s", err, out)
+			}
+			got, err := os.ReadFile(file)
+			if tc.label == "" && !os.IsNotExist(err) || tc.label != "" && string(got) != data {
+				t.Fatal("removal changed labels")
+			}
+		})
+	}
+}

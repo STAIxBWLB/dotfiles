@@ -1410,9 +1410,41 @@ func TestProviderRemoveSelection(t *testing.T) {
 				id = "a"
 			}
 			notes := strings.Join(res.Notes, " ")
-			if err != nil || !strings.Contains(f.requests(t), "DELETE /api/providers/"+id) || strings.Contains(notes, "providers.credits") != tc.configured || !strings.Contains(notes, "dot ai models labels") {
+			if err != nil || !strings.Contains(f.requests(t), "DELETE /api/providers/"+id) || strings.Contains(notes, "providers.credits") != tc.configured {
 				t.Fatalf("unexpected removal: %+v %v", res, err)
 			}
 		})
+	}
+}
+
+func TestProviderRemoveDeadIDs(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	// A previous deletion left an ID in a route and a scoped chat step.
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"id":"pruned","allowedConnectionIds":["a","gone"]}],"routes":{"embeddings":{"models":[{"id":"retained","allowedConnectionIds":["gone","a"]},{"id":"live","allowedConnectionIds":["a","b"]},{"id":"locked","connectionId":"a","allowedConnectionIds":["a","b"]}]}}}]`, 0600)
+	for _, dry := range []bool{true, false} {
+		res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", dry, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(lines []string) {
+			t.Helper()
+			for step, want := range map[string]string{"pruned": "without a usable connection", "retained": "without a usable connection", "locked": "without a usable connection", "live": "another connection"} {
+				if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, " "+step+":") && strings.Contains(line, want) }) {
+					t.Errorf("missing status for %s: %v", step, lines)
+				}
+			}
+		}
+		check(res.Plan)
+		if !dry {
+			check(res.Notes)
+			var rows []map[string]any
+			if err := json.Unmarshal([]byte(load(t, filepath.Join(f.dir, "combos.json"))), &rows); err != nil {
+				t.Fatal(err)
+			}
+			ids := anyList(anyList(rows[0]["models"])[0].(map[string]any)["allowedConnectionIds"])
+			if len(ids) != 1 || ids[0] != "gone" {
+				t.Fatalf("expected pruning despite dead sibling, got %v", ids)
+			}
+		}
 	}
 }
