@@ -893,6 +893,141 @@ func TestForeignInstanceIsNotTouched(t *testing.T) {
 	})
 }
 
+// Canceled while the intent is written: the change is not sent.
+func TestCanceledIntentIsNotSent(t *testing.T) {
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for at := 2; ; at += 2 { // Write 1 is the entry, then two per change.
+			f := setup(t, mode, keep)
+			ctx, cancel := context.WithCancel(t.Context())
+			count, sent, restoring := 0, 0, false
+			f.rt = aiserving.OnSave(f.rt, func() {
+				if count++; count == at {
+					sent, restoring = len(f.Received()), strings.Contains(f.journal(t), `"restoring"`)
+					cancel()
+				}
+			})
+			want := ""
+			f.Before = func(n int, r servingtest.Received) {
+				if count == at && want == "" && n == sent+1 {
+					want = r.String()
+				}
+			}
+			result, err := f.do(ctx)
+			cancel()
+			if count < at || restoring {
+				return
+			}
+			if want != "" || !errors.Is(err, context.Canceled) || result.State != aiserving.StateRestored {
+				t.Errorf("write %d: %q was sent, result = %+v, %v", at, want, result, err)
+			}
+			f.asBefore(t)
+		}
+	})
+}
+
+func TestForeignRestartPolicyStays(t *testing.T) {
+	foreign := onService("chat", func(s *service) { s.Restart = known("on-failure") })
+	t.Run("recover", func(t *testing.T) {
+		f := setup(t, side, false)
+		f.After = func(int, servingtest.Received) { panic(errDied) }
+		if !dies(func() { _, _ = f.do(t.Context()) }) {
+			t.Fatal("the switch did not end")
+		}
+		f.After = nil
+		f.Edit(foreign)
+		for range 2 {
+			result, err := f.recover()
+			if err == nil || result.State != aiserving.StateRecoveryRequired || get(f.Host().Services["chat"].Restart) != "on-failure" {
+				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+			}
+		}
+		f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
+		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+			t.Errorf("recover = %+v, %v", result, err)
+		}
+		f.asBefore(t)
+	})
+	t.Run("before the old instance is stopped", func(t *testing.T) {
+		f := setup(t, side, true)
+		f.change.Run = func(context.Context) error {
+			f.Edit(foreign)
+			return nil
+		}
+		result, err := f.do(t.Context())
+		if err == nil || result.State != aiserving.StateRecoveryRequired || get(f.Host().Services["chat"].Restart) != "on-failure" {
+			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+		}
+	})
+}
+
+func TestAddressesAreNoNames(t *testing.T) {
+	for _, address := range []string{"192.0.2.7", "gpu-192.0.2.7", "192.0.2.7:8000", "box:8000", "2001:db8::7", "fe80::1"} {
+		for name, edit := range map[string]func(*aiserving.Change){
+			"host":    func(c *aiserving.Change) { c.Host = address },
+			"service": func(c *aiserving.Change) { c.Others = append(c.Others, address) },
+			"launch":  func(c *aiserving.Change) { c.Launch = address },
+			"seen":    func(c *aiserving.Change) { c.Seen = address },
+			"policy":  func(c *aiserving.Change) { c.Restart = address },
+		} {
+			f := setup(t, side, true)
+			edit(&f.change)
+			_, err := f.do(t.Context())
+			if err == nil || strings.Contains(err.Error(), address) || f.journal(t) != "" || len(f.Received()) != 0 {
+				t.Errorf("%s %s: %v", name, address, err)
+			}
+		}
+		f := setup(t, side, true, onService("chat", func(s *service) { s.Launch = known(address) }))
+		if _, err := f.do(t.Context()); err == nil || strings.Contains(err.Error(), address) || f.journal(t) != "" {
+			t.Errorf("read %s: %v", address, err)
+		}
+	}
+	for _, id := range []string{"sha256:0123456789abcdef", "llama-3.1-8b.q4", "1.2.3"} {
+		f := setup(t, side, true)
+		f.Edit(func(h *host) { h.Launches[id] = h.Launches["new"] })
+		f.change.Launch = id
+		if _, err := f.do(t.Context()); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
+func TestRefusalNamesFieldAndNextStep(t *testing.T) {
+	for want, edit := range map[string]func(*host){
+		"unknown: queued requests of chat. ":  onService("chat", func(s *service) { s.Queued = aiserving.Value[int64]{} }),
+		"unknown: restart policy of chat. ":   onService("chat", func(s *service) { s.Restart = aiserving.Value[string]{} }),
+		"memory: free memory of gpu-0. Free ": onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](1) }),
+	} {
+		_, err := setup(t, exclusive, true, edit).do(t.Context())
+		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), " retry") && !strings.Contains(err.Error(), "choose") {
+			t.Errorf("error = %v, want %s", err, want)
+		}
+	}
+}
+
+// The fake starts from the host that another run left.
+func TestFakeContinuesFromAnotherHost(t *testing.T) {
+	first := setup(t, exclusive, true)
+	if _, err := first.do(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f := setup(t, exclusive, false, func(h *host) {
+		*h = first.Host()
+		h.Devices["gpu-1"] = aiserving.DeviceState{Allowed: known(true), Healthy: known(true), FreeBytes: known[int64](90)}
+		h.Devices["gpu-0"] = aiserving.DeviceState{Allowed: known(true), Healthy: known(true)}
+		other := launch("other", 8003, 0)
+		other.Memory = map[string]aiserving.Value[int64]{"gpu-1": known[int64](10)}
+		h.Launches["other"] = other
+	})
+	f.change.Seen, f.change.Launch = "started-1", "other"
+	if result, err := f.do(t.Context()); err != nil || result.State != aiserving.StateRestored {
+		t.Fatalf("result = %+v, %v, %q", result, err, f.changes())
+	}
+	f.asBefore(t)
+	if s := f.Host().Services["chat"]; get(s.Generation) == "started-1" || get(s.Launch) != "new" {
+		t.Errorf("chat = %+v", s)
+	}
+}
+
 func TestTwoSwitchesAtOnce(t *testing.T) {
 	t.Parallel()
 	f := setup(t, side, true)

@@ -78,3 +78,19 @@ func (e *Entry) sees(h HostState, op Operation) Seen {
 	}
 	return SeenForeign
 }
+
+// setPolicy reports whether this switch gave the old instance its restart
+// policy, or found it so. Any other policy is somebody else's.
+func (e *Entry) setPolicy(s ServiceState, policy string) bool {
+	generation, _ := text(s.Generation)
+	if generation == e.Before.Generation && policy == e.Before.Restart {
+		return true
+	}
+	for _, op := range e.Operations {
+		if op.Kind == KindRestart && op.Generation == generation && op.Policy == policy ||
+			op.Kind == KindStart && op.Restoring && is(s.Op, op.ID) && policy == RestartNo {
+			return true
+		}
+	}
+	return false
+}

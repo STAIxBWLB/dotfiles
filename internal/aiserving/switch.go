@@ -79,16 +79,16 @@ func (c Change) validate() error {
 	}
 	names := map[string]bool{}
 	for i, label := range labels {
-		if !validLabel.MatchString(label) {
-			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens")
+		if !validLabel(label) {
+			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no network address")
 		}
 		if i > 0 && names[label] {
 			return errors.New("a service is named twice in one switch")
 		}
 		names[label] = i > 0
 	}
-	if !validToken.MatchString(c.Launch) || c.Seen != "" && !validToken.MatchString(c.Seen) || c.Keep && !validToken.MatchString(c.Restart) {
-		return errors.New("invalid launch, generation or restart policy")
+	if !validToken(c.Launch) || c.Seen != "" && !validToken(c.Seen) || c.Keep && !validToken(c.Restart) {
+		return errors.New("invalid launch, generation or restart policy. Use the ID that the runtime reports; a network address is not one")
 	}
 	if c.Transition != SideBySide && c.Transition != Exclusive {
 		return errors.New("invalid transition. Use side-by-side or exclusive")
@@ -432,6 +432,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	if err := s.save(); err != nil {
 		return op, &StepError{StepJournal, err}
 	}
+	if err := ended(ctx, limited); err != nil {
+		return op, &StepError{step, err} // Not sent: the journal write took too long.
+	}
 	switch op.Kind {
 	case KindRestart:
 		_ = s.Adapter.SetRestart(limited, op.Service, op.Generation, op.Policy, op.ID)
@@ -469,10 +472,21 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	return op, nil
 }
 
+// setRestart changes a restart policy that is still the previous one.
 func (s *session) setRestart(ctx context.Context, step Step, service, generation, previous, policy string) error {
+	h, err := s.inspect(ctx)
+	if err == nil {
+		err = same(h, service, generation)
+	}
+	if err == nil {
+		err = must(h.Services[service].Restart, previous, ReasonChanged, service, "restart policy")
+	}
+	if err != nil {
+		return &StepError{step, err}
+	}
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
 	defer cancel()
-	_, err := s.change(ctx, limited, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
+	_, err = s.change(ctx, limited, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
 	return err
 }
 

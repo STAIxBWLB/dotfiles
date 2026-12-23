@@ -28,7 +28,7 @@ var (
 	ErrUnsettled = errors.New("the last serving switch on this host is not settled. Recover it first")
 	// ErrJournal: the journal cannot be read or written. A file that is not
 	// valid is never rewritten.
-	ErrJournal = errors.New("the serving journal is not usable. It must be a valid owner-only file (mode 0600) in an existing owner-only directory (mode 0700), and neither may be a link")
+	ErrJournal = errors.New("the serving journal is not usable. It must be a valid owner-only file (mode 0600) in an existing owner-only directory (mode 0700), and neither may be a link. Name the directory by its absolute path, without \"..\" or a slash at the end")
 )
 
 // EntryState is the state of the last switch on a host.
@@ -116,6 +116,11 @@ type journal struct {
 // openJournal takes the lock and reads the journal. The directory belongs to
 // the caller and is not created.
 func openJournal(dir string) (*journal, error) {
+	// The check and every later access must mean the same directory. A path with
+	// "..", or a slash at its end, could lead past a link.
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return nil, ErrJournal
+	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		return nil, ErrJournal
@@ -215,12 +220,12 @@ func (e Entry) valid() bool {
 		optional(op.Generation, op.Launch, op.Policy, op.Previous)
 	}
 	for _, label := range labels {
-		if !validLabel.MatchString(label) {
+		if !validLabel(label) {
 			return false
 		}
 	}
 	for _, token := range tokens {
-		if !validToken.MatchString(token) {
+		if !validToken(token) {
 			return false
 		}
 	}
@@ -230,7 +235,60 @@ func (e Entry) valid() bool {
 		}
 	}
 	return (e.Transition == SideBySide || e.Transition == Exclusive) &&
-		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.Settled())
+		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.Settled()) &&
+		(e.State != StateKept || e.Keep) && e.Keep == (e.Restart != "") &&
+		(e.Second != "") == (e.Transition == SideBySide && e.Before.State == Running) && e.Second != e.Service &&
+		e.operationsFit()
+}
+
+// newName is the service name of the instance that the switch starts.
+func (e *Entry) newName() string {
+	if e.Second != "" {
+		return e.Second
+	}
+	return e.Service
+}
+
+// operationsFit reports whether every operation is one that this switch or its
+// restore sends. A recovery goes by them to tell its own instances from others.
+func (e *Entry) operationsFit() bool {
+	ids, started, restoring := map[string]bool{}, false, false
+	was := e.Before
+	for _, op := range e.Operations {
+		if ids[op.ID] || restoring && !op.Restoring {
+			return false
+		}
+		ids[op.ID], restoring = true, op.Restoring
+		old := was.State == Running && op.Service == e.Service
+		fits := false
+		switch op.Kind {
+		case KindStart:
+			if op.Restoring {
+				fits = old && op.Launch == was.Launch
+			} else {
+				fits = !started && op.Service == e.newName() && op.Launch == e.Launch
+				started = true
+			}
+			fits = fits && (op.Seen != SeenPlanned || op.Generation != "")
+		case KindStop:
+			if op.Restoring {
+				fits = started && op.Service == e.newName() && op.Generation != "" && op.Generation != was.Generation
+			} else {
+				fits = old && op.Generation == was.Generation
+			}
+		case KindRestart:
+			if op.Restoring {
+				fits = old && op.Generation != "" && op.Policy == was.Restart
+			} else {
+				fits = old && op.Generation == was.Generation && op.Previous == was.Restart && op.Policy == RestartNo ||
+					e.Keep && started && op.Service == e.newName() && op.Generation != "" && op.Previous == RestartNo && op.Policy == e.Restart
+			}
+		}
+		if !fits {
+			return false
+		}
+	}
+	return true
 }
 
 func compareHost(a, b Entry) int { return strings.Compare(a.Host, b.Host) }

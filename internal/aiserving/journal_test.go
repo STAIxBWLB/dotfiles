@@ -1,6 +1,7 @@
 package aiserving_test
 
 import (
+	"context"
 	"errors"
 	"go/parser"
 	"go/token"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aiserving"
+	"github.com/STAIxBWLB/dotfiles/internal/aiserving/servingtest"
 )
 
 func TestJournalKeepsOneEntryPerHost(t *testing.T) {
@@ -101,6 +103,75 @@ func TestDamagedJournalRefuses(t *testing.T) {
 			}
 			f.refusesJournal(t)
 		})
+	}
+}
+
+// An operation that does not fit the plan would make a recovery take an
+// instance for the wrong one.
+func TestJournalWithUnfitOperationsRefuses(t *testing.T) {
+	for _, mode := range modes {
+		f := setup(t, mode, false)
+		f.change.Run = func(context.Context) error { panic("not reached") }
+		f.After = func(_ int, r servingtest.Received) {
+			if r.Kind == aiserving.KindStart {
+				panic(errDied)
+			}
+		}
+		if !dies(func() { _, _ = f.do(t.Context()) }) {
+			t.Fatal("the switch did not end")
+		}
+		f.After = nil
+		good, sent := f.journal(t), len(f.Received())
+		name := map[string]string{side: "chat-2", exclusive: "chat", fresh: "chat"}[mode]
+		start := `"kind": "start",` + "\n" + `          "service": "` + name + `",` + "\n" + `          "launch": "new"`
+		edits := map[string][2]string{
+			"restoring":     {start, start + ",\n          \"restoring\": true"},
+			"other launch":  {start, strings.Replace(start, `"new"`, `"old"`, 1)},
+			"other service": {start, strings.Replace(start, `"`+name+`"`, `"embed"`, 1)},
+			"kept":          {`"state": "running",` + "\n" + `      "started_at"`, `"state": "kept",` + "\n" + `      "started_at"`},
+		}
+		if mode == exclusive {
+			edits["stop of another"] = [2]string{`"generation": "old-1"` + ",\n          \"seen\"", `"generation": "old-9"` + ",\n          \"seen\""}
+			edits["other policy"] = [2]string{`"policy": "no"`, `"policy": "yes"`}
+		}
+		for what, edit := range edits {
+			damaged := strings.Replace(good, edit[0], edit[1], 1)
+			if damaged == good {
+				t.Fatalf("%s, %s: %q is not in %s", mode, what, edit[0], good)
+			}
+			if err := os.WriteFile(filepath.Join(f.rt.Dir, "serving.json"), []byte(damaged), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.recover(); !errors.Is(err, aiserving.ErrJournal) || len(f.Received()) != sent || f.journal(t) != damaged {
+				t.Errorf("%s, %s: %v, %q", mode, what, err, f.changes())
+			}
+		}
+		if err := os.WriteFile(filepath.Join(f.rt.Dir, "serving.json"), []byte(good), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+			t.Errorf("%s: recover = %+v, %v", mode, result, err)
+		}
+	}
+}
+
+func TestAmbiguousJournalDirectoryRefuses(t *testing.T) {
+	f := setup(t, side, false)
+	dir := f.rt.Dir
+	root := filepath.Dir(dir)
+	child := filepath.Join(dir, "child")
+	if err := errors.Join(os.Mkdir(child, 0700), os.Mkdir(filepath.Join(root, "a"), 0755), os.Symlink(child, filepath.Join(root, "a", "link")),
+		os.Symlink(dir, filepath.Join(root, "alias"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{root + "/a/link/..", root + "/alias/", root + "/alias", dir + "/", dir + "/.", "journal", ""} {
+		f.rt.Dir = path
+		if _, err := f.do(t.Context()); !errors.Is(err, aiserving.ErrJournal) || len(f.Received()) != 0 {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(root, "a")); err != nil || len(entries) != 1 {
+		t.Errorf("a holds %v, %v", entries, err)
 	}
 }
 

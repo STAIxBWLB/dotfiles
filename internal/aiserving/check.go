@@ -21,22 +21,35 @@ const (
 )
 
 // Refusal is a check that failed. Subject is the label or launch ID it is
-// about.
+// about, Field the value that was checked.
 type Refusal struct {
-	Reason  Reason
-	Subject string
+	Reason         Reason
+	Subject, Field string
 }
 
-func (r *Refusal) Error() string { return fmt.Sprintf("switch refused: %s (%s)", r.Reason, r.Subject) }
+var nextStep = map[Reason]string{
+	ReasonChanged:   "Inspect the host and start again from its current state",
+	ReasonLaunch:    "Make the launch available on the host and retry",
+	ReasonDevice:    "Choose a launch for a device that is present, allowed and healthy",
+	ReasonMemory:    "Free memory on the device or choose a smaller launch",
+	ReasonPort:      "Choose a launch with a free port",
+	ReasonBusy:      "Wait until the service has no requests and retry",
+	ReasonUnhealthy: "Bring the service back to health and retry",
+	ReasonUnknown:   "Find out why the runtime does not report this value and retry",
+}
+
+func (r *Refusal) Error() string {
+	return fmt.Sprintf("%s: %s of %s. %s", r.Reason, r.Field, r.Subject, nextStep[r.Reason])
+}
 
 // must compares a value with the wanted one. A value that was not read is a
 // refusal of its own.
-func must[T comparable](v Value[T], want T, reason Reason, subject string) error {
+func must[T comparable](v Value[T], want T, reason Reason, subject, field string) error {
 	if !v.known {
-		return &Refusal{ReasonUnknown, subject}
+		return &Refusal{ReasonUnknown, subject, field}
 	}
 	if v.v != want {
-		return &Refusal{reason, subject}
+		return &Refusal{reason, subject, field}
 	}
 	return nil
 }
@@ -63,7 +76,7 @@ func isRunning(s ServiceState, subject string) (bool, error) {
 	case Stopped, Absent:
 		return false, nil
 	}
-	return false, &Refusal{ReasonUnknown, subject}
+	return false, &Refusal{ReasonUnknown, subject, "state"}
 }
 
 // checkBefore holds every check of step 2. It returns the service and the
@@ -76,17 +89,20 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 		return none, nil, err
 	}
 	if running != (c.Seen != "") {
-		return none, nil, &Refusal{ReasonChanged, c.Service}
+		return none, nil, &Refusal{ReasonChanged, c.Service, "state"}
 	}
 	was := Instance{State: s.State.v}
 	if running {
-		if err := must(s.Generation, c.Seen, ReasonChanged, c.Service); err != nil {
+		if err := must(s.Generation, c.Seen, ReasonChanged, c.Service, "generation"); err != nil {
 			return none, nil, err
 		}
 		launch, okLaunch := text(s.Launch)
 		restart, okRestart := text(s.Restart)
-		if !okLaunch || !okRestart {
-			return none, nil, &Refusal{ReasonUnknown, c.Service}
+		if !okLaunch {
+			return none, nil, &Refusal{ReasonUnknown, c.Service, "launch"}
+		}
+		if !okRestart {
+			return none, nil, &Refusal{ReasonUnknown, c.Service, "restart policy"}
 		}
 		was.Generation, was.Launch, was.Restart = c.Seen, launch, restart
 	}
@@ -101,7 +117,7 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 		if up {
 			var ok bool
 			if n.Generation, ok = text(other.Generation); !ok {
-				return none, nil, &Refusal{ReasonUnknown, name}
+				return none, nil, &Refusal{ReasonUnknown, name, "generation"}
 			}
 		}
 		others = append(others, n)
@@ -110,13 +126,13 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 		// The restore needs the old launch and the revision to probe for.
 		old, ok := h.Launches[was.Launch]
 		if !ok {
-			return none, nil, &Refusal{ReasonLaunch, was.Launch}
+			return none, nil, &Refusal{ReasonLaunch, was.Launch, "availability"}
 		}
-		if err := must(old.Available, true, ReasonLaunch, was.Launch); err != nil {
+		if err := must(old.Available, true, ReasonLaunch, was.Launch, "availability"); err != nil {
 			return none, nil, err
 		}
 		if _, ok := text(old.Revision); !ok {
-			return none, nil, &Refusal{ReasonUnknown, was.Launch}
+			return none, nil, &Refusal{ReasonUnknown, was.Launch, "revision"}
 		}
 	}
 	if err := checkStart(h, c, was, others); err != nil {
@@ -129,10 +145,10 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 				return none, nil, err
 			}
 			if !idle {
-				return none, nil, &Refusal{ReasonBusy, c.Service}
+				return none, nil, &Refusal{ReasonBusy, c.Service, "requests"}
 			}
 		}
-		if err := must(s.Healthy, true, ReasonUnhealthy, c.Service); err != nil {
+		if err := must(s.Healthy, true, ReasonUnhealthy, c.Service, "health"); err != nil {
 			return none, nil, err
 		}
 	}
@@ -142,8 +158,11 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 func isIdle(s ServiceState, name string) (bool, error) {
 	running, ok := amount(s.Running)
 	queued, okQueued := amount(s.Queued)
-	if !ok || !okQueued {
-		return false, &Refusal{ReasonUnknown, name}
+	if !ok {
+		return false, &Refusal{ReasonUnknown, name, "running requests"}
+	}
+	if !okQueued {
+		return false, &Refusal{ReasonUnknown, name, "queued requests"}
 	}
 	return running == 0 && queued == 0, nil
 }
@@ -162,7 +181,7 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(h.Services)) {
 		if !named[name] && !is(h.Services[name].State, Absent) {
-			return &Refusal{ReasonChanged, name}
+			return &Refusal{ReasonChanged, name, "presence"}
 		}
 	}
 	old := h.service(c.Service)
@@ -171,15 +190,15 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 		return err
 	}
 	if oldRuns && was.State != Running || !oldRuns && beside {
-		return &Refusal{ReasonChanged, c.Service}
+		return &Refusal{ReasonChanged, c.Service, "state"}
 	}
 	if oldRuns {
-		if err := must(old.Generation, was.Generation, ReasonChanged, c.Service); err != nil {
+		if err := must(old.Generation, was.Generation, ReasonChanged, c.Service, "generation"); err != nil {
 			return err
 		}
 	}
 	if beside {
-		if err := must(old.Healthy, true, ReasonUnhealthy, c.Service); err != nil {
+		if err := must(old.Healthy, true, ReasonUnhealthy, c.Service, "health"); err != nil {
 			return err
 		}
 		taken, err := isRunning(h.service(c.Second), c.Second)
@@ -187,18 +206,24 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 			return err
 		}
 		if taken {
-			return &Refusal{ReasonChanged, c.Second}
+			return &Refusal{ReasonChanged, c.Second, "state"}
 		}
 	}
 	launch, ok := h.Launches[c.Launch]
 	if !ok {
-		return &Refusal{ReasonLaunch, c.Launch}
+		return &Refusal{ReasonLaunch, c.Launch, "availability"}
 	}
-	if err := must(launch.Available, true, ReasonLaunch, c.Launch); err != nil {
+	if err := must(launch.Available, true, ReasonLaunch, c.Launch, "availability"); err != nil {
 		return err
 	}
-	if _, ok := text(launch.Revision); !ok || !launch.Port.known || launch.Memory == nil {
-		return &Refusal{ReasonUnknown, c.Launch}
+	if _, ok := text(launch.Revision); !ok {
+		return &Refusal{ReasonUnknown, c.Launch, "revision"}
+	}
+	if !launch.Port.known {
+		return &Refusal{ReasonUnknown, c.Launch, "port"}
+	}
+	if launch.Memory == nil {
+		return &Refusal{ReasonUnknown, c.Launch, "memory"}
 	}
 	for _, name := range slices.Sorted(maps.Keys(launch.Memory)) {
 		if err := deviceUsable(h, name); err != nil {
@@ -206,22 +231,25 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 		}
 		need, okNeed := amount(launch.Memory[name])
 		free, okFree := amount(h.Devices[name].FreeBytes)
-		if !okNeed || !okFree {
-			return &Refusal{ReasonUnknown, name}
+		if !okNeed {
+			return &Refusal{ReasonUnknown, name, "memory of the launch"}
+		}
+		if !okFree {
+			return &Refusal{ReasonUnknown, name, "free memory"}
 		}
 		held := int64(0)
 		if oldRuns && !beside {
 			if old.Memory == nil {
-				return &Refusal{ReasonUnknown, c.Service}
+				return &Refusal{ReasonUnknown, c.Service, "memory"}
 			}
 			if v, holds := old.Memory[name]; holds {
 				if held, ok = amount(v); !ok {
-					return &Refusal{ReasonUnknown, name}
+					return &Refusal{ReasonUnknown, name, "memory of the service"}
 				}
 			}
 		}
 		if need-free > held {
-			return &Refusal{ReasonMemory, name}
+			return &Refusal{ReasonMemory, name, "free memory"}
 		}
 	}
 	for _, n := range others {
@@ -244,10 +272,10 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 	for _, name := range stay {
 		port := h.Services[name].Port
 		if !port.known {
-			return &Refusal{ReasonUnknown, name}
+			return &Refusal{ReasonUnknown, name, "port"}
 		}
 		if port.v == launch.Port.v {
-			return &Refusal{ReasonPort, name}
+			return &Refusal{ReasonPort, name, "port"}
 		}
 	}
 	return nil
@@ -256,12 +284,12 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 func deviceUsable(h HostState, name string) error {
 	device, ok := h.Devices[name]
 	if !ok {
-		return &Refusal{ReasonDevice, name}
+		return &Refusal{ReasonDevice, name, "presence"}
 	}
-	if err := must(device.Allowed, true, ReasonDevice, name); err != nil {
+	if err := must(device.Allowed, true, ReasonDevice, name, "permission"); err != nil {
 		return err
 	}
-	return must(device.Healthy, true, ReasonDevice, name)
+	return must(device.Healthy, true, ReasonDevice, name, "health")
 }
 
 // steady reports whether a service beside the switched one is as it was: the
@@ -273,7 +301,7 @@ func (n Neighbor) steady(h HostState) error {
 		return err
 	}
 	if running != (n.State == Running) {
-		return &Refusal{ReasonChanged, n.Service}
+		return &Refusal{ReasonChanged, n.Service, "state"}
 	}
 	if !running {
 		return nil
@@ -286,7 +314,7 @@ func sameHealthy(h HostState, name, generation string) error {
 	if err := same(h, name, generation); err != nil {
 		return err
 	}
-	return must(h.Services[name].Healthy, true, ReasonUnhealthy, name)
+	return must(h.Services[name].Healthy, true, ReasonUnhealthy, name, "health")
 }
 
 func same(h HostState, name, generation string) error {
@@ -296,7 +324,7 @@ func same(h HostState, name, generation string) error {
 		return err
 	}
 	if !running {
-		return &Refusal{ReasonChanged, name}
+		return &Refusal{ReasonChanged, name, "state"}
 	}
-	return must(s.Generation, generation, ReasonChanged, name)
+	return must(s.Generation, generation, ReasonChanged, name, "generation")
 }

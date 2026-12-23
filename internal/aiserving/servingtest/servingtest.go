@@ -119,11 +119,17 @@ type Runtime struct {
 	inspections int
 	calls       int
 	generations int
+	used        map[string]bool // the generations of the first host
 }
 
 // New returns a runtime with a host.
 func New(host aiserving.HostState) *Runtime {
-	return &Runtime{Clock: NewClock(), host: clone(host)}
+	used := map[string]bool{}
+	for _, s := range host.Services {
+		generation, _ := s.Generation.Get()
+		used[generation] = true
+	}
+	return &Runtime{Clock: NewClock(), host: clone(host), used: used}
 }
 
 func clone(h aiserving.HostState) aiserving.HostState {
@@ -253,7 +259,10 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 		if state, _ := r.host.Services[service].State.Get(); !ok || state == aiserving.Running {
 			return errors.New("cannot start")
 		}
-		r.generations++
+		for used := true; used; { // A seeded host may hold any generation.
+			r.generations++
+			_, used = r.used[fmt.Sprintf("started-%d", r.generations)]
+		}
 		s := aiserving.ServiceState{
 			State:      aiserving.Known(aiserving.Running),
 			Generation: aiserving.Known(fmt.Sprintf("started-%d", r.generations)),
@@ -272,10 +281,16 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 
 func (r *Runtime) reserve(memory map[string]aiserving.Value[int64], sign int64) {
 	for name, v := range memory {
-		bytes, _ := v.Get()
-		device := r.host.Devices[name]
-		free, _ := device.FreeBytes.Get()
-		device.FreeBytes = aiserving.Known(free - sign*bytes)
+		device, ok := r.host.Devices[name]
+		if !ok {
+			continue
+		}
+		bytes, known := v.Get()
+		free, knownFree := device.FreeBytes.Get()
+		device.FreeBytes = aiserving.Value[int64]{}
+		if known && knownFree {
+			device.FreeBytes = aiserving.Known(free - sign*bytes)
+		}
 		r.host.Devices[name] = device
 	}
 }

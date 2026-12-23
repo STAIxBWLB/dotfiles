@@ -9,7 +9,7 @@ import (
 // restore failed. It never continues a switch. A host without an open entry is
 // left alone.
 func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (Result, error) {
-	if !validLabel.MatchString(host) || !timing.valid() {
+	if !validLabel(host) || !timing.valid() {
 		return Result{}, errors.New("a recovery needs a host label, an interval and all time limits")
 	}
 	j, err := openJournal(rt.Dir)
@@ -69,7 +69,7 @@ func (s *session) putBack(ctx context.Context) error {
 	}
 	for _, name := range names {
 		if owned, _ := e.owner(h, name); owned == ownerUnknown {
-			return &StepError{StepRead, &Refusal{ReasonUnknown, name}}
+			return &StepError{StepRead, &Refusal{ReasonUnknown, name, "state, generation or operation"}}
 		}
 	}
 	if whose == ownerForeign {
@@ -115,7 +115,10 @@ func (s *session) oldAsBefore(ctx context.Context, generation string) error {
 	}
 	policy, ok := text(h.Services[e.Service].Restart)
 	if !ok {
-		return &StepError{StepPolicy, &Refusal{ReasonUnknown, e.Service}}
+		return &StepError{StepPolicy, &Refusal{ReasonUnknown, e.Service, "restart policy"}}
+	}
+	if !e.setPolicy(h.Services[e.Service], policy) {
+		return &StepError{StepPolicy, errForeign}
 	}
 	if policy != e.Before.Restart {
 		if err := s.setRestart(ctx, StepPolicy, e.Service, generation, policy, e.Before.Restart); err != nil {
@@ -135,16 +138,16 @@ func (s *session) asBefore(h HostState, generation string) error {
 		if err := sameHealthy(h, e.Service, generation); err != nil {
 			return &StepError{StepOldHealthy, err}
 		}
-		if err := must(h.Services[e.Service].Restart, e.Before.Restart, ReasonChanged, e.Service); err != nil {
+		if err := must(h.Services[e.Service].Restart, e.Before.Restart, ReasonChanged, e.Service, "restart policy"); err != nil {
 			return &StepError{StepPolicy, err}
 		}
 	} else if whose, _ := e.owner(h, e.Service); whose != ownerNone {
-		return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Service}}
+		return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Service, "state"}}
 	}
 	if e.Second != "" {
 		// Somebody else may use the second name by now.
 		if whose, _ := e.owner(h, e.Second); whose != ownerNone && whose != ownerForeign {
-			return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Second}}
+			return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Second, "state"}}
 		}
 	}
 	for _, n := range e.Others {

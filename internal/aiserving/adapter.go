@@ -37,7 +37,10 @@ const RestartNo = "no"
 
 // Adapter is the interface to a serving runtime. Host, service and device names
 // are labels: only the adapter knows addresses and credentials. A launch is the
-// ID of an immutable start specification that the adapter keeps.
+// ID of an immutable start specification that the adapter keeps. Launch IDs,
+// generations and restart policies have up to 128 letters, digits, dots,
+// underscores, hyphens and one colon, and none may be a network address: a
+// reading with any other value counts as failed.
 type Adapter interface {
 	// Inspect reads the host and changes nothing.
 	Inspect(ctx context.Context, host string) (HostState, error)
@@ -97,36 +100,44 @@ type Answer struct {
 }
 
 var (
-	validLabel = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	// validToken covers what the journal takes from the adapter. It has no room
+	labelText = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	// tokenText covers what the journal takes from the adapter. It has no room
 	// for a URL, a path or an argument.
-	validToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	tokenText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	// address matches an IPv4 address, a port at the end and an IPv6 address.
+	address = regexp.MustCompile(`(^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}($|[^0-9.])|:[0-9]{1,5}$|:.*:`)
 )
+
+// validLabel reports whether a name may stand for a host, service or device.
+func validLabel(s string) bool { return labelText.MatchString(s) && !address.MatchString(s) }
+
+// validToken reports whether an ID, generation or policy may be kept.
+func validToken(s string) bool { return tokenText.MatchString(s) && !address.MatchString(s) }
 
 // wellFormed reports whether every name in a reading may enter the journal or
 // an error. A reading that is not counts as a failed one.
 func (h HostState) wellFormed() bool {
 	for name := range h.Devices {
-		if !validLabel.MatchString(name) {
+		if !validLabel(name) {
 			return false
 		}
 	}
 	for name, s := range h.Services {
-		if !validLabel.MatchString(name) {
+		if !validLabel(name) {
 			return false
 		}
 		for _, v := range []Value[string]{s.Launch, s.Restart, s.Generation} {
-			if v.known && v.v != "" && !validToken.MatchString(v.v) {
+			if v.known && v.v != "" && !validToken(v.v) {
 				return false
 			}
 		}
 	}
 	for name, l := range h.Launches {
-		if !validToken.MatchString(name) {
+		if !validToken(name) {
 			return false
 		}
 		for device := range l.Memory {
-			if !validLabel.MatchString(device) {
+			if !validLabel(device) {
 				return false
 			}
 		}
