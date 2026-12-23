@@ -968,3 +968,22 @@ dot ai models profiles set example-model-a-gpu0 --new-id example-model-a-v2 \
 - Older versions refuse profiles containing `routes` or `roles`. Profiles without these fields retain their export format.
 
 Import refuses text that looks like a credential (a private key header, a Bearer value, or a token starting with `sk-`, `ghp_`, `github_pat_`, `xoxb-`, or `AKIA`) and URLs carrying user information or a query. The refusal names the profile and field and never repeats the value. This catches common mistakes; it is not a proof that a file is free of secrets.
+
+### Recommend a model for a task
+
+Run `dot ai models recommend --task coding --locality local --tools` to find profiles whose declared capabilities and routes meet all three requirements. The command reads the local catalog, accepted evaluation checksums for referenced runs and gateway names from the dot configuration. It writes nothing and never checks live health. Use the model ID printed beside the chosen gateway when making a request.
+
+With the example profiles imported and a gateway named `lab` configured, try these two queries.
+
+```sh
+dot ai models recommend --task coding --as-of 2026-01-03
+dot ai models recommend --task long-context --as-of 2026-01-03 --json
+```
+
+For coding, the first device is primary and the second is an approved fallback even though its fit is higher. For long context, only the second device has a judgment. The newest judgment for the task wins, with the less favorable fit breaking a date tie. A general judgment applies only when the task has none. A missing or unsuitable judgment excludes the profile. Among eligible profiles the exact task role comes first (primary, ordered fallbacks, then unassigned), followed by fit, task specificity, recency and ID. Alternatives have no fallback approval in this answer.
+
+Repeat modality flags to require every named modality. Local use requires a route with local or no fallback. Use `--no-fallback` to allow only routes with no fallback and leave the fallback order empty. Restricted routes require `--allow-restricted`. Unknown values fail a requirement and are reported separately from known mismatches.
+
+Timing filters use the least favorable measured value within the age limit (90 days by default), restricted to the requested concurrency or higher. Timings never affect rank. Older judgments still count with a warning. Use `--as-of` to fix the reference day, otherwise today in UTC applies.
+
+The `dot.ai.models.recommend/v1` JSON report includes the catalog digest, usable routes, exclusions and evidence status. It lists five candidates by default (up to 20 with `--limit`), up to 20 exclusions and up to ten observations, limitations and evidence entries per item. Long reasons and limitation text are marked when cut at 500 characters. Exit status 1 means no eligible profile or a refused request.

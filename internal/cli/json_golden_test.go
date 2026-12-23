@@ -119,6 +119,8 @@ func goldenCases() []goldenCase {
 		{surface: "ai models profiles set", args: []string{"ai", "models", "profiles", "set", "lab-a", "--new-id", "lab-c", "--role", "task=coding,role=primary", "--dry-run", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles list", args: []string{"ai", "models", "profiles", "list", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles show", args: []string{"ai", "models", "profiles", "show", "lab-a", "--json"}, fixture: goldenProfilesStoreFixture},
+		{surface: "ai models recommend", args: []string{"ai", "models", "recommend", "--task", "coding", "--as-of", "2026-01-03", "--json"}, fixture: goldenRecommendFixture},
+		{surface: "ai models recommend", variant: "none", args: []string{"ai", "models", "recommend", "--task", "review", "--as-of", "2026-01-03", "--json"}, wantExit: 1, fixture: goldenRecommendFixture},
 		{surface: "ai models", args: []string{"ai", "models", "--json"}, fixture: goldenAIModelsFixture},
 		{surface: "ai models providers show", args: []string{"ai", "models", "providers", "show", "opencode", "--json"}, fixture: goldenAIModelProvidersFixture},
 		{surface: "ai models names", args: []string{"ai", "models", "names", "--json"}, fixture: goldenAIModelsFixture},
