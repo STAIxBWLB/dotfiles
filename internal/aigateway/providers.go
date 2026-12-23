@@ -178,7 +178,9 @@ func (m *Manager) checkProviderScope(ctx context.Context, t Target) error {
 
 // providerSnapshotFields is an allowlist: a connection row also holds a
 // masked key and upstream error text, which must not reach a file.
-var providerSnapshotFields = []string{"id", "provider", "name", "authType", "isActive", "priority", "globalPriority", "defaultModel", "testStatus", "lastTested", "createdAt", "updatedAt"}
+var providerSnapshotFields = []string{"id", "provider", "name", "authType", "isActive", "priority", "globalPriority", "defaultModel", "testStatus", "lastTested", "createdAt", "updatedAt",
+	// The other spelling of the same fields, which the readers here accept too.
+	"auth_type", "is_active", "global_priority", "default_model", "test_status", "last_tested", "created_at", "updated_at"}
 
 func providerMetadata(rows []map[string]any) []any {
 	out := []any{}
@@ -199,12 +201,13 @@ func providerRows(rows []map[string]any, provider string) []map[string]any {
 }
 
 // sameProviderRows reports whether two reads hold the same connections with
-// the same metadata, in any order. updatedAt is part of it.
+// the same metadata, in any order. updatedAt is part of it, and so is the
+// masked key, which is compared but never stored.
 func sameProviderRows(a, b []map[string]any) bool {
 	byID := func(rows []map[string]any) map[string]any {
 		out := map[string]any{}
 		for i, meta := range providerMetadata(rows) {
-			out[str(rows[i], "id")] = meta
+			out[str(rows[i], "id")] = []any{meta, rows[i]["apiKey"], rows[i]["api_key"]}
 		}
 		return out
 	}

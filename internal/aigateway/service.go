@@ -241,16 +241,19 @@ func launchServiceNotFound(diagnostic string) bool {
 
 func (m *Manager) activate(ctx context.Context) error {
 	if m.platform == "linux" {
-		running := m.serviceStatus(ctx) == "running"
 		if _, err := m.managerCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 			return errors.New("cannot reload the systemd user manager. Check that the user session is running and rerun setup")
 		}
+		// Read the state after the reload: a unit at rest now can only start
+		// with the new definition. Any other state, activating included, may
+		// belong to a process with the old one.
+		state := m.serviceStatus(ctx)
 		if _, err := m.managerCommand(ctx, "systemctl", "--user", "enable", "--now", unitName); err != nil {
 			return errors.New("cannot enable the OmniRoute user service. Check systemctl --user status and rerun setup")
 		}
 		// enable --now leaves an already-active unit running with its old
 		// environment. Restart it so setup also applies a changed bind or pin.
-		if running {
+		if state != "inactive" && state != "failed" {
 			return m.changeService(ctx, "restart")
 		}
 		return nil

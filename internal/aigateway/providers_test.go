@@ -408,6 +408,7 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 		"edited":    {`[` + strings.Replace(old, `"apiKey"`, `"updatedAt":"2026-12-22T00:00:00Z","apiKey"`, 1) + `]`, false},
 		"key held":  {`[` + strings.Replace(old, `"apiKey":"x"`, `"priority":5,"apiKey":"`+providerSecret+`"`, 1) + `]`, false},
 		"deleted":   {`[]`, false},
+		"auth_type": {`[` + strings.Replace(old, `"apiKey"`, `"auth_type":"oauth","apiKey"`, 1) + `]`, false},
 		"unrelated": {`[` + old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true,"apiKey":"y"}]`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -437,21 +438,31 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 // it, also when its ID stays the same.
 func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 	const old = `{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"defaultModel":"a","updatedAt":"2026-12-21T00:00:00Z","apiKey":"x"}`
+	const snake = `{"id":"c9","provider":"anthropic","name":"credits","auth_type":"apikey","is_active":true,"apiKey":"x"}`
 	for name, tc := range map[string]struct {
-		next string
-		ok   bool
+		next  string
+		ok    bool
+		first string // the first read, when it is not old
 	}{
-		"key rotated":   {strings.Replace(old, "12-21", "12-22", 1), false},
-		"default model": {strings.Replace(old, `"defaultModel":"a"`, `"defaultModel":"b"`, 1), false},
-		"replaced":      {strings.Replace(old, "c9", "c10", 1), false},
-		"renamed":       {strings.Replace(old, `"name":"credits"`, `"name":"renamed"`, 1), false},
-		"deleted":       {"", false},
-		"unchanged":     {old, true},
-		"other row":     {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true},
+		"key rotated":   {strings.Replace(old, "12-21", "12-22", 1), false, ""},
+		"default model": {strings.Replace(old, `"defaultModel":"a"`, `"defaultModel":"b"`, 1), false, ""},
+		"replaced":      {strings.Replace(old, "c9", "c10", 1), false, ""},
+		"renamed":       {strings.Replace(old, `"name":"credits"`, `"name":"renamed"`, 1), false, ""},
+		"deleted":       {"", false, ""},
+		"unchanged":     {old, true, ""},
+		"other row":     {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true, ""},
+		"auth_type":     {strings.Replace(snake, `"auth_type":"apikey"`, `"auth_type":"oauth"`, 1), false, snake},
+		"is_active":     {strings.Replace(snake, `"is_active":true`, `"is_active":false`, 1), false, snake},
+		"updated_at":    {strings.Replace(snake, "}", `,"updated_at":"2026-12-22T00:00:00Z"}`, 1), false, snake},
+		"masked key":    {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"y"`, 1), false, snake},
+		"same, snake":   {snake, true, snake},
 	} {
+		if tc.first == "" {
+			tc.first = old
+		}
 		for _, write := range []string{"rotate", "remove"} {
 			t.Run(name+"/"+write, func(t *testing.T) {
-				f, status := providerFixture(t, `[`+old+`]`)
+				f, status := providerFixture(t, `[`+tc.first+`]`)
 				put(t, filepath.Join(f.dir, "connections-next.json"), `[`+tc.next+`]`, 0600)
 				var err error
 				method := "PATCH "

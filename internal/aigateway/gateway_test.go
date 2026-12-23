@@ -122,6 +122,11 @@ restart)
 start) touch "$HOME/running" ;;
 stop) rm -f "$HOME/running" ;;
 is-active)
+  if test -f "$HOME/activating"; then
+    rm -f "$HOME/activating"
+    echo activating
+    exit 3
+  fi
   if test -f "$HOME/running"; then echo active; else echo inactive; exit 3; fi
   ;;
 *) exit 9 ;;
@@ -218,7 +223,7 @@ func TestLinuxSetupWritesBindBeforeEnableAndOnlyReadsLinger(t *testing.T) {
 		t.Fatalf("unexpected user unit: %s", unit)
 	}
 	got := load(t, calls)
-	if !strings.Contains(got, "systemctl --user daemon-reload\nsystemctl --user enable --now dot-omniroute.service\n") ||
+	if !strings.Contains(got, "systemctl --user daemon-reload\nsystemctl --user is-active dot-omniroute.service\nsystemctl --user enable --now dot-omniroute.service\n") ||
 		!strings.Contains(got, "loginctl show-user ") || strings.Contains(got, "autostart") || strings.Contains(got, "enable-linger") {
 		t.Fatalf("unexpected Linux commands: %s", got)
 	}
@@ -465,6 +470,77 @@ func TestPendingActivationLeavesBindUnproven(t *testing.T) {
 	}
 	if got := problem(); got != "" {
 		t.Fatalf("a finished install must prove the bind: %q", got)
+	}
+}
+
+// An old process can still be starting when the unit is loaded again. It is up
+// right after the check, so enable --now would leave it running.
+func TestActivateRestartsATransitionalUnit(t *testing.T) {
+	m, entry, calls := fixture(t, "linux")
+	ctx := t.Context()
+	if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
+		t.Fatal(err)
+	}
+	restarted := func(step string, err error) {
+		t.Helper()
+		_, after, found := strings.Cut(load(t, calls), "enable --now")
+		if err != nil || !found || !strings.Contains(after, "systemctl --user restart") {
+			t.Fatalf("%s must restart the starting unit: %v, %s", step, err, load(t, calls))
+		}
+	}
+	starting := func() {
+		put(t, calls, "", 0600)
+		put(t, filepath.Join(m.home, "activating"), "", 0600)
+	}
+	starting()
+	_, err := m.Setup(ctx, "lab", entry, "127.0.0.1", false)
+	restarted("setup", err)
+	state, err := m.readState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.InstallPending = true
+	if err := m.writeState(state); err != nil {
+		t.Fatal(err)
+	}
+	starting()
+	_, err = m.Install(ctx, "lab", entry, "", false)
+	restarted("install", err)
+	// A pending install that fails keeps the bind unproven.
+	state.InstallPending = true
+	if err := m.writeState(state); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(m.home, "reload-fails"), "", 0600)
+	if _, err := m.Install(ctx, "lab", entry, "", false); err == nil {
+		t.Fatal("install must fail with the reload")
+	}
+	if state, err := m.readState(); err != nil || !state.InstallPending {
+		t.Fatalf("a failed install must keep the pending mark: %+v, %v", state, err)
+	}
+}
+
+func TestPendingInstallReloadsLaunchAgent(t *testing.T) {
+	m, entry, calls := fixture(t, "darwin")
+	ctx := t.Context()
+	if _, err := m.Setup(ctx, "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := m.readState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.InstallPending = true
+	if err := m.writeState(state); err != nil {
+		t.Fatal(err)
+	}
+	put(t, calls, "", 0600)
+	if _, err := m.Install(ctx, "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(load(t, calls), "launchctl bootout")
+	if !found || !strings.Contains(after, "launchctl bootstrap") {
+		t.Fatalf("install must load the plist again: %s", load(t, calls))
 	}
 }
 
