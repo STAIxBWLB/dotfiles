@@ -18,7 +18,7 @@ func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (Resul
 	}
 	defer j.release()
 	last, ok := j.find(host)
-	if !ok || last.State.settled() {
+	if !ok || last.State.Settled() {
 		return Result{State: last.State}, nil
 	}
 	if err := ctx.Err(); err != nil {

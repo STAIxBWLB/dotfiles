@@ -41,7 +41,8 @@ const (
 	StateRecoveryRequired EntryState = "recovery-required"
 )
 
-func (s EntryState) settled() bool { return s == StateKept || s == StateRestored }
+// Settled reports whether nothing is left to recover.
+func (s EntryState) Settled() bool { return s == StateKept || s == StateRestored }
 
 // Entry is the journal of the last switch on one host. It holds labels and IDs
 // only.
@@ -117,6 +118,11 @@ type journal struct {
 func openJournal(dir string) (*journal, error) {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return nil, ErrJournal
+	}
+	// The lock helper reads the process ID. A FIFO there would never answer.
+	pid, err := os.Lstat(filepath.Join(dir, lockDir, "lock.pid"))
+	if err == nil && !pid.Mode().IsRegular() {
 		return nil, ErrJournal
 	}
 	release, err := fileutil.AcquirePIDLock(filepath.Join(dir, lockDir), fileutil.LockOptions{Label: "another serving switch is running"})
@@ -224,7 +230,7 @@ func (e Entry) valid() bool {
 		}
 	}
 	return (e.Transition == SideBySide || e.Transition == Exclusive) &&
-		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.settled())
+		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.Settled())
 }
 
 func compareHost(a, b Entry) int { return strings.Compare(a.Host, b.Host) }

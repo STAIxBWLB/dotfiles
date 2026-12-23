@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"sync"
 	"time"
 
@@ -46,6 +47,7 @@ func (c *Clock) Limit(ctx context.Context, d time.Duration) (context.Context, co
 // Wait moves the clock by d at once, limit by limit, and stops at the one that
 // ends ctx.
 func (c *Clock) Wait(ctx context.Context, d time.Duration) error {
+	runtime.Gosched() // Let the function of a switch run.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	target := c.now.Add(d)

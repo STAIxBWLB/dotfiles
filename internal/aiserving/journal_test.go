@@ -1,0 +1,214 @@
+package aiserving_test
+
+import (
+	"errors"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aiserving"
+)
+
+func TestJournalKeepsOneEntryPerHost(t *testing.T) {
+	t.Parallel()
+	f := setup(t, side, false)
+	for _, name := range []string{"box", "attic", "box"} {
+		f.change.Host = name
+		if _, err := f.do(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := f.journal(t)
+	if strings.Count(text, `"host": "box"`) != 1 || strings.Index(text, `"attic"`) > strings.Index(text, `"box"`) || strings.Count(text, `"host"`) != 2 {
+		t.Errorf("journal = %s", text)
+	}
+	info, err := os.Stat(filepath.Join(f.rt.Dir, "serving.json"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Errorf("mode = %v, %v", info.Mode(), err)
+	}
+	if result, err := aiserving.Recover(t.Context(), f.rt, "cellar", timing); err != nil || result.State != "" || f.journal(t) != text {
+		t.Errorf("recover of an unknown host = %+v, %v", result, err)
+	}
+}
+
+func TestDamagedJournalRefuses(t *testing.T) {
+	t.Parallel()
+	good := setup(t, side, false)
+	if _, err := good.do(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	text := good.journal(t)
+	replace := func(old, next string) string {
+		if !strings.Contains(text, old) {
+			t.Fatalf("%q is not in %s", old, text)
+		}
+		return strings.Replace(text, old, next, 1)
+	}
+	entry := text[strings.Index(text, "    {") : strings.LastIndex(text, "    }")+5]
+	for name, damaged := range map[string]string{
+		"empty": "", "cut": text[:len(text)/2], "trailing": text + "{}",
+		"schema":        replace("journal/v1", "journal/v2"),
+		"unknown field": replace(`"host": "box"`, `"host": "box", "note": "x"`),
+		"repeated":      replace(`"host": "box"`, `"host": "box", "host": "box"`),
+		"host":          replace(`"host": "box"`, `"host": "http://x"`),
+		"launch":        replace(`"launch": "new"`, `"launch": "--key=x y"`),
+		"state":         replace(`"state": "restored"`, `"state": "done"`),
+		"before":        replace(`"state": "running"`, `"state": "?"`),
+		"kind":          replace(`"kind": "start"`, `"kind": "remove"`),
+		"transition":    replace(`"transition": "side-by-side"`, `"transition": "x"`),
+		"no generation": replace(`"generation": "old-1"`, `"generation": ""`),
+		"two entries":   replace(entry, entry+",\n"+entry),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, side, false)
+			if err := os.WriteFile(filepath.Join(f.rt.Dir, "serving.json"), []byte(damaged), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.refusesJournal(t)
+			if f.journal(t) != damaged {
+				t.Error("the journal was rewritten")
+			}
+		})
+	}
+	for name, prepare := range map[string]func(dir string) error{
+		"mode of the file": func(dir string) error { return os.WriteFile(filepath.Join(dir, "serving.json"), []byte(text), 0644) },
+		"link": func(dir string) error {
+			return os.Symlink(filepath.Join(good.rt.Dir, "serving.json"), filepath.Join(dir, "serving.json"))
+		},
+		"directory as file": func(dir string) error { return os.Mkdir(filepath.Join(dir, "serving.json"), 0700) },
+		"FIFO":              func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, "serving.json"), 0600) },
+		"FIFO in the lock": func(dir string) error {
+			lock := filepath.Join(dir, "serving.lock")
+			return errors.Join(os.Mkdir(lock, 0700), syscall.Mkfifo(filepath.Join(lock, "lock.pid"), 0600))
+		},
+		"mode of the directory": func(dir string) error { return os.Chmod(dir, 0755) },
+		"no directory":          os.Remove,
+		"linked directory": func(dir string) error {
+			return errors.Join(os.Remove(dir), os.Symlink(good.rt.Dir, dir))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, side, false)
+			if err := prepare(f.rt.Dir); err != nil {
+				t.Fatal(err)
+			}
+			f.refusesJournal(t)
+		})
+	}
+}
+
+func (f *fixture) refusesJournal(t *testing.T) {
+	t.Helper()
+	_, err := f.do(t.Context())
+	_, recoverErr := f.recover()
+	if !errors.Is(err, aiserving.ErrJournal) || !errors.Is(recoverErr, aiserving.ErrJournal) || len(f.Received()) != 0 {
+		t.Errorf("switch: %v, recover: %v, changes %q", err, recoverErr, f.changes())
+	}
+}
+
+func TestJournalThatCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	for at, kept := range map[int]int{1: 1, 2: 2, 4: 4} {
+		f := setup(t, side, true)
+		count := 0
+		f.rt = aiserving.OnSave(f.rt, func() {
+			if count++; count == at {
+				// The next write finds a directory in the place of the file.
+				path := filepath.Join(f.rt.Dir, "serving.json")
+				if err := errors.Join(os.Rename(path, path+".kept"), os.Mkdir(path, 0700)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		result, err := f.do(t.Context())
+		if err == nil || result.State != aiserving.StateRecoveryRequired {
+			t.Errorf("after %d writes: %+v, %v", at, result, err)
+		}
+		path := filepath.Join(f.rt.Dir, "serving.json")
+		if err := errors.Join(os.Remove(path), os.Rename(path+".kept", path)); err != nil {
+			t.Fatal(err)
+		}
+		f.rt = aiserving.OnSave(f.rt, nil)
+		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+			t.Errorf("after %d writes, recover = %+v, %v", kept, result, err)
+		}
+		f.asBefore(t)
+	}
+}
+
+// The packages of the module, tests left out: none uses the switch, and the
+// switch uses none that could reach a runtime or the dot config.
+func TestImports(t *testing.T) {
+	t.Parallel()
+	const module = "github.com/STAIxBWLB/dotfiles/"
+	root := filepath.Join("..", "..")
+	imports := map[string][]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(root, filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		for _, spec := range file.Imports {
+			name, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			imports[filepath.ToSlash(relative)] = append(imports[filepath.ToSlash(relative)], strings.TrimPrefix(name, module))
+		}
+		return nil
+	})
+	if err != nil || len(imports["internal/cli"]) == 0 {
+		t.Fatalf("read %d packages, %v", len(imports), err)
+	}
+	const serving, fake = "internal/aiserving", "internal/aiserving/servingtest"
+	for name, used := range imports {
+		if slices.Contains(used, fake) || slices.Contains(used, serving) && name != fake {
+			t.Errorf("%s imports the serving switch", name)
+		}
+	}
+	for _, name := range []string{serving, fake} {
+		for _, direct := range imports[name] {
+			if direct == "net" || strings.HasPrefix(direct, "net/") || direct == "os/exec" {
+				t.Errorf("%s imports %s", name, direct)
+			}
+		}
+	}
+	seen, next := map[string]bool{}, []string{serving, fake}
+	for len(next) > 0 {
+		name := next[0]
+		next = next[1:]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		next = append(next, imports[name]...)
+	}
+	for _, name := range []string{"internal/aieval", "internal/aideploy", "internal/aigateway", "internal/cli", "internal/config"} {
+		if seen[name] {
+			t.Errorf("the serving switch reaches %s", name)
+		}
+	}
+}

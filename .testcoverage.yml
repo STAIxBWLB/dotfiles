@@ -160,3 +160,7 @@ exclude:
     # docs/commands` check in the lint job, which fails the build when its
     # output drifts from the committed pages.
     - ^tools/gendocs/
+    # internal/aiserving/servingtest is the fake runtime and clock that only
+    # tests import. What covers it instead: every test of internal/aiserving
+    # runs on it, and that package carries its own floor above.
+    - ^internal/aiserving/servingtest/

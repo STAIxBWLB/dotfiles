@@ -1,0 +1,871 @@
+package aiserving_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aiserving"
+	"github.com/STAIxBWLB/dotfiles/internal/aiserving/servingtest"
+)
+
+type (
+	host    = aiserving.HostState
+	service = aiserving.ServiceState
+)
+
+func known[T any](v T) aiserving.Value[T] { return aiserving.Known(v) }
+
+func get[T any](v aiserving.Value[T]) T {
+	value, _ := v.Get()
+	return value
+}
+
+const (
+	side      = "side-by-side"
+	exclusive = "exclusive"
+	fresh     = "start" // the service does not run before
+)
+
+var modes = []string{side, exclusive, fresh}
+
+var timing = aiserving.Timing{Idle: 30 * time.Second, Healthy: 60 * time.Second, Probe: 5 * time.Second, Restore: 300 * time.Second, Interval: time.Second}
+
+func instance(generation, launch string, port int, bytes int64) service {
+	return service{
+		State: known(aiserving.Running), Generation: known(generation), Op: known(""), Launch: known(launch), Revision: known("rev-" + launch),
+		Port: known(port), Memory: map[string]aiserving.Value[int64]{"gpu-0": known(bytes)}, Restart: known("always"),
+		Healthy: known(true), Running: known[int64](0), Queued: known[int64](0),
+	}
+}
+
+func launch(name string, port int, bytes int64) aiserving.LaunchState {
+	return aiserving.LaunchState{Available: known(true), Revision: known("rev-" + name), Port: known(port), Memory: map[string]aiserving.Value[int64]{"gpu-0": known(bytes)}}
+}
+
+// fixture is a host with the services chat and embed, and a change of chat.
+type fixture struct {
+	*servingtest.Runtime
+	rt     aiserving.Runtime
+	change aiserving.Change
+	before host
+	ran    atomic.Int32
+}
+
+func setup(t *testing.T, mode string, keep bool, edits ...func(*host)) *fixture {
+	t.Helper()
+	h := host{
+		Devices:  map[string]aiserving.DeviceState{"gpu-0": {TotalBytes: known[int64](200), FreeBytes: known[int64](100), Allowed: known(true), Healthy: known(true)}},
+		Services: map[string]service{"chat": instance("old-1", "old", 8000, 60), "embed": instance("embed-1", "embed", 8001, 40)},
+		Launches: map[string]aiserving.LaunchState{"old": launch("old", 8000, 60), "new": launch("new", 8002, 70), "embed": launch("embed", 8001, 40)},
+	}
+	f := &fixture{change: aiserving.Change{
+		Host: "box", Service: "chat", Seen: "old-1", Launch: "new", Transition: aiserving.Transition(mode), Second: "chat-2",
+		Others: []string{"embed"}, Keep: keep, Restart: "unless-stopped", Timing: timing,
+	}}
+	if mode == fresh {
+		h.Services["chat"] = service{State: known(aiserving.Stopped)}
+		f.change.Seen, f.change.Transition = "", aiserving.Exclusive
+	}
+	for _, edit := range edits {
+		edit(&h)
+	}
+	f.change.Run = func(context.Context) error {
+		f.ran.Add(1)
+		return nil
+	}
+	f.Runtime = servingtest.New(h)
+	dir := filepath.Join(t.TempDir(), "journal")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.rt = aiserving.Runtime{Adapter: f.Runtime, Dir: dir, Clock: f.Clock}
+	f.before = f.Host()
+	return f
+}
+
+func (f *fixture) do(ctx context.Context) (aiserving.Result, error) {
+	return aiserving.Switch(ctx, f.rt, f.change)
+}
+
+func (f *fixture) recover() (aiserving.Result, error) {
+	return aiserving.Recover(context.Background(), f.rt, "box", timing)
+}
+
+func (f *fixture) journal(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.rt.Dir, "serving.json"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (f *fixture) changes() []string {
+	var out []string
+	for _, r := range f.Received() {
+		out = append(out, r.String())
+	}
+	return out
+}
+
+// asBefore compares the host with the one before the switch, without the
+// generation of a restarted service.
+func (f *fixture) asBefore(t *testing.T) {
+	t.Helper()
+	now := f.Host()
+	if !reflect.DeepEqual(now.Services["embed"], f.before.Services["embed"]) || !reflect.DeepEqual(now.Devices, f.before.Devices) {
+		t.Errorf("embed or a device differs: %+v", now)
+	}
+	if get(now.Services["chat-2"].State) == aiserving.Running {
+		t.Error("the second service still runs")
+	}
+	got, want := now.Services["chat"], f.before.Services["chat"]
+	if get(got.State) != get(want.State) || got.Launch != want.Launch || got.Revision != want.Revision || got.Restart != want.Restart || got.Healthy != want.Healthy {
+		t.Errorf("chat = %+v, want %+v", got, want)
+	}
+}
+
+// kept checks that the new instance alone is in place.
+func (f *fixture) kept(t *testing.T) {
+	t.Helper()
+	name, now := "chat", f.Host()
+	if f.change.Transition == aiserving.SideBySide {
+		name = "chat-2"
+		if get(now.Services["chat"].State) == aiserving.Running {
+			t.Error("the old instance still runs")
+		}
+	}
+	if s := now.Services[name]; get(s.Launch) != "new" || get(s.Restart) != "unless-stopped" {
+		t.Errorf("%s = %+v", name, s)
+	}
+	if !reflect.DeepEqual(now.Services["embed"], f.before.Services["embed"]) {
+		t.Errorf("embed = %+v", now.Services["embed"])
+	}
+}
+
+// once checks that no change was received twice.
+func (f *fixture) once(t *testing.T) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, r := range f.Received() {
+		if seen[r.Op] || seen[r.String()] || r.Op == "" {
+			t.Errorf("received twice: %s in %q", r, f.changes())
+		}
+		seen[r.Op], seen[r.String()] = true, true
+	}
+}
+
+// private checks that nothing of the adapter's error text is kept or shown.
+func (f *fixture) private(t *testing.T, errs ...error) {
+	t.Helper()
+	text := f.journal(t) + fmt.Sprint(errs)
+	for _, part := range []string{"secret", "192.0.2.7", "api-key", "http"} {
+		if strings.Contains(text, part) {
+			t.Errorf("%q is in %s", part, text)
+		}
+	}
+}
+
+func each(t *testing.T, test func(t *testing.T, mode string, keep bool)) {
+	for _, mode := range modes {
+		for _, keep := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/keep=%v", mode, keep), func(t *testing.T) { test(t, mode, keep) })
+		}
+	}
+}
+
+func TestChangesArriveInOrder(t *testing.T) {
+	t.Parallel()
+	retire := []string{"set-restart chat old-1 no", "stop chat old-1"}
+	want := map[string][]string{
+		side + "/true":       {"start chat-2 new", retire[0], retire[1], "set-restart chat-2 started-1 unless-stopped"},
+		side + "/false":      {"start chat-2 new", "stop chat-2 started-1"},
+		exclusive + "/true":  {retire[0], retire[1], "start chat new", "set-restart chat started-1 unless-stopped"},
+		exclusive + "/false": {retire[0], retire[1], "start chat new", "stop chat started-1", "start chat old", "set-restart chat started-2 always"},
+		fresh + "/true":      {"start chat new", "set-restart chat started-1 unless-stopped"},
+		fresh + "/false":     {"start chat new", "stop chat started-1"},
+	}
+	each(t, func(t *testing.T, mode string, keep bool) {
+		f := setup(t, mode, keep)
+		result, err := f.do(t.Context())
+		if err != nil || !result.Ran || f.ran.Load() != 1 || result.Function != nil || result.Restore != nil {
+			t.Fatalf("result = %+v, %v", result, err)
+		}
+		if got := f.changes(); !slices.Equal(got, want[fmt.Sprintf("%s/%v", mode, keep)]) {
+			t.Errorf("changes = %q", got)
+		}
+		if keep {
+			f.kept(t)
+		} else {
+			f.asBefore(t)
+		}
+		if state := map[bool]aiserving.EntryState{true: aiserving.StateKept, false: aiserving.StateRestored}[keep]; result.State != state {
+			t.Errorf("state = %s", result.State)
+		}
+		sent := len(f.Received())
+		if result, err := f.recover(); err != nil || !result.State.Settled() || len(f.Received()) != sent {
+			t.Errorf("recover = %+v, %v", result, err)
+		}
+	})
+}
+
+// edits of one service, device or launch.
+func onService(name string, edit func(*service)) func(*host) {
+	return func(h *host) { s := h.Services[name]; edit(&s); h.Services[name] = s }
+}
+
+func onDevice(edit func(*aiserving.DeviceState)) func(*host) {
+	return func(h *host) { d := h.Devices["gpu-0"]; edit(&d); h.Devices["gpu-0"] = d }
+}
+
+func onLaunch(name string, edit func(*aiserving.LaunchState)) func(*host) {
+	return func(h *host) { l := h.Launches[name]; edit(&l); h.Launches[name] = l }
+}
+
+func TestRefusalsReceiveNoChange(t *testing.T) {
+	t.Parallel()
+	var (
+		noInt    aiserving.Value[int64]
+		noBool   aiserving.Value[bool]
+		noText   aiserving.Value[string]
+		noPort   aiserving.Value[int]
+		noState  aiserving.Value[aiserving.RunState]
+		all      = modes
+		replaces = []string{side, exclusive}
+	)
+	type refusal struct {
+		reason aiserving.Reason
+		modes  []string
+		edit   func(*host)
+	}
+	for name, tc := range map[string]refusal{
+		"other generation":     {aiserving.ReasonChanged, replaces, onService("chat", func(s *service) { s.Generation = known("old-2") })},
+		"stopped since":        {aiserving.ReasonChanged, replaces, onService("chat", func(s *service) { s.State = known(aiserving.Stopped) })},
+		"runs since":           {aiserving.ReasonChanged, []string{fresh}, func(h *host) { h.Services["chat"] = instance("x", "old", 8000, 1) }},
+		"unnamed service":      {aiserving.ReasonChanged, all, func(h *host) { h.Services["other"] = instance("x", "old", 9000, 1) }},
+		"second name taken":    {aiserving.ReasonChanged, []string{side}, func(h *host) { h.Services["chat-2"] = instance("x", "old", 9000, 1) }},
+		"no launch":            {aiserving.ReasonLaunch, all, func(h *host) { delete(h.Launches, "new") }},
+		"launch gone":          {aiserving.ReasonLaunch, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Available = known(false) })},
+		"no old launch":        {aiserving.ReasonLaunch, replaces, func(h *host) { delete(h.Launches, "old") }},
+		"old launch gone":      {aiserving.ReasonLaunch, replaces, onLaunch("old", func(l *aiserving.LaunchState) { l.Available = known(false) })},
+		"no device":            {aiserving.ReasonDevice, all, func(h *host) { delete(h.Devices, "gpu-0") }},
+		"device not allowed":   {aiserving.ReasonDevice, all, onDevice(func(d *aiserving.DeviceState) { d.Allowed = known(false) })},
+		"device not healthy":   {aiserving.ReasonDevice, all, onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) })},
+		"memory":               {aiserving.ReasonMemory, all, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](9) })},
+		"memory not added":     {aiserving.ReasonMemory, []string{side, fresh}, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](10) })},
+		"port of neighbour":    {aiserving.ReasonPort, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(8001) })},
+		"port of old":          {aiserving.ReasonPort, []string{side}, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(8000) })},
+		"running requests":     {aiserving.ReasonBusy, []string{exclusive}, onService("chat", func(s *service) { s.Running = known[int64](1) })},
+		"queued requests":      {aiserving.ReasonBusy, []string{exclusive}, onService("chat", func(s *service) { s.Queued = known[int64](1) })},
+		"old not healthy":      {aiserving.ReasonUnhealthy, replaces, onService("chat", func(s *service) { s.Healthy = known(false) })},
+		"neighbour not well":   {aiserving.ReasonUnhealthy, all, onService("embed", func(s *service) { s.Healthy = known(false) })},
+		"state?":               {aiserving.ReasonUnknown, all, onService("chat", func(s *service) { s.State = noState })},
+		"generation?":          {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Generation = noText })},
+		"launch?":              {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Launch = noText })},
+		"restart?":             {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Restart = noText })},
+		"health?":              {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Healthy = noBool })},
+		"running?":             {aiserving.ReasonUnknown, []string{exclusive}, onService("chat", func(s *service) { s.Running = noInt })},
+		"queued?":              {aiserving.ReasonUnknown, []string{exclusive}, onService("chat", func(s *service) { s.Queued = noInt })},
+		"held memory?":         {aiserving.ReasonUnknown, []string{exclusive}, onService("chat", func(s *service) { s.Memory = nil })},
+		"held on device?":      {aiserving.ReasonUnknown, []string{exclusive}, onService("chat", func(s *service) { s.Memory["gpu-0"] = noInt })},
+		"old port?":            {aiserving.ReasonUnknown, []string{side}, onService("chat", func(s *service) { s.Port = noPort })},
+		"second state?":        {aiserving.ReasonUnknown, []string{side}, func(h *host) { h.Services["chat-2"] = service{} }},
+		"neighbour state?":     {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.State = noState })},
+		"neighbour gen?":       {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Generation = noText })},
+		"neighbour health?":    {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Healthy = noBool })},
+		"neighbour port?":      {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Port = noPort })},
+		"available?":           {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Available = noBool })},
+		"revision?":            {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Revision = noText })},
+		"launch port?":         {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = noPort })},
+		"launch memory?":       {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Memory = nil })},
+		"memory on device?":    {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Memory["gpu-0"] = noInt })},
+		"old available?":       {aiserving.ReasonUnknown, replaces, onLaunch("old", func(l *aiserving.LaunchState) { l.Available = noBool })},
+		"old revision?":        {aiserving.ReasonUnknown, replaces, onLaunch("old", func(l *aiserving.LaunchState) { l.Revision = noText })},
+		"free memory?":         {aiserving.ReasonUnknown, all, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = noInt })},
+		"device allowed?":      {aiserving.ReasonUnknown, all, onDevice(func(d *aiserving.DeviceState) { d.Allowed = noBool })},
+		"device healthy?":      {aiserving.ReasonUnknown, all, onDevice(func(d *aiserving.DeviceState) { d.Healthy = noBool })},
+		"negative free memory": {aiserving.ReasonUnknown, all, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](-1) })},
+	} {
+		for _, mode := range tc.modes {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				f := setup(t, mode, true, tc.edit)
+				_, err := f.do(t.Context())
+				var refusal *aiserving.Refusal
+				if !errors.As(err, &refusal) || refusal.Reason != tc.reason {
+					t.Errorf("error = %v, want %s", err, tc.reason)
+				}
+				if len(f.Received()) != 0 || f.ran.Load() != 0 || f.journal(t) != "" {
+					t.Errorf("changes = %q, journal = %s", f.changes(), f.journal(t))
+				}
+			})
+		}
+	}
+	t.Run("exclusive adds the held memory", func(t *testing.T) {
+		f := setup(t, exclusive, true, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](10) }))
+		if _, err := f.do(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("failed reading", func(t *testing.T) {
+		f := setup(t, side, true)
+		f.OnInspect = func(int, *host) error { return errors.New(servingtest.Secret) }
+		_, err := f.do(t.Context())
+		if err == nil || len(f.Received()) != 0 {
+			t.Errorf("error = %v", err)
+		}
+		f.private(t, err)
+	})
+	t.Run("names with an address", func(t *testing.T) {
+		for _, edit := range []func(*host){
+			onService("chat", func(s *service) { s.Launch = known(servingtest.Secret) }),
+			func(h *host) { h.Services[servingtest.Secret] = service{} },
+			func(h *host) { h.Devices[servingtest.Secret] = aiserving.DeviceState{} },
+			func(h *host) { h.Launches[servingtest.Secret] = aiserving.LaunchState{} },
+			onLaunch("new", func(l *aiserving.LaunchState) { l.Memory[servingtest.Secret] = known[int64](1) }),
+		} {
+			f := setup(t, side, true, edit)
+			_, err := f.do(t.Context())
+			if err == nil || len(f.Received()) != 0 {
+				t.Errorf("error = %v", err)
+			}
+			f.private(t, err)
+		}
+	})
+}
+
+// The host changes between the first checks and the start.
+func TestChecksAreRepeatedBeforeTheStart(t *testing.T) {
+	t.Parallel()
+	for reason, edit := range map[aiserving.Reason]func(*host){
+		aiserving.ReasonMemory:    onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](1) }),
+		aiserving.ReasonDevice:    onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) }),
+		aiserving.ReasonPort:      onService("embed", func(s *service) { s.Port = known(8002) }),
+		aiserving.ReasonUnhealthy: onService("embed", func(s *service) { s.Healthy = known(false) }),
+		aiserving.ReasonUnknown:   onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = aiserving.Value[int64]{} }),
+		aiserving.ReasonLaunch:    onLaunch("new", func(l *aiserving.LaunchState) { l.Available = known(false) }),
+		aiserving.ReasonChanged:   func(h *host) { h.Services["other"] = instance("x", "old", 9000, 1) },
+	} {
+		for _, mode := range modes {
+			t.Run(string(reason)+"/"+mode, func(t *testing.T) {
+				f := setup(t, mode, true)
+				f.OnInspect = func(n int, h *host) error {
+					// Only the readings of step 5, not those of the restore.
+					if mode == exclusive && len(f.Received()) == 2 || mode != exclusive && n == 2 {
+						edit(h)
+					}
+					return nil
+				}
+				result, err := f.do(t.Context())
+				var refusal *aiserving.Refusal
+				if !errors.As(err, &refusal) || refusal.Reason != reason || result.Ran || result.State != aiserving.StateRestored {
+					t.Errorf("result = %+v, %v", result, err)
+				}
+				for _, r := range f.Received() {
+					if r.Target == "new" {
+						t.Error("the launch was started")
+					}
+				}
+				f.asBefore(t)
+			})
+		}
+	}
+}
+
+func TestInvalidCallsReceiveNoChange(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*aiserving.Change){
+		"host":          func(c *aiserving.Change) { c.Host = "http://x" },
+		"same service":  func(c *aiserving.Change) { c.Second = "chat" },
+		"twice":         func(c *aiserving.Change) { c.Others = []string{"embed", "embed"} },
+		"no second":     func(c *aiserving.Change) { c.Second = "" },
+		"launch":        func(c *aiserving.Change) { c.Launch = "--x y" },
+		"no policy":     func(c *aiserving.Change) { c.Restart = "" },
+		"transition":    func(c *aiserving.Change) { c.Transition = "" },
+		"no function":   func(c *aiserving.Change) { c.Run = nil },
+		"no time limit": func(c *aiserving.Change) { c.Timing.Restore = 0 },
+	} {
+		f := setup(t, side, true)
+		edit(&f.change)
+		if _, err := f.do(t.Context()); err == nil || len(f.Received()) != 0 || f.journal(t) != "" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	f := setup(t, side, true)
+	if _, err := aiserving.Recover(t.Context(), f.rt, "Box", timing); err == nil {
+		t.Error("recovery of an invalid host label")
+	}
+}
+
+// The function runs until the watch cancels it.
+func TestWatchCancelsTheFunction(t *testing.T) {
+	t.Parallel()
+	newName := map[string]string{side: "chat-2", exclusive: "chat", fresh: "chat"}
+	type cause struct {
+		modes []string
+		edit  func(mode string) func(*host)
+	}
+	same := func(edit func(*host)) func(string) func(*host) { return func(string) func(*host) { return edit } }
+	onNew := func(edit func(*service)) func(string) func(*host) {
+		return func(mode string) func(*host) { return onService(newName[mode], edit) }
+	}
+	causes := map[string]cause{
+		"new unhealthy":           {modes, onNew(func(s *service) { s.Healthy = known(false) })},
+		"new health unknown":      {modes, onNew(func(s *service) { s.Healthy = aiserving.Value[bool]{} })},
+		"new stopped":             {modes, onNew(func(s *service) { *s = service{State: known(aiserving.Stopped)} })},
+		"old restarted":           {[]string{side}, same(onService("chat", func(s *service) { s.Healthy = known(false) }))},
+		"neighbour unhealthy":     {modes, same(onService("embed", func(s *service) { s.Healthy = known(false) }))},
+		"neighbour restarted":     {modes, same(onService("embed", func(s *service) { s.Generation = known("embed-2") }))},
+		"neighbour state unknown": {modes, same(onService("embed", func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} }))},
+		"device gone":             {modes, same(func(h *host) { delete(h.Devices, "gpu-0") })},
+		"device not allowed":      {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Allowed = known(false) }))},
+		"device unhealthy":        {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) }))},
+		"device health unknown":   {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Healthy = aiserving.Value[bool]{} }))},
+		"failed reading":          {modes, nil},
+	}
+	for name, tc := range causes {
+		for _, mode := range tc.modes {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				f := setup(t, mode, true)
+				var broken atomic.Bool
+				f.OnInspect = func(_ int, h *host) error {
+					// One bad reading is enough, and the host is well again for
+					// the restore.
+					if !broken.CompareAndSwap(true, false) {
+						return nil
+					}
+					if tc.edit == nil {
+						return errors.New(servingtest.Secret)
+					}
+					tc.edit(mode)(h)
+					return nil
+				}
+				f.change.Run = func(ctx context.Context) error {
+					broken.Store(true)
+					<-ctx.Done()
+					return nil
+				}
+				result, err := f.do(t.Context())
+				var step *aiserving.StepError
+				if !errors.As(err, &step) || step.Step != aiserving.StepWatch || !result.Ran || result.Function != nil || result.State != aiserving.StateRestored {
+					t.Errorf("result = %+v, %v", result, err)
+				}
+				f.asBefore(t)
+				f.once(t)
+				f.private(t, err)
+			})
+		}
+	}
+	t.Run("seen after the function", func(t *testing.T) {
+		f := setup(t, exclusive, true)
+		f.change.Run = func(context.Context) error {
+			f.Edit(onService("embed", func(s *service) { s.Healthy = known(false) }))
+			return nil
+		}
+		result, err := f.do(t.Context())
+		// The neighbour is still not healthy, so the restore reports it too.
+		if err == nil || result.Restore == nil || result.State != aiserving.StateRecoveryRequired {
+			t.Errorf("result = %+v, %v", result, err)
+		}
+		f.Edit(onService("embed", func(s *service) { s.Healthy = known(true) }))
+		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+			t.Errorf("recover = %+v, %v", result, err)
+		}
+		f.asBefore(t)
+	})
+}
+
+func TestFunctionErrorIsReturnedApart(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, mode string, keep bool) {
+		f := setup(t, mode, keep)
+		mine := errors.New(servingtest.Secret)
+		f.change.Run = func(context.Context) error { return mine }
+		result, err := f.do(t.Context())
+		if err == nil || !errors.Is(result.Function, mine) || result.Restore != nil || result.State != aiserving.StateRestored {
+			t.Errorf("result = %+v, %v", result, err)
+		}
+		f.asBefore(t)
+		f.private(t, err)
+	})
+}
+
+func TestProbeMustVerifyTheRevision(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]func(*aiserving.Answer) error{
+		"other revision":   func(a *aiserving.Answer) error { a.Revision = known("rev-x"); return nil },
+		"revision unknown": func(a *aiserving.Answer) error { a.Revision = aiserving.Value[string]{}; return nil },
+		"fallback":         func(a *aiserving.Answer) error { a.Fallback = known(true); return nil },
+		"fallback unknown": func(a *aiserving.Answer) error { a.Fallback = aiserving.Value[bool]{}; return nil },
+		"cached":           func(a *aiserving.Answer) error { a.CachedTokens = known[int64](1); return nil },
+		"cached unknown":   func(a *aiserving.Answer) error { a.CachedTokens = aiserving.Value[int64]{}; return nil },
+		"error":            func(*aiserving.Answer) error { return errors.New(servingtest.Secret) },
+	} {
+		for _, mode := range modes {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				f := setup(t, mode, true)
+				f.OnProbe = func(launch string, a *aiserving.Answer) error {
+					if launch == "new" {
+						return answer(a)
+					}
+					return nil
+				}
+				result, err := f.do(t.Context())
+				if err == nil || result.Ran || f.ran.Load() != 0 || result.State != aiserving.StateRestored {
+					t.Errorf("result = %+v, %v", result, err)
+				}
+				f.asBefore(t)
+				f.private(t, err)
+			})
+		}
+		t.Run(name+"/old instance", func(t *testing.T) {
+			f := setup(t, exclusive, false)
+			f.OnProbe = func(launch string, a *aiserving.Answer) error {
+				if launch == "old" {
+					return answer(a)
+				}
+				return nil
+			}
+			result, err := f.do(t.Context())
+			if err == nil || result.Function != nil || !result.Ran || result.Restore == nil || result.State != aiserving.StateRecoveryRequired {
+				t.Errorf("result = %+v, %v", result, err)
+			}
+			f.private(t, err)
+		})
+	}
+}
+
+// settle brings the host back when the restore failed, and checks the result.
+func (f *fixture) settle(t *testing.T, result aiserving.Result, err error) {
+	t.Helper()
+	f.private(t, err)
+	if err == nil {
+		if result.State == aiserving.StateKept {
+			f.kept(t)
+			return
+		}
+		f.asBefore(t)
+		return
+	}
+	if result.State == aiserving.StateRecoveryRequired {
+		if result.Restore == nil || !strings.Contains(f.journal(t), `"failed_step": "`) {
+			t.Errorf("a failed restore was not reported: %+v, %s", result, f.journal(t))
+		}
+		sent := len(f.Received())
+		if _, err := f.do(context.Background()); !errors.Is(err, aiserving.ErrUnsettled) || len(f.Received()) != sent {
+			t.Errorf("the next switch: %v", err)
+		}
+		f.Fault, f.OnInspect = nil, nil
+		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+			t.Errorf("recover = %+v, %v", result, err)
+		}
+	}
+	f.asBefore(t)
+}
+
+func TestEachChangeWithAnError(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for name, fault := range map[string]servingtest.Fault{
+			"error, effect":    {Error: true},
+			"error, no effect": {Error: true, NoEffect: true},
+			"no effect":        {NoEffect: true},
+			"hang, effect":     {Hang: true},
+			"hang, no effect":  {Hang: true, NoEffect: true},
+		} {
+			for at := 1; ; at++ {
+				f := setup(t, mode, keep)
+				hit := false
+				f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
+					if n != at {
+						return servingtest.Fault{}
+					}
+					hit = true
+					return fault
+				}
+				result, err := f.do(t.Context())
+				if !hit {
+					break
+				}
+				t.Run(fmt.Sprintf("%s/%d", name, at), func(t *testing.T) {
+					f.once(t)
+					if (name == "error, effect") != (err == nil) && !fault.Hang {
+						t.Errorf("result = %+v, %v", result, err)
+					}
+					f.settle(t, result, err)
+				})
+			}
+		}
+	})
+}
+
+func TestCancelAtEachPoint(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for _, where := range []string{"reading", "journal", "change"} {
+			for at := 1; ; at++ {
+				f := setup(t, mode, keep)
+				ctx, cancel := context.WithCancel(t.Context())
+				count, hit := 0, false
+				point := func() {
+					if count++; count == at {
+						hit = true
+						cancel()
+					}
+				}
+				switch where {
+				case "reading":
+					f.OnInspect = func(int, *host) error { point(); return nil }
+				case "journal":
+					f.rt = aiserving.OnSave(f.rt, point)
+				case "change":
+					f.After = func(int, servingtest.Received) { point() }
+				}
+				result, err := f.do(ctx)
+				cancel()
+				if !hit {
+					break
+				}
+				t.Run(fmt.Sprintf("%s/%d", where, at), func(t *testing.T) {
+					f.once(t)
+					if result.State == aiserving.StateRecoveryRequired || err != nil && !errors.Is(err, context.Canceled) {
+						t.Errorf("result = %+v, %v", result, err)
+					}
+					f.settle(t, result, err)
+				})
+			}
+		}
+	})
+}
+
+func TestCancelledFunctionIsAwaited(t *testing.T) {
+	t.Parallel()
+	f := setup(t, exclusive, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := false
+	f.change.Run = func(ctx context.Context) error {
+		cancel()
+		<-ctx.Done()
+		returned = true
+		return ctx.Err()
+	}
+	f.Before = func(_ int, r servingtest.Received) {
+		if r.Target == "started-1" && !returned {
+			t.Error("the restore began before the function returned")
+		}
+	}
+	result, err := f.do(ctx)
+	if !errors.Is(err, context.Canceled) || !returned || result.State != aiserving.StateRestored {
+		t.Errorf("result = %+v, %v", result, err)
+	}
+	f.asBefore(t)
+}
+
+func TestTimeLimits(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mode  string
+		step  aiserving.Step
+		spoil func(f *fixture)
+	}{
+		"idle": {side, aiserving.StepIdle, func(f *fixture) {
+			f.Edit(onService("chat", func(s *service) { s.Queued = known[int64](1) }))
+		}},
+		"healthy": {side, aiserving.StepHealthy, func(f *fixture) {
+			f.OnStart = func(_ string, s *service) { s.Healthy = aiserving.Value[bool]{} }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, tc.mode, true)
+			tc.spoil(f)
+			start := f.Clock.Now()
+			result, err := f.do(t.Context())
+			var step *aiserving.StepError
+			if !errors.As(err, &step) || step.Step != tc.step || !errors.Is(err, aiserving.ErrLimit) || result.State != aiserving.StateRestored {
+				t.Errorf("result = %+v, %v", result, err)
+			}
+			if took := f.Clock.Now().Sub(start); took > timing.Healthy+timing.Idle {
+				t.Errorf("took %s", took)
+			}
+			if s := f.Host().Services["chat"]; get(s.Generation) != "old-1" || get(s.Restart) != "always" {
+				t.Errorf("chat = %+v", s)
+			}
+		})
+	}
+}
+
+// The function succeeds and the old instance does not come back in time.
+func TestFailedRestoreIsReported(t *testing.T) {
+	t.Parallel()
+	f := setup(t, exclusive, false)
+	f.OnStart = func(launch string, s *service) { s.Healthy = known(launch == "new") }
+	var start time.Time
+	f.Before = func(_ int, r servingtest.Received) {
+		if r.String() == "stop chat started-1" { // the first change of the restore
+			start = f.Clock.Now()
+		}
+	}
+	result, err := f.do(t.Context())
+	if err == nil || !result.Ran || result.Function != nil || !errors.Is(result.Restore, aiserving.ErrLimit) || result.State != aiserving.StateRecoveryRequired {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	if took := f.Clock.Now().Sub(start); took > timing.Restore {
+		t.Errorf("took %s", took)
+	}
+	sent := len(f.Received())
+	if _, err := f.recover(); err == nil || len(f.Received()) != sent {
+		t.Errorf("recover of a sick instance: %v, %q", err, f.changes())
+	}
+	f.Edit(onService("chat", func(s *service) { s.Healthy = known(true) }))
+	f.settle(t, result, err)
+	f.once(t)
+}
+
+var errDied = errors.New("the process has ended")
+
+// dies runs a call that ends with a panic at some point, as a dead process
+// would: nothing after that point runs.
+func dies(call func()) (died bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r != any(errDied) {
+				panic(r)
+			}
+			died = true
+		}
+	}()
+	call()
+	return false
+}
+
+func TestProcessEndsAtEachPoint(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for _, where := range []string{"before the change", "after the change", "after the journal entry"} {
+			for at := 1; ; at++ {
+				f := setup(t, mode, keep)
+				count := 0
+				point := func() {
+					if count++; count == at {
+						panic(errDied)
+					}
+				}
+				working := f.rt
+				switch where {
+				case "before the change":
+					f.Before = func(int, servingtest.Received) { point() }
+				case "after the change":
+					f.After = func(int, servingtest.Received) { point() }
+				default:
+					f.rt = aiserving.OnSave(f.rt, point)
+				}
+				if !dies(func() { _, _ = f.do(t.Context()) }) {
+					break
+				}
+				f.rt, f.Before, f.After = working, nil, nil
+				t.Run(fmt.Sprintf("%s/%d", where, at), func(t *testing.T) {
+					result, err := f.recover()
+					if err != nil || !result.State.Settled() {
+						t.Fatalf("recover = %+v, %v", result, err)
+					}
+					if result.State == aiserving.StateKept {
+						f.kept(t)
+					} else {
+						f.asBefore(t)
+					}
+					f.once(t)
+					now, sent, journal := f.Host(), len(f.Received()), f.journal(t)
+					if again, err := f.recover(); err != nil || again.State != result.State || len(f.Received()) != sent ||
+						!reflect.DeepEqual(now, f.Host()) || journal != f.journal(t) {
+						t.Errorf("second recover = %+v, %v", again, err)
+					}
+				})
+			}
+		}
+	})
+}
+
+func TestForeignInstanceIsNotTouched(t *testing.T) {
+	t.Parallel()
+	foreign := instance("foreign-1", "old", 9000, 0)
+	foreign.Op = known("somebody")
+	for _, unknownOp := range []bool{false, true} {
+		f := setup(t, exclusive, true)
+		f.After = func(n int, _ servingtest.Received) {
+			if n == 2 {
+				panic(errDied)
+			}
+		}
+		if !dies(func() { _, _ = f.do(t.Context()) }) {
+			t.Fatal("the switch did not end")
+		}
+		other := foreign
+		if unknownOp {
+			other.Op = aiserving.Value[string]{}
+		}
+		f.Edit(func(h *host) { h.Services["chat"] = other })
+		sent, now := len(f.Received()), f.Host()
+		for range 2 {
+			result, err := f.recover()
+			if err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent || !reflect.DeepEqual(now, f.Host()) {
+				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+			}
+		}
+	}
+	t.Run("under the second name", func(t *testing.T) {
+		f := setup(t, side, true)
+		f.Before = func(n int, _ servingtest.Received) {
+			if n == 1 {
+				f.Edit(func(h *host) { h.Services["chat-2"] = foreign })
+			}
+		}
+		result, err := f.do(t.Context())
+		if err == nil || result.Ran || result.State != aiserving.StateRestored || !slices.Equal(f.changes(), []string{"start chat-2 new"}) {
+			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+		}
+		if s := f.Host().Services["chat-2"]; get(s.Generation) != "foreign-1" {
+			t.Errorf("chat-2 = %+v", s)
+		}
+	})
+}
+
+func TestTwoSwitchesAtOnce(t *testing.T) {
+	t.Parallel()
+	f := setup(t, side, true)
+	f.change.Run = func(context.Context) error {
+		sent := len(f.Received())
+		second := f.change
+		second.Host = "other-box"
+		_, err := aiserving.Switch(context.Background(), f.rt, second)
+		_, recoverErr := f.recover()
+		if !errors.Is(err, aiserving.ErrLocked) || !errors.Is(recoverErr, aiserving.ErrLocked) || len(f.Received()) != sent {
+			t.Errorf("second switch: %v, recover: %v", err, recoverErr)
+		}
+		return nil
+	}
+	if _, err := f.do(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestSystemClock(t *testing.T) {
+	t.Parallel()
+	clock := aiserving.SystemClock{}
+	ended, cancel := clock.Limit(t.Context(), -time.Second)
+	defer cancel()
+	if err := clock.Wait(ended, time.Hour); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("wait = %v", err)
+	}
+	if err := clock.Wait(t.Context(), 0); err != nil || clock.Now().IsZero() {
+		t.Errorf("wait = %v", err)
+	}
+}

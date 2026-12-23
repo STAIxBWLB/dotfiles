@@ -180,7 +180,7 @@ func Switch(ctx context.Context, rt Runtime, c Change) (Result, error) {
 		return Result{}, err
 	}
 	defer j.release()
-	if last, ok := j.find(c.Host); ok && !last.State.settled() {
+	if last, ok := j.find(c.Host); ok && !last.State.Settled() {
 		return Result{State: last.State}, ErrUnsettled
 	}
 	s := &session{Runtime: rt, timing: c.Timing, journal: j, entry: Entry{
