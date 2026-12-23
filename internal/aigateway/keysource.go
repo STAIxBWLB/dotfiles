@@ -51,7 +51,7 @@ func (m *Manager) keyFromFile(path string) (string, error) {
 	// different file. O_NONBLOCK keeps a FIFO from hanging the open.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		if info, statErr := os.Lstat(path); statErr == nil && !info.Mode().IsRegular() {
+		if info, statErr := os.Lstat(path); statErr == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0) {
 			return "", keyFileRefusal(path, info.Mode())
 		}
 		return "", fmt.Errorf("cannot open key_file %s. Check that it exists and that you can read it", path)

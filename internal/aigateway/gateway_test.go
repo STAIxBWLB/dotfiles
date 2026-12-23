@@ -94,7 +94,7 @@ print)
     echo 'Could not find service "io.dotfiles.omniroute" in domain for user gui: 501' >&2
     exit 113
   fi
-  printf 'state = running\nfixture-gateway-secret-values\n'
+  printf 'gui/501/fixture = {\n\tstate = running\n\tenvironment = {\n\t\tX => fixture-gateway-secret-values\n\t}\n}\n'
   ;;
 bootstrap)
   grep -q 'OMNIROUTE_SERVER_HOST</key><string>127.0.0.1<' "$3" || exit 3
@@ -415,6 +415,52 @@ func TestFailedUpgradeReconcilesInstalledPin(t *testing.T) {
 				t.Fatalf("completed recovery should be idempotent: %+v, %v", result, err)
 			}
 		})
+	}
+}
+
+// Only the job's own state field counts. The dump also prints values from the
+// configuration, such as DATA_DIR.
+func TestLaunchdStateReadsTheJobField(t *testing.T) {
+	dump := func(lines ...string) string { return "gui/501/x = {\n" + strings.Join(lines, "\n") + "\n}\n" }
+	const running, waiting = "\tstate = running", "\tstate = waiting"
+	for name, tc := range map[string]struct{ out, want string }{
+		"running":          {dump("\tactive count = 1", running, "\tjob state = running"), "running"},
+		"environment":      {dump(waiting, "\tenvironment = {", "\t\tDATA_DIR => /tmp/state = running", "\t}"), "waiting"},
+		"nested block":     {dump(waiting, "\tsockets = {", "\t\tstate = running", "\t}"), "waiting"},
+		"job state only":   {dump("\tjob state = running"), ""},
+		"value with break": {dump(waiting, "\tenvironment = {", "\t\tDATA_DIR => /tmp/x", running, "\t}"), ""},
+		"longer value":     {dump("\tstate = running soon"), "running soon"},
+		"empty":            {"", ""},
+	} {
+		if got := launchdState(tc.out); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A waiting job whose environment holds the text of a running one must not
+// make the bind proven, because another process may answer on its port.
+func TestWaitingLaunchdJobLeavesBindUnproven(t *testing.T) {
+	m, entry, _ := fixture(t, "darwin")
+	if _, err := m.Setup(t.Context(), "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	local := entry
+	local.URL = "http://127.0.0.1:20128/v1"
+	m.run = func(context.Context, []string, string, ...string) (string, error) {
+		return "gui/501/x = {\n\tstate = waiting\n\tenvironment = {\n\t\tDATA_DIR => /tmp/state = running\n\t}\n}\n", nil
+	}
+	if got := m.serviceStatus(t.Context()); got != "stopped" {
+		t.Fatalf("service state %q, want stopped", got)
+	}
+	state, err := m.readState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopback := true
+	r := Report{RunsHere: true, Listen: state.Listen, port: state.Port, BindLoopback: &loopback, Service: m.serviceStatus(t.Context())}
+	if got := providerBindProblem(local, r); !strings.Contains(got, "not shown as running") {
+		t.Errorf("a waiting job must leave the bind unproven: %q", got)
 	}
 }
 

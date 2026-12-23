@@ -326,10 +326,31 @@ func (m *Manager) serviceStatus(ctx context.Context) string {
 	if err != nil {
 		return "unavailable"
 	}
-	if strings.Contains(out, "state = running") {
+	switch launchdState(out) {
+	case "running":
 		return "running"
+	case "":
+		return "unavailable"
 	}
 	return "stopped"
+}
+
+// launchdState reads the job's own state from launchctl print, which indents
+// it by one tab. Nested blocks, such as the environment and the sockets, are
+// indented further and can hold the same text. A dump without exactly one such
+// line is ambiguous and gives "".
+func launchdState(out string) string {
+	state, found := "", 0
+	for line := range strings.Lines(out) {
+		if value, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "\tstate = "); ok {
+			state = value
+			found++
+		}
+	}
+	if found != 1 {
+		return ""
+	}
+	return state
 }
 
 func (m *Manager) lingerHint(ctx context.Context) string {

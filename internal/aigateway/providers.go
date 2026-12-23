@@ -566,7 +566,11 @@ func (m *Manager) snapshotProvider(ctx context.Context, t Target, change string,
 	if err != nil {
 		return path, err
 	}
-	now := slices.DeleteFunc(rows, func(r map[string]any) bool { return str(r, "id") != str(row, "id") })
+	// A second connection that took the name since makes it ambiguous, so it
+	// counts as a change too.
+	now := slices.DeleteFunc(rows, func(r map[string]any) bool {
+		return str(r, "id") != str(row, "id") && (str(r, "name") != str(row, "name") || str(r, "provider") != str(row, "provider"))
+	})
 	if !sameProviderRows(before, now) {
 		return path, errors.New("the provider connection changed while dot was preparing the update, so nothing was sent. Rerun the command to use its current state")
 	}

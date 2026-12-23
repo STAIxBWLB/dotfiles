@@ -705,6 +705,7 @@ func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 		"renamed":       {strings.Replace(old, `"name":"credits"`, `"name":"renamed"`, 1), false, ""},
 		"deleted":       {"", false, ""},
 		"unchanged":     {old, true, ""},
+		"name taken":    {old + `,{"id":"c8","provider":"anthropic","name":"credits","authType":"apikey","isActive":true}`, false, ""},
 		"other row":     {old + `,{"id":"o1","provider":"openai","name":"other","authType":"apikey","isActive":true}`, true, ""},
 		"auth_type":     {strings.Replace(snake, `"auth_type":"apikey"`, `"auth_type":"oauth"`, 1), false, snake},
 		"is_active":     {strings.Replace(snake, `"is_active":true`, `"is_active":false`, 1), false, snake},
