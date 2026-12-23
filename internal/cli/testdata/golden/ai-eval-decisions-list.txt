@@ -1,0 +1,7 @@
+Nothing was checked against a running service.
+example / coding-v1 (current true, historical false)
+  Decided 2026-01-03T00:00:00Z, recorded 2026-01-04T00:00:00Z
+  Checksum: sha256:8dee58d30875ca0303d1624dd2f3d6f6187e2d0a47cb9580ec252c7b0c525ef5
+  Supersedes: missing, superseded by: missing
+  coding primary: example-model-a-gpu0, fallbacks: missing
+  profile example-model-a-gpu0: current

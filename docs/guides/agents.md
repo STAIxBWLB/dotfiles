@@ -949,6 +949,27 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; a quarantined or unknown ID is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 
+### Record a model selection
+
+A decision records the operator's choice for a scope. It grants no permission to change a route or deploy a model. The commands work offline and never check a running service. Keep host names and private details out of reasons because `show` prints them.
+
+Try the [sample decision](../examples/ai-decisions/decision.json) in an empty temporary home from the repository root.
+
+```sh
+home=$(mktemp -d)
+dot --home "$home" ai models profiles import docs/examples/model-profiles/profiles.json
+dot --home "$home" ai eval select docs/examples/ai-decisions/decision.json --dry-run
+dot --home "$home" ai eval select docs/examples/ai-decisions/decision.json
+dot --home "$home" ai eval decisions list
+dot --home "$home" ai eval decisions show coding-v1 --json
+```
+
+Write one UTF-8 `dot.ai.decision/v1` object of at most 1 MiB with a unique `id`, `scope`, UTC `decided_at`, `reason` and one choice per included task. Each choice identifies a primary and optional ordered fallbacks by current profile ID and lists the allowed gateway/model pairs. Record rejected profile IDs with reasons. Cite accepted runs in `evidence` by `run`. Dot fills in model, variant and checksums and checks supplied values. You judge whether a run tested the chosen profile and whether its results justify the choice. Explain each gap in `exceptions` with the profile, code and reason. Use `no-evidence` for no runs and `restricted-route` for a restricted route.
+
+A new ID with `supersedes` naming the current decision replaces the entire scope, including any tasks omitted from the new choice. Existing records remain immutable. Replaying identical input succeeds without rewriting the file. Use `--historical` for lookup-only records with older or missing references. They never become current and dot fills in nothing.
+
+All three commands accept `--json`. List omits reasons. Show includes the reusable input under `decisions[0].decision`. Save that object to select it in another home with matching profiles, runs and predecessor history. Review missing, superseded, changed, unverified or unreadable references before relying on the record. A refusal or storage failure exits 1.
+
 ## AI model profiles
 
 Model profiles record what was known about a model on a variant: declared capabilities, task judgments, observations, and limitations. They say nothing about current health, and the profile commands are offline and read no agent configuration. `dot ai models profiles import` stores a `dot.ai.profiles/v1` JSON file in the host-local catalog at `~/.local/share/dotfiles/ai/model-profiles.json`. A file is judged whole and applied whole: one refused profile refuses the file and writes nothing. Reimporting equal content reports the profile as already imported and leaves the catalog untouched; changed content under a known ID is refused, and the changed profile goes in under a new ID with `supersedes`. `--dry-run` reports the same outcomes without writing anything. `list` and `show` report profiles in ID order with their current or superseded status; with `--json` each run evidence entry also carries a status against the accepted evaluation runs (`available`, `changed`, `missing`, or `unreadable`), and an unreadable evaluation store never fails the command. `export` writes deterministic `dot.ai.profiles/v1` JSON to stdout, or to a new file with `--output`, refusing an existing file. A synthetic example ships in `docs/examples/model-profiles/`.

@@ -1,0 +1,19 @@
+{
+  "schema": "dot.ai.decision/v1",
+  "id": "coding-v1",
+  "scope": "example",
+  "decided_at": "2026-01-03T00:00:00Z",
+  "reason": "Use the local variant for coding.",
+  "choices": [{
+    "task": "coding",
+    "primary": {
+      "profile": "example-model-a-gpu0",
+      "routes": [{"gateway": "lab", "model": "example/model-a-gpu0"}]
+    },
+    "exceptions": [{
+      "profile": "example-model-a-gpu0",
+      "code": "no-evidence",
+      "reason": "The original trial has no stored run."
+    }]
+  }]
+}

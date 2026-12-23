@@ -660,3 +660,11 @@ func TestProfileSetUnchangedAndConflicting(t *testing.T) {
 		t.Fatalf("catalog changed on refusal: %v", err)
 	}
 }
+
+func TestDecisionProfileDigest(t *testing.T) {
+	p := Profile{ID: "one", Model: "a&b", Aliases: []string{"model"}, Provenance: &Provenance{}}
+	got, err := contentDigest(p)
+	if err != nil || got != "sha256:683ce1233e71012d0bc08c3a11a494e67955b9f1f675c6154405e3ce6a7a666e" {
+		t.Fatalf("noncanonical digest %s: %v", got, err)
+	}
+}

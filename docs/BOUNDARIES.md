@@ -262,6 +262,11 @@ Dot-owned state trees:
   and directories. Only `dot ai eval import` writes the store. Dry runs,
   show, compare and export leave it untouched. Export writes only its explicit
   `--output` file when supplied and omits private case content by default.
+- `dot ai eval select` locks and atomically replaces
+  `~/.local/share/dotfiles/ai/decisions.json` (0600), outside backup and sync.
+  The transient lock is `.decisions.lock` in that directory. Dry runs and
+  `decisions list` and `decisions show` create nothing. These commands never
+  change a profile, service, gateway or client.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only
   `dot ai models profiles import` and `dot ai models profiles set` write
