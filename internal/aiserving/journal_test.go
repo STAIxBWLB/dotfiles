@@ -159,7 +159,8 @@ func TestAmbiguousJournalDirectoryRefuses(t *testing.T) {
 		os.Symlink(dir, filepath.Join(root, "alias"))); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{root + "/a/link/..", root + "/alias/", root + "/alias", dir + "/", dir + "/.", "journal", ""} {
+	t.Chdir(root) // So the relative path leads to the real directory.
+	for _, path := range []string{root + "/a/link/..", root + "/alias/", root + "/alias", dir + "/", dir + "/.", filepath.Base(dir), ""} {
 		f.rt.Dir = path
 		if _, err := f.do(t.Context()); !errors.Is(err, aiserving.ErrJournal) || len(f.Received()) != 0 {
 			t.Errorf("%q: %v", path, err)
