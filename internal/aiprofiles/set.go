@@ -38,8 +38,10 @@ func (c Catalog) Set(id string, opts SetOptions) (SetReport, error) {
 	switch {
 	case result.Supersedes == "":
 		err = errors.New("invalid profile ID. Use an ID from profiles list")
+	case opts.NewID == "":
+		err = errors.New("supply the required --new-id")
 	case result.ID == "":
-		err = errors.New("supply --new-id with a valid profile ID")
+		err = errors.New("invalid --new-id. Use 1-64 characters from a-z, 0-9, dot, underscore and hyphen, starting with a letter or digit")
 	default:
 		err = c.set(id, opts)
 	}

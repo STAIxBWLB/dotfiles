@@ -43,7 +43,7 @@ the last 50 changes are kept locally. --dry-run skips probes and writes.`,
 	cmd.Flags().Duration("timeout", aimodels.DefaultTimeout, "time limit per probe")
 	cmd.Flags().Bool("history", false, "include the last 50 recorded changes")
 	cmd.Flags().Bool("json", false, "emit a dot.ai.models/v1 JSON report")
-	cmd.AddCommand(newLabelsCmd(), newAIModelsNamesCmd(), newAIModelsProvidersCmd(), newAIModelProfilesCmd())
+	cmd.AddCommand(newLabelsCmd(), newAIModelsNamesCmd(), newAIModelsProvidersCmd(), newAIModelProfilesCmd(), newAIRecommendCmd())
 	return cmd
 }
 

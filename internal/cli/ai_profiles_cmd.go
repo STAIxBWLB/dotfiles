@@ -101,7 +101,7 @@ available. For model IDs containing commas use export and import.`,
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&opts.NewID, "new-id", "", "new profile ID (required)")
+	f.StringVar(&opts.NewID, "new-id", "", "required ID of 1-64 characters from a-z, 0-9, dot, underscore and hyphen, starting with a letter or digit")
 	f.StringArrayVar(&opts.Routes, "route", nil, "replace routes with gateway=NAME,model=ID[,fallback=none|local|any][,restricted=true|false] (repeatable)")
 	f.StringArrayVar(&opts.Roles, "role", nil, "set task=TASK,role=primary or task=TASK,role=fallback,order=N (repeatable)")
 	f.BoolVar(&opts.ClearRoutes, "clear-routes", false, "remove all routes")
@@ -197,6 +197,13 @@ func writeAIModelProfileJSON(cmd *cobra.Command, reported []aiprofiles.ReportedP
 }
 
 func aiModelProfileReport(cmd *cobra.Command, reported []aiprofiles.ReportedProfile) (any, error) {
+	return struct {
+		Schema   string                     `json:"schema"`
+		Profiles []aiprofiles.ProfileReport `json:"profiles"`
+	}{Schema: "dot.ai.models.profiles/v1", Profiles: profilesWithEvidence(cmd, reported)}, nil
+}
+
+func profilesWithEvidence(cmd *cobra.Command, reported []aiprofiles.ReportedProfile) []aiprofiles.ProfileReport {
 	needsEvidence := false
 	for _, p := range reported {
 		if hasRunEvidence(p.Profile) {
@@ -213,10 +220,7 @@ func aiModelProfileReport(cmd *cobra.Command, reported []aiprofiles.ReportedProf
 			readable = false
 		}
 	}
-	return struct {
-		Schema   string                     `json:"schema"`
-		Profiles []aiprofiles.ProfileReport `json:"profiles"`
-	}{Schema: "dot.ai.models.profiles/v1", Profiles: aiprofiles.ReportWithEvidenceFrom(reported, checksums, readable)}, nil
+	return aiprofiles.ReportWithEvidenceFrom(reported, checksums, readable)
 }
 
 func hasRunEvidence(p aiprofiles.Profile) bool {

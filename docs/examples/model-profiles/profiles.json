@@ -68,6 +68,12 @@
       "roles": [{"task": "coding", "role": "fallback", "order": 1}],
       "judgments": [
         {
+          "task": "coding",
+          "fit": "preferred",
+          "reason": "Passed the synthetic coding trial on the second device.",
+          "date": "2026-01-03"
+        },
+        {
           "task": "long-context",
           "fit": "limited",
           "reason": "Example judgment recorded for illustration only.",
