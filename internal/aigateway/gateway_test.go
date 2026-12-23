@@ -824,3 +824,18 @@ func TestStatusProbesOriginWhenSupervisorUnavailable(t *testing.T) {
 		t.Fatalf("the origin is probed whatever the supervisor says: %+v %q", report, load(t, calls))
 	}
 }
+
+// A URL may spell the port with leading zeros, but no socket list does.
+func TestSetupSavesThePlainPort(t *testing.T) {
+	m, entry, _ := fixture(t, "linux")
+	entry.URL = "http://127.0.0.1:020128/v1"
+	if _, err := m.Setup(t.Context(), "lab", entry, "127.0.0.1", false); err != nil {
+		t.Fatal(err)
+	}
+	if saved := load(t, filepath.Join(m.home, stateFile)); !strings.Contains(saved, `"port": "20128"`) {
+		t.Errorf("the saved port is not plain: %s", saved)
+	}
+	if unit := load(t, m.serviceFile()); strings.Contains(unit, "020128") {
+		t.Errorf("the unit has the padded port: %s", unit)
+	}
+}

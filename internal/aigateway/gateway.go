@@ -183,8 +183,18 @@ func (m *Manager) readState() (hostState, error) {
 		if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
 			return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
 		}
+		state.Port = plainPort(state.Port)
 	}
 	return state, nil
+}
+
+// plainPort drops leading zeros, which a URL allows. The system lists a port
+// without them.
+func plainPort(port string) string {
+	if n, err := strconv.ParseUint(port, 10, 16); err == nil {
+		return strconv.FormatUint(n, 10)
+	}
+	return port
 }
 
 func validPort(port string) bool {
@@ -345,6 +355,7 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	if port == "" {
 		port = defaultPort
 	}
+	port = plainPort(port)
 	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
 	next.XDGConfigHome = prior.XDGConfigHome
 	if next.XDGConfigHome == nil {

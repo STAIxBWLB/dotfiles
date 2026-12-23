@@ -96,14 +96,38 @@ func TestProviderAddRotate(t *testing.T) {
 	}
 }
 
+// jsMask is maskStoredApiKey of OmniRoute 3.8.55: JavaScript's slice(0, 8) and
+// slice(-4), on UTF-16 units.
+func jsMask(key string) string {
+	units := utf16.Encode([]rune(key))
+	return string(utf16.Decode(units[:min(8, len(units))])) + "****" + string(utf16.Decode(units[max(0, len(units)-4):]))
+}
+
+// The gateway trims a stored key before it compares, so white space around a
+// key of any length must not hide it.
+func TestHoldsKeyFindsEveryPaddedKey(t *testing.T) {
+	const full = "abcdefghijklmnop"
+	for size := 1; size <= len(full); size++ {
+		for lead := range 11 {
+			for trail := range 11 {
+				key := full[:size]
+				stored := strings.Repeat(" ", lead) + key + strings.Repeat("\n", trail)
+				for _, shown := range []string{jsMask(stored), stored} {
+					if !holdsKey(map[string]any{"authType": "apikey", "apiKey": shown}, key) {
+						t.Errorf("%q must show the key %q", shown, key)
+					}
+				}
+			}
+		}
+	}
+	if holdsKey(map[string]any{"authType": "apikey", "apiKey": jsMask("zbcdefg ")}, "abcdefg") {
+		t.Error("another short key with white space must not match")
+	}
+}
+
 // OmniRoute 3.8.55 updates a connection that holds the same key in place and
 // replaces its provider-specific settings, so add must not send the request.
 func TestProviderAddRefusesKeyInUse(t *testing.T) {
-	// JavaScript's slice(0, 8) and slice(-4), on UTF-16 units.
-	jsMask := func(key string) string {
-		units := utf16.Encode([]rune(key))
-		return string(utf16.Decode(units[:min(8, len(units))])) + "****" + string(utf16.Decode(units[max(0, len(units)-4):]))
-	}
 	mask := jsMask(providerSecret)
 	row := func(provider, field, stored, shown string) string {
 		data, err := json.Marshal(map[string]any{"id": "old1", "name": "earlier", "authType": "apikey", "isActive": true, "provider": provider, "storedKey": stored, field: shown,
@@ -129,6 +153,8 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 		"break, revealed":  {row("anthropic", "apiKey", broken, broken), providerSecret, true},
 		"long break":       {row("anthropic", "apiKey", providerSecret+"\n\n\n\n", jsMask(providerSecret+"\n\n\n\n")), providerSecret, true},
 		"file with a BOM":  {row("anthropic", "apiKey", providerSecret, mask), "\ufeff" + providerSecret, true},
+		"short, space":     {row("anthropic", "apiKey", "abcdefg ", jsMask("abcdefg ")), "abcdefg", true},
+		"short, both ends": {row("anthropic", "apiKey", " abc ", jsMask(" abc ")), "abc", true},
 		"other key":        {row("anthropic", "apiKey", "sk-other-zzzz", jsMask("sk-other-zzzz")), providerSecret, false},
 		"other padded key": {row("anthropic", "apiKey", "sk-other-zzzz\n", jsMask("sk-other-zzzz\n")), providerSecret, false},
 		"other provider":   {row("openai", "apiKey", providerSecret, mask), providerSecret, false},
@@ -147,7 +173,7 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 				return
 			}
 			wants := []string{"earlier", "provider rotate"}
-			if tc.file != providerSecret {
+			if strings.HasPrefix(tc.file, "\ufeff") {
 				wants = []string{"byte order mark"}
 			}
 			if err == nil || strings.Contains(f.requests(t), "POST ") {
@@ -433,6 +459,7 @@ func TestProviderBindProblem(t *testing.T) {
 		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener"},
 		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "80", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "https://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "443", Service: "running"}, ""},
+		{config.GatewayConfig{URL: "http://127.0.0.1:020128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener"},
 		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "name localhost, which can lead to another process than the service enrolled on this machine. Set the address and port in url to 127.0.0.1:20128"},
 		{config.GatewayConfig{URL: "http://LOCALHOST:20128/v1"}, Report{Listen: "127.0.0.2", BindLoopback: &yes, port: "20128", Service: "running"}, "in url to 127.0.0.2:20128"},
@@ -604,7 +631,7 @@ func TestProviderBindNeedsRunningService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"`+u.Hostname()+`","port":"`+u.Port()+`"}`, 0600)
+	put(t, filepath.Join(f.home, stateFile), `{"gateway":"lab","runs_here":true,"listen":"`+u.Hostname()+`","port":"0`+u.Port()+`"}`, 0600)
 	f.m.serviceHome = func() (string, error) { return f.home, nil }
 	put(t, f.m.serviceFile(), "# "+serviceMark+"\n", 0600)
 	bin := t.TempDir()

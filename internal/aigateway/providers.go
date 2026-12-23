@@ -255,7 +255,7 @@ func atListener(raw string, r Report) bool {
 	}
 	listen, listenErr := netip.ParseAddr(r.Listen)
 	host, hostErr := netip.ParseAddr(u.Hostname())
-	return port != "" && port == r.port && hostErr == nil && listenErr == nil && host == listen
+	return port != "" && plainPort(port) == plainPort(r.port) && hostErr == nil && listenErr == nil && host == listen
 }
 
 // remoteURL is the first bind case, which needs no status report.
@@ -373,7 +373,8 @@ func (m *Manager) holdProviderBind(t Target, p config.GatewayProvider, name stri
 // refusal. The gateway trims both keys before it compares them
 // (src/lib/db/providers.ts, createProviderConnection) but lists the stored one
 // as it is, so a listed key with white space at an edge is compared by the
-// characters that are left.
+// characters that are left on each side of the mask. White space around a short
+// key can show on both sides of either part.
 func holdsKey(row map[string]any, key string) bool {
 	if auth := str(row, "authType", "auth_type"); auth != "" && auth != "apikey" {
 		return false
@@ -387,8 +388,8 @@ func holdsKey(row map[string]any, key string) bool {
 		if trimmed == shown {
 			return shown != "" && (shown == key || shown == mask)
 		}
-		head, tail, masked := strings.Cut(trimmed, "****")
-		return trimmed == key || masked && strings.HasPrefix(key, head) && strings.HasSuffix(key, tail)
+		head, tail, masked := strings.Cut(shown, "****")
+		return trimmed == key || masked && strings.HasPrefix(key, strings.TrimFunc(head, edge)) && strings.HasSuffix(key, strings.TrimFunc(tail, edge))
 	})
 }
 
