@@ -4,10 +4,33 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// stopAt makes the first acquirer that reaches step wait. The test receives
+// from reached when it is there and closes resume to let it go on.
+func stopAt(t *testing.T, step string) (reached, resume chan struct{}) {
+	t.Helper()
+	reached, resume = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	previous := lockStep
+	lockStep = func(at string) {
+		if at != step {
+			return
+		}
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(reached)
+			<-resume
+		}
+	}
+	t.Cleanup(func() { lockStep = previous })
+	return reached, resume
+}
 
 // deadLock leaves a lock directory of a process that no longer exists.
 func deadLock(t *testing.T) string {
@@ -20,6 +43,38 @@ func deadLock(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return lockDir
+}
+
+// TestAcquirePIDLock_StaleTakeoverKeepsTheNewLock: a contender that judged the
+// dead lock before another one took it over must not move the new lock away.
+func TestAcquirePIDLock_StaleTakeoverKeepsTheNewLock(t *testing.T) {
+	lockDir := deadLock(t)
+	reached, resume := stopAt(t, "judged")
+	late := make(chan error, 1)
+	go func() {
+		_, err := AcquirePIDLock(lockDir, LockOptions{Label: "probe"})
+		late <- err
+	}()
+	<-reached
+
+	release, err := AcquirePIDLock(lockDir, LockOptions{})
+	if err != nil {
+		t.Fatalf("take over the dead lock: %v", err)
+	}
+	defer release()
+	held, err := os.Stat(lockDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	close(resume)
+	if err := <-late; !errors.Is(err, ErrLockHeld) || !strings.HasPrefix(err.Error(), "probe (lock: ") {
+		t.Errorf("late contender err = %v, want the normal refusal", err)
+	}
+	now, err := os.Stat(lockDir)
+	if err != nil || !os.SameFile(held, now) {
+		t.Errorf("the lock of the first contender was replaced (stat: %v)", err)
+	}
 }
 
 // TestAcquirePIDLock_StaleTakeoverHasOneHolder: nobody releases before every
@@ -55,6 +110,38 @@ func TestAcquirePIDLock_StaleTakeoverHasOneHolder(t *testing.T) {
 	}
 }
 
+// TestAcquirePIDLock_HeldBeforeThePIDIsInPlace: a lock whose owner has not
+// recorded its process ID yet is held.
+func TestAcquirePIDLock_HeldBeforeThePIDIsInPlace(t *testing.T) {
+	lockDir := filepath.Join(t.TempDir(), "sync.lock")
+	reached, resume := stopAt(t, "publish")
+	type result struct {
+		release func()
+		err     error
+	}
+	first := make(chan result, 1)
+	go func() {
+		release, err := AcquirePIDLock(lockDir, LockOptions{})
+		first <- result{release, err}
+	}()
+	<-reached
+	if data, err := os.ReadFile(filepath.Join(lockDir, "lock.pid")); !os.IsNotExist(err) {
+		t.Errorf("lock.pid = %q (%v) before the process ID is in place, want no file", data, err)
+	}
+	if _, err := AcquirePIDLock(lockDir, LockOptions{}); !errors.Is(err, ErrLockHeld) {
+		t.Errorf("contender err = %v, want ErrLockHeld", err)
+	}
+	close(resume)
+	got := <-first
+	if got.err != nil {
+		t.Fatalf("first acquisition: %v", got.err)
+	}
+	defer got.release()
+	if PIDLockIsStale(lockDir) {
+		t.Error("the lock of the first acquisition reads as stale")
+	}
+}
+
 // TestAcquirePIDLock_EmptyPIDCountsAsMissing: a dot version that wrote
 // lock.pid in place could leave it empty for a moment.
 func TestAcquirePIDLock_EmptyPIDCountsAsMissing(t *testing.T) {
@@ -77,4 +164,26 @@ func TestAcquirePIDLock_EmptyPIDCountsAsMissing(t *testing.T) {
 		t.Fatalf("lock with an empty lock.pid past the limit: %v", err)
 	}
 	release()
+}
+
+// TestAcquirePIDLock_BusyTakeoverIsNotLockHeld: a takeover that cannot start
+// is a failure, never contention, and leaves the stale lock alone.
+func TestAcquirePIDLock_BusyTakeoverIsNotLockHeld(t *testing.T) {
+	lockDir := deadLock(t)
+	unlock, err := flockDir(filepath.Dir(lockDir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	wait := lockTakeoverWait
+	lockTakeoverWait = 30 * time.Millisecond
+	t.Cleanup(func() { lockTakeoverWait = wait })
+
+	_, err = AcquirePIDLock(lockDir, LockOptions{})
+	if err == nil || errors.Is(err, ErrLockHeld) {
+		t.Errorf("err = %v, want a failure that is not ErrLockHeld", err)
+	}
+	if !PIDLockIsStale(lockDir) {
+		t.Error("the stale lock was changed")
+	}
 }
