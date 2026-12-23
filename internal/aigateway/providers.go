@@ -246,12 +246,11 @@ func checkProviderBind(t Target, p config.GatewayProvider, name string, status f
 
 // holdProviderBind keeps gateway service changes out until release is called,
 // and checks the bind again: reading the key can wait for a person, and the
-// listener can change in that time. A shared entry accepts any bind.
-func (m *Manager) holdProviderBind(ctx context.Context, t Target, p config.GatewayProvider, name string, status func() (Report, error)) (func(), error) {
-	if p.Shared {
-		return func() {}, nil
-	}
-	release, err := m.acquireChange(ctx)
+// listener can change in that time. A shared entry accepts any bind, but a
+// restart between its write and its test would still leave the result unknown.
+// One request needs no maintenance admission, which a busy machine defers.
+func (m *Manager) holdProviderBind(t Target, p config.GatewayProvider, name string, status func() (Report, error)) (func(), error) {
+	release, err := m.lockChange()
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +295,7 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if err != nil {
 		return res, err
 	}
-	release, err := m.holdProviderBind(ctx, t, p, name, status)
+	release, err := m.holdProviderBind(t, p, name, status)
 	if err != nil {
 		return res, err
 	}
@@ -368,7 +367,7 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	if err != nil {
 		return res, err
 	}
-	release, err := m.holdProviderBind(ctx, t, p, name, status)
+	release, err := m.holdProviderBind(t, p, name, status)
 	if err != nil {
 		return res, err
 	}

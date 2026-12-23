@@ -3,6 +3,7 @@ package aigateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"maps"
 	"net"
@@ -291,17 +292,22 @@ func TestProviderWritesRecheckBindUnderLock(t *testing.T) {
 			if name == "rotate" {
 				change = f.m.ProviderRotate
 			}
-			outside, reads, held, locked := false, 0, false, 0
 			f.m.acquire = func(context.Context, resourceguard.Options) (func(), error) {
-				held = true
-				locked++
-				return func() { held = false }, nil
+				return nil, errors.New("a key write must not wait for maintenance admission")
+			}
+			outside, reads := false, 0
+			held := func() bool {
+				release, err := f.m.lockChange()
+				if err == nil {
+					release()
+				}
+				return err != nil
 			}
 			moved := func() (Report, error) {
 				if reads++; reads == 1 {
 					return loopback()
 				}
-				if !held {
+				if !held() {
 					t.Error("the second check must hold the lifecycle lock")
 				}
 				return Report{Listen: "0.0.0.0", BindLoopback: &outside, Service: "running"}, nil
@@ -310,12 +316,12 @@ func TestProviderWritesRecheckBindUnderLock(t *testing.T) {
 			if log := f.requests(t); err == nil || !strings.Contains(err.Error(), "bound to 0.0.0.0") || strings.Contains(log, "POST") || strings.Contains(log, "PATCH") {
 				t.Fatalf("a bind that moved must stop the write: %v", err)
 			}
-			if held || locked != 1 {
-				t.Fatalf("the lock must be released: held %v, taken %d times", held, locked)
+			if held() {
+				t.Fatal("the lock must be released")
 			}
 			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: true}}
-			if _, err := change(t.Context(), f.t, "credits", moved, false); err != nil || locked != 1 {
-				t.Fatalf("a shared entry needs no lock: %v", err)
+			if _, err := change(t.Context(), f.t, "credits", moved, false); err != nil || held() {
+				t.Fatalf("a shared entry skips the bind check: %v", err)
 			}
 		})
 	}
@@ -518,16 +524,17 @@ func TestProviderKeyPresenceReadsBothSpellings(t *testing.T) {
 // grants here. The change lock must still keep them apart until the key is sent.
 func TestProviderKeyWriteExcludesSetup(t *testing.T) {
 	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
-	for name, start := range map[string]string{"add": `[]`, "rotate": conns} {
+	for name, start := range map[string]string{"add": `[]`, "rotate": conns, "add shared": `[]`, "rotate shared": conns} {
 		t.Run(name, func(t *testing.T) {
 			f, status := providerFixture(t, start)
 			change := f.m.ProviderAdd
-			if name == "rotate" {
+			if strings.HasPrefix(name, "rotate") {
 				change = f.m.ProviderRotate
 			}
+			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: strings.HasSuffix(name, "shared")}}
 			other := New(f.home, "linux", true)
 			other.serviceHome = func() (string, error) { return f.home, nil }
-			other.acquire = f.m.acquire
+			other.acquire = func(context.Context, resourceguard.Options) (func(), error) { return func() {}, nil }
 			other.run = func(_ context.Context, _ []string, command string, _ ...string) (string, error) {
 				t.Errorf("a refused change ran %s", command)
 				return "", os.ErrPermission

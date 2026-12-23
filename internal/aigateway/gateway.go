@@ -231,7 +231,8 @@ func (m *Manager) acquireChange(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	// slots.maintenance can admit two changes at once, so this lock is what
-	// keeps a service change apart from a provider key on its way.
+	// keeps a service change apart from a provider key on its way and from
+	// another writer of state.json.
 	unlock, err := m.lockChange()
 	if err != nil {
 		release()
@@ -264,7 +265,7 @@ func (m *Manager) lockChange() (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("another gateway setup, install, service change or provider key write is running on this machine. Retry when it has finished")
+			return nil, errors.New("another gateway setup, install, use, service change or provider key write is running on this machine. Retry when it has finished")
 		}
 		return nil, refused
 	}
