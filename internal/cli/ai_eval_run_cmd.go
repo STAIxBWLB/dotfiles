@@ -51,6 +51,9 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 }
 
 func runAIEvalPlan(cmd *cobra.Command, args []string) error {
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry {
+		return errors.New("--dry-run does not apply to ai eval plan. Omit --dry-run to write the plan")
+	}
 	output, _ := cmd.Flags().GetString("output")
 	if output == "" {
 		return errors.New("plan output is required. Pass --output with a new file path")
@@ -125,6 +128,9 @@ func setText(set bool) string {
 func runAIEvalRun(cmd *cobra.Command, args []string) error {
 	send, _ := cmd.Flags().GetBool("send")
 	closeRun, _ := cmd.Flags().GetBool("close")
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && (send || closeRun) {
+		return errors.New("--dry-run does not apply to ai eval run --send or --close. Omit --dry-run")
+	}
 	if send && closeRun {
 		return errors.New("--send and --close are mutually exclusive. Use one")
 	}
@@ -137,10 +143,22 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if closeRun {
-		return aieval.NewStore(home).CloseRun(plan)
+		if err := aieval.NewStore(home).CloseRun(plan); err != nil {
+			return err
+		}
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+				"schema": "dot.ai.eval.run/v1", "id": plan.Trial.ID, "closed": true,
+			})
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "closed run %s from its journal\n", plan.Trial.ID)
+		return err
 	}
 	if !send {
 		asJSON, _ := cmd.Flags().GetBool("json")
+		if err := aieval.CheckPlanEligible(home, plan, runOptions(cmd)); err != nil {
+			return err
+		}
 		return aieval.Preview(plan, cmd.OutOrStdout(), asJSON)
 	}
 	return aieval.RunPlan(cmd.Context(), home, plan, runOptions(cmd))

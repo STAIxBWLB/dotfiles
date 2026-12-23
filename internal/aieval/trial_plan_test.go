@@ -19,7 +19,7 @@ const baseTrialJSON = `{
   "request_timeout_seconds": 5,
   "total_timeout_seconds": 30,
   "cases": [
-    {"id": "text-1", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}
+    {"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}
   ]
 }`
 
@@ -51,7 +51,7 @@ func TestDecodeTrialRefusals(t *testing.T) {
 			return strings.Replace(s, `"cold"`, `"warm"`, 1)
 		},
 		"load refused": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"kind": "text"`, `"kind": "load"`, 1)
+			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load"`, 1)
 		},
 		"unknown field": func(_ *testing.T, s string) string {
 			return strings.Replace(s, `"id": "trial-1"`, `"id": "trial-1", "bogus": 1`, 1)
@@ -78,14 +78,14 @@ func TestDecodeTrialRefusals(t *testing.T) {
 			return strings.Replace(s, `"max_output_tokens": 64`, `"max_output_tokens": 0`, 1)
 		},
 		"missing cases": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `{"id": "text-1", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`, ``, 1)
+			return strings.Replace(s, `{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`, ``, 1)
 		},
 		"duplicate case id": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `]`, `, {"id": "text-1", "kind": "text", "category": "text", "prompt": "Again", "expect_contains": ["x"]}]`, 1)
+			return strings.Replace(s, `]`, `, {"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Again", "expect_contains": ["x"]}]`, 1)
 		},
 		"structured expects non-object": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]`,
-				`"kind": "structured", "category": "structured", "prompt": "Give json", "expect_json": [1,2]`, 1)
+			return strings.Replace(s, `"kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]`,
+				`"kind": "service", "check": "structured", "category": "structured", "prompt": "Give json", "expect_json": [1,2]`, 1)
 		},
 		"bad schema": func(_ *testing.T, s string) string {
 			return strings.Replace(s, `dot.ai.eval.trial/v1`, `dot.ai.eval.trial/v2`, 1)

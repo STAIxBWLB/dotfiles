@@ -37,6 +37,9 @@ type Plan struct {
 	// ProvenanceName records the plan file's base name for the stored
 	// run's provenance; it is set at load time, never serialized.
 	ProvenanceName string `json:"-"`
+	// SourceDigest is the SHA-256 of the plan file bytes as read; it is
+	// set at load time, never serialized.
+	SourceDigest string `json:"-"`
 }
 
 // NewPlan builds a plan from a resolved trial. The random prefix token
@@ -157,6 +160,7 @@ func ReadPlan(path string) (Plan, error) {
 		return plan, err
 	}
 	plan.ProvenanceName = filepath.Base(path)
+	plan.SourceDigest = FileDigest(data)
 	return plan, nil
 }
 

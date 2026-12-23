@@ -117,14 +117,14 @@ type streamChunk struct {
 }
 
 type chatReplyUsage struct {
-	PromptTokens        int64 `json:"prompt_tokens"`
-	CompletionTokens    int64 `json:"completion_tokens"`
-	TotalTokens         int64 `json:"total_tokens"`
+	PromptTokens        *int64 `json:"prompt_tokens"`
+	CompletionTokens    *int64 `json:"completion_tokens"`
+	TotalTokens         *int64 `json:"total_tokens"`
 	PromptTokensDetails *struct {
-		CachedTokens int64 `json:"cached_tokens"`
+		CachedTokens *int64 `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 	CompletionTokensDetails *struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
+		ReasoningTokens *int64 `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details"`
 }
 
@@ -157,10 +157,11 @@ type executor struct {
 	servedModels []string
 }
 
-// RunPlan executes a plan: checks it, acquires the run lock, writes the
-// journal, runs cases serially, stores the run, and removes the journal.
-// It returns nil only when every case has a result and the run stored.
-func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error {
+// CheckPlanEligible runs the read-only eligibility checks shared by
+// run --send and the no-send preview: harness version, plain-HTTP key
+// rule, gateway resolution and stored/journaled run ID. It sends nothing
+// and does not read the key value.
+func CheckPlanEligible(home string, plan Plan, opts RunOptions) error {
 	store := NewStore(home)
 	if err := store.checkHome(); err != nil {
 		return err
@@ -168,10 +169,25 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 	if plan.Harness != opts.Version {
 		return fmt.Errorf("plan was made by harness %s but this dot is %s. Run dot ai eval plan again", plan.Harness, opts.Version)
 	}
-	if plan.KeyEnv != "" {
-		if !IsLoopback(plan.URL) && SchemeIsHTTP(plan.URL) && !plan.AllowHTTP {
-			return errors.New("plain HTTP to a non-loopback endpoint with a key requires allow_http. Set allow_http in the trial endpoint")
-		}
+	if plan.KeyEnv != "" && !IsLoopback(plan.URL) && SchemeIsHTTP(plan.URL) && !plan.AllowHTTP {
+		return errors.New("plain HTTP to a non-loopback endpoint with a key requires allow_http. Set allow_http in the trial endpoint")
+	}
+	if err := store.checkPlanGateway(plan, opts.Resolve); err != nil {
+		return err
+	}
+	if err := store.refuseDuplicate(plan.Trial.ID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RunPlan executes a plan: checks it, acquires the run lock, writes the
+// journal, runs cases serially, stores the run, and removes the journal.
+// It returns nil only when every case has a result and the run stored.
+func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error {
+	store := NewStore(home)
+	if err := CheckPlanEligible(home, plan, opts); err != nil {
+		return err
 	}
 	key := ""
 	if plan.KeyEnv != "" {
@@ -179,14 +195,6 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 		if key == "" {
 			return fmt.Errorf("key variable %s is not set. Set %s and retry run --send", plan.KeyEnv, plan.KeyEnv)
 		}
-	}
-	// A gateway route re-checks the name still resolves to the planned URL.
-	if err := store.checkPlanGateway(plan, opts.Resolve); err != nil {
-		return err
-	}
-	// Refuse a run ID that is stored or journaled, before any request.
-	if err := store.refuseDuplicate(plan.Trial.ID); err != nil {
-		return err
 	}
 	totalCtx, cancel := context.WithTimeout(ctx, time.Duration(*plan.Trial.TotalTimeoutSecs)*time.Second)
 	defer cancel()
@@ -266,8 +274,9 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (r
 	}
 	start := time.Now()
 	resp, err := e.client.Do(httpReq)
-	out := replyOutcome{wallSeconds: decimal(time.Since(start).Seconds())}
+	out := replyOutcome{}
 	if err != nil {
+		out.wallSeconds = decimal(time.Since(start).Seconds())
 		if isTimeoutErr(err) {
 			out.status, out.failureType = "error", "timeout"
 		} else {
@@ -278,15 +287,24 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (r
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxReplyBytes))
+		out.wallSeconds = decimal(time.Since(start).Seconds())
 		out.status, out.failureType = "error", "http-"+strconv.Itoa(resp.StatusCode)
 		return out, nil
 	}
+	if e.plan.Route == "gateway" {
+		out.gatewayModel = resp.Header.Get("X-Omniroute-Model")
+	}
 	if stream {
-		return e.readStream(resp, start)
+		return e.readStream(resp, start, out)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))
+	out.wallSeconds = decimal(time.Since(start).Seconds())
 	if err != nil {
-		out.status, out.failureType = "error", "connection"
+		if isTimeoutErr(err) {
+			out.status, out.failureType = "error", "timeout"
+		} else {
+			out.status, out.failureType = "error", "connection"
+		}
 		return out, nil
 	}
 	if len(data) > maxReplyBytes {
@@ -300,7 +318,6 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (r
 	}
 	out.finishReason = reply.Choices[0].FinishReason
 	out.model = reply.Model
-	out.gatewayModel = resp.Header.Get("X-Omniroute-Model")
 	out.content = reply.Choices[0].Message.Content
 	for _, call := range reply.Choices[0].Message.ToolCalls {
 		out.toolCalls = append(out.toolCalls, toolCallOut{
@@ -316,38 +333,58 @@ func applyUsage(out *replyOutcome, u *chatReplyUsage) {
 	if u == nil {
 		return
 	}
-	out.inputTokens = &u.PromptTokens
-	out.outputTokens = &u.CompletionTokens
-	if u.PromptTokensDetails != nil {
-		out.cached = &u.PromptTokensDetails.CachedTokens
+	if u.PromptTokens != nil {
+		out.inputTokens = u.PromptTokens
 	}
-	if u.CompletionTokensDetails != nil {
-		out.reasoning = &u.CompletionTokensDetails.ReasoningTokens
+	if u.CompletionTokens != nil {
+		out.outputTokens = u.CompletionTokens
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil {
+		out.cached = u.PromptTokensDetails.CachedTokens
+	}
+	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil {
+		out.reasoning = u.CompletionTokensDetails.ReasoningTokens
 	}
 }
 
-func (e *executor) readStream(resp *http.Response, start time.Time) (replyOutcome, error) {
-	out := replyOutcome{wallSeconds: decimal(time.Since(start).Seconds()), gatewayModel: resp.Header.Get("X-Omniroute-Model")}
+func (e *executor) readStream(resp *http.Response, start time.Time, out replyOutcome) (replyOutcome, error) {
 	tools := map[int]*toolCallOut{}
 	var content strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxReplyBytes)
-	seenFirst := false
+	seenFirst, sawDone := false, false
+	total := 0
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
+		line := scanner.Text()
+		total += len(line) + 1
+		if total > maxReplyBytes {
+			out.wallSeconds = decimal(time.Since(start).Seconds())
+			out.status, out.failureType = "error", "reply-too-large"
+			return out, nil
+		}
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "data:") {
 			continue
 		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 		if payload == "[DONE]" {
+			sawDone = true
 			break
 		}
 		var chunk streamChunk
 		if json.Unmarshal([]byte(payload), &chunk) != nil {
-			continue
+			out.wallSeconds = decimal(time.Since(start).Seconds())
+			out.status, out.failureType = "error", "invalid-reply"
+			return out, nil
 		}
 		if chunk.Model != "" {
-			out.model = chunk.Model
+			if out.model == "" {
+				out.model = chunk.Model
+			} else if out.model != chunk.Model {
+				out.wallSeconds = decimal(time.Since(start).Seconds())
+				out.status, out.failureType = "error", "invalid-reply"
+				return out, nil
+			}
 		}
 		if chunk.Usage != nil {
 			applyUsage(&out, chunk.Usage)
@@ -381,11 +418,16 @@ func (e *executor) readStream(resp *http.Response, start time.Time) (replyOutcom
 			}
 		}
 	}
+	out.wallSeconds = decimal(time.Since(start).Seconds())
 	if err := scanner.Err(); err != nil {
-		out.status, out.failureType = "error", "connection"
+		if isTimeoutErr(err) {
+			out.status, out.failureType = "error", "timeout"
+		} else {
+			out.status, out.failureType = "error", "connection"
+		}
 		return out, nil
 	}
-	if out.finishReason == "" && out.model == "" && content.Len() == 0 && len(tools) == 0 {
+	if !sawDone || out.finishReason == "" {
 		out.status, out.failureType = "error", "invalid-reply"
 		return out, nil
 	}
@@ -431,6 +473,8 @@ func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcom
 			*c.WallSeconds += o.wallSeconds
 			if o.status == "error" {
 				c.Status, c.FailureType = "error", o.failureType
+			} else if o.status == "fail" && c.Status != "error" {
+				c.Status, c.FailureType = "fail", o.failureType
 			}
 		}
 		if c.Status == "" {
@@ -458,6 +502,7 @@ func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcom
 	if e.keepPrivate && len(prompts) > 0 {
 		c.Private = &Private{Prompt: e.redact(prompts[len(prompts)-1])}
 	}
+	c.FinishReason = e.redact(c.FinishReason)
 	return c
 }
 
@@ -491,8 +536,16 @@ func containsAll(text string, needles []string) bool {
 }
 
 func jsonEqual(a, b json.RawMessage) bool {
-	var av, bv any
-	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+	dec := func(raw json.RawMessage) (any, error) {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		var v any
+		err := d.Decode(&v)
+		return v, err
+	}
+	av, errA := dec(a)
+	bv, errB := dec(b)
+	if errA != nil || errB != nil {
 		return false
 	}
 	return reflect.DeepEqual(av, bv)

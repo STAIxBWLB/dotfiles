@@ -181,8 +181,8 @@ func TestRunTextPassAndFail(t *testing.T) {
 		return 200, nil, chatReplyJSON("served-model", "unrelated", "stop", 10, 3)
 	}})
 	defer srv.Close()
-	cases := `{"id":"c1","kind":"text","category":"text","prompt":"p","expect_contains":["hello"]},` +
-		`{"id":"c2","kind":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	cases := `{"id":"c1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["hello"]},` +
+		`{"id":"c2","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["hello"]}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-text", cases, "")), RunOptions{}); err != nil {
 		t.Fatalf("RunPlan: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestRunStreamPassAndFirstOutput(t *testing.T) {
 		)
 	}})
 	defer srv.Close()
-	cases := `{"id":"s1","kind":"stream","category":"stream","prompt":"p","expect_contains":["hello world"]}`
+	cases := `{"id":"s1","kind": "service", "check": "stream", "category":"stream","prompt":"p","expect_contains":["hello world"]}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-stream", cases, "")), RunOptions{}); err != nil {
 		t.Fatalf("RunPlan: %v", err)
 	}
@@ -227,8 +227,8 @@ func TestRunStructuredPassAndInvalid(t *testing.T) {
 		return 200, nil, chatReplyJSON("served-model", "not json", "stop", -1, -1)
 	}})
 	defer srv.Close()
-	cases := `{"id":"j1","kind":"structured","category":"structured","prompt":"p","expect_json":{"a":1,"b":2}},` +
-		`{"id":"j2","kind":"structured","category":"structured","prompt":"p","expect_json":{"a":1}}`
+	cases := `{"id":"j1","kind": "service", "check": "structured", "category":"structured","prompt":"p","expect_json":{"a":1,"b":2}},` +
+		`{"id":"j2","kind": "service", "check": "structured", "category":"structured","prompt":"p","expect_json":{"a":1}}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-json", cases, "")), RunOptions{}); err != nil {
 		t.Fatalf("RunPlan: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestRunToolTwoRequests(t *testing.T) {
 	}}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	cases := `{"id":"t1","kind":"tool","category":"tool","prompt":"p",` +
+	cases := `{"id":"t1","kind": "service", "check": "tool", "category":"tool","prompt":"p",` +
 		`"tool":{"name":"lookup","description":"d","parameters":{"type":"object","properties":{"q":{"type":"string"}}}},` +
 		`"expect_arguments":{"q":"x"},"tool_result":"42","expect_contains":["42"]}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-tool", cases, "")), RunOptions{}); err != nil {
@@ -284,7 +284,7 @@ func TestRunRetrievalDeterministicNeedle(t *testing.T) {
 	}}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	cases := `{"id":"r1","kind":"retrieval","category":"retrieval","question":"what is the needle?","needle":"NEEDLE-1","filler_words":20,"depth_percent":50,"expect_contains":["needle"]}`
+	cases := `{"id":"r1","kind": "service", "check": "retrieval", "category":"retrieval","question":"what is the needle?","needle":"NEEDLE-1","filler_words":20,"depth_percent":50,"expect_contains":["needle"]}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-retr", cases, "")), RunOptions{}); err != nil {
 		t.Fatalf("RunPlan: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestRunFailureTypes(t *testing.T) {
 			return 503, nil, "down"
 		}})
 		defer srv.Close()
-		cases := `{"id":"h1","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"h1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-http", cases, "")), RunOptions{}); err != nil {
 			t.Fatalf("RunPlan: %v", err)
 		}
@@ -321,7 +321,7 @@ func TestRunFailureTypes(t *testing.T) {
 			return 200, nil, `{"choices":[]}`
 		}})
 		defer srv.Close()
-		cases := `{"id":"i1","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"i1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-invalid", cases, "")), RunOptions{}); err != nil {
 			t.Fatalf("RunPlan: %v", err)
 		}
@@ -334,7 +334,7 @@ func TestRunFailureTypes(t *testing.T) {
 		srv := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) { return 200, nil, "" }})
 		url := srv.URL
 		srv.Close()
-		cases := `{"id":"x1","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"x1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-conn", cases, "")), RunOptions{}); err != nil {
 			t.Fatalf("RunPlan: %v", err)
 		}
@@ -347,7 +347,7 @@ func TestRunFailureTypes(t *testing.T) {
 		m := &mock{respond: func(int, recordedRequest) (int, http.Header, string) { return 302, nil, "" }}
 		srv := httptest.NewServer(m)
 		defer srv.Close()
-		cases := `{"id":"d1","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"d1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-redir", cases, "")), RunOptions{}); err != nil {
 			t.Fatalf("RunPlan: %v", err)
 		}
@@ -388,9 +388,9 @@ func TestRunIdentityStopsTrial(t *testing.T) {
 	}}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	cases := `{"id":"a","kind":"text","category":"text","prompt":"p","expect_contains":["ok"]},` +
-		`{"id":"b","kind":"text","category":"text","prompt":"p","expect_contains":["ok"]},` +
-		`{"id":"c","kind":"text","category":"text","prompt":"p","expect_contains":["ok"]}`
+	cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["ok"]},` +
+		`{"id":"b","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["ok"]},` +
+		`{"id":"c","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["ok"]}`
 	err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-identity", cases, "")), RunOptions{})
 	if err == nil {
 		t.Fatal("RunPlan accepted a trial stopped by identity")
@@ -412,7 +412,7 @@ func TestRunIdentityHeaderAndUnknown(t *testing.T) {
 		return 200, http.Header{"X-Omniroute-Model": []string{"surprise"}}, chatReplyJSON("served-model", "ok", "stop", -1, -1)
 	}})
 	defer srv.Close()
-	cases := `{"id":"g1","kind":"text","category":"text","prompt":"p","expect_contains":["ok"]}`
+	cases := `{"id":"g1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["ok"]}`
 	// The header check applies on a gateway route.
 	data := strings.Replace(baseTrialJSON, `"url": "http://127.0.0.1:9000/v1"`, `"gateway": "gw"`, 1)
 	trial := mustTrial(t, data)
@@ -452,8 +452,8 @@ func TestRunColdPrefixesUnique(t *testing.T) {
 	}}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	cases := `{"id":"a","kind":"text","category":"text","prompt":"same","expect_contains":["ok"]},` +
-		`{"id":"b","kind":"text","category":"text","prompt":"same","expect_contains":["ok"]}`
+	cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"same","expect_contains":["ok"]},` +
+		`{"id":"b","kind": "service", "check": "text", "category":"text","prompt":"same","expect_contains":["ok"]}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-cold", cases, "")), RunOptions{}); err != nil {
 		t.Fatalf("RunPlan: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestRunKeyIsolation(t *testing.T) {
 	}}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	cases := `{"id":"k1","kind":"text","category":"text","prompt":"p","expect_contains":["echo"]}`
+	cases := `{"id":"k1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["echo"]}`
 	plan := planFor(t, trialFor(t, srv.URL, "run-key", cases, `, "key_env": "EVAL_KEY_RUN"`))
 	var buf bytes.Buffer
 	if err := runPlan(t, home, plan, RunOptions{KeepPrivate: true, Out: &buf}); err != nil {
@@ -512,7 +512,7 @@ func TestRunKeyUnsetRefusesBeforeRequest(t *testing.T) {
 	m := &mock{respond: func(int, recordedRequest) (int, http.Header, string) { return 200, nil, "" }}
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	cases := `{"id":"k1","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+	cases := `{"id":"k1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 	plan := planFor(t, trialFor(t, srv.URL, "run-key-unset", cases, `, "key_env": "EVAL_KEY_UNSET_XYZ"`))
 	_ = os.Unsetenv("EVAL_KEY_UNSET_XYZ")
 	if err := runPlan(t, home, plan, RunOptions{}); err == nil {
@@ -528,7 +528,7 @@ func TestRunRefusals(t *testing.T) {
 		home := t.TempDir()
 		srv := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) { return 200, nil, "" }})
 		defer srv.Close()
-		cases := `{"id":"a","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		plan := planFor(t, trialFor(t, srv.URL, "run-harness", cases, ""))
 		if err := runPlan(t, home, plan, RunOptions{Version: "other"}); err == nil {
 			t.Fatal("RunPlan accepted another harness version")
@@ -540,7 +540,7 @@ func TestRunRefusals(t *testing.T) {
 			return 200, nil, chatReplyJSON("served-model", "x", "stop", -1, -1)
 		}})
 		defer srv.Close()
-		cases := `{"id":"a","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		plan := planFor(t, trialFor(t, srv.URL, "run-once", cases, ""))
 		if err := runPlan(t, home, plan, RunOptions{}); err != nil {
 			t.Fatalf("first run: %v", err)
@@ -552,7 +552,7 @@ func TestRunRefusals(t *testing.T) {
 	t.Run("plain http non-loopback with key", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("EVAL_KEY_HTTP", "v")
-		cases := `{"id":"a","kind":"text","category":"text","prompt":"p","expect_contains":["x"]}`
+		cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
 		trial := mustTrial(t, strings.Replace(baseTrialJSON, `http://127.0.0.1:9000/v1`, `http://example.invalid:9000/v1`, 1))
 		trial.Endpoint.KeyEnv = "EVAL_KEY_HTTP"
 		plan, err := NewPlan(resolvedDirect(t, trial), "dev")
@@ -596,10 +596,10 @@ func TestRunTotalTimeoutStoresRun(t *testing.T) {
 	// Two cases; the total budget expires during the second request.
 	data = strings.Replace(data, `"total_timeout_seconds": 30`, `"total_timeout_seconds": 1`, 1)
 	data = strings.Replace(data, `"request_timeout_seconds": 5`, `"request_timeout_seconds": 5`, 1)
-	data = strings.Replace(data, `{"id": "text-1", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`,
-		`{"id": "text-1", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]},`+
-			`{"id": "text-2", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]},`+
-			`{"id": "text-3", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]}`, 1)
+	data = strings.Replace(data, `{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`,
+		`{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]},`+
+			`{"id": "text-2", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]},`+
+			`{"id": "text-3", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]}`, 1)
 	// 200ms per request against a 1s total: all three should fit, so this
 	// leg pins the store-on-completion path; the interrupt leg below
 	// uses a client-side cancel instead.
@@ -623,9 +623,9 @@ func TestRunInterruptStoresMissingAndStatus(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	data := strings.Replace(baseTrialJSON, `http://127.0.0.1:9000/v1`, srv.URL+"/v1", 1)
-	data = strings.Replace(data, `{"id": "text-1", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`,
-		`{"id": "text-1", "kind": "text", "category": "text", "prompt": "p", "expect_contains": ["ok"]},`+
-			`{"id": "text-2", "kind": "text", "category": "text", "prompt": "p", "expect_contains": ["ok"]}`, 1)
+	data = strings.Replace(data, `{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`,
+		`{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "p", "expect_contains": ["ok"]},`+
+			`{"id": "text-2", "kind": "service", "check": "text", "category": "text", "prompt": "p", "expect_contains": ["ok"]}`, 1)
 	trial := mustTrial(t, data)
 	plan := planFor(t, trial)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -707,7 +707,7 @@ func TestRunExportImportSecondHomeCompare(t *testing.T) {
 		return 200, nil, chatReplyJSON("served-model", "hello", "stop", -1, -1)
 	}})
 	defer srv.Close()
-	cases := `{"id":"a","kind":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["hello"]}`
 	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-export", cases, "")), RunOptions{}); err != nil {
 		t.Fatalf("RunPlan: %v", err)
 	}

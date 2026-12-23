@@ -25,7 +25,7 @@ const goldenTrialJSON = `{
   "request_timeout_seconds": 5,
   "total_timeout_seconds": 30,
   "cases": [
-    {"id": "echo", "kind": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}
+    {"id": "echo", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}
   ]
 }`
 
@@ -158,4 +158,97 @@ func TestAIEvalRunSendStoresPass(t *testing.T) {
 	if _, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath, "--send"); err == nil {
 		t.Fatal("second run of the same plan was accepted")
 	}
+}
+
+func TestAIEvalDryRunRefusedWhereItWouldHaveEffects(t *testing.T) {
+	home, trialPath := goldenEvalTrialFixture(t)
+	planPath := trialPath + "-plan.json"
+	// --dry-run on plan must not write the plan file.
+	if _, _, err := runDotForTest("--dry-run", "--home", home, "ai", "eval", "plan", trialPath, "--output", planPath); err == nil {
+		t.Fatal("--dry-run plan was accepted")
+	}
+	if _, err := os.Stat(planPath); !os.IsNotExist(err) {
+		t.Fatalf("--dry-run plan wrote %s", planPath)
+	}
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trialPath, "--output", planPath); err != nil {
+		t.Fatal(err)
+	}
+	// --dry-run on run --send and --close must not run or close.
+	if _, _, err := runDotForTest("--dry-run", "--home", home, "ai", "eval", "run", planPath, "--send"); err == nil {
+		t.Fatal("--dry-run run --send was accepted")
+	}
+	if _, _, err := runDotForTest("--dry-run", "--home", home, "ai", "eval", "run", planPath, "--close"); err == nil {
+		t.Fatal("--dry-run run --close was accepted")
+	}
+	// Preview still works without --send, and --dry-run without --send
+	// previews without sending.
+	if _, _, err := runDotForTest("--dry-run", "--home", home, "ai", "eval", "run", planPath); err != nil {
+		t.Fatalf("preview with --dry-run refused: %v", err)
+	}
+}
+
+func TestAIEvalPreviewRefusesIneligiblePlan(t *testing.T) {
+	home, trialPath := goldenEvalTrialFixture(t)
+	planPath := trialPath + "-plan.json"
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trialPath, "--output", planPath); err != nil {
+		t.Fatal(err)
+	}
+	// A harness-version mismatch (the test root reports "dev") is
+	// caught by the preview's eligibility check, before any output.
+	raw, err := os.ReadFile(planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan map[string]any
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	plan["harness_version"] = "other"
+	data, _ := json.Marshal(plan)
+	if err := os.WriteFile(planPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The plan no longer matches its checksum either; either refusal is
+	// correct. Pin the harness refusal by re-planning first is not
+	// possible, so assert only that the preview refuses.
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath); err == nil {
+		t.Fatal("preview accepted a plan whose harness version was edited")
+	}
+}
+
+func TestAIEvalCloseJSONAndText(t *testing.T) {
+	home, trialPath := goldenEvalTrialFixture(t)
+	planPath := trialPath + "-plan.json"
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trialPath, "--output", planPath); err != nil {
+		t.Fatal(err)
+	}
+	// Plant an interrupted journal through the store, then close it.
+	plan, err := aieval.ReadPlan(planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := aieval.NewStore(home)
+	if err := os.MkdirAll(filepath.Join(home, ".local/share/dotfiles/ai/eval/journal"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"plan_id": plan.Trial.ID, "checksum": plan.Checksum, "harness_version": plan.Harness,
+		"started_at": "2026-12-23T00:00:00Z", "cases": []any{}, "finished_ids": []string{}, "plan": plan,
+	})
+	if err := os.WriteFile(filepath.Join(home, ".local/share/dotfiles/ai/eval/journal", plan.Trial.ID+".json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath, "--close", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc["schema"] != "dot.ai.eval.run/v1" || doc["id"] != plan.Trial.ID || doc["closed"] != true {
+		t.Fatalf("--close --json = %s err=%v", out, err)
+	}
+	// The journal is gone, so a second close refuses.
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "run", planPath, "--close"); err == nil {
+		t.Fatal("second --close accepted with no journal")
+	}
+	_ = store
 }

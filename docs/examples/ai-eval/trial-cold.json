@@ -20,8 +20,7 @@
   "cases": [
     {
       "id": "text-hello",
-      "kind": "text",
-      "category": "text",
+      "kind": "service", "check": "text", "category": "text",
       "prompt": "Reply with the word hello.",
       "expect_contains": [
         "hello"
@@ -29,8 +28,7 @@
     },
     {
       "id": "json-shape",
-      "kind": "structured",
-      "category": "structured",
+      "kind": "service", "check": "structured", "category": "structured",
       "prompt": "Reply with one JSON object holding ok set to true.",
       "expect_json": {
         "ok": true
@@ -38,8 +36,7 @@
     },
     {
       "id": "stream-hello",
-      "kind": "stream",
-      "category": "stream",
+      "kind": "service", "check": "stream", "category": "stream",
       "prompt": "Reply with the word hello, streamed.",
       "expect_contains": [
         "hello"

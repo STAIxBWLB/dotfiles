@@ -13,7 +13,7 @@ import (
 // executeCase runs one trial case. The second return value reports a
 // served-identity stop: the trial must not send further requests.
 func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, bool) {
-	switch tc.Kind {
+	switch tc.Check {
 	case "text":
 		return e.runTextLike(ctx, tc, false)
 	case "stream":
@@ -28,14 +28,14 @@ func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, bool) {
 	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "invalid-reply"}, false
 }
 
-func (e *executor) coldPrefix(caseID string) string {
-	return fmt.Sprintf("cold-%s-%s", e.plan.RandomToken, caseID)
+func (e *executor) coldPrefix(caseID string, round int) string {
+	return fmt.Sprintf("cold-%s-%s-%d", e.plan.RandomToken, caseID, round)
 }
 
 func (e *executor) baseRequest(tc TrialCase, stream bool) chatRequest {
 	return chatRequest{
 		Model:           e.plan.Trial.Model,
-		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID) + "\n" + tc.Prompt}},
+		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, 0) + "\n" + tc.Prompt}},
 		Stream:          stream,
 		Seed:            e.plan.Trial.Seed,
 		MaxTokens:       e.plan.Trial.MaxOutputTokens,
@@ -49,9 +49,6 @@ func (e *executor) checkIdentity(out *replyOutcome) bool {
 	// present X-Omniroute-Model header is checked the same way.
 	if out.status == "error" {
 		return false
-	}
-	if out.model != "" {
-		e.servedModels = append(e.servedModels, out.model)
 	}
 	for _, name := range []string{out.model, out.gatewayModel} {
 		if name == "" {
@@ -71,6 +68,9 @@ func (e *executor) checkIdentity(out *replyOutcome) bool {
 	if out.model == "" && out.gatewayModel == "" {
 		out.status, out.failureType = "error", "served-unknown"
 		return true
+	}
+	if out.model != "" {
+		e.servedModels = append(e.servedModels, out.model)
 	}
 	return false
 }
@@ -151,7 +151,7 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 	follow := chatRequest{
 		Model: e.plan.Trial.Model,
 		Messages: []chatMessage{
-			{Role: "user", Content: e.coldPrefix(tc.ID) + "\n" + tc.Prompt},
+			{Role: "user", Content: e.coldPrefix(tc.ID, 1) + "\n" + tc.Prompt},
 			{Role: "assistant", ToolCalls: []toolCallOut{call}},
 			{Role: "tool", ToolCallID: call.ID, Name: tc.Tool.Name, Content: tc.ToolResult},
 		},
@@ -175,7 +175,11 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 	} else {
 		first.status, second.status = "fail", "fail"
 	}
-	return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), false
+	c := e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second})
+	if e.keepPrivate {
+		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(second.content)}
+	}
+	return c, false
 }
 
 var fillerWords = []string{
@@ -212,7 +216,7 @@ func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, bool) 
 	prompt := retrievalPrompt(tc)
 	req := chatRequest{
 		Model:           e.plan.Trial.Model,
-		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID) + "\n" + prompt}},
+		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, 0) + "\n" + prompt}},
 		Seed:            e.plan.Trial.Seed,
 		MaxTokens:       e.plan.Trial.MaxOutputTokens,
 		ReasoningEffort: e.plan.Trial.ReasoningEffort,
@@ -247,27 +251,33 @@ func (s Store) runSummary(id string) (RunSummary, error) {
 	}
 	r := runs[0].Run
 	counts := map[string]int{}
+	var cached []string
 	for _, c := range r.Cases {
 		counts[c.Status]++
+		if c.CachedTokens != nil && *c.CachedTokens > 0 {
+			cached = append(cached, c.ID)
+		}
 	}
-	return RunSummary{ID: r.ID, Counts: counts, Cases: len(r.Cases)}, nil
+	return RunSummary{ID: r.ID, Counts: counts, Cases: len(r.Cases), Cached: cached}, nil
 }
 
 type RunSummary struct {
 	ID     string
 	Counts map[string]int
 	Cases  int
+	Cached []string
 }
 
 func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
 	if asJSON {
 		type countsJSON struct {
-			Schema string         `json:"schema"`
-			ID     string         `json:"id"`
-			Counts map[string]int `json:"counts"`
-			Cases  int            `json:"cases"`
+			Schema      string         `json:"schema"`
+			ID          string         `json:"id"`
+			Counts      map[string]int `json:"counts"`
+			Cases       int            `json:"cases"`
+			CachedCases []string       `json:"cached_cases,omitempty"`
 		}
-		return json.NewEncoder(w).Encode(countsJSON{Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases})
+		return json.NewEncoder(w).Encode(countsJSON{Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases, CachedCases: s.Cached})
 	}
 	parts := []string{}
 	for _, status := range []string{"pass", "fail", "error", "missing", "skipped"} {
@@ -275,6 +285,12 @@ func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
 			parts = append(parts, fmt.Sprintf("%s %d", status, n))
 		}
 	}
-	_, err := fmt.Fprintf(w, "run %s: %s (%d cases)\n", s.ID, strings.Join(parts, ", "), s.Cases)
-	return err
+	if _, err := fmt.Fprintf(w, "run %s: %s (%d cases)\n", s.ID, strings.Join(parts, ", "), s.Cases); err != nil {
+		return err
+	}
+	if len(s.Cached) > 0 {
+		_, err := fmt.Fprintf(w, "cached tokens reported by cold cases: %s\n", strings.Join(s.Cached, ", "))
+		return err
+	}
+	return nil
 }

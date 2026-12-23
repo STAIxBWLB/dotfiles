@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -63,6 +64,7 @@ type TrialConfig struct {
 type TrialCase struct {
 	ID             string          `json:"id"`
 	Kind           string          `json:"kind"`
+	Check          string          `json:"check"`
 	Category       string          `json:"category"`
 	Prompt         string          `json:"prompt,omitempty"`
 	ExpectContains []string        `json:"expect_contains,omitempty"`
@@ -142,6 +144,9 @@ func (t Trial) validate() error {
 	if t.MaxOutputTokens == nil || *t.MaxOutputTokens <= 0 {
 		return errors.New("trial max_output_tokens must be a positive integer")
 	}
+	if t.Seed != nil && *t.Seed < 0 {
+		return errors.New("trial seed must be a non-negative integer")
+	}
 	if t.RequestTimeoutSecs == nil || *t.RequestTimeoutSecs <= 0 {
 		return errors.New("trial request_timeout_seconds must be a positive integer")
 	}
@@ -199,10 +204,16 @@ func (c *TrialConfig) validate() error {
 }
 
 func (c TrialCase) validate() error {
-	if c.Category == "" {
-		return errors.New("case category is required. Name the check the case exercises")
+	if c.Kind == "load" {
+		return errors.New("load cases are not supported yet. Use service cases")
 	}
-	switch c.Kind {
+	if c.Kind != "service" {
+		return errors.New("invalid case kind. Service cases use kind service with a check name")
+	}
+	if c.Check != c.Category {
+		return errors.New("case check must equal category. Set category to the check name")
+	}
+	switch c.Check {
 	case "text", "stream":
 		if c.Prompt == "" {
 			return errors.New("prompt is required for this case kind")
@@ -232,17 +243,17 @@ func (c TrialCase) validate() error {
 			return errors.New("tool parameters and expect_arguments must be JSON objects")
 		}
 	case "retrieval":
-		if c.Question == "" || c.Needle == "" || c.FillerWords == nil || *c.FillerWords < 0 ||
+		if c.Question == "" || c.Needle == "" || c.FillerWords == nil || *c.FillerWords < 0 || *c.FillerWords > maxRetrievalFillerWords ||
 			c.DepthPercent == nil || *c.DepthPercent < 0 || *c.DepthPercent > 100 || len(c.ExpectContains) == 0 {
-			return errors.New("retrieval cases need question, needle, filler_words, depth_percent from 0 to 100 and expect_contains")
+			return errors.New("retrieval cases need question, needle, filler_words from 0 to 100000, depth_percent from 0 to 100 and expect_contains")
 		}
-	case "load":
-		return errors.New("load cases are not supported yet. Use service cases")
 	default:
-		return errors.New("invalid case kind. Use text, stream, structured, tool or retrieval")
+		return errors.New("invalid case check. Use text, stream, structured, tool or retrieval")
 	}
 	return nil
 }
+
+const maxRetrievalFillerWords = 100000
 
 // ResolveTrial binds a validated trial to a concrete inference URL.
 // The gateways settings come from the caller's config; the CLI resolves
@@ -274,7 +285,7 @@ func URLFromConfig(configured string) string {
 func (t Trial) Requests() int {
 	n := 0
 	for _, c := range t.Cases {
-		if c.Kind == "tool" {
+		if c.Check == "tool" {
 			n += 2
 		} else {
 			n++
@@ -322,7 +333,11 @@ func IsLoopback(rawURL string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	return host == "localhost" || strings.HasPrefix(host, "127.") || host == "::1"
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // SchemeIsHTTP reports whether the URL uses plain HTTP.
