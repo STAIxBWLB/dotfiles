@@ -1,6 +1,6 @@
 {
   "version": "3.8.55",
-  "scenarioChecksum": "744e63c09d730e5323ad611557edd0d060dac78b5f91c5b2e2b5058fd4c63c01",
+  "scenarioChecksum": "0f0acf2f78d627a111a3131dc68486f63d6c33dc7e86add69a3aeb14aedc6bf0",
   "scenarios": [
     {
       "name": "priority-strings",
@@ -74,9 +74,12 @@
     },
     {
       "name": "provider-wildcard",
-      "rejection": {
-        "status": 503,
-        "errorCode": "ALL_TARGETS_SKIPPED"
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "wild-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
       }
     },
     {
@@ -140,6 +143,16 @@
     },
     {
       "name": "unlisted-first-step",
+      "dispatch": {
+        "model": "codex/mystery",
+        "stepId": "unlisted-model-1-codex-mystery",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "unlisted-first-step-synced-provider",
       "rejection": {
         "status": 503,
         "errorCode": "ALL_TARGETS_SKIPPED"

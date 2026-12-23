@@ -21,16 +21,48 @@ function generate(t, source, args = [], version = "3.8.55") {
   mkdirSync(path.join(root, "open-sse/utils"), { recursive: true });
   mkdirSync(path.join(root, "open-sse/services"));
   writeFileSync(path.join(root, "open-sse/utils/setupPolyfill.ts"), "");
+  const modules = {
+    "open-sse/services/model.ts": 'export const parseModel = () => ({ model: "listed" });',
+    "src/lib/db/providers/nodes.ts": "export function createProviderNode(node) { globalThis.nodeID = node.id; }",
+    "src/lib/db/providers.ts": "export function createProviderConnection({ provider }) { return { id: provider }; }",
+    "src/lib/db/models.ts": `
+      import assert from "node:assert/strict";
+      export function replaceSyncedAvailableModelsForConnection(provider, connection, rows) {
+        assert.equal(provider, globalThis.nodeID);
+        assert.equal(connection, "example-node");
+        assert.equal(rows[0].id, "listed");
+        globalThis.seeded = true;
+      }
+    `,
+    "src/sse/handlers/chat/comboPreflightModelInfo.ts": `
+      export function getComboPreflightModelInfo(address) {
+        if (!globalThis.seeded) throw new Error("missing catalog");
+        if (address === "lab/missing") return { errorType: "model_not_found" };
+        if (address === "lab/retired") return null;
+        return { model: address };
+      }
+    `,
+  };
+  for (const [file, code] of Object.entries(modules)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), code);
+  }
   writeFileSync(path.join(root, "open-sse/services/combo.ts"), `
     import assert from "node:assert/strict";
     export async function handleComboChat({ isModelAvailable, handleSingleModel }) {
       assert.equal(await isModelAvailable("lab/missing"), "model_not_in_catalog");
       assert.equal(await isModelAvailable("lab/listed"), true);
+      assert.equal(await isModelAvailable("lab/registry-fallback"), true);
+      assert.equal(await isModelAvailable("lab/retired"), false);
       return handleSingleModel({}, "lab/listed");
     }
   `);
   writeFileSync(path.join(root, "scenarios.json"), JSON.stringify([
-    { name: "example", combo: { name: "sample" }, listedModels: ["lab/listed"] },
+    {
+      name: "example", combo: { name: "sample" },
+      nodes: [{ id: "example-node", prefix: "lab", name: "Example" }],
+      listedModels: ["lab/listed"], catalogOwners: { "lab/listed": ["example-node"] },
+    },
   ]));
   writeFileSync(path.join(root, "output.json"), "unchanged");
   const child = spawnSync(process.execPath, [generator, ...args, root, "scenarios.json", "output.json"], {

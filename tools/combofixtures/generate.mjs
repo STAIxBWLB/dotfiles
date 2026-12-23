@@ -72,6 +72,7 @@ for (const scenario of scenarios) {
       ["--import", "node:module", "--import", pathToFileURL(guard).href, "--input-type=module", "-e",
        `import { register } from "node:module"; register(${JSON.stringify(pathToFileURL(loader).href)}); await import(${JSON.stringify(pkgRoot + "/node_modules/tsx/dist/esm/index.mjs")}); await import(${JSON.stringify(pkgRoot + "/open-sse/utils/setupPolyfill.ts")}); await import(${JSON.stringify(pathToFileURL(path.join(stage, "probe.mts")).href)});`],
       {
+        cwd: work,
         env: {
           PATH: process.env.PATH ?? "",
           HOME: home,

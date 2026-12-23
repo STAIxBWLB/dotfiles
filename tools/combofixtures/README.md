@@ -4,10 +4,22 @@
 from the hand-written `internal/aigateway/testdata/combo-scenarios.json` by
 calling the pinned OmniRoute 3.8.55 release's own `handleComboChat`
 (`open-sse/services/combo.ts`) with a recording dispatch that returns a
-canned success. The probe uses each scenario's `listedModels` as its
-catalog. For an absent model it returns `model_not_in_catalog` to the
-release, which decides whether to try another step. No provider is called, no resolution rule is reimplemented,
-and the generator installs or downloads nothing.
+canned success. No provider is called. The generator installs or downloads
+nothing.
+
+The probe loads scenario nodes as OpenAI-compatible nodes and seeds one
+active connection per catalog owner in a fresh database. It uses the
+release's `parseModel` and database writers to store the discovered models
+from `listedModels` and `catalogOwners`. Each availability check calls
+`getComboPreflightModelInfo` and maps `model_not_found` to
+`model_not_in_catalog` as the release's chat handler does. The release
+decides when the synced catalog is authoritative. The two unlisted
+scenarios exercise the same target with and without a fresh catalog
+for its provider.
+
+These fixtures assume every catalogued step has a usable connection.
+Credentials, quota and connection health are outside this check. Pin IDs
+are recorded from the dispatch arguments.
 
 Run it by hand, never from make, CI or the dot binary:
 

@@ -529,6 +529,34 @@
     "scheduleTime": 1767225600000
   },
   {
+    "name": "unlisted-first-step-synced-provider",
+    "shape": "undetermined",
+    "combo": {
+      "name": "unlisted",
+      "strategy": "priority",
+      "models": [
+        "codex/mystery"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "claude/sonnet",
+      "codex/gpt-5"
+    ],
+    "catalogOwners": {
+      "claude/sonnet": [
+        "claude"
+      ],
+      "codex/gpt-5": [
+        "codex"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
     "name": "unreadable-provider",
     "shape": "undetermined",
     "combo": {
