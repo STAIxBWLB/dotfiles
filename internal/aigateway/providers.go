@@ -720,9 +720,18 @@ func providerFindings(entry config.GatewayConfig, conns []connection) []Finding 
 	}
 	for _, name := range slices.Sorted(maps.Keys(entry.Providers)) {
 		provider := entry.Providers[name].Provider
-		named := slices.IndexFunc(conns, func(c connection) bool { return c.Name == name })
-		if !slices.ContainsFunc(conns, func(c connection) bool { return c.Name == name && c.Provider == provider }) {
-			if named >= 0 {
+		own := 0
+		for _, c := range conns {
+			if c.Name == name && c.Provider == provider {
+				own++
+			}
+		}
+		if own > 1 {
+			out = append(out, Finding{"provider", name, "gateway has more than one connection named " + name + ". Rename or remove one in OmniRoute, then retry", true})
+			continue
+		}
+		if own == 0 {
+			if named := slices.IndexFunc(conns, func(c connection) bool { return c.Name == name }); named >= 0 {
 				out = append(out, Finding{"provider", name, nameConflict(name, provider, conns[named].Provider).Error(), true})
 				continue
 			}

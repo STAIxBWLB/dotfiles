@@ -728,8 +728,8 @@ func TestPendingInstallRefusesLooseLogBeforeReload(t *testing.T) {
 	if _, err := m.Install(ctx, "lab", entry, "", false); err == nil || !strings.Contains(err.Error(), "not owner-only") {
 		t.Fatalf("a loose log must refuse the retried install with the setup message: %v", err)
 	}
-	if got := load(t, calls); strings.Contains(got, "launchctl") {
-		t.Fatalf("a refused install must not load the service: %s", got)
+	if got := load(t, calls); strings.TrimSpace(got) != "" {
+		t.Fatalf("a refused install must not run any install step: %s", got)
 	}
 	if got := load(t, m.serviceFile()); got != serviceBefore {
 		t.Fatal("a refused install must not rewrite the service file")
