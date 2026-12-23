@@ -134,7 +134,7 @@ func targetCode(want []string, got aigateway.ObservedCombo) string {
 
 func (b binding) clientCode(c client, g config.GatewayConfig) string {
 	switch {
-	case b.Combo == "" && b.fallback:
+	case b.requiresFallbackOrder():
 		return "no-fallback-order"
 	case c.unreadable:
 		return "config-unreadable"
@@ -146,6 +146,29 @@ func (b binding) clientCode(c client, g config.GatewayConfig) string {
 		return "other-model"
 	}
 	return ""
+}
+
+// Doctor explanations can interpolate arbitrary gateway values. Report
+// the reason category without copying any part of the gateway's text.
+func firstReason(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "its strategy "):
+		return "The combo strategy is not priority"
+	case strings.HasPrefix(reason, "its config"), strings.HasPrefix(reason, "comboDefaults"), strings.HasPrefix(reason, "connectionAwareExpansion"):
+		return "Combo settings can change the first target"
+	case strings.HasPrefix(reason, "the gateway does not list "):
+		return "The first model is not listed for chat"
+	case strings.HasPrefix(reason, "provider "), strings.HasPrefix(reason, "its first step names provider"), strings.HasPrefix(reason, "the gateway's model list"):
+		return "Doctor cannot establish the first target's provider"
+	case strings.HasPrefix(reason, "the hidden-model list"), strings.HasPrefix(reason, "the gateway runs release"), strings.HasPrefix(reason, "a hidden "):
+		return "Doctor cannot establish which chat steps are hidden"
+	case strings.HasPrefix(reason, "stripModelPrefix"):
+		return "The gateway may route by bare model name"
+	case strings.HasPrefix(reason, "rejected by OmniRoute"), strings.HasPrefix(reason, "it has no "):
+		return "Doctor found no visible first chat step"
+	default:
+		return "Doctor cannot resolve the combo steps. Check gateway doctor"
+	}
 }
 
 func (b binding) check(r *Report, g gatewayRead, clients map[string]client, entry config.GatewayConfig) {
@@ -179,11 +202,7 @@ func (b binding) check(r *Report, g gatewayRead, clients map[string]client, entr
 			targets = targetCode(b.routes, combo)
 			if combo.First == "" {
 				first = "undetermined"
-				reason := combo.Reason
-				if !safeName(reason) || strings.Contains(reason, " /") || strings.Contains(reason, "oma_") {
-					reason = "Check the combo in gateway doctor"
-				}
-				r.Details = append(r.Details, b.Gateway+" "+b.Combo+": "+reason)
+				r.Details = append(r.Details, b.Gateway+" "+b.Combo+": "+firstReason(combo.Reason))
 			} else if combo.First != b.routes[0] {
 				first = "other-first"
 			}

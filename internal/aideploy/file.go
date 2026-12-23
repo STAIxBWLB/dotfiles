@@ -52,6 +52,10 @@ func readDeployment(file string) (deployment, error) {
 	return d, nil
 }
 
+func (b binding) requiresFallbackOrder() bool {
+	return b.Combo == "" && b.fallback
+}
+
 func (b binding) model() string {
 	if b.Combo != "" {
 		return b.Combo
@@ -128,7 +132,7 @@ func (d deployment) prepare(dec aidecisions.Decision, gateways config.GatewaysCo
 			default:
 				return nil, errors.New("unknown client. Use an agent reported by dot ai models")
 			}
-			if old, ok := agents[agent]; ok && (old.Gateway != b.Gateway || old.model() != b.model()) {
+			if old, ok := agents[agent]; ok && (old.Gateway != b.Gateway || old.model() != b.model() || old.requiresFallbackOrder() != b.requiresFallbackOrder()) {
 				return nil, conflict(old.Task, b.Task)
 			}
 			agents[agent] = *b

@@ -222,3 +222,13 @@ func TestAdoptTwoGateways(t *testing.T) {
 		t.Fatal("missing profile adopted")
 	}
 }
+
+func TestFirstReasonOmitsGatewayValues(t *testing.T) {
+	for _, prefix := range []string{"its strategy ", "its config sets ", "comboDefaults ", "the gateway does not list ", "provider ", "the hidden-model list under ", "stripModelPrefix ", "rejected by OmniRoute ", "its steps include "} {
+		for _, value := range []string{"~/private-marker", "key=/private-marker", "https://private-marker.invalid", "oma_private-marker"} {
+			if reason := firstReason(prefix + value); reason == "" || strings.Contains(reason, "private-marker") {
+				t.Errorf("unsafe or empty explanation for %q", prefix)
+			}
+		}
+	}
+}
