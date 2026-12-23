@@ -162,7 +162,7 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 	if err := checkLock(s.runLockDir(id)); err != nil {
 		return false, err
 	}
-	release, err := fileutil.AcquirePIDLock(s.runLockDir(id), fileutil.LockOptions{Label: "another trial with this run id is running"})
+	release, err := privateLock(s.runLockDir(id), "another trial with this run id is running")
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
 			return false, fmt.Errorf("run %s is already running. Wait for it to finish or use a new trial id", id)
@@ -308,6 +308,11 @@ func (s Store) storeRun(plan Plan, run Run) error {
 	if err != nil {
 		return notStored(run.ID, withCause("cannot encode the finished run", err))
 	}
+	// After a crash the store can hold the run already. That needs no write, so
+	// a full or missing temporary directory must not keep the journal.
+	if s.holds(data) {
+		return nil
+	}
 	// Import by value through a temp file so classification, checksum
 	// and quarantine rules stay single-sourced.
 	path, err := stageFile(data)
@@ -330,6 +335,21 @@ func (s Store) storeRun(plan Plan, run Run) error {
 		}
 	}
 	return notStored(run.ID, errors.New("the store did not accept it"))
+}
+
+// holds reports whether importing the document of one run would change nothing.
+// The import itself reports any problem met here.
+func (s Store) holds(data []byte) bool {
+	doc, err := Decode(data, false)
+	if err != nil || len(doc.Runs) != 1 {
+		return false
+	}
+	loaded, err := s.load()
+	if err != nil {
+		return false
+	}
+	_, outcome, _, err := loaded.classify(doc.Runs[0], Provenance{})
+	return err == nil && outcome == alreadyImported
 }
 
 func stageFile(data []byte) (path string, err error) {
@@ -474,7 +494,7 @@ func (s Store) CloseRun(plan Plan) error {
 	if err := checkLock(s.runLockDir(id)); err != nil {
 		return err
 	}
-	release, err := fileutil.AcquirePIDLock(s.runLockDir(id), fileutil.LockOptions{Label: "another trial with this run id is running"})
+	release, err := privateLock(s.runLockDir(id), "another trial with this run id is running")
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
 			return fmt.Errorf("run %s is still running. Wait for it to finish before closing", id)

@@ -530,6 +530,9 @@ func (e *executor) post(ctx context.Context, req chatRequest) (*http.Response, e
 	if err != nil {
 		return nil, err
 	}
+	// Without GetBody the transport cannot send the body a second time, as it
+	// does when an HTTP/2 peer refuses the stream. The plan counts one request.
+	httpReq.GetBody = nil
 	httpReq.Header.Set("Content-Type", "application/json")
 	if e.key != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+e.key)

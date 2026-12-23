@@ -428,14 +428,40 @@ func exactNumber(text string) json.Number {
 	if digits == "" {
 		return "0"
 	}
-	power := int64(0)
-	if exponent != "" {
-		var err error
-		if power, err = strconv.ParseInt(exponent, 10, 32); err != nil {
-			return json.Number(text) // Equal only to the same text.
-		}
-	}
 	short := strings.TrimRight(digits, "0")
-	power += int64(len(digits)-len(short)) - int64(len(fraction))
-	return json.Number(sign + short + "e" + strconv.FormatInt(power, 10))
+	shift := int64(len(digits)-len(short)) - int64(len(fraction))
+	return json.Number(sign + short + "e" + addToExponent(exponent, shift))
+}
+
+// addToExponent adds n to an exponent of any length, digit by digit.
+func addToExponent(exponent string, n int64) string {
+	digits, negative := strings.CutPrefix(exponent, "-")
+	digits = strings.TrimLeft(strings.TrimPrefix(digits, "+"), "0")
+	sign := ""
+	if negative {
+		sign, n = "-", -n
+	}
+	if len(digits) <= 18 { // It fits an int64, and the sum can change sign.
+		value, _ := strconv.ParseInt("0"+digits, 10, 64)
+		if value += n; negative {
+			value = -value
+		}
+		return strconv.FormatInt(value, 10)
+	}
+	sum := []byte(digits)
+	for i := len(sum) - 1; i >= 0 && n != 0; i-- {
+		n += int64(sum[i] - '0')
+		digit := n % 10
+		n /= 10
+		if digit < 0 {
+			digit += 10
+			n--
+		}
+		sum[i] = byte('0' + digit)
+	}
+	text := string(sum)
+	if n > 0 {
+		text = strconv.FormatInt(n, 10) + text
+	}
+	return sign + strings.TrimLeft(text, "0")
 }

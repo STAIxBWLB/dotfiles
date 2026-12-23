@@ -178,16 +178,26 @@ func (s Store) lock() (func(), error) {
 	if err := checkLock(lockDir); err != nil {
 		return nil, err
 	}
-	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: "another evaluation import is running"})
+	release, err := privateLock(lockDir, "another evaluation import is running")
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
 			return nil, errStoreLocked
 		}
 		return nil, withCause("cannot lock the evaluation store. Check its permissions and retry", err)
 	}
-	if err := errors.Join(os.Chmod(lockDir, 0700), os.Chmod(filepath.Join(lockDir, "lock.pid"), 0600)); err != nil {
+	return release, nil
+}
+
+// privateLock takes a lock with the modes of the store: the shared helper
+// leaves them to the umask.
+func privateLock(dir, label string) (func(), error) {
+	release, err := fileutil.AcquirePIDLock(dir, fileutil.LockOptions{Label: label})
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(os.Chmod(dir, 0700), os.Chmod(filepath.Join(dir, "lock.pid"), 0600)); err != nil {
 		release()
-		return nil, withCause("cannot secure the evaluation lock. Check the evaluation store permissions", err)
+		return nil, err
 	}
 	return release, nil
 }
@@ -376,6 +386,8 @@ func (r records) plan(doc Document, provenance Provenance, outcome *FileOutcome)
 	return changes, nil
 }
 
+const alreadyImported = "already imported"
+
 const privateChecksumMismatch = "declared private_checksum differs from the computed checksum"
 
 func (r records) classify(run Run, provenance Provenance) (*pendingRecord, string, string, error) {
@@ -406,7 +418,7 @@ func (r records) classify(run Run, provenance Provenance) (*pendingRecord, strin
 	case existing.Checksum != public:
 		return nil, "", "", fmt.Errorf("run %s conflicts with an accepted run. Import the changed run under a new ID, with rerun_of if it repeats the original", run.ID)
 	case private == "" || existing.PrivateChecksum == private:
-		return nil, "already imported", "", nil
+		return nil, alreadyImported, "", nil
 	case existing.PrivateChecksum != "":
 		return nil, "", "", fmt.Errorf("run %s conflicts with stored private content. Give the changed run a new ID", run.ID)
 	default:

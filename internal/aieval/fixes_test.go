@@ -219,6 +219,7 @@ func TestCloseRefusesLiveTrial(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	checkRunLockModes(t, NewStore(home), "trial-1")
 	if err := NewStore(home).CloseRun(plan); err == nil {
 		t.Fatal("CloseRun closed a live trial")
 	}

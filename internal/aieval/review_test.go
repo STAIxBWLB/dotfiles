@@ -258,6 +258,15 @@ func TestJSONEqual(t *testing.T) {
 		{`[1e999999999]`, `[1e999999998]`, false},
 		{`[1e99999999999999999999]`, `[1e99999999999999999999]`, true},
 		{`[1e99999999999999999999]`, `[1]`, false},
+		{`[1e2147483648]`, `[1.0e2147483648]`, true},
+		{`[1e-2147483649]`, `[10E-2147483650]`, true},
+		{`[1e2147483648]`, `[1e2147483649]`, false},
+		{`[1e+0000000000000000000005]`, `[100000]`, true},
+		{`[10e99999999999999999999]`, `[1e100000000000000000000]`, true},
+		{`[0.1e100000000000000000000]`, `[1e99999999999999999999]`, true},
+		{`[0.1e-99999999999999999999]`, `[1e-100000000000000000000]`, true},
+		{`[1e99999999999999999999]`, `[1e-99999999999999999999]`, false},
+		{`[0.1e1000000000000000000]`, `[1e999999999999999999]`, true},
 		{`{"a":1,"b":2}`, `{"b":2,"a":1}`, true},
 		{`{"a":1}`, `{"a":"1"}`, false},
 		{`{"a":1}`, `{"a":1} {"a":1}`, false},
@@ -485,10 +494,12 @@ func TestCloseAfterProcessDeath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The process may also die after the run was stored.
+	// The process may also die after the run was stored. Then closing needs no
+	// temporary file.
 	if err := store.writeJournal(state); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("TMPDIR", filepath.Join(home, "no-such-directory"))
 	if err := store.CloseRun(plan); err != nil {
 		t.Fatalf("closing a stored run must only remove the journal: %v", err)
 	}
