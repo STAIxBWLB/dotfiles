@@ -452,3 +452,87 @@ func TestOnpremReplacementDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOnpremEndpointSteps(t *testing.T) {
+	for _, tc := range []struct{ name, routes, inner, want string }{
+		{"chat mirror", `{"chat":{"models":["openai/x"]}}`, `{}`, ""},
+		{"local", `{"images":{"models":["g1/x"]}}`, `{}`, ""},
+		{"cloud", `{"images":{"models":["openai/x"]}}`, `{}`, "openai/x"},
+		{"empty", `{"ocr":{"models":[]}}`, `{}`, "no targets"},
+		{"nested", `{"search":{"models":["inner"]}}`, `{"search":{"models":["openai/x"]}}`, "openai/x"},
+		{"inherited", `{}`, `{"embeddings":{"models":["openai/x"]}}`, "openai/x"},
+		{"no mixed endpoints", `{"images":{"models":["g1/x"]}}`, `{"images":{"models":["openai/x"]}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"coding","models":["inner"],"routes":`+tc.routes+`},{"id":"i","name":"inner","models":["g1/qwen"],"routes":`+tc.inner+`}]`, 0600)
+			got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"combo:inner"}, true)
+			if tc.want == "" {
+				if len(got) != 0 || err != nil {
+					t.Fatalf("unexpected refusal: %v %v", got, err)
+				}
+			} else if len(got) != 1 || !strings.Contains(got[0].Detail, tc.want) || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %s: %v %v", tc.want, got, err)
+			}
+		})
+	}
+}
+
+func TestOnpremEndpointReachability(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		const initial = `[{"id":"c","name":"coding","models":["g1/qwen"]},{"id":"i","name":"inner","models":["g1/qwen"]}]`
+		next := strings.Replace(initial, `"id":"c"`, `"id":"c","routes":{"embeddings":{"models":[{"kind":"combo-ref","comboName":"inner"}]}}`, 1)
+		if fresh {
+			put(t, filepath.Join(f.dir, "combos.json"), initial, 0600)
+			put(t, filepath.Join(f.dir, "combos-next.json"), next, 0600)
+		} else {
+			put(t, filepath.Join(f.dir, "combos.json"), next, 0600)
+		}
+		_, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"openai/x"}, false)
+		if err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+			t.Fatalf("fresh=%t: %v", fresh, err)
+		}
+	}
+}
+
+func TestOnpremInventoryFailures(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	for _, bad := range []string{"nodes.json", "combos.json"} {
+		file := filepath.Join(f.dir, bad)
+		old := load(t, file)
+		put(t, file, `[{"name":"coding"}]`, 0600)
+		got := f.m.Checks(t.Context(), f.t, DoctorInput{})
+		if len(fails(got, "routes")) == 0 || len(fails(got, "onprem")) != 0 {
+			t.Errorf("%s: failed inventory reported as absent: %v", bad, fails(got, "onprem"))
+		}
+		put(t, file, old, 0600)
+	}
+	put(t, filepath.Join(f.dir, "combos.json"), `[]`, 0600)
+	put(t, filepath.Join(f.dir, "models.json"), `7`, 0600)
+	if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); len(got) != 1 || !strings.Contains(got[0].Detail, "no combo") {
+		t.Fatal(got)
+	}
+}
+
+func TestOnpremRecoveryInstructions(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	file := filepath.Join(f.dir, "combos.json")
+	put(t, file, `[{"id":"c","name":"coding","models":["g1/qwen"]},{"id":"bad","name":"bad!","models":["g1/qwen"]}]`, 0600)
+	got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+	_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen"}, true)
+	if len(got) != 1 || got[0].Subject == "coding" || !strings.Contains(got[0].Detail, "rename") || err == nil || !strings.Contains(err.Error(), "bad!") || !strings.Contains(err.Error(), "dashboard") {
+		t.Fatalf("%v %v", got, err)
+	}
+	put(t, file, `[{"id":"c","name":"coding","models":["openai/x","inner"]},{"id":"i","name":"inner","models":["openai/x"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "models.json"), `[{"fullModel":"g1/qwen"}]`, 0600)
+	_, err = f.m.PlanReplacement(t.Context(), f.t, ReplacementRequest{Action: "replace-model", Old: "openai/x", New: "g1/qwen"})
+	if err == nil || !strings.Contains(err.Error(), "inner first") || strings.Contains(f.requests(t), "PATCH") {
+		t.Fatalf("missing repair order: %v", err)
+	}
+}
