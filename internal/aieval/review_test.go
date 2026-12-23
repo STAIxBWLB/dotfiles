@@ -154,11 +154,14 @@ func TestStreamWithTwoAcceptedModelsHasNoServedModel(t *testing.T) {
 func TestReplySizeLimit(t *testing.T) {
 	const end = `{"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`
 	closing := "data: " + end + "\r\n\r\ndata: [DONE]\r\n"
-	crlf := strings.Repeat(":\r\n", (maxReplyBytes-len(closing))/3)
+	// Lines of some length, so the case tests the limit and not the speed of
+	// millions of short lines.
+	comment := ":" + strings.Repeat("x", 997) + "\r\n"
+	crlf := strings.Repeat(comment, (maxReplyBytes-len(closing))/len(comment))
 	exact := strings.Repeat(":", maxReplyBytes-len(closing)-len(crlf)) + crlf + closing
 	for name, tc := range map[string]struct{ body, want string }{
 		"one long line":       {"data: " + strings.Repeat("x", maxReplyBytes+1), "reply-too-large"},
-		"line endings count":  {strings.Repeat(":\r\n", maxReplyBytes/3+1) + closing, "reply-too-large"},
+		"line endings count":  {strings.Repeat(comment, maxReplyBytes/len(comment)+1) + closing, "reply-too-large"},
 		"exactly at the size": {exact, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -473,20 +473,24 @@ func readStream(body io.Reader, start time.Time, out *replyOutcome) {
 	tools := map[int]*toolCallOut{}
 	var content strings.Builder
 	var plain bytes.Buffer // a reply that is no event stream
-	broken, events := false, false
+	broken, started, isPlain := false, false, false
 	lines := bufio.NewReader(body)
 	for {
 		line, err := lines.ReadString('\n')
-		data, isData := strings.CutPrefix(strings.TrimSpace(line), "data:")
+		text := strings.TrimSpace(line)
+		if !started && text != "" {
+			started, isPlain = true, text[0] == '{'
+		}
+		data, isData := strings.CutPrefix(text, "data:")
 		data = strings.TrimSpace(data)
 		if isData {
-			events = true
 			out.addModels([]byte(data))
-		} else if !events {
-			plain.WriteString(line)
 		}
-		if err != nil && !events {
-			out.addModels(plain.Bytes())
+		if isPlain {
+			plain.WriteString(line)
+			if err != nil {
+				out.addModels(plain.Bytes())
+			}
 		}
 		if err != nil && !errors.Is(err, io.EOF) && !broken {
 			out.failRead(err)
@@ -496,8 +500,8 @@ func readStream(body io.Reader, start time.Time, out *replyOutcome) {
 			break
 		}
 		var chunk streamChunk
-		if isData && json.Unmarshal([]byte(data), &chunk) != nil {
-			broken = true
+		if isData && !broken {
+			broken = json.Unmarshal([]byte(data), &chunk) != nil
 		}
 		if isData && !broken {
 			applyUsage(out, chunk.Usage)
