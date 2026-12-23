@@ -554,3 +554,14 @@ func TestAIGatewayProviderRemoveLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestAIGatewayProviderRemoveControlID(t *testing.T) {
+	g := newProviderGateway(t, t.TempDir(), "")
+	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}}
+	id := "first\nline" + string(rune(27)) + "[31m"
+	g.combos = []any{map[string]any{"id": "x", "name": "coding", "models": []any{map[string]any{"id": id, "allowedConnectionIds": []string{"a", "b"}}}}}
+	out, err := providerRun("remove", "openai-credits")
+	if ErrorExitCode(err) != 1 || strings.Contains(out, id) || !strings.Contains(err.Error(), "first line [31m") {
+		t.Fatal("expected sanitized cleanup error")
+	}
+}

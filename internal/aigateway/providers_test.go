@@ -1521,3 +1521,54 @@ func TestProviderRemoveShiftedStep(t *testing.T) {
 		t.Fatalf("expected failed cleanup of the shifted step, got %v", err)
 	}
 }
+
+func TestProviderRemoveGeneratedID(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			f, _ := providerFixture(t, removeRows)
+			model := "https://" + "fake-user" + "@" + "example.invalid/model?fake-query"
+			// Listed form from 3.8.55 buildStepId when the input has no ID.
+			const generated = "coding-model-1-https-fake-user-example-invalid-model-fake-query"
+			steps := strings.NewReplacer("mixed", generated, "anthropic/m", model).Replace(removeCombos)
+			put(t, filepath.Join(f.dir, "combos.json"), steps, 0600)
+			if fail {
+				put(t, filepath.Join(f.dir, "cleanup-fail"), "true", 0600)
+			}
+			for _, dry := range []bool{true, false} {
+				var shown []string
+				res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", dry, func(line string) { shown = append(shown, line) })
+				if (err != nil) != (fail && !dry) {
+					t.Fatal("unexpected removal result")
+				}
+				output := strings.Join(shown, " ") + strings.Join(res.Plan, " ") + strings.Join(res.Notes, " ")
+				if !dry {
+					output += load(t, res.Snapshot)
+				}
+				if err != nil {
+					if !strings.Contains(err.Error(), "combo coding chat step 1") {
+						t.Fatal("missing step location")
+					}
+					output += err.Error()
+				}
+				if strings.Contains(output, "fake-user") || strings.Contains(output, "fake-query") {
+					t.Error("generated ID exposed URL components")
+				}
+			}
+		})
+	}
+}
+
+func TestProviderRemoveWildcardSnapshot(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"anthropic","modelPattern":"variant-*","connectionId":"a"}]}]`, 0600)
+	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := load(t, res.Snapshot)
+	for _, value := range []string{"provider-wildcard", "modelPattern", "variant-*"} {
+		if !strings.Contains(data, value) {
+			t.Errorf("missing %s", value)
+		}
+	}
+}
