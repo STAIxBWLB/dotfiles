@@ -1484,3 +1484,30 @@ func TestProviderRemoveSiblingStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderRemovePrivateStep(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	model := "https://" + "fake-user" + "@" + "example.invalid/model?fake-query"
+	steps := strings.Replace(removeCombos, "anthropic/m", model, 1)
+	put(t, filepath.Join(f.dir, "combos.json"), steps, 0600)
+	put(t, filepath.Join(f.dir, "combos-next.json"), strings.Replace(steps, "fake-query", "changed", 1), 0600)
+	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+	if err == nil || !strings.Contains(err.Error(), "Rerun") || strings.Contains(f.requests(t), "DELETE") {
+		t.Fatal("a query change must stop the delete")
+	}
+	snap := load(t, res.Snapshot)
+	if strings.Contains(snap, "fake-user") || strings.Contains(snap, "fake-query") || !strings.Contains(snap, "https://example.invalid/model") {
+		t.Error("expected only the sanitized step URL in the snapshot")
+	}
+}
+
+func TestProviderRemoveShiftedStep(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+	edited := strings.Replace(removeCombos, `"models":[`, `"models":[{"id":"inserted","allowedConnectionIds":["b"]},`, 1)
+	put(t, filepath.Join(f.dir, "combos-after.json"), edited, 0600)
+	_, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+	if err == nil || !strings.Contains(err.Error(), "did not finish cleanup of combo coding chat step 2 mixed") || !strings.Contains(f.requests(t), "DELETE") {
+		t.Fatalf("expected failed cleanup of the shifted step, got %v", err)
+	}
+}

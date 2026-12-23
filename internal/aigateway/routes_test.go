@@ -343,7 +343,9 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 					conns[0].(map[string]any)["priority"] = 99
 				}
 				write("connections.json", conns)
-				if read("cleanup-fail") == nil {
+				if edited := read("combos-after.json"); edited != nil {
+					write("combos.json", edited)
+				} else if read("cleanup-fail") == nil {
 					write("combos.json", combos)
 				}
 				if read("read-fail") != nil {
