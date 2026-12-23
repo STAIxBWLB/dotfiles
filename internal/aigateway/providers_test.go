@@ -1227,3 +1227,155 @@ func TestDoctorCreditFindings(t *testing.T) {
 		})
 	}
 }
+
+// Model the release's DELETE independently of the planner. Only the
+// top-level models list is pruned, and an empty scope would widen access.
+func fakeDeleteProvider(rows, combos []any, id string) []any {
+	var provider string
+	rows = slices.DeleteFunc(rows, func(v any) bool {
+		r := v.(map[string]any)
+		if r["id"] != id {
+			return false
+		}
+		provider = str(r, "provider")
+		return true
+	})
+	var peers []map[string]any
+	for _, v := range rows {
+		if r := v.(map[string]any); r["provider"] == provider {
+			peers = append(peers, r)
+		}
+	}
+	slices.SortStableFunc(peers, func(a, b map[string]any) int {
+		x, _ := a["priority"].(float64)
+		y, _ := b["priority"].(float64)
+		if x != y {
+			return int(x - y)
+		}
+		return strings.Compare(str(b, "updatedAt"), str(a, "updatedAt"))
+	})
+	for i, r := range peers {
+		r["priority"] = i + 1
+	}
+	for _, v := range combos {
+		for _, raw := range anyList(v.(map[string]any)["models"]) {
+			step, _ := raw.(map[string]any)
+			var kept []any
+			for _, key := range anyList(step["allowedConnectionIds"]) {
+				if key != id {
+					kept = append(kept, key)
+				}
+			}
+			if len(kept) > 0 {
+				step["allowedConnectionIds"] = kept
+			}
+		}
+	}
+	return rows
+}
+
+const removeTarget = `{"id":"a","name":"credits","provider":"anthropic","authType":"apikey","priority":1,"apiKey":"fake-private","lastError":"private gateway failure"}`
+const removeRows = `[` + removeTarget + `,{"id":"b","name":"older","provider":"anthropic","priority":5,"updatedAt":"2026-01-01","apiKey":"fake-masked","group":"lab","maxConcurrent":4,"proxyEnabled":false,"perKeyProxyEnabled":true,"providerSpecificData":{"x":"private-value"}},{"id":"c","name":"newer","provider":"anthropic","priority":5,"updatedAt":"2026-01-02"},{"id":"d","name":"other","provider":"openai","priority":8}]`
+const removeCombos = `[{"id":"x","name":"coding","models":[{"id":"mixed","model":"anthropic/m","allowedConnectionIds":["a","b"]},{"id":"sole","allowedConnectionIds":["a"]},{"id":"pinned","connectionId":"a"}],"routes":{"chat":{"models":[{"id":"mirror","connectionId":"a"}]},"embeddings":{"models":[{"id":"both","allowedConnectionIds":["a","b"]},{"id":"only","allowedConnectionIds":["a"]}]}}}]`
+
+func TestProviderRemovePlan(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+	dry, err := f.m.ProviderRemove(t.Context(), f.t, "credits", true)
+	if err != nil || stateFiles(t, f) != "" || strings.Contains(f.requests(t), "DELETE") {
+		t.Fatalf("dry run wrote or failed: %v", err)
+	}
+	plan := strings.Join(dry.Plan, " ")
+	for _, want := range []string{"DELETE /api/providers/a", "older priority 5 to 2", "newer priority 5 to 1", "coding", "mixed", "sole", "pinned", "embeddings", "both", "only", "proxy", "quota", "model data"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("missing %s in %s", want, plan)
+		}
+	}
+	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := load(t, res.Snapshot)
+	for _, want := range []string{"older", "newer", "group", "maxConcurrent", "proxyEnabled", "perKeyProxyEnabled", "mixed", "pinned", "embeddings", "both", "only"} {
+		if !strings.Contains(snap, want) {
+			t.Errorf("missing %s in snapshot", want)
+		}
+	}
+	notes := strings.Join(res.Notes, " ")
+	for _, want := range []string{"embeddings", "both", "only", "without a usable connection", "another connection", "dashboard", "not revoked", "providers.credits"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("missing %s in %s", want, notes)
+		}
+	}
+	for _, bad := range []string{"fake-private", "fake-masked", "private-value", "private gateway failure", "mirror", "\"other\""} {
+		if strings.Contains(snap+plan+notes, bad) {
+			t.Fatal("unrelated or sensitive data exposed")
+		}
+	}
+	if strings.Contains(notes, "unexpected priority") {
+		t.Error(notes)
+	}
+}
+
+func TestProviderRemoveDrift(t *testing.T) {
+	for name, next := range map[string]string{
+		"edit":      strings.Replace(removeRows, "lab", "changed", 1),
+		"rename":    strings.Replace(removeRows, "older", "edited", 1),
+		"priority":  strings.Replace(removeRows, `"priority":5`, `"priority":2`, 1),
+		"delete":    "[" + removeTarget + "]",
+		"add":       strings.TrimSuffix(removeRows, "]") + `,{"id":"extra","provider":"anthropic"}]`,
+		"combo":     strings.Replace(removeCombos, "anthropic/m", "anthropic/n", 1),
+		"route":     strings.Replace(removeCombos, "both", "different", 1),
+		"new-ref":   strings.Replace(removeCombos, `"models":[`, `"models":[{"connectionId":"a"},`, 1),
+		"unrelated": strings.Replace(removeRows, "other", "changed", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := providerFixture(t, removeRows)
+			put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+			file := "connections-next.json"
+			if strings.Contains(next, "coding") {
+				file = "combos-next.json"
+			}
+			put(t, filepath.Join(f.dir, file), next, 0600)
+			_, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+			if name == "unrelated" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "rerun") || strings.Contains(f.requests(t), "DELETE") {
+				t.Fatalf("expected refusal before DELETE: %v", err)
+			}
+		})
+	}
+}
+
+func TestProviderRemoveFailures(t *testing.T) {
+	for flag, want := range map[string]string{"scope-refused": "admin", "delete-fail": "500", "read-fail": "read", "frozen": "still on the gateway", "cleanup-fail": "did not finish", "priority-drift": "older"} {
+		t.Run(flag, func(t *testing.T) {
+			f, _ := providerFixture(t, removeRows)
+			put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+			put(t, filepath.Join(f.dir, flag), "true", 0600)
+			res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+			if flag == "priority-drift" {
+				if err != nil || !strings.Contains(strings.Join(res.Notes, " "), want) {
+					t.Fatalf("unexpected priority: %v %v", err, res.Notes)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private gateway failure") {
+				t.Fatalf("wrong error: %v", err)
+			}
+			if flag == "scope-refused" {
+				if stateFiles(t, f) != "" || strings.Contains(f.requests(t), "DELETE") {
+					t.Fatal("scope refusal too late")
+				}
+				return
+			}
+			if res.Snapshot == "" || !strings.Contains(err.Error(), res.Snapshot) {
+				t.Fatalf("missing snapshot: %v", err)
+			}
+		})
+	}
+}

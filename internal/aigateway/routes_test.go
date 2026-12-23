@@ -330,6 +330,27 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			write("connections.json", conns)
 			w.WriteHeader(http.StatusCreated)
 			emit(map[string]any{"connection": map[string]any{"id": row["id"], "name": row["name"]}})
+		case r.Method == "DELETE" && strings.HasPrefix(path, "/api/providers/"):
+			if read("delete-fail") != nil {
+				http.Error(w, "private gateway failure", 500)
+				return
+			}
+			if !frozen() {
+				conns := anyList(read("connections.json"))
+				combos := anyList(read("combos.json"))
+				conns = fakeDeleteProvider(conns, combos, strings.TrimPrefix(path, "/api/providers/"))
+				if read("priority-drift") != nil {
+					conns[0].(map[string]any)["priority"] = 99
+				}
+				write("connections.json", conns)
+				if read("cleanup-fail") == nil {
+					write("combos.json", combos)
+				}
+				if read("read-fail") != nil {
+					write("status", 500)
+				}
+			}
+			emit(map[string]any{"message": "ok"})
 		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/providers/"):
 			conns, _ := read("connections.json").([]any)
 			for _, c := range conns {
