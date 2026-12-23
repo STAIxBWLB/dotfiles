@@ -1,0 +1,193 @@
+{
+  "version": "3.8.55",
+  "scenarioChecksum": "0f0acf2f78d627a111a3131dc68486f63d6c33dc7e86add69a3aeb14aedc6bf0",
+  "scenarios": [
+    {
+      "name": "priority-strings",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "alpha-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "priority-objects",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "beta-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "priority-alias",
+      "dispatch": {
+        "model": "cx/gpt-5",
+        "stepId": "gamma-model-1-cx-gpt-5",
+        "provider": "cx",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "priority-node-prefix",
+      "dispatch": {
+        "model": "g1/qwen",
+        "stepId": "delta-model-1-g1-qwen",
+        "provider": "g1",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "strategy-round-robin",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "rr-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "composite-tiers",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "ct-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "nested-combo",
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "inner-model-1-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "provider-wildcard",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "wild-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "schedule-valid",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "sched-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "schedule-invalid",
+      "rejection": {
+        "status": 400,
+        "errorCode": "bad_request"
+      }
+    },
+    {
+      "name": "pin-connection-id",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "pin-model-1-codex-gpt-5-conn-a",
+        "provider": "codex",
+        "connectionId": "conn-a",
+        "allowedConnectionIds": [
+          "conn-a"
+        ]
+      }
+    },
+    {
+      "name": "pin-allowed-connections",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "pin-allow-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": [
+          "conn-a",
+          "conn-b"
+        ]
+      }
+    },
+    {
+      "name": "provider-field-is-combo-name",
+      "rejection": {
+        "status": 503,
+        "errorCode": "ALL_TARGETS_SKIPPED"
+      }
+    },
+    {
+      "name": "hidden-first-step",
+      "dispatch": {
+        "model": "codex/gpt-5",
+        "stepId": "hid-model-1-codex-gpt-5",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "unlisted-first-step",
+      "dispatch": {
+        "model": "codex/mystery",
+        "stepId": "unlisted-model-1-codex-mystery",
+        "provider": "codex",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "unlisted-first-step-synced-provider",
+      "rejection": {
+        "status": 503,
+        "errorCode": "ALL_TARGETS_SKIPPED"
+      }
+    },
+    {
+      "name": "unreadable-provider",
+      "dispatch": {
+        "model": "mysteryprov/model-x",
+        "stepId": "unread-model-1-mysteryprov-model-x",
+        "provider": "mysteryprov",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "cycle-combo",
+      "rejection": {
+        "status": 404,
+        "errorCode": "model_not_found"
+      }
+    },
+    {
+      "name": "empty-models",
+      "rejection": {
+        "status": 404,
+        "errorCode": "model_not_found"
+      }
+    },
+    {
+      "name": "depth-limit",
+      "rejection": {
+        "status": 404,
+        "errorCode": "model_not_found"
+      }
+    }
+  ]
+}

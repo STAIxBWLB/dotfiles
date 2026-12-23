@@ -1,0 +1,709 @@
+[
+  {
+    "name": "priority-strings",
+    "shape": "judged",
+    "combo": {
+      "name": "alpha",
+      "strategy": "priority",
+      "models": [
+        "codex/gpt-5",
+        "claude/sonnet"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "priority-objects",
+    "shape": "judged",
+    "combo": {
+      "name": "beta",
+      "models": [
+        {
+          "model": "codex/gpt-5"
+        },
+        {
+          "model": "claude/sonnet"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "priority-alias",
+    "shape": "judged",
+    "combo": {
+      "name": "gamma",
+      "strategy": "priority",
+      "models": [
+        "cx/gpt-5",
+        "ds/v4"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "cx/gpt-5",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "cx/gpt-5": [
+        "codex"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "priority-node-prefix",
+    "shape": "judged",
+    "combo": {
+      "name": "delta",
+      "strategy": "priority",
+      "models": [
+        "g1/qwen",
+        "gpu1/qwen2"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "g1/qwen",
+      "gpu1/qwen2"
+    ],
+    "catalogOwners": {
+      "g1/qwen": [
+        "gpu1"
+      ],
+      "gpu1/qwen2": [
+        "gpu1"
+      ]
+    },
+    "nodes": [
+      {
+        "id": "gpu1",
+        "name": "GPU 1",
+        "prefix": "g1",
+        "active": true
+      }
+    ],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "strategy-round-robin",
+    "shape": "undetermined",
+    "combo": {
+      "name": "rr",
+      "strategy": "round-robin",
+      "models": [
+        "codex/gpt-5",
+        "claude/sonnet"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "composite-tiers",
+    "shape": "undetermined",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        "codex/gpt-5"
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "a",
+          "tiers": {
+            "a": {
+              "stepId": "s"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "nested-combo",
+    "shape": "undetermined",
+    "combo": {
+      "name": "outer",
+      "strategy": "priority",
+      "models": [
+        "inner",
+        "codex/gpt-5"
+      ]
+    },
+    "allCombos": [
+      {
+        "name": "inner",
+        "models": [
+          "claude/sonnet"
+        ]
+      }
+    ],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "provider-wildcard",
+    "shape": "undetermined",
+    "combo": {
+      "name": "wild",
+      "strategy": "priority",
+      "models": [
+        "codex/*"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "schedule-valid",
+    "shape": "undetermined",
+    "combo": {
+      "name": "sched",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "codex/gpt-5",
+          "schedule": {
+            "timezone": "UTC",
+            "windows": [
+              {
+                "days": [
+                  "Thu"
+                ],
+                "start": "00:00",
+                "end": "23:59"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "schedule-invalid",
+    "shape": "undetermined",
+    "combo": {
+      "name": "sched-bad",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "codex/gpt-5",
+          "schedule": {}
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "pin-connection-id",
+    "shape": "undetermined",
+    "combo": {
+      "name": "pin",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "codex/gpt-5",
+          "connectionId": "conn-a"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "pin-allowed-connections",
+    "shape": "undetermined",
+    "combo": {
+      "name": "pin-allow",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "codex/gpt-5",
+          "allowedConnectionIds": [
+            "conn-a",
+            "conn-b"
+          ]
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "provider-field-is-combo-name",
+    "shape": "undetermined",
+    "combo": {
+      "name": "comboish",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "inner",
+          "provider": "codex"
+        }
+      ]
+    },
+    "allCombos": [
+      {
+        "name": "inner",
+        "models": [
+          "claude/sonnet"
+        ]
+      }
+    ],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "hidden-first-step",
+    "shape": "undetermined",
+    "combo": {
+      "name": "hid",
+      "strategy": "priority",
+      "models": [
+        "codex/gpt-5"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {
+      "codex": [
+        "other"
+      ]
+    },
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "unlisted-first-step",
+    "shape": "undetermined",
+    "combo": {
+      "name": "unlisted",
+      "strategy": "priority",
+      "models": [
+        "codex/mystery"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "claude/sonnet"
+    ],
+    "catalogOwners": {
+      "claude/sonnet": [
+        "claude"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "unlisted-first-step-synced-provider",
+    "shape": "undetermined",
+    "combo": {
+      "name": "unlisted",
+      "strategy": "priority",
+      "models": [
+        "codex/mystery"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "claude/sonnet",
+      "codex/gpt-5"
+    ],
+    "catalogOwners": {
+      "claude/sonnet": [
+        "claude"
+      ],
+      "codex/gpt-5": [
+        "codex"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "unreadable-provider",
+    "shape": "undetermined",
+    "combo": {
+      "name": "unread",
+      "strategy": "priority",
+      "models": [
+        "mysteryprov/model-x"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "mysteryprov/model-x"
+    ],
+    "catalogOwners": {
+      "mysteryprov/model-x": [
+        "mysteryprov"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "cycle-combo",
+    "shape": "undetermined",
+    "combo": {
+      "name": "cyc",
+      "strategy": "priority",
+      "models": [
+        "cyc"
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "empty-models",
+    "shape": "undetermined",
+    "combo": {
+      "name": "empty",
+      "strategy": "priority",
+      "models": []
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "depth-limit",
+    "shape": "undetermined",
+    "combo": {
+      "name": "d0",
+      "strategy": "priority",
+      "models": [
+        "d1"
+      ],
+      "config": {
+        "maxComboDepth": 1
+      }
+    },
+    "allCombos": [
+      {
+        "name": "d1",
+        "models": [
+          "d2"
+        ]
+      },
+      {
+        "name": "d2",
+        "models": [
+          "d3"
+        ]
+      },
+      {
+        "name": "d3",
+        "models": [
+          "d4"
+        ]
+      },
+      {
+        "name": "d4",
+        "models": [
+          "d5"
+        ]
+      },
+      {
+        "name": "d5",
+        "models": [
+          "d6"
+        ]
+      },
+      {
+        "name": "d6",
+        "models": [
+          "codex/gpt-5"
+        ]
+      }
+    ],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  }
+]

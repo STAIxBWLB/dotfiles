@@ -399,6 +399,13 @@ func unusedLabels(rows []aimodels.LabelRow) []string {
 	return keys
 }
 
+// doctorStatus is the status inside doctor --json. Its nil Checks hides the
+// report's own list, because findings already states each check once.
+type doctorStatus struct {
+	aigateway.Report
+	Checks []aigateway.Finding `json:"checks,omitempty"`
+}
+
 func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	m, target, settings, err := gatewayTargetForCmd(cmd)
 	if err != nil {
@@ -439,7 +446,7 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "status": status, "findings": findings}); err != nil {
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "status": doctorStatus{Report: status}, "findings": findings}); err != nil {
 			return err
 		}
 	} else {
