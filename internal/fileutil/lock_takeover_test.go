@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -114,12 +115,29 @@ func TestAcquirePIDLock_StaleTakeoverHasOneHolder(t *testing.T) {
 // first acquisitions come without the takeover flock. A lock that appears
 // while the takeover still judges the previous one must stay.
 func TestAcquirePIDLock_TakeoverLeavesALockThatCameBetween(t *testing.T) {
-	for name, steps := range map[string]struct{ gone, acquired string }{
-		"after the previous lock was seen to be gone":  {"judged", "rejudged"},
-		"after the previous owner was seen to be dead": {"probed", "probed"},
+	aged := func(t *testing.T, lockDir string, by time.Duration) {
+		t.Helper()
+		at := time.Now().Add(-by)
+		if err := os.Chtimes(lockDir, at, at); err != nil {
+			t.Error(err)
+		}
+	}
+	for name, steps := range map[string]struct {
+		gone, acquired string
+		pidless        bool
+	}{
+		"after the previous lock was seen to be gone":  {gone: "judged", acquired: "rejudged"},
+		"after the previous owner was seen to be dead": {gone: "probed", acquired: "probed"},
+		"after no process ID was seen for too long":    {gone: "probed", acquired: "probed", pidless: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lockDir := deadLock(t)
+			if steps.pidless {
+				if err := os.Remove(filepath.Join(lockDir, "lock.pid")); err != nil {
+					t.Fatal(err)
+				}
+				aged(t, lockDir, 2*pidlessStaleAfter)
+			}
 			previous := lockStep
 			t.Cleanup(func() { lockStep = previous })
 			var held os.FileInfo
@@ -136,6 +154,8 @@ func TestAcquirePIDLock_TakeoverLeavesALockThatCameBetween(t *testing.T) {
 						return
 					}
 					t.Cleanup(release)
+					// The contender may sleep until the new lock is old too.
+					aged(t, lockDir, 3*pidlessStaleAfter)
 					if held, err = os.Stat(lockDir); err != nil {
 						t.Error(err)
 					}
@@ -149,6 +169,88 @@ func TestAcquirePIDLock_TakeoverLeavesALockThatCameBetween(t *testing.T) {
 				t.Errorf("the lock that came between was replaced (stat: %v)", err)
 			}
 		})
+	}
+}
+
+// TestPIDLockIsStale_TakeoverAgrees: when nothing changes, both judgements give
+// the same answer. A lock that only the first one calls stale would be refused
+// as held for good.
+func TestPIDLockIsStale_TakeoverAgrees(t *testing.T) {
+	old := time.Now().Add(-2 * pidlessStaleAfter)
+	for name, c := range map[string]struct {
+		pid   string // "" for none, "empty" for an empty file
+		old   bool
+		link  bool
+		file  bool
+		gone  bool
+		stale bool
+	}{
+		"dead pid":              {pid: "99999999", stale: true},
+		"live pid":              {pid: strconv.Itoa(os.Getpid())},
+		"old, live pid":         {pid: strconv.Itoa(os.Getpid()), old: true},
+		"malformed pid":         {pid: "x", stale: true},
+		"no pid":                {},
+		"old, no pid":           {old: true, stale: true},
+		"empty pid":             {pid: "empty"},
+		"old, empty pid":        {pid: "empty", old: true, stale: true},
+		"link, no pid":          {link: true},
+		"link, old, no pid":     {link: true, old: true, stale: true},
+		"link, dead pid":        {link: true, pid: "99999999", stale: true},
+		"link without a target": {link: true, gone: true, stale: true},
+		"plain file":            {file: true},
+		"old plain file":        {file: true, old: true, stale: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lockDir := filepath.Join(t.TempDir(), "sync.lock")
+			at := lockDir
+			if c.link {
+				at += ".target"
+				if err := os.Symlink(at, lockDir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			switch {
+			case c.gone:
+			case c.file:
+				err = os.WriteFile(at, nil, 0o644)
+			default:
+				err = os.Mkdir(at, 0o755)
+			}
+			if err == nil && c.pid != "" {
+				err = os.WriteFile(filepath.Join(at, "lock.pid"), []byte(strings.TrimPrefix(c.pid, "empty")), 0o644)
+			}
+			if err == nil && c.old {
+				err = os.Chtimes(at, old, old)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := PIDLockIsStale(lockDir); got != c.stale {
+				t.Errorf("first judgement = %v, want %v", got, c.stale)
+			}
+			if got := staleLockInPlace(lockDir, 0); got != c.stale {
+				t.Errorf("judgement of the takeover = %v, want %v", got, c.stale)
+			}
+		})
+	}
+}
+
+// TestAcquirePIDLock_LinkWithoutTargetIsReplaced: such a link is no lock and
+// must not read as one that somebody holds.
+func TestAcquirePIDLock_LinkWithoutTargetIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	lockDir := filepath.Join(dir, "sync.lock")
+	if err := os.Symlink(filepath.Join(dir, "gone"), lockDir); err != nil {
+		t.Fatal(err)
+	}
+	release, err := AcquirePIDLock(lockDir, LockOptions{})
+	if err != nil {
+		t.Fatalf("link without a target: %v", err)
+	}
+	defer release()
+	if info, err := os.Lstat(lockDir); err != nil || !info.IsDir() {
+		t.Errorf("lock is not a directory of its own: %v (%v)", info, err)
 	}
 }
 

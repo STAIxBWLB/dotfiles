@@ -69,9 +69,9 @@ func (e *lockHeldError) Error() string { return fmt.Sprintf("%s (lock: %s)", e.l
 func (e *lockHeldError) Unwrap() error { return ErrLockHeld }
 
 // lockStep lets a test act between two steps of an acquirer: after it judged a
-// lock stale ("judged"), before it confirms the process ID it read ("probed"),
-// after the judgement inside the takeover ("rejudged"), and before its own
-// process ID is in place ("publish").
+// lock stale ("judged"), before it confirms the second judgement ("probed"),
+// after that judgement ("rejudged"), and before its own process ID is in place
+// ("publish").
 var lockStep = func(string) {}
 
 // AcquirePIDLock creates a directory lock with a lock.pid file inside.
@@ -124,8 +124,11 @@ func takeOverPIDLock(lockDir, label string, staleAfter time.Duration) (func(), e
 		// Held again or gone. Mkdir decides which.
 		return createPIDLock(lockDir, label)
 	}
-	// Rename the stale dir aside, so that lockDir is never half removed. The
-	// flock above and the second judgement make this the stale dir.
+	// Rename the stale dir aside, so that lockDir is never half removed. This
+	// is still the dir that was judged: other takeovers wait for the flock, a
+	// first acquisition fails while it exists, and its owner is dead. The one
+	// owner that can be alive has recorded no pid for longer than the limit,
+	// see pidlessStaleAfter.
 	trash := fmt.Sprintf("%s.stale.%d", lockDir, os.Getpid())
 	// A leftover trash dir from an earlier run that shared this pid would
 	// make the rename fail forever. It is ours by construction, so clear
@@ -154,7 +157,7 @@ func createPIDLock(lockDir, label string) (func(), error) {
 		if os.IsExist(err) {
 			return nil, &lockHeldError{label: label, lockDir: lockDir}
 		}
-		return nil, fmt.Errorf("recreating lock after stale cleanup: %w", err)
+		return nil, fmt.Errorf("creating lock %s in place of a stale one: %w", lockDir, err)
 	}
 	return publishPIDLock(lockDir)
 }
@@ -162,15 +165,27 @@ func createPIDLock(lockDir, label string) (func(), error) {
 // staleLockInPlace reports whether lockDir exists and is stale, in a way that
 // stays true while the caller holds the takeover flock. Releases and first
 // acquisitions do not take that flock, so a lock can go and a new one appear
-// between two reads: an absent lock is not a stale one, and a dead process ID
-// counts only if lock.pid still holds it afterwards. Then the owner was dead
-// already, and a dead owner releases nothing.
+// between any two reads. An absent lock is therefore not a stale one, and each
+// verdict is confirmed at the end:
+//   - A dead process ID counts if lock.pid still holds it. Its owner was dead
+//     already, and a dead owner releases nothing.
+//   - A missing one counts if the directory was old before the read and is
+//     unchanged after it. Its time changes with every entry, so nobody
+//     recorded a process ID in it, and a lock created meanwhile is younger.
 func staleLockInPlace(lockDir string, staleAfter time.Duration) bool {
+	before := lookAtLock(lockDir)
+	if before.entry == nil {
+		return false
+	}
 	pidFile := filepath.Join(lockDir, "lock.pid")
 	data, err := os.ReadFile(pidFile)
 	if err != nil || len(data) == 0 {
-		info, err := os.Stat(lockDir)
-		return err == nil && olderThan(info, staleAfter)
+		if before.target != nil && !olderThan(before.target, staleAfter) {
+			return false
+		}
+		lockStep("probed")
+		after := lookAtLock(lockDir)
+		return unchanged(before.entry, after.entry) && unchanged(before.target, after.target)
 	}
 	if !pidTextIsStale(data) {
 		return false
@@ -178,6 +193,24 @@ func staleLockInPlace(lockDir string, staleAfter time.Duration) bool {
 	lockStep("probed")
 	again, err := os.ReadFile(pidFile)
 	return err == nil && bytes.Equal(data, again)
+}
+
+// lockLook is what is at the path of a lock at one moment. The two differ only
+// for a link; a link without a target has none.
+type lockLook struct{ entry, target os.FileInfo }
+
+func lookAtLock(lockDir string) lockLook {
+	var look lockLook
+	look.entry, _ = os.Lstat(lockDir)
+	look.target, _ = os.Stat(lockDir)
+	return look
+}
+
+func unchanged(before, after os.FileInfo) bool {
+	if before == nil || after == nil {
+		return before == nil && after == nil
+	}
+	return os.SameFile(before, after) && before.ModTime().Equal(after.ModTime())
 }
 
 // flockDir takes an exclusive flock on dir and waits for it up to wait.
