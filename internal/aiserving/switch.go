@@ -129,7 +129,9 @@ type StepError struct {
 	Err  error
 }
 
-func (e *StepError) Error() string { return fmt.Sprintf("serving switch failed at %s: %v", e.Step, e.Err) }
+func (e *StepError) Error() string {
+	return fmt.Sprintf("serving switch failed at %s: %v", e.Step, e.Err)
+}
 func (e *StepError) Unwrap() error { return e.Err }
 
 var (
