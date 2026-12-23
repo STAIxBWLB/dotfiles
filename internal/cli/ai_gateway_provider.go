@@ -59,6 +59,14 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 	case "remove":
 		result, err = m.ProviderRemove(ctx, target, name, dry, func(line string) { p.Line("%s", modelCell(line)) })
 	}
+	if result.LastProvider != "" {
+		labelKey := aigateway.ProviderLabelKey(result.LastProvider)
+		if location, readErr := providerLocation(ctx, opts, labelKey); readErr != nil {
+			p.Warn("Could not check the shared location label. Check the location map before editing it.")
+		} else if location != "" {
+			p.Warn("The last connection of %s is gone. Check the shared location label with dot ai models labels.", result.LastProvider)
+		}
+	}
 	for _, note := range result.Notes {
 		p.Warn("%s", modelCell(note))
 	}
@@ -103,14 +111,25 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 
 // checkProviderLabel refuses to replace a different label under the key.
 func checkProviderLabel(ctx context.Context, opts aimodels.Options, key, location string) error {
-	labels, err := aimodels.ManageLabels(ctx, opts, nil, aimodels.LabelEdit{Action: "list"})
+	current, err := providerLocation(ctx, opts, key)
 	if err != nil {
-		return fmt.Errorf("the location map could not be read: %s", modelCell(err.Error()))
+		return err
 	}
-	for _, row := range labels.Rows {
-		if row.Key == key && row.Location != "" && row.Location != location {
-			return fmt.Errorf("the location map already labels key %s as %q, and this entry sets %q. Change the map with dot ai models labels set, or use the same location in the entry", key, row.Location, location)
-		}
+	if current != "" && current != location {
+		return fmt.Errorf("the location map already labels key %s as %q, and this entry sets %q. Change the map with dot ai models labels set, or use the same location in the entry", key, current, location)
 	}
 	return nil
+}
+
+func providerLocation(ctx context.Context, opts aimodels.Options, key string) (string, error) {
+	labels, err := aimodels.ManageLabels(ctx, opts, nil, aimodels.LabelEdit{Action: "list"})
+	if err != nil {
+		return "", fmt.Errorf("the location map could not be read: %s", modelCell(err.Error()))
+	}
+	for _, row := range labels.Rows {
+		if row.Key == key {
+			return row.Location, nil
+		}
+	}
+	return "", nil
 }

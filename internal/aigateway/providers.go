@@ -544,17 +544,39 @@ func (s removalStep) mixed(id string) bool {
 	return slices.Contains(s.Allowed, id) && slices.ContainsFunc(s.Allowed, func(v string) bool { return v != id })
 }
 
-func (s removalStep) retained(id string) string {
-	status := "without a usable connection"
-	if s.Pin != id && s.mixed(id) {
-		status = "left with another connection in its list"
+// The gateway prunes by ID alone, even if every other ID is already
+// dead. Only the connection inventory tells us whether a step has a choice.
+func survivingIDs(rows []map[string]any, deleted string) map[string]bool {
+	live := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if key := str(row, "id"); key != deleted {
+			live[key] = true
+		}
 	}
-	return s.label() + ": the gateway keeps the deleted ID here. The step is " + status + ". Edit it in the OmniRoute dashboard"
+	return live
+}
+
+func (s removalStep) status(live map[string]bool) string {
+	for _, id := range s.Allowed {
+		if live[id] && (s.Pin == "" || s.Pin == id) {
+			return "The step is left with another connection in its list"
+		}
+	}
+	return "The step is without a usable connection"
+}
+
+func (s removalStep) retained(live map[string]bool) string {
+	return s.label() + ": the gateway keeps the deleted ID here. " + s.status(live) + ". Edit it in the OmniRoute dashboard"
+}
+
+type removalPosition struct {
+	combo string
+	index int
 }
 
 // removalSteps includes every route except the chat mirror. Keep the order
 // of steps within a route, independent of the gateway's combo list order.
-func (m *Manager) removalSteps(ctx context.Context, t Target, id string) ([]removalStep, error) {
+func (m *Manager) removalSteps(ctx context.Context, t Target, id string, prune map[removalPosition]bool) ([]removalStep, error) {
 	combos, err := m.combos(ctx, t)
 	if err != nil {
 		return nil, err
@@ -589,7 +611,7 @@ func (m *Manager) removalSteps(ctx context.Context, t Target, id string) ([]remo
 						allowed = append(allowed, key)
 					}
 				}
-				if pin == id || slices.Contains(allowed, id) {
+				if pin == id || slices.Contains(allowed, id) || (endpoint == "chat" && prune[removalPosition{c.ID, index + 1}]) {
 					out = append(out, removalStep{ComboID: c.ID, Combo: c.label(), Endpoint: endpoint, Index: index + 1, ID: str(row, "id"), Model: str(row, "model"), Provider: str(row, "providerId", "provider"), Pin: pin, Allowed: allowed, raw: row})
 				}
 			}
@@ -653,21 +675,24 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	}
 	id, provider := str(row, "id"), str(row, "provider")
 	before := providerRows(rows, provider)
-	steps, err := m.removalSteps(ctx, t, id)
+	steps, err := m.removalSteps(ctx, t, id, nil)
 	if err != nil {
 		return res, err
 	}
 	priorities, changes := removalPriorities(before, id)
 	path := "/api/providers/" + url.PathEscape(id)
 	res.Plan = append([]string{"DELETE " + path}, changes...)
+	live := survivingIDs(rows, id)
+	prune := map[removalPosition]bool{}
 	for _, step := range steps {
 		if step.Endpoint == "chat" && step.mixed(id) {
-			res.Plan = append(res.Plan, step.label()+": remove "+id+" from allowedConnectionIds and keep the other IDs")
+			prune[removalPosition{step.ComboID, step.Index}] = true
+			res.Plan = append(res.Plan, step.label()+": remove "+id+" from allowedConnectionIds and keep the other IDs. "+step.status(live))
 			if step.Pin != id {
 				continue
 			}
 		}
-		res.Plan = append(res.Plan, step.retained(id))
+		res.Plan = append(res.Plan, step.retained(live))
 	}
 	res.Plan = append(res.Plan, "The gateway deletes proxy assignments and quota history and attempts to delete stored model data. The key stays valid at the provider.")
 	if dryRun {
@@ -689,7 +714,7 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	if err != nil {
 		return res, err
 	}
-	latest, err := m.removalSteps(ctx, t, id)
+	latest, err := m.removalSteps(ctx, t, id, nil)
 	if err != nil {
 		return res, err
 	}
@@ -712,7 +737,7 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	}
 	peers := providerRows(after, provider)
 	if len(peers) == 0 {
-		res.Notes = append(res.Notes, "The last connection of "+provider+" is gone. Check any shared location label with dot ai models labels.")
+		res.LastProvider = provider
 	}
 	for _, peer := range peers {
 		key := str(peer, "id")
@@ -720,29 +745,22 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 			res.Notes = append(res.Notes, fmt.Sprintf("%s has unexpected priority %v. Check the order in the OmniRoute dashboard", firstNonEmpty(str(peer, "name"), key), peer["priority"]))
 		}
 	}
-	remaining, err := m.removalSteps(ctx, t, id)
+	remaining, err := m.removalSteps(ctx, t, id, prune)
 	if err != nil {
 		return res, fmt.Errorf("the connection is gone but dot could not read combos: %w. Check the OmniRoute dashboard. Snapshot %s", err, res.Snapshot)
 	}
-	// Check the planned edits, even when a partial cleanup left only
-	// the deleted ID. A new reference after the DELETE was not planned.
-	type position struct {
-		combo string
-		index int
-	}
-	prune := map[position]bool{}
-	for _, step := range steps {
-		if step.Endpoint == "chat" && step.mixed(id) {
-			prune[position{step.ComboID, step.Index}] = true
-		}
-	}
+	live = survivingIDs(after, id)
 	var failed []string
 	for _, step := range remaining {
-		if step.Endpoint == "chat" && prune[position{step.ComboID, step.Index}] && slices.Contains(step.Allowed, id) {
-			failed = append(failed, step.label())
-		} else {
-			res.Notes = append(res.Notes, step.retained(id))
+		if step.Endpoint == "chat" && prune[removalPosition{step.ComboID, step.Index}] {
+			if slices.Contains(step.Allowed, id) {
+				failed = append(failed, step.label())
+			} else if step.Pin != id {
+				res.Notes = append(res.Notes, step.label()+": the gateway removed the ID from allowedConnectionIds. "+step.status(live))
+				continue
+			}
 		}
+		res.Notes = append(res.Notes, step.retained(live))
 	}
 	if len(failed) > 0 {
 		return res, fmt.Errorf("the connection is gone but the gateway did not finish cleanup of %s. Edit the affected steps in the OmniRoute dashboard. Snapshot %s", strings.Join(failed, ", "), res.Snapshot)
