@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,7 +38,8 @@ func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, 
 		t.Fatal(err)
 	}
 	return f, func() (Report, error) {
-		return Report{RunsHere: true, Listen: u.Hostname(), BindLoopback: &loopback, port: u.Port(), Service: "running"}, nil
+		return Report{RunsHere: true, Listen: u.Hostname(), BindLoopback: &loopback, port: u.Port(), Service: "running",
+			listeners: []netip.Addr{netip.MustParseAddr(u.Hostname())}, listenersRead: true}, nil
 	}
 }
 
@@ -439,6 +441,9 @@ func TestProviderBindProblem(t *testing.T) {
 		{config.GatewayConfig{URL: "http://localhost:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "in url to 127.0.0.1:20128"},
 		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "0.0.0.0", BindLoopback: &no, port: "20128", Service: "running"}, "bound to 0.0.0.0"},
 	} {
+		if addr, err := netip.ParseAddr(tc.r.Listen); err == nil {
+			tc.r.listeners, tc.r.listenersRead = []netip.Addr{addr}, true
+		}
 		if got := providerBindProblem(tc.entry, tc.r); !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
 			t.Errorf("got %q, want %q", got, tc.want)
 		} else if strings.Contains(got, "in url to") && strings.Contains(got, "gateway setup") {
@@ -605,6 +610,12 @@ func TestProviderBindNeedsRunningService(t *testing.T) {
 	bin := t.TempDir()
 	put(t, filepath.Join(bin, "omniroute"), "#!/bin/sh\necho 3.8.55\n", 0700)
 	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	f.m.listeners = func(_ context.Context, port string) ([]netip.Addr, error) {
+		if port != u.Port() {
+			t.Errorf("listeners read for port %s", port)
+		}
+		return []netip.Addr{netip.MustParseAddr(u.Hostname())}, nil
+	}
 	service := "inactive"
 	f.m.run = func(context.Context, []string, string, ...string) (string, error) { return service, nil }
 	status := func() (Report, error) {
@@ -644,6 +655,106 @@ func TestProviderBindNeedsRunningService(t *testing.T) {
 	r, _ := status()
 	if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &r}), "provider"); len(got) != 0 {
 		t.Errorf("doctor must pass a running service: %+v", got)
+	}
+
+	// The service runs with the saved loopback address, but its sockets differ,
+	// as with a drop-in that sets another OMNIROUTE_SERVER_HOST.
+	put(t, filepath.Join(f.dir, "requests.log"), "", 0600)
+	if err := os.Remove(filepath.Join(f.home, "key")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		found []string
+		err   error
+		want  string
+	}{
+		{[]string{"0.0.0.0"}, nil, "uses the address 0.0.0.0, which is outside loopback"},
+		{[]string{"::"}, nil, "uses the address ::, which is outside loopback"},
+		{[]string{u.Hostname(), "192.0.2.10"}, nil, "uses the address 192.0.2.10, which is outside loopback"},
+		{[]string{"127.0.0.9"}, nil, "uses the address 127.0.0.9, not the saved bind address"},
+		{nil, nil, "found no listener"},
+		{[]string{u.Hostname()}, errListeners, "could not read which addresses listen"},
+	} {
+		f.m.listeners = func(context.Context, string) ([]netip.Addr, error) {
+			var out []netip.Addr
+			for _, a := range tc.found {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, tc.err
+		}
+		_, addErr := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+		_, rotateErr := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+		r, _ := status()
+		var doctor error
+		for _, x := range fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &r}), "provider") {
+			doctor = errors.Join(doctor, errors.New(x.Detail))
+		}
+		for name, err := range map[string]error{"add": addErr, "rotate": rotateErr, "doctor": doctor} {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "shared: true") {
+				t.Errorf("%s with listeners %v: %v", name, tc.found, err)
+			}
+		}
+		if log := f.requests(t); strings.Contains(log, "POST") || strings.Contains(log, "PATCH") {
+			t.Errorf("listeners %v: a write was sent: %s", tc.found, log)
+		}
+	}
+
+	// The second check, after the key is read, sees a listener that changed.
+	put(t, filepath.Join(f.home, "key"), providerSecret+"\n", 0600)
+	for name, change := range map[string]func(context.Context, Target, string, func() (Report, error), bool) (WriteResult, error){"add": f.m.ProviderAdd, "rotate": f.m.ProviderRotate} {
+		target, reads := f.t, 0
+		if name == "add" {
+			target.Entry.Providers = map[string]config.GatewayProvider{"new": {Provider: "openai", KeyFile: "~/key"}}
+		}
+		entry := slices.Collect(maps.Keys(target.Entry.Providers))[0]
+		f.m.listeners = func(context.Context, string) ([]netip.Addr, error) {
+			if reads++; reads == 1 {
+				return []netip.Addr{netip.MustParseAddr(u.Hostname())}, nil
+			}
+			return []netip.Addr{netip.IPv4Unspecified()}, nil
+		}
+		if _, err := change(t.Context(), target, entry, status, false); err == nil || !strings.Contains(err.Error(), "outside loopback") || reads != 2 {
+			t.Errorf("%s must check the listeners again: %d reads, %v", name, reads, err)
+		}
+	}
+	if log := f.requests(t); strings.Contains(log, "POST") || strings.Contains(log, "PATCH") {
+		t.Errorf("a changed listener: a write was sent: %s", log)
+	}
+
+	// Without an unshared provider, or a running service, nothing is read.
+	f.m.listeners = func(context.Context, string) ([]netip.Addr, error) {
+		t.Error("the listeners were read without need")
+		return nil, nil
+	}
+	service = "inactive"
+	_, _ = status()
+	service = "active"
+	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: true}}
+	_, _ = status()
+	f.t.Entry.Providers = nil
+	_, _ = status()
+}
+
+// The gateway keeps names apart per provider. When both providers hold the
+// name, it still names one connection of the entry's provider.
+func TestProviderNameHeldByBothProviders(t *testing.T) {
+	const own = `{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"y"}`
+	const other = `{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}`
+	for _, conns := range []string{own + "," + other, other + "," + own} {
+		f, status := providerFixture(t, "["+conns+"]")
+		if _, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false); err == nil || !strings.Contains(err.Error(), "provider rotate") {
+			t.Errorf("add must point to rotate: %v", err)
+		}
+		bound, _ := status()
+		if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &bound}), "provider"); len(got) != 0 {
+			t.Errorf("doctor must find the entry's own connection: %+v", got)
+		}
+		if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false); err != nil {
+			t.Errorf("rotate must work on the entry's own connection: %v", err)
+		}
+		if log := f.requests(t); !strings.Contains(log, "PATCH /api/providers/a1") || strings.Contains(log, "PATCH /api/providers/o1") {
+			t.Errorf("rotate changed the wrong connection: %s", log)
+		}
 	}
 }
 

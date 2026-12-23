@@ -202,7 +202,7 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 		// Another process may hold the port of a service that is not running.
 		return "the service enrolled on this machine is not shown as running (state " + r.Service + "), so another process may answer at its address. Start it with dot ai gateway start"
 	case *r.BindLoopback && atListener(entry.URL, r):
-		return ""
+		return listenerProblem(r)
 	case *r.BindLoopback:
 		// Setup would not help here: it never changes url.
 		enrolled := net.JoinHostPort(r.Listen, r.port)
@@ -216,6 +216,28 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 		return "the gateway's bind address is empty or cannot be parsed, which counts as outside loopback" + next
 	}
 	return "the gateway is bound to " + r.Listen + ", which is outside loopback" + next
+}
+
+// listenerProblem says how the sockets on the enrolled port differ from the
+// saved loopback address, or returns "".
+func listenerProblem(r Report) string {
+	const next = ". Remove what overrides the bind address, such as a systemd drop-in or an edited service file, and rerun dot ai gateway setup"
+	if !r.listenersRead {
+		return "dot could not read which addresses listen on the enrolled port " + r.port + " (from /proc/net/tcp on Linux, /usr/sbin/lsof on macOS), so the running service may use another bind address than the saved one. Make that list readable and retry"
+	}
+	if len(r.listeners) == 0 {
+		return "dot found no listener on the enrolled port " + r.port + ", so the running service may use another port. Retry if the gateway is still starting" + next
+	}
+	for _, addr := range r.listeners {
+		if !addr.IsLoopback() {
+			return "a listener on the enrolled port " + r.port + " uses the address " + addr.String() + ", which is outside loopback, although the saved bind address is " + r.Listen + next
+		}
+	}
+	saved, err := netip.ParseAddr(r.Listen)
+	if err != nil || !slices.Contains(r.listeners, saved.Unmap()) {
+		return "the listener on the enrolled port " + r.port + " uses the address " + r.listeners[0].String() + ", not the saved bind address " + r.Listen + next
+	}
+	return ""
 }
 
 // atListener reports whether a URL names the enrolled address and port. Another

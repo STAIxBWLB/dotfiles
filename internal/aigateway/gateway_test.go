@@ -8,9 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
+	osExec "os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -465,6 +468,110 @@ func TestWaitingLaunchdJobLeavesBindUnproven(t *testing.T) {
 	}
 }
 
+func addrs(list ...string) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range list {
+		out = append(out, netip.MustParseAddr(a))
+	}
+	return out
+}
+
+func TestParseLsofListeners(t *testing.T) {
+	for name, tc := range map[string]struct {
+		out  string
+		want []netip.Addr
+		ok   bool
+	}{
+		"loopback":     {"p812\nf23\nn127.0.0.1:20128\n", addrs("127.0.0.1"), true},
+		"wildcard":     {"p812\nf23\nn*:20128\n", addrs("0.0.0.0"), true},
+		"IPv6":         {"p812\nf23\nn[::1]:20128\nf24\nn[::ffff:127.0.0.1]:20128\n", addrs("::1", "127.0.0.1"), true},
+		"two":          {"p812\nf23\nn127.0.0.1:20128\np900\nf4\nn192.0.2.10:20128\n", addrs("127.0.0.1", "192.0.2.10"), true},
+		"longer port":  {"p812\nf23\nn*:2012\nf24\nn*:20128\n", addrs("0.0.0.0"), true},
+		"none":         {"", nil, true},
+		"no port":      {"p812\nf23\nn127.0.0.1\n", nil, false},
+		"bad address":  {"p812\nf23\nnlocalhost:20128\n", nil, false},
+		"other line":   {"p812\nf23\nwarning\n", nil, false},
+		"cut line":     {"p812\nf23\nn127.0.0.1:20128", nil, false},
+		"at the limit": {strings.Repeat("p812\n", maxOutput/5+1), nil, false},
+	} {
+		got, err := parseLsof(tc.out, "20128")
+		if (err == nil) != tc.ok || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+	if got, err := parseLsof("p1\nf2\nn*:20128\n", "2012"); err != nil || len(got) != 0 {
+		t.Errorf("a longer port must not match: %v, %v", got, err)
+	}
+}
+
+func TestProcListeners(t *testing.T) {
+	const header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	// 20128 is 4EA0 and 20129 is 4EA1. The words are little-endian, as on
+	// amd64 and arm64.
+	row := func(local, state string) string {
+		return "   0: " + local + " 00000000:0000 " + state + " 00000000:00000000 00:00000000 00000000  1000        0 41516 1 0000000000000000 100 0 0 10 0                     \n"
+	}
+	for name, tc := range map[string]struct {
+		tcp, tcp6 string
+		want      []netip.Addr
+		ok        bool
+	}{
+		"loopback, no tcp6": {header + row("0100007F:4EA0", "0A"), "", addrs("127.0.0.1"), true},
+		"wildcard":          {header + row("00000000:4EA0", "0A"), header, addrs("0.0.0.0"), true},
+		"LAN row":           {header + row("0100007F:4EA0", "0A") + row("0A0200C0:4EA0", "0A"), header, addrs("127.0.0.1", "192.0.2.10"), true},
+		"IPv6":              {header, header + row("00000000000000000000000001000000:4EA0", "0A") + row("0000000000000000FFFF00000100007F:4EA0", "0A") + row("00000000000000000000000000000000:4EA0", "0A"), addrs("::1", "127.0.0.1", "::"), true},
+		"not listening":     {header + row("0100007F:4EA0", "01") + row("00000000:4EA1", "0A"), header, nil, true},
+		"bad row":           {header + "   0: zz\n", header, nil, false},
+		"bad address":       {header + row("0100:4EA0", "0A"), header, nil, false},
+		"cut row":           {header + strings.TrimSpace(row("0100007F:4EA0", "0A")), header, nil, false},
+		"no header":         {row("0100007F:4EA0", "0A"), header, nil, false},
+		"bad tcp6":          {header + row("0100007F:4EA0", "0A"), "x\n", nil, false},
+	} {
+		dir := t.TempDir()
+		put(t, filepath.Join(dir, "tcp"), tc.tcp, 0600)
+		if tc.tcp6 != "" {
+			put(t, filepath.Join(dir, "tcp6"), tc.tcp6, 0600)
+		}
+		got, err := procListeners(dir, "20128")
+		if (err == nil) != tc.ok || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+	if _, err := procListeners(t.TempDir(), "20128"); err == nil {
+		t.Error("a missing tcp table must be an error")
+	}
+}
+
+// lsof exits 1 without output when nothing listens. Any other failure means
+// that the list is unknown.
+func TestReadListenersOnMac(t *testing.T) {
+	m := New(t.TempDir(), "darwin", true)
+	exit := func(code string) error { return osExec.Command("/bin/sh", "-c", "exit "+code).Run() }
+	for name, tc := range map[string]struct {
+		out string
+		err error
+		ok  bool
+	}{
+		"found":          {"p1\nf2\nn127.0.0.1:20128\n", nil, true},
+		"none":           {"", exit("1"), true},
+		"partial":        {"p1\nf2\nn127.0.0.1:20128\n", exit("1"), false},
+		"other exit":     {"", exit("2"), false},
+		"does not start": {"", errors.New("missing"), false},
+	} {
+		var argv string
+		m.run = func(_ context.Context, _ []string, bin string, args ...string) (string, error) {
+			argv = bin + " " + strings.Join(args, " ")
+			return tc.out, tc.err
+		}
+		if _, err := m.readListeners(t.Context(), "20128"); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+		if argv != "/usr/sbin/lsof -nP -a -iTCP:20128 -sTCP:LISTEN -Fn" {
+			t.Errorf("command: %s", argv)
+		}
+	}
+}
+
 // A setup that fails after it saved a new bind leaves the old process running.
 // The saved loopback address proves nothing until the service was loaded again.
 func TestPendingActivationLeavesBindUnproven(t *testing.T) {
@@ -476,6 +583,9 @@ func TestPendingActivationLeavesBindUnproven(t *testing.T) {
 	local := entry
 	local.URL = "http://127.0.0.1:20128/v1"
 	local.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
+	m.listeners = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
 	problem := func() string {
 		r, err := m.Status(ctx, "lab", local)
 		if err != nil || r.BindLoopback == nil || r.Service != "running" {

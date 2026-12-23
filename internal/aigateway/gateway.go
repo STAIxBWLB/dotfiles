@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	osExec "os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -68,6 +70,10 @@ type Report struct {
 	// pending is set when the last setup or install did not finish. The
 	// running process may then still have an earlier bind.
 	pending bool
+	// listeners are the addresses that listen on port. listenersRead is false
+	// when dot did not read them or could not.
+	listeners     []netip.Addr
+	listenersRead bool
 }
 
 type Manager struct {
@@ -81,10 +87,12 @@ type Manager struct {
 	serviceHome    func() (string, error)
 	healthClient   *http.Client
 	mgmtClient     *http.Client
+	// listeners returns the addresses with a listening TCP socket on a port.
+	listeners func(ctx context.Context, port string) ([]netip.Addr, error)
 }
 
 func New(home, platform string, explicitHome bool) *Manager {
-	return &Manager{
+	m := &Manager{
 		home: home, platform: platform,
 		tooling: aitooling.New(aitooling.Options{HomeDir: home, ExplicitHome: explicitHome}),
 		files:   exec.NewRunner(false, slog.New(slog.NewTextHandler(io.Discard, nil))),
@@ -92,6 +100,8 @@ func New(home, platform string, explicitHome bool) *Manager {
 		waitTimeout: 60 * time.Second, waitInterval: time.Second,
 		serviceHome: currentServiceHome, healthClient: healthHTTP,
 	}
+	m.listeners = m.readListeners
+	return m
 }
 
 func currentServiceHome() (string, error) {
@@ -139,10 +149,12 @@ func command(ctx context.Context, env []string, bin string, args ...string) (str
 	return out.String(), err
 }
 
+const maxOutput = 64 << 10
+
 type boundedOutput struct{ out *strings.Builder }
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
-	if limit := 64<<10 - b.out.Len(); limit > 0 {
+	if limit := maxOutput - b.out.Len(); limit > 0 {
 		b.out.Write(p[:min(len(p), limit)])
 	}
 	return len(p), nil
@@ -584,6 +596,11 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 			report.Service = "unavailable"
 		} else {
 			report.Service = m.serviceStatus(ctx)
+		}
+		// Only the bind check of a provider key needs the listeners.
+		if loopback && report.Service == "running" && slices.ContainsFunc(slices.Collect(maps.Values(entry.Providers)), func(p config.GatewayProvider) bool { return !p.Shared }) {
+			found, err := m.listeners(ctx, state.Port)
+			report.listeners, report.listenersRead = found, err == nil
 		}
 		// The origin is probed whatever the supervisor reports: a supervisor
 		// that cannot be queried says nothing about the gateway's health.

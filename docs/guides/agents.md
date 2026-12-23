@@ -753,6 +753,9 @@ dot ai gateway provider rotate claude-credits --gateway personal
   lead to another process on the same port. `dot ai gateway move` changes `url`
   together with the agent configs that use it. The enrolled service must also be
   running, because another process can answer on the port of a stopped one.
+  dot also reads which addresses listen on the enrolled port and refuses when
+  one is outside loopback or none is the saved address. A systemd drop-in or an
+  edited service file can cause that.
   After a setup or install that did not finish, rerun `dot ai gateway setup`
   first, because the old bind may still be in use. dot checks the bind again
   after it has read the key. While the key is sent and tested, dot refuses
