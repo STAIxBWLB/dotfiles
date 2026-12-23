@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A very long unknown key in comboDefaults is cut once and shown cut,
@@ -31,12 +32,18 @@ func TestComboFirstLongComboDefaultsKeyBounded(t *testing.T) {
 	}, nil, func(check, subject, detail string, fails bool) {
 		details = append(details, detail)
 	})
-	total := 0
+	total, named := 0, 0
 	for _, d := range details {
 		total += len(d)
+		if strings.Contains(d, "comboDefaults") {
+			named++
+		}
 		if strings.Contains(d, longKey) {
 			t.Fatalf("the long key is shown in full: %s", d)
 		}
+	}
+	if named == 0 {
+		t.Fatalf("no finding names comboDefaults: %v", details)
 	}
 	if total > 10000 {
 		t.Fatalf("the repeated reason is unbounded: %d bytes over %d findings", total, len(details))
@@ -97,6 +104,9 @@ func TestComboFirstNonASCIIKeyStaysValidUTF8(t *testing.T) {
 	for _, d := range reasons {
 		if !strings.Contains(d, "...") || strings.Contains(d, longKey) {
 			t.Fatalf("the non-ASCII key must be shown cut: %s", d)
+		}
+		if !utf8.ValidString(d) {
+			t.Fatalf("the cut left invalid UTF-8: %q", d)
 		}
 	}
 }
