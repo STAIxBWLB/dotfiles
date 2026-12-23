@@ -2,6 +2,32 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.103.0
+
+`dot ai models recommend` picks models for a task from the profiles you keep, and `dot ai models profiles set` changes a profile without editing files by hand.
+
+### New
+
+- `dot ai models recommend --task coding` lists the stored profiles that fit a task, best first, and says why the others were left out. Filter by gateway, locality, tool use, streaming, context size, input and output types, or measured speed. It exits 1 when no profile qualifies. It reads local records only and does not check whether a model is up now. (#746)
+- `dot ai models profiles set OLD-ID --new-id NEW-ID` stores a changed copy of a profile. You can replace its routes, set its role for a task (primary or fallback) or add a judgment with a reason. The original stays available and its aliases move to the copy. Add `--dry-run` to see the outcome first. (#735)
+- `dot ai eval select FILE` records which model you chose for each task in a scope, with your reason and the trial runs behind it. `dot ai eval decisions list` and `decisions show` print the current and earlier choices. A new decision replaces an earlier one without changing its record. Decisions stay on this machine and change no route, agent setting or running model. (#748)
+- List combos that must never use a cloud model under `onprem_combos` of a gateway in your config. `dot ai gateway combo set` and the replacement commands then refuse a change that adds a cloud model or a target they cannot confirm as local, and `dot ai gateway doctor` exits 1 when a listed combo already has one. Write each target as `<node ID>/<model>` with an ID from `dot ai gateway routes`; the shorter node prefix is refused because it can mean a cloud provider for some request types. Changes made in the OmniRoute dashboard are only found by `doctor`. Off until you list a combo. (#747)
+
+### Improved
+
+- `dot ai gateway routes` also shows a connection's latest scheduled health check when it ran after the last recorded test. (#744)
+- When `dot ai gateway node set-url` or `dot ai gateway replace-server --url` cannot retest a connection, it says why and how to retest it on that gateway. (#744)
+- `dot ai gateway doctor` names both releases when your gateway runs another OmniRoute release than the one `dot` knows the provider names of. It also shortens very long settings keys instead of repeating them for every combo. (#743)
+- `dot ai gateway doctor` no longer guesses which provider a combo's first step uses when a node prefix also begins model names in OmniRoute's own catalog. It reports the step as undetermined. (#747)
+- After a skipped connection test, `dot ai gateway routes` keeps showing the later health check, and the retest hint tells you to reuse the `--gateway`, `--config` and `--home` you gave. (#747)
+
+### Fixed
+
+- `dot ai gateway doctor` said nothing when a provider entry's name matched several API-key connections of the same provider, although `dot ai gateway provider rotate` refuses such a name. Doctor now reports it and says to rename one of them. (#745)
+- On macOS, `dot ai gateway install` finished an interrupted setup or install even when other users could read the gateway log. It now refuses with the same message as `dot ai gateway setup` and leaves the service as it was. (#745)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.102.0...v2.103.0
+
 ## v2.102.0
 
 `dot ai gateway doctor` finds gateway problems and names the next step, `dot ai gateway provider` adds cloud API keys to a gateway, and `dot ai eval` and `dot ai models profiles` keep your model test results and notes.
