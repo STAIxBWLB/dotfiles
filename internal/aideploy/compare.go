@@ -134,6 +134,8 @@ func targetCode(want []string, got aigateway.ObservedCombo) string {
 
 func (b binding) clientCode(c client, g config.GatewayConfig) string {
 	switch {
+	case b.Combo == "" && b.fallback:
+		return "no-fallback-order"
 	case c.unreadable:
 		return "config-unreadable"
 	case c.model == "":
@@ -142,8 +144,6 @@ func (b binding) clientCode(c client, g config.GatewayConfig) string {
 		return "other-gateway"
 	case c.model != b.model():
 		return "other-model"
-	case b.Combo == "" && b.fallback:
-		return "no-fallback-order"
 	}
 	return ""
 }
@@ -203,7 +203,7 @@ func (b binding) check(r *Report, g gatewayRead, clients map[string]client, entr
 	}
 }
 
-func (d deployment) unmanaged(gateways map[string]gatewayRead, clients map[string]client, entries map[string]config.GatewayConfig) []string {
+func (d deployment) unmanaged(choices []aidecisions.Choice, gateways map[string]gatewayRead, clients map[string]client, entries map[string]config.GatewayConfig) []string {
 	bound := map[string]bool{}
 	combos := map[[2]string]bool{}
 	selected := map[[2]string]bool{}
@@ -214,8 +214,12 @@ func (d deployment) unmanaged(gateways map[string]gatewayRead, clients map[strin
 		if b.Combo != "" {
 			combos[[2]string{b.Gateway, b.Combo}] = true
 		}
-		for _, m := range b.routes {
-			selected[[2]string{b.Gateway, m}] = true
+	}
+	for _, choice := range choices {
+		for _, sel := range append([]aidecisions.Selection{choice.Primary}, choice.Fallbacks...) {
+			for _, route := range sel.Routes {
+				selected[[2]string{route.Gateway, route.Model}] = true
+			}
 		}
 	}
 	names := map[string]bool{}
@@ -240,6 +244,35 @@ func (d deployment) unmanaged(gateways map[string]gatewayRead, clients map[strin
 	return append([]string{}, slices.Sorted(maps.Keys(names))...)
 }
 
+// Only selected profiles affect eligibility. Evidence and rejected
+// alternatives may be unavailable without invalidating the decision.
+func (s Store) decision(id string, observe bool) (aidecisions.Entry, error) {
+	report, err := (aidecisions.Store{Home: s.Home}).Show(id)
+	if err != nil {
+		return aidecisions.Entry{}, errors.New("cannot read decision. Check decisions list and the store permissions")
+	}
+	e := report.Decisions[0]
+	if observe {
+		return e, nil
+	}
+	if e.Historical || !e.Current {
+		return aidecisions.Entry{}, errors.New("decision is not current. Choose the current decision or use --observe")
+	}
+	selected := map[string]bool{}
+	for _, c := range e.Decision.Choices {
+		selected[c.Primary.Profile] = true
+		for _, f := range c.Fallbacks {
+			selected[f.Profile] = true
+		}
+	}
+	for _, ref := range e.References {
+		if ref.Type == "profile" && selected[ref.ID] && ref.Status != "current" {
+			return aidecisions.Entry{}, errors.New("selected profile is not current. Review decisions show or use --observe")
+		}
+	}
+	return e, nil
+}
+
 func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool) (out Report, err error) {
 	out = Report{Schema: "dot.ai.adoption/v1", DryRun: dryRun, Outcome: "refused", Unbound: []string{}, Unmanaged: []string{}}
 	defer func() {
@@ -253,7 +286,7 @@ func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool)
 		now = time.Now
 	}
 	start := now().UTC().Format(time.RFC3339Nano)
-	decision, err := (aidecisions.Store{Home: s.Home}).ForAdoption(id, observe)
+	decision, err := s.decision(id, observe)
 	if err != nil {
 		return out, err
 	}
@@ -286,7 +319,7 @@ func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool)
 		b.check(&out, g, clients, s.Gateways.Entries[b.Gateway])
 	}
 	receipt.Finished = now().UTC().Format(time.RFC3339Nano)
-	out.Unmanaged = d.unmanaged(reads, clients, s.Gateways.Entries)
+	out.Unmanaged = d.unmanaged(decision.Decision.Choices, reads, clients, s.Gateways.Entries)
 	receipt.Result = result(receipt.Checks)
 	if observe {
 		receipt.Kind = "observation"

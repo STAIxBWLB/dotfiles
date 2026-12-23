@@ -79,8 +79,10 @@ func TestUnmanaged(t *testing.T) {
 	d := deployment{Bindings: []binding{{Gateway: "g", routes: []string{"a"}, Combo: "fast", Clients: []string{"pi"}}}}
 	g := gatewayRead{Observation: aigateway.Observation{Combos: map[string]aigateway.ObservedCombo{"other": {Targets: []string{"a"}}, "fast": {Targets: []string{"a"}}}}}
 	const url = "https://example.invalid"
-	got := d.unmanaged(map[string]gatewayRead{"g": g}, map[string]client{"pi": {model: "a", url: url}, "qwen": {model: "fast", url: url}}, map[string]config.GatewayConfig{"g": {URL: url}})
-	if !slices.Equal(got, []string{"client qwen", "combo g other"}) {
+	choices := []aidecisions.Choice{{Primary: aidecisions.Selection{Routes: []aidecisions.Route{{Gateway: "g", Model: "a"}}}}, {Fallbacks: []aidecisions.Selection{{Routes: []aidecisions.Route{{Gateway: "g", Model: "unbound"}}}}}}
+	g.Combos["extra"] = aigateway.ObservedCombo{Targets: []string{"unbound"}}
+	got := d.unmanaged(choices, map[string]gatewayRead{"g": g}, map[string]client{"pi": {model: "a", url: url}, "qwen": {model: "fast", url: url}}, map[string]config.GatewayConfig{"g": {URL: url}})
+	if !slices.Equal(got, []string{"client qwen", "combo g extra", "combo g other"}) {
 		t.Fatal(got)
 	}
 }

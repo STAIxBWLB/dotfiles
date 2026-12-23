@@ -63,13 +63,7 @@ type lookup struct {
 
 func (s Store) lookup() lookup {
 	runs, err := aieval.NewStore(s.Home).AcceptedChecksums()
-	l := s.profileLookup()
-	l.runs, l.readable = runs, err == nil
-	return l
-}
-
-func (s Store) profileLookup() lookup {
-	l := lookup{replaced: map[string]bool{}}
+	l := lookup{runs: runs, readable: err == nil, replaced: map[string]bool{}}
 	ps, err := aiprofiles.NewCatalog(s.Home).List()
 	if err == nil {
 		l.profiles = map[string]aiprofiles.Profile{}
@@ -191,36 +185,4 @@ func (s Store) report(id string) (Report, error) {
 	}
 	slices.SortFunc(out.Decisions, func(a, b Entry) int { return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.ID, b.ID)) })
 	return out, nil
-}
-
-// ForAdoption checks only selected profiles. Rejected profiles and the
-// availability of trial evidence do not determine deployment eligibility.
-func (s Store) ForAdoption(id string, observe bool) (Entry, error) {
-	dir, err := aiprofiles.NewCatalog(s.Home).StateDir(false)
-	if err != nil {
-		return Entry{}, errors.New("cannot open decision store. Check permissions")
-	}
-	_, c, err := load(dir)
-	if err != nil {
-		return Entry{}, errors.New("cannot read decisions. Check decisions list and the store permissions")
-	}
-	r, ok := c.byID[id]
-	if !ok {
-		return Entry{}, errors.New("unknown decision. Use decisions list")
-	}
-	d := r.Decision
-	if !observe {
-		if *r.Historical || c.current[d.Scope] != id {
-			return Entry{}, errors.New("decision is not current. Choose the current decision or use --observe")
-		}
-		l := s.profileLookup()
-		for _, choice := range d.Choices {
-			for _, v := range choice.selections() {
-				if l.profileStatus(v.Profile, v.ProfileChecksum, false) != "current" {
-					return Entry{}, errors.New("selected profile is not current. Review decisions show or use --observe")
-				}
-			}
-		}
-	}
-	return Entry{ID: id, Checksum: r.Checksum, Decision: &d}, nil
 }
