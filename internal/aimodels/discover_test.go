@@ -2,6 +2,7 @@ package aimodels
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1785,5 +1786,38 @@ func TestDiscoverOpencodeMalformedConfigNamesFile(t *testing.T) {
 				t.Fatalf("want one error naming %s, got targets %#v, errors %v", path, targets, errs)
 			}
 		})
+	}
+}
+
+func TestDiscoveryAttribution(t *testing.T) {
+	home := t.TempDir()
+	shared := t.TempDir()
+	writeFixture(t, filepath.Join(shared, "settings.json"), "{")
+	writeFixture(t, filepath.Join(shared, "config.toml"), "[")
+	writeFixture(t, filepath.Join(shared, "opencode.json"), "{")
+	vars := []string{"QWEN_HOME", "PI_CODING_AGENT_DIR", "JCODE_HOME", "OPENCODE_CONFIG_DIR"}
+	for _, dir := range []string{shared, "relative"} {
+		_, errs := Discover(home, func(key string) string {
+			if key == "XDG_CONFIG_HOME" {
+				return ""
+			}
+			return dir
+		})
+		if len(errs) != 4 {
+			t.Fatalf("expected four errors, got %v", errs)
+		}
+		for i, name := range []string{"qwen", "pi", "jcode", "opencode"} {
+			err := errs[i]
+			cause := errors.Unwrap(err)
+			if cause == nil || cause.Error() != err.Error() {
+				t.Errorf("%s: message or cause lost", name)
+			}
+			if dir == "relative" && !strings.Contains(err.Error(), vars[i]) {
+				t.Errorf("missing override for %s", name)
+			}
+			if got := reflect.ValueOf(err); got.Kind() != reflect.Pointer || got.Elem().Type().Name() != "DiscoveryError" || got.Elem().FieldByName("Agent").String() != name {
+				t.Errorf("missing attribution for %s", name)
+			}
+		}
 	}
 }
