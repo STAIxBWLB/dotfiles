@@ -658,9 +658,11 @@ connections with an admin-scoped token. OmniRoute saves each result. A
 failure can start a routing cooldown, and a pass can clear it. A scope
 refusal fails the check. A response that OmniRoute's test format does not
 define is reported as an unknown outcome. Check status for the same gateway
-before retrying a test with an unknown outcome. A combo whose first target
-has a connection without a settled result is reported as not established,
-unless a stored failure already fails it.
+before retrying a test with an unknown outcome. Any failing connection
+decides the combo, whether the failure is from a fresh test or stored. A
+combo whose first target has a connection without a settled result is
+reported as not established. A skipped test ignores that connection's stored
+status.
 
 ### Inspect and change routes
 
