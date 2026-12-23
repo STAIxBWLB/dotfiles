@@ -106,6 +106,9 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 		return remote
 	case r.BindLoopback == nil:
 		return "dot could not read the bind address, because the gateway is not enrolled as a service on this machine"
+	case r.pending:
+		// The saved address is already the new one, but the process may not be.
+		return "the last gateway setup or install did not finish, so the running service may still use an earlier bind address. Rerun dot ai gateway setup"
 	case r.Service != "running":
 		// Another process may hold the port of a service that is not running.
 		return "the service enrolled on this machine is not shown as running (state " + r.Service + "), so another process may answer at its address. Start it with dot ai gateway start"
@@ -228,6 +231,24 @@ func checkProviderBind(t Target, p config.GatewayProvider, name string, status f
 	return nil
 }
 
+// holdProviderBind keeps gateway setup and install out until release is called,
+// and checks the bind again: reading the key can wait for a person, and the
+// listener can change in that time. A shared entry accepts any bind.
+func (m *Manager) holdProviderBind(ctx context.Context, t Target, p config.GatewayProvider, name string, status func() (Report, error)) (func(), error) {
+	if p.Shared {
+		return func() {}, nil
+	}
+	release, err := m.acquireChange(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkProviderBind(t, p, name, status); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
 // ProviderAdd registers a configured provider. The key goes only into the
 // body of the create request. See checkProviderBind for status.
 func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status func() (Report, error), dryRun bool) (WriteResult, error) {
@@ -262,6 +283,11 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if err != nil {
 		return res, err
 	}
+	release, err := m.holdProviderBind(ctx, t, p, name, status)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	same := providerRows(before, p.Provider)
 	if res.Snapshot, err = m.snapshot(t, res.Change, map[string]any{"connections": providerMetadata(same)}); err != nil {
 		return res, err
@@ -329,6 +355,11 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	if err != nil {
 		return res, err
 	}
+	release, err := m.holdProviderBind(ctx, t, p, name, status)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	if res.Snapshot, err = m.snapshotProvider(ctx, t, res.Change, row); err != nil {
 		return res, err
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
+	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
 )
 
 const creditError = "Upstream reports the credit balance is too low for this key"
@@ -26,6 +27,7 @@ func providerFixture(t *testing.T, conns string) (routeFixture, func() (Report, 
 	put(t, filepath.Join(f.dir, "settings.json"), `{"modalityBridgeVisionEnabled":false,"modalityBridgeAudioEnabled":false}`, 0600)
 	put(t, filepath.Join(f.home, "key"), providerSecret+"\n", 0600)
 	f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
+	f.m.acquire = func(context.Context, resourceguard.Options) (func(), error) { return func() {}, nil }
 	loopback := true
 	u, err := url.Parse(f.t.Entry.URL)
 	if err != nil {
@@ -273,6 +275,7 @@ func TestProviderBindProblem(t *testing.T) {
 		{local, Report{Listen: "0.0.0.0", BindLoopback: &no, Service: "running"}, "bound to 0.0.0.0"},
 		{local, Report{BindLoopback: &no, Service: "running"}, "empty or cannot be parsed"},
 		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
+		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running", pending: true}, "did not finish"},
 		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "stopped"}, "not shown as running (state stopped)"},
 		{local, Report{Listen: "0.0.0.0", BindLoopback: &no, port: "20128", Service: "stopped"}, "not shown as running (state stopped)"},
 		{config.GatewayConfig{URL: "http://[::1]:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
@@ -293,6 +296,47 @@ func TestProviderBindProblem(t *testing.T) {
 
 // The saved listener of a stopped service proves nothing about the process
 // that now answers on its port.
+// Reading the key can wait for a person. A setup in that time may move the
+// listener, so the bind is checked again under the lock setup takes.
+func TestProviderWritesRecheckBindUnderLock(t *testing.T) {
+	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
+	for name, start := range map[string]string{"add": `[]`, "rotate": conns} {
+		t.Run(name, func(t *testing.T) {
+			f, loopback := providerFixture(t, start)
+			change := f.m.ProviderAdd
+			if name == "rotate" {
+				change = f.m.ProviderRotate
+			}
+			outside, reads, held, locked := false, 0, false, 0
+			f.m.acquire = func(context.Context, resourceguard.Options) (func(), error) {
+				held = true
+				locked++
+				return func() { held = false }, nil
+			}
+			moved := func() (Report, error) {
+				if reads++; reads == 1 {
+					return loopback()
+				}
+				if !held {
+					t.Error("the second check must hold the lifecycle lock")
+				}
+				return Report{Listen: "0.0.0.0", BindLoopback: &outside, Service: "running"}, nil
+			}
+			_, err := change(t.Context(), f.t, "credits", moved, false)
+			if log := f.requests(t); err == nil || !strings.Contains(err.Error(), "bound to 0.0.0.0") || strings.Contains(log, "POST") || strings.Contains(log, "PATCH") {
+				t.Fatalf("a bind that moved must stop the write: %v", err)
+			}
+			if held || locked != 1 {
+				t.Fatalf("the lock must be released: held %v, taken %d times", held, locked)
+			}
+			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: true}}
+			if _, err := change(t.Context(), f.t, "credits", moved, false); err != nil || locked != 1 {
+				t.Fatalf("a shared entry needs no lock: %v", err)
+			}
+		})
+	}
+}
+
 func TestProviderBindNeedsRunningService(t *testing.T) {
 	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
 	f, _ := providerFixture(t, conns)

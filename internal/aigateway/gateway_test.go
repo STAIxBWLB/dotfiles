@@ -109,10 +109,10 @@ esac
 echo "systemctl $*" >> "$HOME/calls"
 test "$1" = --user || exit 2
 case "$2" in
-daemon-reload) ;;
+daemon-reload) test ! -f "$HOME/reload-fails" || exit 4 ;;
 enable)
   test "$3 $4" = "--now dot-omniroute.service" || exit 8
-  grep -q 'OMNIROUTE_SERVER_HOST=192.0.2.10' "$HOME/.config/systemd/user/dot-omniroute.service" || exit 3
+  grep -Eq 'OMNIROUTE_SERVER_HOST=(192.0.2.10|127.0.0.1)' "$HOME/.config/systemd/user/dot-omniroute.service" || exit 3
   touch "$HOME/running"
   ;;
 restart)
@@ -410,6 +410,82 @@ func TestFailedUpgradeReconcilesInstalledPin(t *testing.T) {
 				t.Fatalf("completed recovery should be idempotent: %+v, %v", result, err)
 			}
 		})
+	}
+}
+
+// A setup that fails after it saved a new bind leaves the old process running.
+// The saved loopback address proves nothing until the service was loaded again.
+func TestPendingActivationLeavesBindUnproven(t *testing.T) {
+	m, entry, calls := fixture(t, "linux")
+	ctx := t.Context()
+	if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err != nil {
+		t.Fatal(err)
+	}
+	local := entry
+	local.URL = "http://127.0.0.1:20128/v1"
+	local.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
+	problem := func() string {
+		r, err := m.Status(ctx, "lab", local)
+		if err != nil || r.BindLoopback == nil || r.Service != "running" {
+			t.Fatalf("status: %+v, %v", r, err)
+		}
+		return providerBindProblem(local, r)
+	}
+	toggle := filepath.Join(m.home, "reload-fails")
+	put(t, toggle, "", 0600)
+	if _, err := m.Setup(ctx, "lab", local, "127.0.0.1", false); err == nil {
+		t.Fatal("setup must fail with the reload")
+	}
+	if got := problem(); !strings.Contains(got, "did not finish") {
+		t.Fatalf("a pending setup must leave the bind unproven: %q", got)
+	}
+	status := func() (Report, error) { return m.Status(ctx, "lab", local) }
+	target := Target{Name: "lab", Entry: local}
+	for _, change := range []func(context.Context, Target, string, func() (Report, error), bool) (WriteResult, error){m.ProviderAdd, m.ProviderRotate} {
+		if _, err := change(ctx, target, "credits", status, false); err == nil || !strings.Contains(err.Error(), "did not finish") {
+			t.Errorf("add and rotate must refuse before the key is read: %v", err)
+		}
+	}
+	// A restart alone runs the unit that is still loaded.
+	if err := m.Control(ctx, "lab", "restart"); err != nil {
+		t.Fatal(err)
+	}
+	if got := problem(); !strings.Contains(got, "did not finish") {
+		t.Fatalf("a restart must not settle a pending setup: %q", got)
+	}
+	if err := os.Remove(toggle); err != nil {
+		t.Fatal(err)
+	}
+	put(t, calls, "", 0600)
+	if _, err := m.Install(ctx, "lab", local, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if trace := load(t, calls); !strings.Contains(trace, "daemon-reload") || !strings.Contains(trace, "--user restart") {
+		t.Fatalf("install must load the service file again: %s", trace)
+	}
+	if got := problem(); got != "" {
+		t.Fatalf("a finished install must prove the bind: %q", got)
+	}
+}
+
+// The service file is written before the new bind is saved, so a setup that
+// stops there must not leave the old bind looking proven.
+func TestSetupMarksBindPendingBeforeServiceFile(t *testing.T) {
+	m, entry, _ := fixture(t, "linux")
+	ctx := t.Context()
+	if _, err := m.Setup(ctx, "lab", entry, "127.0.0.1", false); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(m.serviceFile())
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	if _, err := m.Setup(ctx, "lab", entry, "192.0.2.10", false); err == nil {
+		t.Skip("this account can write to a read-only directory")
+	}
+	if state, err := m.readState(); err != nil || !state.InstallPending || state.Listen != "127.0.0.1" {
+		t.Fatalf("the saved bind must be marked pending: %+v, %v", state, err)
 	}
 }
 

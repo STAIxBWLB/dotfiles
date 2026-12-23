@@ -63,6 +63,9 @@ type Report struct {
 	// port is the enrolled port. With Listen it says which listener
 	// BindLoopback describes.
 	port string
+	// pending is set when the last setup or install did not finish. The
+	// running process may then still have an earlier bind.
+	pending bool
 }
 
 type Manager struct {
@@ -312,6 +315,14 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	if err != nil {
 		return "", err
 	}
+	// The service file changes before the saved bind does. Mark the saved bind
+	// unproven first, so a stop in between cannot leave the two silently apart.
+	if prior.RunsHere {
+		backupState.InstallPending = true
+		if err := m.writeServiceState(backupState); err != nil {
+			return installed.Detail, err
+		}
+	}
 	if err := m.renderService(binary.Path, next); err != nil {
 		return installed.Detail, err
 	}
@@ -348,7 +359,8 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 		return aitooling.ItemResult{}, err
 	}
 	state := check.state
-	reconcile := state.RunsHere && (check.changing || state.InstallPending)
+	pending := state.InstallPending
+	reconcile := state.RunsHere && (check.changing || pending)
 	if reconcile {
 		if err := m.checkServiceHome(); err != nil {
 			return aitooling.ItemResult{}, err
@@ -361,7 +373,13 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 	if err != nil || !reconcile {
 		return result, err
 	}
-	err = m.changeService(ctx, "restart")
+	if pending {
+		// The service file or the loaded service may differ from the saved
+		// state, and a restart alone would keep what is loaded.
+		err = m.reapply(ctx, state)
+	} else {
+		err = m.changeService(ctx, "restart")
+	}
 	if err == nil {
 		err = m.waitHealthy(ctx, entry, state)
 	}
@@ -370,6 +388,18 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 		result.Status = "reconciled"
 	}
 	return result, m.recordEvent(ctx, state, "install", err)
+}
+
+// reapply writes the service file from the saved state and loads it again.
+func (m *Manager) reapply(ctx context.Context, state hostState) error {
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return err
+	}
+	if err := m.renderService(binary.Path, state); err != nil {
+		return err
+	}
+	return m.activate(ctx)
 }
 
 type installCheck struct {
@@ -499,7 +529,7 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 		report.VersionStatus = "mismatch"
 	}
 	if state.RunsHere && state.Gateway == name {
-		report.RunsHere, report.Listen, report.port = true, state.Listen, state.Port
+		report.RunsHere, report.Listen, report.port, report.pending = true, state.Listen, state.Port, state.InstallPending
 		listen, _ := netip.ParseAddr(state.Listen)
 		loopback := listen.IsLoopback()
 		report.BindLoopback = &loopback

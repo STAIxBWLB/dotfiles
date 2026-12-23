@@ -742,6 +742,9 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   loopback. The port and address in `url` must be the enrolled ones, and
   `localhost` counts for a loopback bind. The enrolled service must also be
   running, because another process can answer on the port of a stopped one.
+  After a setup or install that did not finish, rerun `dot ai gateway setup`
+  first, because the old bind may still be in use. dot checks the bind again
+  after it has read the key, and setup and install wait until the key is sent.
   Set `shared: true` on the entry only if every client of that gateway may
   spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one
