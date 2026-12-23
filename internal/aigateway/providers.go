@@ -546,21 +546,33 @@ func (s removalStep) mixed(id string) bool {
 
 // The gateway prunes by ID alone, even if every other ID is already
 // dead. Only the connection inventory tells us whether a step has a choice.
-func survivingIDs(rows []map[string]any, deleted string) map[string]bool {
-	live := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		if key := str(row, "id"); key != deleted {
-			live[key] = true
+// Pass only rows for the deleted provider. A missing map entry cannot
+// serve the step. A present entry is true for active and false for unknown.
+func survivingIDs(peers []map[string]any, deleted string) map[string]bool {
+	live := make(map[string]bool, len(peers))
+	for _, row := range peers {
+		active, known := row["isActive"].(bool)
+		if key := str(row, "id"); key != deleted && (active || !known) {
+			live[key] = active
 		}
 	}
 	return live
 }
 
 func (s removalStep) status(live map[string]bool) string {
+	unknown := false
 	for _, id := range s.Allowed {
-		if live[id] && (s.Pin == "" || s.Pin == id) {
+		if s.Pin != "" && s.Pin != id {
+			continue
+		}
+		active, listed := live[id]
+		if active {
 			return "The step is left with another connection in its list"
 		}
+		unknown = unknown || listed
+	}
+	if unknown {
+		return "dot cannot tell whether the step still has a usable connection"
 	}
 	return "The step is without a usable connection"
 }
@@ -682,7 +694,7 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	priorities, changes := removalPriorities(before, id)
 	path := "/api/providers/" + url.PathEscape(id)
 	res.Plan = append([]string{"DELETE " + path}, changes...)
-	live := survivingIDs(rows, id)
+	live := survivingIDs(before, id)
 	prune := map[removalPosition]bool{}
 	for _, step := range steps {
 		if step.Endpoint == "chat" && step.mixed(id) {
@@ -749,7 +761,7 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	if err != nil {
 		return res, fmt.Errorf("the connection is gone but dot could not read combos: %w. Check the OmniRoute dashboard. Snapshot %s", err, res.Snapshot)
 	}
-	live = survivingIDs(after, id)
+	live = survivingIDs(peers, id)
 	var failed []string
 	for _, step := range remaining {
 		if step.Endpoint == "chat" && prune[removalPosition{step.ComboID, step.Index}] {

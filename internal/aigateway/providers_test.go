@@ -1275,7 +1275,7 @@ func fakeDeleteProvider(rows, combos []any, id string) []any {
 }
 
 const removeTarget = `{"id":"a","name":"credits","provider":"anthropic","authType":"apikey","priority":1,"apiKey":"fake-private","lastError":"private gateway failure"}`
-const removeRows = `[` + removeTarget + `,{"id":"b","name":"older","provider":"anthropic","priority":5,"updatedAt":"2026-01-01","apiKey":"fake-masked","group":"lab","maxConcurrent":4,"proxyEnabled":false,"perKeyProxyEnabled":true,"providerSpecificData":{"x":"private-value"}},{"id":"c","name":"newer","provider":"anthropic","priority":5,"updatedAt":"2026-01-02"},{"id":"d","name":"other","provider":"openai","priority":8}]`
+const removeRows = `[` + removeTarget + `,{"id":"b","name":"older","provider":"anthropic","isActive":true,"priority":5,"updatedAt":"2026-01-01","apiKey":"fake-masked","group":"lab","maxConcurrent":4,"proxyEnabled":false,"perKeyProxyEnabled":true,"providerSpecificData":{"x":"private-value"}},{"id":"c","name":"newer","provider":"anthropic","priority":5,"updatedAt":"2026-01-02"},{"id":"d","name":"other","provider":"openai","priority":8}]`
 const removeCombos = `[{"id":"x","name":"coding","models":[{"id":"mixed","model":"anthropic/m","allowedConnectionIds":["a","b"]},{"id":"sole","allowedConnectionIds":["a"]},{"id":"pinned","connectionId":"a"}],"routes":{"chat":{"models":[{"id":"mirror","connectionId":"a"}]},"embeddings":{"models":[{"id":"both","allowedConnectionIds":["a","b"]},{"id":"only","allowedConnectionIds":["a"]}]}}}]`
 
 func TestProviderRemovePlan(t *testing.T) {

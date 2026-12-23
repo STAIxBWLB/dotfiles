@@ -499,7 +499,7 @@ func TestAIGatewayProviderRemoveCleanup(t *testing.T) {
 func TestAIGatewayProviderRemoveRoute(t *testing.T) {
 	home := t.TempDir()
 	g := newProviderGateway(t, home, "")
-	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}, {"id": "b", "name": "peer", "provider": "openai", "authType": "apikey", "priority": 1}}
+	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}, {"id": "b", "name": "peer", "provider": "openai", "isActive": true, "authType": "apikey", "priority": 1}}
 	if err := json.Unmarshal([]byte(`[{"id":"x","name":"coding","models":[],"routes":{"embeddings":{"models":[{"id":"both","allowedConnectionIds":["a","b"]},{"id":"only","allowedConnectionIds":["a"]}]},"chat":{"models":[{"id":"mirror","connectionId":"a"}]}}}]`), &g.combos); err != nil {
 		t.Fatal(err)
 	}
