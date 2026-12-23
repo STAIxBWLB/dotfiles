@@ -127,6 +127,7 @@ func TestReplyWithTwoMeaningsIsInvalid(t *testing.T) {
 		"usage":            {`{"prompt_tokens":`, `{"prompt_tokens":-1,"prompt_tokens":`},
 		"unread, nested":   {`{"model"`, `{"x":[{"y":1,"y":2}],"model"`},
 		"two choices":      {`"choices":[`, `"choices":[{"index":1},`},
+		"two, one index":   {`"choices":[`, `"choices":[{"index":0},`},
 		"not repeated":     {`{"model"`, `{"x":[{"y":1},{"y":2}],"model"`},
 		"another bad name": {`{"model"`, `{"model":"other","model"`},
 	} {
