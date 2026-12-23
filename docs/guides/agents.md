@@ -870,7 +870,11 @@ the environment at send time and goes only into the `Authorization` header;
 it is never written to the plan, journal, store, or output. `dot ai eval
 status` lists in-flight and interrupted runs from their journals; an
 interrupted run is finished without sending anything by `run PLAN-FILE
---close`. Warm cache trials and load cases are not supported yet. A
+--close`, with the plan file that started it. Until then `import` refuses
+another run under its ID. The `config` values of a trial are what the
+operator declares about the deployment: `dot` records them and does not
+verify them. Requests carry no temperature, so the server's default applies
+and results can differ between servers for that reason alone. Warm cache trials and load cases are not supported yet. A
 synthetic trial ships in `docs/examples/ai-eval/trial-cold.json`.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; a quarantined or unknown ID is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.

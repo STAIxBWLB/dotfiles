@@ -47,6 +47,50 @@ func goldenEvalPlanFixture(t *testing.T) (home, root string) {
 	return home, root
 }
 
+// goldenEvalSendFixture plans two cases against a local server: one passes with
+// cached tokens and one fails.
+func goldenEvalSendFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalTrialFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"golden/model","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"hello"}}],"usage":{"prompt_tokens":5,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	trial := strings.Replace(goldenTrialJSON, "http://127.0.0.1:9/v1", srv.URL+"/v1", 1)
+	trial = strings.Replace(trial, `"cases": [`, `"cases": [
+    {"id": "other", "kind": "service", "check": "text", "category": "text", "prompt": "Say bye", "expect_contains": ["bye"]},`, 1)
+	writeCLITestFile(t, root, trial)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json"); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
+// goldenEvalJournalFixture leaves the journal of a trial whose process is gone.
+func goldenEvalJournalFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalPlanFixture(t)
+	plan, err := aieval.ReadPlan(root + "-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"plan_id": plan.Trial.ID, "checksum": plan.Checksum, "harness_version": plan.Harness,
+		"started_at": "2026-12-23T00:00:00Z", "cases": []any{}, "finished_ids": []string{}, "plan": plan,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".local/share/dotfiles/ai/eval/journal")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, plan.Trial.ID+".json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
 func TestAIEvalPlanStatusAndPreviewSendNothing(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

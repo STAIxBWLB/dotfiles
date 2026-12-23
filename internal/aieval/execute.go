@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -43,36 +44,24 @@ func (e *executor) baseRequest(tc TrialCase, stream bool) chatRequest {
 	}
 }
 
-func (e *executor) checkIdentity(out *replyOutcome) bool {
-	// A reply reporting no model is unknown; one outside accept_served
-	// is not accepted. Both stop the trial. On a gateway route, a
-	// present X-Omniroute-Model header is checked the same way.
+// checkIdentity judges every model name a reply reported, also when the reply
+// failed in another way: a reply from another model must end the trial. On a
+// gateway route the X-Omniroute-Model header counts too.
+func (e *executor) checkIdentity(out *replyOutcome) {
+	for _, name := range append([]string{out.gatewayModel}, out.models...) {
+		if name != "" && !slices.Contains(e.plan.Trial.AcceptServed, name) {
+			out.status, out.failureType, out.stop = "error", "served-not-accepted", true
+			return
+		}
+	}
 	if out.status == "error" {
-		return false
+		return
 	}
-	for _, name := range []string{out.model, out.gatewayModel} {
-		if name == "" {
-			continue
-		}
-		accepted := false
-		for _, want := range e.plan.Trial.AcceptServed {
-			if want == name {
-				accepted = true
-			}
-		}
-		if !accepted {
-			out.status, out.failureType = "error", "served-not-accepted"
-			return true
-		}
+	if len(out.models) == 0 && out.gatewayModel == "" {
+		out.status, out.failureType, out.stop = "error", "served-unknown", true
+		return
 	}
-	if out.model == "" && out.gatewayModel == "" {
-		out.status, out.failureType = "error", "served-unknown"
-		return true
-	}
-	if out.model != "" {
-		e.servedModels = append(e.servedModels, out.model)
-	}
-	return false
+	e.servedModels = append(e.servedModels, out.models...)
 }
 
 func (e *executor) runTextLike(ctx context.Context, tc TrialCase, stream bool) (Case, bool) {
@@ -81,10 +70,7 @@ func (e *executor) runTextLike(ctx context.Context, tc TrialCase, stream bool) (
 		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
 	}
 	if out.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), false
-	}
-	if bad := e.checkIdentity(&out); bad {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), true
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), out.stop
 	}
 	if containsAll(out.content, tc.ExpectContains) {
 		out.status = "pass"
@@ -104,10 +90,7 @@ func (e *executor) runStructured(ctx context.Context, tc TrialCase) (Case, bool)
 		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
 	}
 	if out.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), false
-	}
-	if bad := e.checkIdentity(&out); bad {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), true
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), out.stop
 	}
 	trimmed := strings.TrimSpace(out.content)
 	if !json.Valid([]byte(trimmed)) {
@@ -128,7 +111,7 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 	req := e.baseRequest(tc, false)
 	req.Tools = []toolSpec{{
 		Type:     "function",
-		Function: toolFunction{Name: tc.Tool.Name, Description: tc.Tool.Description, Parameters: tc.Tool.Parameters},
+		Function: toolFunction{Name: tc.Tool.Name, Description: tc.Tool.Description, Parameters: canonicalRaw(tc.Tool.Parameters)},
 	}}
 	req.ToolChoice = map[string]any{"type": "function", "function": map[string]any{"name": tc.Tool.Name}}
 	first, err := e.request(ctx, req, false)
@@ -136,18 +119,25 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
 	}
 	if first.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
-	}
-	if bad := e.checkIdentity(&first); bad {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), true
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), first.stop
 	}
 	if len(first.toolCalls) != 1 || first.toolCalls[0].Function.Name != tc.Tool.Name ||
 		!jsonEqual(json.RawMessage(first.toolCalls[0].Function.Arguments), tc.ExpectArgs) {
 		first.status = "fail"
 		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
 	}
-	// Second request: dot plays the tool host and reports the result.
 	call := first.toolCalls[0]
+	if call.ID == "" || e.key != "" && strings.Contains(call.ID, e.key) {
+		// The follow-up needs the ID, and an echoed key must not go into a
+		// request body.
+		first.status, first.failureType = "error", "invalid-reply"
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
+	}
+	// Second request: dot plays the tool host and reports the result.
+	// The ID is the only part taken from the reply; the call itself is the
+	// one the trial expects, which the reply was just found equal to.
+	call.Type = "function"
+	call.Function = functionCall{Name: tc.Tool.Name, Arguments: string(canonicalRaw(tc.ExpectArgs))}
 	follow := chatRequest{
 		Model: e.plan.Trial.Model,
 		Messages: []chatMessage{
@@ -164,11 +154,7 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
 	}
 	if second.status == "error" {
-		second.status = "error"
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), false
-	}
-	if bad := e.checkIdentity(&second); bad {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), true
+		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), second.stop
 	}
 	if containsAll(second.content, tc.ExpectContains) {
 		first.status, second.status = "pass", "pass"
@@ -180,6 +166,16 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(second.content)}
 	}
 	return c, false
+}
+
+// canonicalRaw gives the form the plan checksum covers, so one checksum stands
+// for one request body.
+func canonicalRaw(raw json.RawMessage) json.RawMessage {
+	data, err := CanonicalJSON(raw, false)
+	if err != nil {
+		return raw
+	}
+	return data
 }
 
 var fillerWords = []string{
@@ -226,10 +222,7 @@ func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, bool) 
 		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
 	}
 	if out.status == "error" {
-		return e.caseResult(tc, []string{prompt}, []replyOutcome{out}), false
-	}
-	if bad := e.checkIdentity(&out); bad {
-		return e.caseResult(tc, []string{prompt}, []replyOutcome{out}), true
+		return e.caseResult(tc, []string{prompt}, []replyOutcome{out}), out.stop
 	}
 	if containsAll(out.content, tc.ExpectContains) {
 		out.status = "pass"
@@ -244,7 +237,7 @@ func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, bool) 
 }
 
 // runSummary prints a one-line outcome for a stored run after a run.
-func (s Store) runSummary(id string) (RunSummary, error) {
+func (s Store) runSummary(id string, cachedCases map[string]bool) (RunSummary, error) {
 	runs, err := s.Show(id, false)
 	if err != nil || len(runs) == 0 {
 		return RunSummary{}, errors.New("cannot read the stored run summary")
@@ -254,7 +247,7 @@ func (s Store) runSummary(id string) (RunSummary, error) {
 	var cached []string
 	for _, c := range r.Cases {
 		counts[c.Status]++
-		if c.CachedTokens != nil && *c.CachedTokens > 0 {
+		if cachedCases[c.ID] && c.Status != "missing" {
 			cached = append(cached, c.ID)
 		}
 	}

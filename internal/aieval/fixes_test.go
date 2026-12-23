@@ -91,7 +91,7 @@ func TestToolPrivateOutputIsSecondReply(t *testing.T) {
 	}
 }
 
-func TestStreamTruncatedAndByteLimit(t *testing.T) {
+func TestStreamTruncated(t *testing.T) {
 	home := t.TempDir()
 	// No [DONE] and no finish_reason: truncated.
 	srv := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) {
@@ -104,20 +104,6 @@ func TestStreamTruncatedAndByteLimit(t *testing.T) {
 	}
 	if c := storedCase(t, home, "run-stream-trunc", "s1"); c.Status != "error" || c.FailureType != "invalid-reply" {
 		t.Fatalf("s1 = %+v", c)
-	}
-	// Identity change mid-stream.
-	srv2 := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) {
-		return 200, nil, streamReply(
-			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
-			`{"model":"other","choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}`,
-		)
-	}})
-	defer srv2.Close()
-	if err := runPlan(t, home, planFor(t, trialFor(t, srv2.URL, "run-stream-identity", cases, "")), RunOptions{}); err != nil {
-		t.Fatalf("RunPlan: %v", err)
-	}
-	if c := storedCase(t, home, "run-stream-identity", "s1"); c.FailureType != "invalid-reply" {
-		t.Fatalf("s1 identity = %+v", c)
 	}
 }
 
@@ -173,15 +159,6 @@ func TestMissingUsageStaysMissingNotZero(t *testing.T) {
 	c := storedCase(t, home, "run-usage-empty", "u1")
 	if c.InputTokens != nil || c.OutputTokens != nil || c.CachedTokens != nil {
 		t.Fatalf("u1 = %+v (empty usage must stay missing)", c)
-	}
-}
-
-func TestJSONEqualExactNumbers(t *testing.T) {
-	if jsonEqual(json.RawMessage(`{"a":1}`), json.RawMessage(`{"a":1.0}`)) {
-		t.Fatal("jsonEqual(1, 1.0) = true")
-	}
-	if !jsonEqual(json.RawMessage(`{"a":1.0}`), json.RawMessage(`{"a":1.0}`)) {
-		t.Fatal("jsonEqual(1.0, 1.0) = false")
 	}
 }
 

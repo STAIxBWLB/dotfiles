@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +36,43 @@ func (s Store) journalPath(id string) string {
 
 func (s Store) runLockDir(id string) string {
 	return filepath.Join(s.dir, journalDir, "."+id+".lock")
+}
+
+// journaledIDs lists the run IDs that have a journal, except owner.
+func (s Store) journaledIDs(owner string) (map[string]bool, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dir, journalDir))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, errors.New("cannot list evaluation journals. Check the evaluation store permissions")
+	}
+	ids := make(map[string]bool)
+	for _, entry := range entries {
+		if id, ok := strings.CutSuffix(entry.Name(), ".json"); ok && validID.MatchString(id) && id != owner {
+			ids[id] = true
+		}
+	}
+	return ids, nil
+}
+
+// reserve writes the first journal of a run. The store lock keeps an import
+// from taking the ID between the check and the write.
+func (s Store) reserve(state journalState) error {
+	release, err := s.lockForTrial()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.refuseDuplicate(state.PlanID); err != nil {
+		return err
+	}
+	return s.writeJournal(state)
+}
+
+// removeJournal ends a run that is already stored.
+func (s Store) removeJournal(id string) error {
+	if err := os.Remove(s.journalPath(id)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("run %s is stored, but its journal could not be removed. Check the permissions of the evaluation store, then run dot ai eval run PLAN-FILE --close", id)
+	}
+	return nil
 }
 
 // RefuseDuplicate refuses a run ID that is already stored or journaled.
@@ -76,22 +112,21 @@ func (s Store) checkPlanGateway(plan Plan, resolve func(name string) (string, er
 	return nil
 }
 
-func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) error {
+// runTrial runs the cases and stores the run. stored reports whether the store
+// holds this run, also when a later step failed.
+func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bool, err error) {
 	id := plan.Trial.ID
 	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
-		return err
+		return false, err
 	}
 	release, err := fileutil.AcquirePIDLock(s.runLockDir(id), fileutil.LockOptions{Label: "another trial with this run id is running"})
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
-			return fmt.Errorf("run %s is already running. Wait for it to finish or use a new trial id", id)
+			return false, fmt.Errorf("run %s is already running. Wait for it to finish or use a new trial id", id)
 		}
-		return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
+		return false, errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
 	}
 	defer release()
-	if err := s.refuseDuplicate(id); err != nil {
-		return err
-	}
 	state := journalState{
 		PlanID:      id,
 		Checksum:    plan.Checksum,
@@ -100,46 +135,41 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) error {
 		KeepPrivate: ex.keepPrivate,
 		Plan:        plan,
 	}
-	if err := s.writeJournal(state); err != nil {
-		return err
+	if err := s.reserve(state); err != nil {
+		return false, err
 	}
 	cases := make([]Case, 0, len(plan.Trial.Cases))
-	stopEarly := false
+	stop := false
 	for _, tc := range plan.Trial.Cases {
-		if stopEarly || ctx.Err() != nil {
-			cases = append(cases, Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"})
-			state.FinishedIDs = append(state.FinishedIDs, tc.ID)
+		if stop || ctx.Err() != nil {
+			cases = append(cases, missingCase(tc))
 			continue
 		}
+		served := len(ex.servedModels)
 		result, identityBad := ex.executeCase(ctx, tc)
-		if ctx.Err() != nil && result.Status != "" && result.Status != "missing" {
-			// The case's request was cut short by cancellation: it has
-			// no result, so store it missing instead of the partial
-			// error outcome the executor returned.
-			result = Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"}
+		if ctx.Err() != nil && (result.FailureType == "timeout" || result.FailureType == "connection") {
+			// The interrupt or the total timeout cut this case short, so it
+			// has no result. A case that finished before keeps its own.
+			result = missingCase(tc)
+			ex.servedModels = ex.servedModels[:served]
 		}
+		stop = identityBad
 		cases = append(cases, result)
 		state.Cases = append(state.Cases, result)
 		state.FinishedIDs = append(state.FinishedIDs, tc.ID)
 		state.Served = append([]string(nil), ex.servedModels...)
 		if err := s.writeJournal(state); err != nil {
-			return err
-		}
-		if identityBad || ctx.Err() != nil {
-			stopEarly = true
+			return false, err
 		}
 	}
-	run := buildRun(plan, state, cases)
-	if err := s.storeRun(plan, run); err != nil {
-		return err
+	if err := s.storeRun(plan, buildRun(plan, state, cases)); err != nil {
+		return false, err
 	}
-	if err := os.Remove(s.journalPath(id)); err != nil && !os.IsNotExist(err) {
-		return errors.New("cannot remove the evaluation journal after storing the run")
-	}
-	// A stop or a timeout still stores the run; the caller decides the
-	// exit code from the missing-case count.
-	_ = stopEarly
-	return nil
+	return true, s.removeJournal(id)
+}
+
+func missingCase(tc TrialCase) Case {
+	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"}
 }
 
 func buildRun(plan Plan, state journalState, cases []Case) Run {
@@ -258,11 +288,22 @@ func (s Store) storeRun(plan Plan, run Run) error {
 	if err := tmp.Close(); err != nil {
 		return errors.New("cannot stage the finished run for import")
 	}
-	summary, err := s.Import([]string{tmpPath}, false)
-	if err != nil || len(summary.Files) != 1 || summary.Files[0].Outcome != "applied" {
-		return errors.New("cannot store the finished run. Check dot ai eval status and retry")
+	summary, err := s.importFiles([]string{tmpPath}, false, run.ID)
+	reason := "the store did not accept it"
+	if len(summary.Files) == 1 {
+		file := summary.Files[0]
+		// A quarantined record is not the stored run of this trial.
+		if err == nil && len(file.Runs) == 1 && file.Runs[0].Outcome != "quarantined" {
+			return nil
+		}
+		if file.Reason != "" {
+			reason = file.Reason
+		}
 	}
-	return nil
+	if err != nil && !errors.Is(err, ErrFilesRefused) {
+		reason = err.Error()
+	}
+	return fmt.Errorf("run %s was not stored: %s. Its journal is kept. Fix the cause and run dot ai eval run PLAN-FILE --close", run.ID, strings.TrimSuffix(reason, "."))
 }
 
 type StatusEntry struct {
@@ -334,6 +375,13 @@ func lockHeld(dir string) bool {
 // checksum, only the journal is removed.
 func (s Store) CloseRun(plan Plan) error {
 	id := plan.Trial.ID
+	if err := s.checkHome(); err != nil {
+		return err
+	}
+	none := fmt.Errorf("no journal for run %s. Nothing to close", id)
+	if _, err := os.Stat(s.journalPath(id)); os.IsNotExist(err) {
+		return none
+	}
 	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
 		return err
 	}
@@ -347,28 +395,17 @@ func (s Store) CloseRun(plan Plan) error {
 	defer release()
 	data, err := os.ReadFile(s.journalPath(id))
 	if os.IsNotExist(err) {
-		return fmt.Errorf("no journal for run %s. Nothing to close", id)
+		return none
 	}
 	if err != nil {
 		return errors.New("cannot read the evaluation journal. Check the evaluation store permissions")
 	}
 	var state journalState
-	if json.Unmarshal(data, &state) != nil || state.Checksum != plan.Checksum {
-		return errors.New("journal does not match the plan. Run dot ai eval plan again and close with the new plan")
+	if json.Unmarshal(data, &state) != nil {
+		return fmt.Errorf("the journal of run %s is not readable JSON. Restore %s from a copy, or move it aside to give up its results", id, s.journalPath(id))
 	}
-	loaded, err := s.load()
-	if err != nil {
-		return err
-	}
-	if existing, ok := loaded.accepted[id]; ok && existing.Checksum == state.Checksum {
-		if err := os.Remove(s.journalPath(id)); err != nil && !os.IsNotExist(err) {
-			return errors.New("cannot remove the evaluation journal after closing the run")
-		}
-		return nil
-	}
-	finished := make(map[string]bool, len(state.FinishedIDs))
-	for _, fid := range state.FinishedIDs {
-		finished[fid] = true
+	if state.Checksum != plan.Checksum {
+		return fmt.Errorf("the journal of run %s belongs to another plan file. Close it with the plan file that started it, which has checksum %s. A new plan cannot close it", id, state.Checksum)
 	}
 	byID := make(map[string]Case, len(state.Cases))
 	for _, c := range state.Cases {
@@ -376,19 +413,15 @@ func (s Store) CloseRun(plan Plan) error {
 	}
 	cases := make([]Case, 0, len(plan.Trial.Cases))
 	for _, tc := range plan.Trial.Cases {
-		if finished[tc.ID] && byID[tc.ID].Status != "" {
-			cases = append(cases, byID[tc.ID])
-		} else {
-			cases = append(cases, Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"})
+		c, finished := byID[tc.ID]
+		if !finished {
+			c = missingCase(tc)
 		}
+		cases = append(cases, c)
 	}
+	// If the store already holds this run, importing it again changes nothing.
 	if err := s.storeRun(plan, buildRun(plan, state, cases)); err != nil {
 		return err
 	}
-	if err := os.Remove(s.journalPath(id)); err != nil && !os.IsNotExist(err) {
-		return errors.New("cannot remove the evaluation journal after closing the run")
-	}
-	return nil
+	return s.removeJournal(id)
 }
-
-var _ io.Writer

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,8 +135,8 @@ type replyOutcome struct {
 	status       string // pass, fail, or error
 	failureType  string
 	finishReason string
-	model        string // served model reported by the reply, if any
-	gatewayModel string // X-Omniroute-Model header on a gateway route
+	models       []string // distinct served models the reply reported
+	gatewayModel string   // X-Omniroute-Model header on a gateway route
 	content      string
 	toolCalls    []toolCallOut
 	inputTokens  *int64
@@ -143,6 +145,11 @@ type replyOutcome struct {
 	cached       *int64
 	firstOutput  *decimal
 	wallSeconds  decimal
+	// stop reports a served identity the trial does not accept, or none.
+	// The trial must send nothing more.
+	stop bool
+	// badUsage reports a negative token count.
+	badUsage bool
 }
 
 type executor struct {
@@ -155,6 +162,9 @@ type executor struct {
 	started      time.Time
 	totalCtx     context.Context
 	servedModels []string
+	// cachedCases names the cases in which a reply reported cached tokens,
+	// also when the stored total is missing.
+	cachedCases map[string]bool
 }
 
 // CheckPlanEligible runs the read-only eligibility checks shared by
@@ -208,22 +218,27 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 		plan:        plan,
 		keepPrivate: opts.KeepPrivate,
 		started:     time.Now().UTC(),
+		cachedCases: map[string]bool{},
 		totalCtx:    totalCtx,
 	}
-	trialErr := store.runTrial(totalCtx, plan, ex)
-	summary, err := store.runSummary(plan.Trial.ID)
-	if err != nil {
-		if trialErr != nil {
-			return trialErr
-		}
-		return err
+	stored, trialErr := store.runTrial(totalCtx, plan, ex)
+	if !stored {
+		// The store may hold nothing, or another run, under this ID.
+		return trialErr
 	}
-	if printErr := printRunSummary(opts.Out, opts.JSON, summary); printErr != nil {
-		return printErr
+	summary, err := store.runSummary(plan.Trial.ID, ex.cachedCases)
+	if err != nil {
+		return errors.Join(trialErr, err)
+	}
+	if err := printRunSummary(opts.Out, opts.JSON, summary); err != nil {
+		return errors.Join(trialErr, err)
 	}
 	// Exit 0 when every case has a result and the run is stored; failed
 	// cases still count as results.
-	if trialErr != nil || summary.Counts["missing"] > 0 {
+	if trialErr != nil {
+		return trialErr
+	}
+	if summary.Counts["missing"] > 0 {
 		return errors.New("trial incomplete: some cases have no result. The run is stored; check dot ai eval show")
 	}
 	return nil
@@ -294,30 +309,78 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (r
 	if e.plan.Route == "gateway" {
 		out.gatewayModel = resp.Header.Get("X-Omniroute-Model")
 	}
+	capped := &cappedReader{r: resp.Body, left: maxReplyBytes}
 	if stream {
-		return e.readStream(resp, start, out)
+		readStream(capped, start, &out)
+	} else {
+		readReply(capped, &out)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))
 	out.wallSeconds = decimal(time.Since(start).Seconds())
-	if err != nil {
-		if isTimeoutErr(err) {
-			out.status, out.failureType = "error", "timeout"
-		} else {
-			out.status, out.failureType = "error", "connection"
-		}
-		return out, nil
+	if out.badUsage {
+		out.inputTokens, out.outputTokens, out.reasoning, out.cached = nil, nil, nil, nil
+		out.status, out.failureType = "error", "invalid-reply"
 	}
-	if len(data) > maxReplyBytes {
-		out.status, out.failureType = "error", "reply-too-large"
-		return out, nil
+	e.checkIdentity(&out)
+	return out, nil
+}
+
+var errReplyTooLarge = errors.New("reply exceeds the size limit")
+
+// cappedReader fails when the reply holds more than left bytes, line endings
+// included.
+type cappedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		var extra [1]byte
+		n, err := c.r.Read(extra[:])
+		if n > 0 {
+			return 0, errReplyTooLarge
+		}
+		return 0, err
+	}
+	n, err := c.r.Read(p[:min(int64(len(p)), c.left)])
+	c.left -= int64(n)
+	return n, err
+}
+
+// failRead classifies an error met while the reply was read.
+func (out *replyOutcome) failRead(err error) {
+	out.status = "error"
+	switch {
+	case errors.Is(err, errReplyTooLarge):
+		out.failureType = "reply-too-large"
+	case isTimeoutErr(err):
+		out.failureType = "timeout"
+	default:
+		out.failureType = "connection"
+	}
+}
+
+func (out *replyOutcome) addModel(name string) {
+	if name != "" && !slices.Contains(out.models, name) {
+		out.models = append(out.models, name)
+	}
+}
+
+func readReply(body io.Reader, out *replyOutcome) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		out.failRead(err)
+		return
 	}
 	var reply chatReply
-	if json.Unmarshal(data, &reply) != nil || len(reply.Choices) == 0 {
+	err = json.Unmarshal(data, &reply)
+	// A reply that breaks elsewhere may still name another model.
+	out.addModel(reply.Model)
+	if err != nil || len(reply.Choices) == 0 {
 		out.status, out.failureType = "error", "invalid-reply"
-		return out, nil
+		return
 	}
 	out.finishReason = reply.Choices[0].FinishReason
-	out.model = reply.Model
 	out.content = reply.Choices[0].Message.Content
 	for _, call := range reply.Choices[0].Message.ToolCalls {
 		out.toolCalls = append(out.toolCalls, toolCallOut{
@@ -325,12 +388,26 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (r
 			Function: functionCall{Name: call.Function.Name, Arguments: call.Function.Arguments},
 		})
 	}
-	applyUsage(&out, reply.Usage)
-	return out, nil
+	applyUsage(out, reply.Usage)
 }
 
 func applyUsage(out *replyOutcome, u *chatReplyUsage) {
 	if u == nil {
+		return
+	}
+	// A negative count is impossible, so none of the reply's counts is kept.
+	for _, v := range []*int64{u.PromptTokens, u.CompletionTokens, u.TotalTokens} {
+		if v != nil && *v < 0 {
+			out.badUsage = true
+		}
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil && *u.PromptTokensDetails.CachedTokens < 0 {
+		out.badUsage = true
+	}
+	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil && *u.CompletionTokensDetails.ReasoningTokens < 0 {
+		out.badUsage = true
+	}
+	if out.badUsage {
 		return
 	}
 	if u.PromptTokens != nil {
@@ -347,100 +424,71 @@ func applyUsage(out *replyOutcome, u *chatReplyUsage) {
 	}
 }
 
-func (e *executor) readStream(resp *http.Response, start time.Time, out replyOutcome) (replyOutcome, error) {
+// readStream reads server-sent events as they arrive, so the first output is
+// timed when it comes in and not when the reply is complete.
+func readStream(body io.Reader, start time.Time, out *replyOutcome) {
+	invalid := func() { out.status, out.failureType = "error", "invalid-reply" }
 	tools := map[int]*toolCallOut{}
 	var content strings.Builder
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64<<10), maxReplyBytes)
-	seenFirst, sawDone := false, false
-	total := 0
-	for scanner.Scan() {
-		line := scanner.Text()
-		total += len(line) + 1
-		if total > maxReplyBytes {
-			out.wallSeconds = decimal(time.Since(start).Seconds())
-			out.status, out.failureType = "error", "reply-too-large"
-			return out, nil
+	lines := bufio.NewReader(body)
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			out.failRead(err)
+			return
 		}
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-		if payload == "[DONE]" {
-			sawDone = true
+		data, isData := strings.CutPrefix(strings.TrimSpace(line), "data:")
+		data = strings.TrimSpace(data)
+		if isData && data == "[DONE]" {
 			break
 		}
-		var chunk streamChunk
-		if json.Unmarshal([]byte(payload), &chunk) != nil {
-			out.wallSeconds = decimal(time.Since(start).Seconds())
-			out.status, out.failureType = "error", "invalid-reply"
-			return out, nil
+		if isData {
+			var chunk streamChunk
+			decodeErr := json.Unmarshal([]byte(data), &chunk)
+			out.addModel(chunk.Model)
+			if decodeErr != nil {
+				invalid()
+				return
+			}
+			applyUsage(out, chunk.Usage)
+			for _, choice := range chunk.Choices {
+				if choice.FinishReason != "" {
+					out.finishReason = choice.FinishReason
+				}
+				d := choice.Delta
+				if out.firstOutput == nil && (d.Content != "" || d.Reasoning != "" || len(d.ToolCalls) > 0) {
+					out.firstOutput = ptrDecimal(decimal(time.Since(start).Seconds()))
+				}
+				content.WriteString(d.Content)
+				for _, call := range d.ToolCalls {
+					entry, ok := tools[call.Index]
+					if !ok {
+						entry = &toolCallOut{Type: "function"}
+						tools[call.Index] = entry
+					}
+					if call.ID != "" {
+						entry.ID = call.ID
+					}
+					if call.Function.Name != "" {
+						entry.Function.Name = call.Function.Name
+					}
+					entry.Function.Arguments += call.Function.Arguments
+				}
+			}
 		}
-		if chunk.Model != "" {
-			if out.model == "" {
-				out.model = chunk.Model
-			} else if out.model != chunk.Model {
-				out.wallSeconds = decimal(time.Since(start).Seconds())
-				out.status, out.failureType = "error", "invalid-reply"
-				return out, nil
-			}
-		}
-		if chunk.Usage != nil {
-			applyUsage(&out, chunk.Usage)
-		}
-		for _, choice := range chunk.Choices {
-			if choice.FinishReason != "" {
-				out.finishReason = choice.FinishReason
-			}
-			d := choice.Delta
-			if d.Content != "" || d.Reasoning != "" || len(d.ToolCalls) > 0 {
-				if !seenFirst {
-					seenFirst = true
-					fo := decimal(time.Since(start).Seconds())
-					out.firstOutput = &fo
-				}
-			}
-			content.WriteString(d.Content)
-			for _, call := range d.ToolCalls {
-				entry, ok := tools[call.Index]
-				if !ok {
-					entry = &toolCallOut{Type: "function"}
-					tools[call.Index] = entry
-				}
-				if call.ID != "" {
-					entry.ID = call.ID
-				}
-				if call.Function.Name != "" {
-					entry.Function.Name = call.Function.Name
-				}
-				entry.Function.Arguments += call.Function.Arguments
-			}
+		if err != nil {
+			invalid() // The end marker is missing.
+			return
 		}
 	}
-	out.wallSeconds = decimal(time.Since(start).Seconds())
-	if err := scanner.Err(); err != nil {
-		if isTimeoutErr(err) {
-			out.status, out.failureType = "error", "timeout"
-		} else {
-			out.status, out.failureType = "error", "connection"
-		}
-		return out, nil
-	}
-	if !sawDone || out.finishReason == "" {
-		out.status, out.failureType = "error", "invalid-reply"
-		return out, nil
+	if out.finishReason == "" {
+		invalid()
+		return
 	}
 	out.content = content.String()
-	indices := make([]int, 0, len(tools))
-	for i := range tools {
-		indices = append(indices, i)
-	}
-	sort.Ints(indices)
-	for _, i := range indices {
+	for _, i := range slices.Sorted(maps.Keys(tools)) {
 		out.toolCalls = append(out.toolCalls, *tools[i])
 	}
-	return out, nil
 }
 
 func isTimeoutErr(err error) bool {
@@ -480,24 +528,27 @@ func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcom
 		if c.Status == "" {
 			c.Status = "pass"
 		}
+		// A total is stored only when both replies report the count.
 		sumInt := func(f func(replyOutcome) *int64) *int64 {
-			var total int64
-			seen := false
-			for _, o := range outs {
-				if v := f(o); v != nil {
-					total += *v
-					seen = true
-				}
-			}
-			if !seen {
+			a, b := f(outs[0]), f(outs[1])
+			if a == nil || b == nil {
 				return nil
 			}
-			return &total
+			if *a > math.MaxInt64-*b {
+				c.Status, c.FailureType = "error", "invalid-reply"
+				return nil
+			}
+			return ptrInt64(*a + *b)
 		}
 		c.InputTokens = sumInt(func(o replyOutcome) *int64 { return o.inputTokens })
 		c.OutputTokens = sumInt(func(o replyOutcome) *int64 { return o.outputTokens })
 		c.ReasoningTokens = sumInt(func(o replyOutcome) *int64 { return o.reasoning })
 		c.CachedTokens = sumInt(func(o replyOutcome) *int64 { return o.cached })
+	}
+	for _, o := range outs {
+		if o.cached != nil && *o.cached > 0 && e.cachedCases != nil {
+			e.cachedCases[tc.ID] = true
+		}
 	}
 	if e.keepPrivate && len(prompts) > 0 {
 		c.Private = &Private{Prompt: e.redact(prompts[len(prompts)-1])}
@@ -535,18 +586,65 @@ func containsAll(text string, needles []string) bool {
 	return true
 }
 
+// jsonEqual compares two JSON documents. Key order and the way a number is
+// written do not count; a repeated key or anything after the document does.
 func jsonEqual(a, b json.RawMessage) bool {
-	dec := func(raw json.RawMessage) (any, error) {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		var v any
-		err := d.Decode(&v)
-		return v, err
+	av, okA := comparableJSON(a)
+	bv, okB := comparableJSON(b)
+	return okA && okB && reflect.DeepEqual(av, bv)
+}
+
+func comparableJSON(raw json.RawMessage) (any, bool) {
+	if !json.Valid(raw) || repeatedKey(raw) {
+		return nil, false
 	}
-	av, errA := dec(a)
-	bv, errB := dec(b)
-	if errA != nil || errB != nil {
-		return false
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if d.Decode(&v) != nil {
+		return nil, false
 	}
-	return reflect.DeepEqual(av, bv)
+	return exactNumbers(v), true
+}
+
+func exactNumbers(v any) any {
+	switch v := v.(type) {
+	case json.Number:
+		return exactNumber(v.String())
+	case []any:
+		for i := range v {
+			v[i] = exactNumbers(v[i])
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = exactNumbers(v[k])
+		}
+	}
+	return v
+}
+
+// exactNumber gives equal JSON numbers one spelling: significant digits and a
+// power of ten. It moves digits only and never expands an exponent, so a reply
+// cannot make it build a huge number.
+func exactNumber(text string) json.Number {
+	mantissa, exponent, _ := strings.Cut(strings.ToLower(text), "e")
+	sign := ""
+	if rest, negative := strings.CutPrefix(mantissa, "-"); negative {
+		sign, mantissa = "-", rest
+	}
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "0"
+	}
+	power := int64(0)
+	if exponent != "" {
+		var err error
+		if power, err = strconv.ParseInt(exponent, 10, 32); err != nil {
+			return json.Number(text) // Equal only to the same text.
+		}
+	}
+	short := strings.TrimRight(digits, "0")
+	power += int64(len(digits)-len(short)) - int64(len(fraction))
+	return json.Number(sign + short + "e" + strconv.FormatInt(power, 10))
 }

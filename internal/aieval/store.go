@@ -41,6 +41,9 @@ type StoredRun struct {
 type records struct {
 	accepted    map[string]StoredRun
 	quarantined map[string]StoredRun
+	// reserved holds the IDs of trials that have a journal. Only the trial
+	// itself may store a run under such an ID.
+	reserved map[string]bool
 }
 
 func (r records) set(quarantined bool) map[string]StoredRun {
@@ -66,7 +69,7 @@ func (s Store) load() (records, error) {
 		return records{}, err
 	}
 	quarantined, err := s.loadSet(true)
-	return records{accepted, quarantined}, err
+	return records{accepted: accepted, quarantined: quarantined}, err
 }
 
 func (s Store) loadSet(quarantined bool) (map[string]StoredRun, error) {
@@ -153,6 +156,20 @@ func (s Store) makePrivateDir(path string) error {
 	return s.checkStoreDir(path)
 }
 
+var errStoreLocked = errors.New("another evaluation import is running. Retry when it finishes")
+
+// lockForTrial waits for the store. A trial shares it with imports and with
+// other trials, and must not lose its result to a lock held for a moment.
+func (s Store) lockForTrial() (func(), error) {
+	const wait, step = 30 * time.Second, 20 * time.Millisecond
+	for deadline := time.Now().Add(wait); ; time.Sleep(step) {
+		release, err := s.lock()
+		if !errors.Is(err, errStoreLocked) || time.Now().After(deadline) {
+			return release, err
+		}
+	}
+}
+
 func (s Store) lock() (func(), error) {
 	if err := s.makePrivateDir(s.dir); err != nil {
 		return nil, err
@@ -161,7 +178,7 @@ func (s Store) lock() (func(), error) {
 	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: "another evaluation import is running"})
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
-			return nil, errors.New("another evaluation import is running. Retry when it finishes")
+			return nil, errStoreLocked
 		}
 		return nil, errors.New("cannot lock the evaluation store. Check its permissions and retry")
 	}
@@ -217,6 +234,12 @@ type pendingRecord struct {
 var ErrFilesRefused = errors.New("one or more evaluation files were refused. Check the import summary and retry the refused files")
 
 func (s Store) Import(paths []string, dryRun bool) (ImportSummary, error) {
+	return s.importFiles(paths, dryRun, "")
+}
+
+// importFiles is Import with the ID of the trial that is storing its own run,
+// or "".
+func (s Store) importFiles(paths []string, dryRun bool, owner string) (ImportSummary, error) {
 	summary := ImportSummary{Schema: "dot.ai.eval.import/v1", DryRun: dryRun, Files: []FileOutcome{}}
 	if err := s.checkHome(); err != nil {
 		return summary, err
@@ -244,11 +267,15 @@ func (s Store) Import(paths []string, dryRun bool) (ImportSummary, error) {
 		}
 		if loaded == nil {
 			if !dryRun {
-				release, err = s.lock()
+				if release, err = s.lock(); owner != "" && errors.Is(err, errStoreLocked) {
+					release, err = s.lockForTrial()
+				}
 			}
 			if err == nil {
 				var initial records
-				initial, err = s.load()
+				if initial, err = s.load(); err == nil {
+					initial.reserved, err = s.journaledIDs(owner)
+				}
 				loaded = &initial
 			}
 			if err != nil {
@@ -365,6 +392,9 @@ func (r records) classify(run Run, provenance Provenance) (*pendingRecord, strin
 		return r.quarantine(run, reasons)
 	}
 	existing, found := r.accepted[run.ID]
+	if !found && r.reserved[run.ID] {
+		return nil, "", "", fmt.Errorf("run ID %s belongs to a trial that is not finished. Wait for it or close it with dot ai eval run PLAN-FILE --close, or import the run under a new ID", run.ID)
+	}
 	if !found {
 		run.Checksum, run.PrivateChecksum = public, private
 		return &pendingRecord{record: StoredRun{Run: run}}, "stored", "", nil

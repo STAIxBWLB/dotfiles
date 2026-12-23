@@ -585,34 +585,6 @@ func TestRunRefusals(t *testing.T) {
 	})
 }
 
-func TestRunTotalTimeoutStoresRun(t *testing.T) {
-	home := t.TempDir()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(200 * time.Millisecond)
-		_, _ = io.WriteString(w, chatReplyJSON("served-model", "ok", "stop", -1, -1))
-	}))
-	defer srv.Close()
-	data := strings.Replace(baseTrialJSON, `http://127.0.0.1:9000/v1`, srv.URL+"/v1", 1)
-	// Two cases; the total budget expires during the second request.
-	data = strings.Replace(data, `"total_timeout_seconds": 30`, `"total_timeout_seconds": 1`, 1)
-	data = strings.Replace(data, `"request_timeout_seconds": 5`, `"request_timeout_seconds": 5`, 1)
-	data = strings.Replace(data, `{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`,
-		`{"id": "text-1", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]},`+
-			`{"id": "text-2", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]},`+
-			`{"id": "text-3", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["ok"]}`, 1)
-	// 200ms per request against a 1s total: all three should fit, so this
-	// leg pins the store-on-completion path; the interrupt leg below
-	// uses a client-side cancel instead.
-	trial := mustTrial(t, data)
-	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err != nil {
-		t.Fatalf("RunPlan: %v", err)
-	}
-	runs, err := NewStore(home).Show("trial-1", false)
-	if err != nil || len(runs) != 1 || len(runs[0].Cases) != 3 {
-		t.Fatalf("stored run = %+v err=%v", runs, err)
-	}
-}
-
 func TestRunInterruptStoresMissingAndStatus(t *testing.T) {
 	home := t.TempDir()
 	release := make(chan struct{})

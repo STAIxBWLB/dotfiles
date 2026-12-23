@@ -255,8 +255,12 @@ func CheckJSON(raw json.RawMessage, schema reflect.Type, noun, schemaName string
 		}
 	case reflect.Slice:
 		if schema.Elem().Kind() == reflect.Uint8 {
-			// json.RawMessage: any JSON value is structurally valid;
-			// the field's own validation decides what it may hold.
+			// json.RawMessage: the field's own validation decides what it
+			// may hold. Repeated keys are refused here, because a checksum
+			// over the decoded value would not show them.
+			if repeatedKey(raw) {
+				return errors.New("duplicate " + noun + " JSON field in a free-form value. Give each field one value")
+			}
 			return nil
 		}
 		var list []json.RawMessage
@@ -270,6 +274,45 @@ func CheckJSON(raw json.RawMessage, schema reflect.Type, noun, schemaName string
 		}
 	}
 	return nil
+}
+
+// repeatedKey reports whether an object at any depth of a valid JSON value
+// names one key twice.
+func repeatedKey(raw json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	type level struct {
+		keys   map[string]bool // nil for an array
+		wanted bool            // the next token of an object is a key
+	}
+	var open []level
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return false // io.EOF: the caller has already checked the syntax.
+		}
+		top := len(open) - 1
+		if key, ok := token.(string); ok && top >= 0 && open[top].keys != nil && open[top].wanted {
+			if open[top].keys[key] {
+				return true
+			}
+			open[top].keys[key], open[top].wanted = true, false
+			continue
+		}
+		switch token {
+		case json.Delim('{'):
+			open = append(open, level{map[string]bool{}, true})
+			continue
+		case json.Delim('['):
+			open = append(open, level{})
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			open = open[:top]
+		}
+		if len(open) > 0 {
+			open[len(open)-1].wanted = true
+		}
+	}
 }
 
 func indirectType(t reflect.Type) reflect.Type {

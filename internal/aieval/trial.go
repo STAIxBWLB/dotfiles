@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -147,11 +150,11 @@ func (t Trial) validate() error {
 	if t.Seed != nil && *t.Seed < 0 {
 		return errors.New("trial seed must be a non-negative integer")
 	}
-	if t.RequestTimeoutSecs == nil || *t.RequestTimeoutSecs <= 0 {
-		return errors.New("trial request_timeout_seconds must be a positive integer")
+	if t.RequestTimeoutSecs == nil || *t.RequestTimeoutSecs <= 0 || *t.RequestTimeoutSecs > maxTimeoutSecs {
+		return errors.New("trial request_timeout_seconds must be a positive integer within the representable duration range")
 	}
-	if t.TotalTimeoutSecs == nil || *t.TotalTimeoutSecs <= 0 {
-		return errors.New("trial total_timeout_seconds must be a positive integer")
+	if t.TotalTimeoutSecs == nil || *t.TotalTimeoutSecs <= 0 || *t.TotalTimeoutSecs > maxTimeoutSecs {
+		return errors.New("trial total_timeout_seconds must be a positive integer within the representable duration range")
 	}
 	if err := t.Endpoint.validate(); err != nil {
 		return err
@@ -161,6 +164,9 @@ func (t Trial) validate() error {
 	}
 	if len(t.Cases) == 0 {
 		return errors.New("trial cases must contain at least one case")
+	}
+	if *t.MaxOutputTokens > int64(math.MaxInt64)/int64(t.Requests()) {
+		return errors.New("trial max_output_tokens is too large for the request count. Reduce max_output_tokens or the number of cases")
 	}
 	seen := make(map[string]bool, len(t.Cases))
 	for _, c := range t.Cases {
@@ -218,8 +224,8 @@ func (c TrialCase) validate() error {
 		if c.Prompt == "" {
 			return errors.New("prompt is required for this case kind")
 		}
-		if len(c.ExpectContains) == 0 {
-			return errors.New("expect_contains must name at least one string for this case kind")
+		if err := validExpectContains(c.ExpectContains); err != nil {
+			return err
 		}
 	case "structured":
 		if c.Prompt == "" {
@@ -234,8 +240,11 @@ func (c TrialCase) validate() error {
 		}
 	case "tool":
 		if c.Prompt == "" || c.Tool == nil || c.Tool.Name == "" || len(c.Tool.Parameters) == 0 ||
-			len(c.ExpectArgs) == 0 || c.ToolResult == "" || len(c.ExpectContains) == 0 {
+			len(c.ExpectArgs) == 0 || c.ToolResult == "" {
 			return errors.New("tool cases need prompt, tool with name and parameters, expect_arguments, tool_result and expect_contains")
+		}
+		if err := validExpectContains(c.ExpectContains); err != nil {
+			return err
 		}
 		var params, args map[string]any
 		if json.Unmarshal(c.Tool.Parameters, &params) != nil || params == nil ||
@@ -244,16 +253,64 @@ func (c TrialCase) validate() error {
 		}
 	case "retrieval":
 		if c.Question == "" || c.Needle == "" || c.FillerWords == nil || *c.FillerWords < 0 || *c.FillerWords > maxRetrievalFillerWords ||
-			c.DepthPercent == nil || *c.DepthPercent < 0 || *c.DepthPercent > 100 || len(c.ExpectContains) == 0 {
+			c.DepthPercent == nil || *c.DepthPercent < 0 || *c.DepthPercent > 100 {
 			return errors.New("retrieval cases need question, needle, filler_words from 0 to 100000, depth_percent from 0 to 100 and expect_contains")
+		}
+		if err := validExpectContains(c.ExpectContains); err != nil {
+			return err
 		}
 	default:
 		return errors.New("invalid case check. Use text, stream, structured, tool or retrieval")
+	}
+	return c.unusedField()
+}
+
+// unusedField refuses a field that the case's check ignores. Without this a
+// trial would seem to test something it does not.
+func (c TrialCase) unusedField() error {
+	const tool, retrieval = "tool", "retrieval"
+	given := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
+	for _, f := range []struct {
+		name   string
+		set    bool
+		checks []string
+	}{
+		{"prompt", c.Prompt != "", []string{"text", "stream", "structured", tool}},
+		{"expect_contains", len(c.ExpectContains) > 0, []string{"text", "stream", tool, retrieval}},
+		{"expect_json", given(c.ExpectJSON), []string{"structured"}},
+		{"tool", c.Tool != nil, []string{tool}},
+		{"expect_arguments", given(c.ExpectArgs), []string{tool}},
+		{"tool_result", c.ToolResult != "", []string{tool}},
+		{"question", c.Question != "", []string{retrieval}},
+		{"needle", c.Needle != "", []string{retrieval}},
+		{"filler_words", c.FillerWords != nil, []string{retrieval}},
+		{"depth_percent", c.DepthPercent != nil, []string{retrieval}},
+	} {
+		if f.set && !slices.Contains(f.checks, c.Check) {
+			return fmt.Errorf("field %s does not apply to check %s. Remove it or use another check", f.name, c.Check)
+		}
 	}
 	return nil
 }
 
 const maxRetrievalFillerWords = 100000
+
+// maxTimeoutSecs bounds timeout values to the range a time.Duration
+// (int64 nanoseconds) can represent, so a huge positive value cannot
+// overflow into an immediately expired deadline.
+const maxTimeoutSecs = int64(math.MaxInt64 / time.Second)
+
+func validExpectContains(list []string) error {
+	if len(list) == 0 {
+		return errors.New("expect_contains must name at least one string for this case kind")
+	}
+	for _, entry := range list {
+		if entry == "" {
+			return errors.New("expect_contains must not contain empty or null entries")
+		}
+	}
+	return nil
+}
 
 // ResolveTrial binds a validated trial to a concrete inference URL.
 // The gateways settings come from the caller's config; the CLI resolves
@@ -297,6 +354,9 @@ func (t Trial) Requests() int {
 // TokenBudget is the largest number of output tokens the trial's requests
 // may produce in total.
 func (t Trial) TokenBudget() int64 {
+	if t.MaxOutputTokens == nil || *t.MaxOutputTokens > int64(math.MaxInt64)/int64(t.Requests()) {
+		return 0
+	}
 	return int64(t.Requests()) * *t.MaxOutputTokens
 }
 
