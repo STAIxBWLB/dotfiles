@@ -21,6 +21,7 @@ The files `dot` may write are listed in [BOUNDARIES.md](../BOUNDARIES.md), and a
 | `internal/aigateway` | Host enrollment, pinned OmniRoute installs, and user service lifecycle |
 | `internal/aihandoff` | Small development notes shared between local agents |
 | `internal/aimemory` | Audit of the agents' native memory stores, and the reversible archive |
+| `internal/aidecisions` | Records immutable model selections by scope and checks their local profile and evaluation references |
 | `internal/aieval` | Imports, stores, compares and exports host-local AI evaluation records, and runs cold service trials against a serving endpoint |
 | `internal/aiprofiles` | Imports, stores and exports host-local model profiles |
 | `internal/aimodels` | Reports the endpoint and model each agent is configured to use |
