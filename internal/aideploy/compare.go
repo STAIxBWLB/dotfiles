@@ -148,27 +148,12 @@ func (b binding) clientCode(c client, g config.GatewayConfig) string {
 	return ""
 }
 
-// Doctor explanations can interpolate arbitrary gateway values. Report
-// the reason category without copying any part of the gateway's text.
+// Doctor explanations can include paths or tokens anywhere in a value.
 func firstReason(reason string) string {
-	switch {
-	case strings.HasPrefix(reason, "its strategy "):
-		return "The combo strategy is not priority"
-	case strings.HasPrefix(reason, "its config"), strings.HasPrefix(reason, "comboDefaults"), strings.HasPrefix(reason, "connectionAwareExpansion"):
-		return "Combo settings can change the first target"
-	case strings.HasPrefix(reason, "the gateway does not list "):
-		return "The first model is not listed for chat"
-	case strings.HasPrefix(reason, "provider "), strings.HasPrefix(reason, "its first step names provider"), strings.HasPrefix(reason, "the gateway's model list"):
-		return "Doctor cannot establish the first target's provider"
-	case strings.HasPrefix(reason, "the hidden-model list"), strings.HasPrefix(reason, "the gateway runs release"), strings.HasPrefix(reason, "a hidden "):
-		return "Doctor cannot establish which chat steps are hidden"
-	case strings.HasPrefix(reason, "stripModelPrefix"):
-		return "The gateway may route by bare model name"
-	case strings.HasPrefix(reason, "rejected by OmniRoute"), strings.HasPrefix(reason, "it has no "):
-		return "Doctor found no visible first chat step"
-	default:
-		return "Doctor cannot resolve the combo steps. Check gateway doctor"
+	if reason == "" || strings.ContainsAny(reason, `/\`) || strings.Contains(reason, "oma_") {
+		return "Check the combo in gateway doctor"
 	}
+	return reason
 }
 
 func (b binding) check(r *Report, g gatewayRead, clients map[string]client, entry config.GatewayConfig) {
