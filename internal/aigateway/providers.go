@@ -616,7 +616,7 @@ func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provid
 	case fresh == "failed":
 		return fmt.Errorf("the key of provider %s failed the gateway's test. %s. Check the key in its source, then run dot ai gateway provider rotate", name, stored)
 	case v.reason == reasonMalformed:
-		return fmt.Errorf("the key of provider %s was written, but the gateway returned no boolean isActive for its connection, so dot cannot tell whether it routes. %s. Check the connection in OmniRoute and the gateway version before you run dot ai gateway provider rotate again, which may bill the key for another test", name, stored)
+		return fmt.Errorf("the key of provider %s was written, but the gateway returned no boolean isActive for its connection, so dot cannot tell whether it routes. %s. Check it with dot ai gateway routes, and check the gateway version, before you run dot ai gateway provider rotate again, which may bill the key for another test", name, stored)
 	case v.reason == reasonInactive:
 		return fmt.Errorf("provider %s is not active after its test. %s. Check it in OmniRoute, then run dot ai gateway provider rotate", name, stored)
 	case fresh == "ok" && failingStatus(c.LastTest):

@@ -35,9 +35,10 @@ func TestKeySourceFile(t *testing.T) {
 	put(t, filepath.Join(home, "two"), providerSecret+"\n"+providerSecret+"\n", 0600)
 	put(t, filepath.Join(home, "empty"), "\n", 0600)
 	put(t, filepath.Join(home, "bom"), "\ufeff"+providerSecret, 0600)
+	put(t, filepath.Join(home, "masked"), providerSecret[:8]+"****"+providerSecret[len(providerSecret)-4:], 0600)
 	put(t, filepath.Join(home, "letter"), providerSecret+"\u00e9", 0600)
 	put(t, filepath.Join(home, "bytes"), providerSecret+"\xff", 0600)
-	for name, want := range map[string]string{"group": "-rw-r-----", "link": "mode L", "dir": "mode d", "two": "line breaks", "empty": "empty", "bytes": "plain ASCII", "bom": "byte order mark", "letter": "plain ASCII", "absent": "cannot open"} {
+	for name, want := range map[string]string{"group": "-rw-r-----", "link": "mode L", "dir": "mode d", "two": "line breaks", "empty": "empty", "bytes": "printable ASCII", "bom": "byte order mark", "letter": "printable ASCII", "masked": "masked key", "absent": "cannot open"} {
 		_, err := read(name)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), providerSecret) {
 			t.Errorf("%s: want a refusal with %q: %v", name, want, err)

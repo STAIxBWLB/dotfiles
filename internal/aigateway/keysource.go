@@ -35,10 +35,10 @@ func (m *Manager) providerKey(ctx context.Context, p config.GatewayProvider) (st
 	key = strings.TrimSuffix(strings.TrimSuffix(key, "\n"), "\r")
 	// A key travels in an HTTP header, so only printable ASCII can work. This
 	// also refuses a byte order mark, which the gateway would trim, and invalid
-	// UTF-8, which JSON would replace.
-	notKey := func(r rune) bool { return r <= ' ' || r > '~' }
+	// UTF-8, which JSON would replace. An asterisk means a masked key.
+	notKey := func(r rune) bool { return r <= ' ' || r > '~' || r == '*' }
 	if key == "" || len(key) > maxKeyBytes || strings.ContainsFunc(key, notKey) {
-		return "", errors.New("the provider key source is empty, too large, or holds spaces, line breaks or characters outside plain ASCII, such as a byte order mark. Store only the API key in it and retry")
+		return "", errors.New("the provider key source is empty, too large, or holds characters a key cannot have. Allowed are printable ASCII characters without spaces and asterisks, so no line breaks, no byte order mark and no masked key. Store only the API key in it and retry")
 	}
 	return key, nil
 }

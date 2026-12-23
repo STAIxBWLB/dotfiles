@@ -110,7 +110,7 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 		}
 		return string(data)
 	}
-	padded := "\ufeff" + providerSecret + " \n"
+	bom, spaced, broken := "\ufeff"+providerSecret, "  "+providerSecret, providerSecret+"\n"
 	for name, tc := range map[string]struct {
 		row, file string
 		refused   bool
@@ -118,8 +118,13 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 		"masked":           {row("anthropic", "apiKey", providerSecret, mask), providerSecret, true},
 		"other spelling":   {row("anthropic", "api_key", providerSecret, mask), providerSecret, true},
 		"revealed":         {row("anthropic", "apiKey", providerSecret, providerSecret), providerSecret, true},
-		"padded, masked":   {row("anthropic", "apiKey", padded, jsMask(padded)), providerSecret, true},
-		"padded, revealed": {row("anthropic", "apiKey", padded, padded), providerSecret, true},
+		"BOM, masked":      {row("anthropic", "apiKey", bom, jsMask(bom)), providerSecret, true},
+		"BOM, revealed":    {row("anthropic", "apiKey", bom, bom), providerSecret, true},
+		"spaces, masked":   {row("anthropic", "apiKey", spaced, jsMask(spaced)), providerSecret, true},
+		"spaces, revealed": {row("anthropic", "apiKey", spaced, spaced), providerSecret, true},
+		"break, masked":    {row("anthropic", "apiKey", broken, jsMask(broken)), providerSecret, true},
+		"break, revealed":  {row("anthropic", "apiKey", broken, broken), providerSecret, true},
+		"long break":       {row("anthropic", "apiKey", providerSecret+"\n\n\n\n", jsMask(providerSecret+"\n\n\n\n")), providerSecret, true},
 		"file with a BOM":  {row("anthropic", "apiKey", providerSecret, mask), "\ufeff" + providerSecret, true},
 		"other key":        {row("anthropic", "apiKey", "sk-other-zzzz", jsMask("sk-other-zzzz")), providerSecret, false},
 		"other padded key": {row("anthropic", "apiKey", "sk-other-zzzz\n", jsMask("sk-other-zzzz\n")), providerSecret, false},
@@ -185,7 +190,7 @@ func TestProviderReportsUnknownActivation(t *testing.T) {
 			return http.DefaultTransport.RoundTrip(r)
 		})}
 		_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
-		if err == nil || !strings.Contains(err.Error(), "no boolean isActive") || !strings.Contains(err.Error(), "gateway version") || strings.Contains(err.Error(), "inactive") {
+		if err == nil || !strings.Contains(err.Error(), "no boolean isActive") || !strings.Contains(err.Error(), "dot ai gateway routes") || !strings.Contains(err.Error(), "gateway version") || strings.Contains(err.Error(), "inactive") {
 			t.Errorf("isActive %q: %v", active, err)
 		}
 	}
@@ -732,7 +737,7 @@ func TestProviderRotateRefusesInvalidUTF8(t *testing.T) {
 	f, status := providerFixture(t, `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`)
 	put(t, filepath.Join(f.home, "key"), providerSecret+"\xff\n", 0600)
 	_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
-	if err == nil || !strings.Contains(err.Error(), "plain ASCII") || strings.Contains(err.Error(), providerSecret) || strings.Contains(f.requests(t), "PATCH ") {
+	if err == nil || !strings.Contains(err.Error(), "printable ASCII") || strings.Contains(err.Error(), providerSecret) || strings.Contains(f.requests(t), "PATCH ") {
 		t.Fatalf("a key JSON would alter must not be sent: %v", err)
 	}
 }

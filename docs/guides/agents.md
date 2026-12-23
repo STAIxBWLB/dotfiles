@@ -723,7 +723,8 @@ dot ai gateway provider add claude-credits --gateway personal
 dot ai gateway provider rotate claude-credits --gateway personal
 ```
 
-- Each entry names one key source, never the key. `key_file` must be a regular
+- Each entry names one key source, never the key. The source holds only the
+  key, in printable ASCII without spaces or asterisks. `key_file` must be a regular
   file you own with no group or other permission, such as mode 0600.
   `key_keychain` names a generic password service in your macOS keychains and
   works only with your own home, not a separate `--home`. `security` searches
