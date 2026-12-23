@@ -1016,7 +1016,8 @@ An ID is unique among accepted runs and, separately, among quarantined ones. A r
 Trials run against an endpoint that already serves models; `dot` starts,
 stops, and reconfigures nothing on the serving host. `dot ai eval plan
 TRIAL-FILE --output PLAN-FILE` resolves a `dot.ai.eval.trial/v1` trial into
-a reviewed plan (mode 0600) and sends nothing. The plan binds the resolved
+a reviewed plan (mode 0600) and sends nothing. It refuses an output path inside
+the evaluation store. The plan binds the resolved
 URL and route, the harness version, the request count, and a checksum over
 its content; `run` refuses a plan whose checksum, harness version, or
 resolved gateway URL no longer matches. `dot ai eval run PLAN-FILE` without
@@ -1032,7 +1033,9 @@ timeout cuts short has no result, and the command exits 1. A key named by `key_e
 the environment at send time and goes only into the `Authorization` header;
 it is never written to the plan, journal, store, or output. Its value may hold
 only visible ASCII characters. A reply that repeats a JSON field or holds more
-than one choice is an `invalid-reply`. `dot` trusts the endpoint to measure: it
+than one choice is an `invalid-reply`. Replies are requested uncompressed;
+one that is compressed anyway is judged by the bytes that were sent, without
+unpacking it. `dot` trusts the endpoint to measure: it
 does not detect one that forges its model name, token counts or timing. When a
 finished run cannot be stored, its journal stays and `--close` stores it once
 the cause is fixed. `dot ai eval

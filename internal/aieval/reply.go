@@ -546,6 +546,9 @@ func (e *executor) post(ctx context.Context, req chatRequest) (*http.Response, e
 	// does when an HTTP/2 peer refuses the stream. The plan counts one request.
 	httpReq.GetBody = nil
 	httpReq.Header.Set("Content-Type", "application/json")
+	// Otherwise the transport asks for gzip and unpacks the reply itself, and
+	// the size limit would not see the bytes that were sent.
+	httpReq.Header.Set("Accept-Encoding", "identity")
 	if e.key != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+e.key)
 	}

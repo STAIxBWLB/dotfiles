@@ -1,13 +1,18 @@
 package aieval
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,5 +102,175 @@ func TestCloseHoldsAPrivateLock(t *testing.T) {
 	release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The size limit counts the bytes that were sent, so dot asks for no compression
+// and unpacks nothing. A name that compression hides was not read.
+func TestCompressedReplyIsJudgedAsSent(t *testing.T) {
+	pack := func(text string) string {
+		var packed bytes.Buffer
+		w := gzip.NewWriter(&packed)
+		_, _ = io.WriteString(w, text)
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return packed.String()
+	}
+	empty := pack("")
+	padding := strings.Repeat(empty, maxReplyBytes/len(empty)+1)
+	for name, kind := range map[string]struct{ cases, id, body string }{
+		"plain":  {textCaseJSON, "x1", chatReplyJSON("served-model", "ok", "stop", -1, -1)},
+		"stream": {streamCaseJSON, "s1", streamReply(`{"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`)},
+	} {
+		// gzip copies a short text as it is. The spaces make it compress, so the
+		// name is not in the bytes that are sent.
+		packed := pack(kind.body + strings.Repeat(" ", 500))
+		if strings.Contains(packed, "model") {
+			t.Fatal("the name is readable in the compressed reply")
+		}
+		second := strings.Replace(kind.cases, `"`+kind.id+`"`, `"z9"`, 1)
+		for reply, tc := range map[string]struct {
+			status   int
+			body     string
+			encoding string
+			header   string // the gateway's model header
+			want     string // failure type, empty for a pass
+			requests int
+		}{
+			"as asked":       {200, kind.body, "", "", "", 2},
+			"compressed 200": {200, packed, "gzip", "", "served-unknown", 1},
+			"compressed 503": {503, packed, "gzip", "", "http-503", 2},
+			"other header":   {503, packed, "gzip", "other", "served-not-accepted", 1},
+			"large":          {200, padding + packed, "gzip", "", "reply-too-large", 2},
+		} {
+			t.Run(name+", "+reply, func(t *testing.T) {
+				var requests, asked atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					if got := r.Header.Values("Accept-Encoding"); len(got) == 1 && got[0] == "identity" {
+						asked.Add(1)
+					}
+					if tc.encoding != "" {
+						w.Header().Set("Content-Encoding", tc.encoding)
+					}
+					if tc.header != "" {
+						w.Header().Set("X-Omniroute-Model", tc.header)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+				home := t.TempDir()
+				cases := kind.cases + "," + second
+				plan := planFor(t, trialFor(t, srv.URL, "run-gzip", cases, ""))
+				if tc.header != "" {
+					plan = gatewayPlan(t, srv.URL, "run-gzip", cases, "served-model")
+				}
+				_ = runPlan(t, home, plan, RunOptions{Out: io.Discard})
+				if c := storedCase(t, home, "run-gzip", kind.id); c.FailureType != tc.want || (tc.want == "") != (c.Status == "pass") {
+					t.Errorf("case = %+v", c)
+				}
+				if int(requests.Load()) != tc.requests || asked.Load() != requests.Load() {
+					t.Errorf("%d requests, %d of them asked for no compression", requests.Load(), asked.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestPlanIsNotWrittenIntoTheStore(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-out", textCaseJSON, ""))
+	if err := store.WritePlan(filepath.Join(home, "first.json"), plan); err != nil {
+		t.Fatalf("without a store there is nothing to refuse: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("the check made a store: %v", err)
+	}
+	if _, err := store.Import([]string{runFile(t, "run-stored")}, false); err != nil {
+		t.Fatal(err)
+	}
+	accepted, journals := store.setPath(false), filepath.Join(store.dir, journalDir)
+	if err := store.makePrivateDir(journals); err != nil {
+		t.Fatal(err)
+	}
+	content := func() string {
+		var all strings.Builder
+		if err := filepath.WalkDir(store.dir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				fmt.Fprintln(&all, path, err)
+				return err
+			}
+			data, err := os.ReadFile(path)
+			fmt.Fprintf(&all, "%s %q\n", path, data)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return all.String()
+	}
+	before := content()
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(accepted, link); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{
+		filepath.Join(accepted, "a.json"), filepath.Join(journals, "a.json"), filepath.Join(store.dir, "a.json"),
+		link + "/a.json", link + "/../a.json", "a.json", "../journal/a.json",
+	}
+	// Where letter case does not count, another spelling is the same directory.
+	if other := strings.ToUpper(accepted); dirExists(other) {
+		paths = append(paths, filepath.Join(other, "a.json"))
+	}
+	t.Chdir(accepted)
+	for _, path := range paths {
+		if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "inside the evaluation store") {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if after := content(); after != before {
+		t.Errorf("the store changed:\n%s\nbefore:\n%s", after, before)
+	}
+	if loaded, err := store.load(); err != nil || len(loaded.accepted) != 1 {
+		t.Errorf("the store is not readable: %v", err)
+	}
+	if err := store.WritePlan(filepath.Join(filepath.Dir(store.dir), "a.json"), plan); err != nil {
+		t.Errorf("next to the store: %v", err)
+	}
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func TestPlanWithAnUnusedEmptyFieldIsRefused(t *testing.T) {
+	structured := `{"id":"j1","kind":"service","check":"structured","category":"structured","prompt":"p","expect_json":{"a":1}}`
+	data, err := json.Marshal(planFor(t, trialFor(t, "http://127.0.0.1:9", "run-field", textCaseJSON+","+structured, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodePlan(data); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		check, field string
+		ok           bool
+	}{
+		{"text", `"question":""`, false},
+		{"text", `"question":null`, true},
+		{"structured", `"expect_contains":[]`, false},
+		{"structured", `"expect_contains":null`, true},
+	} {
+		check := `"check":"` + tc.check + `"`
+		edited := strings.Replace(string(data), check, check+","+tc.field, 1)
+		if edited == string(data) {
+			t.Fatal("the plan has no such case")
+		}
+		if _, err := DecodePlan([]byte(edited)); (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "does not apply to check "+tc.check) {
+			t.Errorf("%s: %v", tc.field, err)
+		}
 	}
 }

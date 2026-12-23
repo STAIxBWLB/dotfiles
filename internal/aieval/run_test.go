@@ -496,7 +496,7 @@ func TestRunKeyIsolation(t *testing.T) {
 	}
 	// Plan file never carries the value.
 	planPath := filepath.Join(t.TempDir(), "p.json")
-	if err := WritePlan(planPath, plan); err != nil {
+	if err := NewStore(t.TempDir()).WritePlan(planPath, plan); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(planPath)

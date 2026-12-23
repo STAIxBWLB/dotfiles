@@ -92,7 +92,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := aieval.WritePlan(output, plan); err != nil {
+	if err := aieval.NewStore(home).WritePlan(output, plan); err != nil {
 		return err
 	}
 	keySet := plan.KeyEnv != "" && os.Getenv(plan.KeyEnv) != ""

@@ -124,6 +124,16 @@ func DecodePlan(data []byte) (Plan, error) {
 	if err := plan.Trial.validate(); err != nil {
 		return plan, err
 	}
+	// The checksum is made from the decoded plan, so it does not cover this.
+	var given struct {
+		Trial json.RawMessage `json:"trial"`
+	}
+	if err := json.Unmarshal(data, &given); err != nil {
+		return plan, errors.New("invalid plan JSON value. Run dot ai eval plan again")
+	}
+	if err := plan.Trial.checkGiven(given.Trial); err != nil {
+		return plan, err
+	}
 	return plan, plan.checkTrial()
 }
 
@@ -161,9 +171,12 @@ var validToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // WritePlan writes the plan exclusively with owner-only permissions. An
 // existing file is refused: a plan is reviewed before it runs, and a
 // second plan for the same run must be written to a new path.
-func WritePlan(path string, plan Plan) error {
+func (s Store) WritePlan(path string, plan Plan) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("plan output path is missing. Pass --output with a file path")
+	}
+	if s.contains(path) {
+		return fmt.Errorf("plan output %s is inside the evaluation store, which holds only its own records. Pass --output with a path outside %s", path, s.dir)
 	}
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
@@ -181,6 +194,35 @@ func WritePlan(path string, plan Plan) error {
 		return errors.New("cannot finish writing the plan file. Check the output directory and retry")
 	}
 	return nil
+}
+
+// contains reports whether a new file at path would lie in the store. It
+// compares directories by identity, so links, ".." and another letter case do
+// not hide the store.
+func (s Store) contains(path string) bool {
+	parent, _ := filepath.Split(path)
+	if parent == "" {
+		parent = "."
+	}
+	parent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return false // Then the file cannot be created either.
+	}
+	if parent, err = filepath.Abs(parent); err != nil {
+		return true
+	}
+	store, err := os.Stat(s.dir)
+	if err != nil {
+		return false // There is no store yet.
+	}
+	for ; ; parent = filepath.Dir(parent) {
+		if info, err := os.Stat(parent); err == nil && os.SameFile(info, store) {
+			return true
+		}
+		if parent == filepath.Dir(parent) {
+			return false
+		}
+	}
 }
 
 // ReadPlan loads a plan file.

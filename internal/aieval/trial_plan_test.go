@@ -161,13 +161,13 @@ func TestPlanChecksumAndWriteRead(t *testing.T) {
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "trial.plan.json")
-	if err := WritePlan(path, plan); err != nil {
+	if err := NewStore(t.TempDir()).WritePlan(path, plan); err != nil {
 		t.Fatalf("WritePlan: %v", err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("plan mode = %v, err %v", info.Mode().Perm(), err)
 	}
-	if err := WritePlan(path, plan); err == nil {
+	if err := NewStore(t.TempDir()).WritePlan(path, plan); err == nil {
 		t.Fatal("WritePlan overwrote an existing file")
 	}
 	back, err := ReadPlan(path)

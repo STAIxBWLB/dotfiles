@@ -117,19 +117,25 @@ func DecodeTrial(data []byte) (Trial, error) {
 	if err := trial.validate(); err != nil {
 		return trial, err
 	}
-	// The decoded case no longer tells an empty field from an absent one.
+	return trial, trial.checkGiven(data)
+}
+
+// checkGiven refuses fields that a case's check does not use, in the text the
+// trial was read from: a decoded case no longer tells an empty field from an
+// absent one.
+func (t Trial) checkGiven(data []byte) error {
 	var given struct {
 		Cases []map[string]json.RawMessage `json:"cases"`
 	}
-	if err := json.Unmarshal(data, &given); err != nil {
-		return trial, errors.New("invalid trial JSON value. Check the dot.ai.eval.trial/v1 field types and retry")
+	if err := json.Unmarshal(data, &given); err != nil || len(given.Cases) != len(t.Cases) {
+		return errors.New("invalid trial JSON value. Check the dot.ai.eval.trial/v1 field types and retry")
 	}
-	for i, c := range trial.Cases {
+	for i, c := range t.Cases {
 		if err := unusedField(c.Check, given.Cases[i]); err != nil {
-			return trial, fmt.Errorf("case %s: %w", c.ID, err)
+			return fmt.Errorf("case %s: %w", c.ID, err)
 		}
 	}
-	return trial, nil
+	return nil
 }
 
 func (t Trial) validate() error {

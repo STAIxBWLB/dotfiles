@@ -171,7 +171,7 @@ func TestSourceDigestIsPlanFileDigest(t *testing.T) {
 	cases := `{"id":"a","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["ok"]}`
 	plan := planFor(t, trialFor(t, srv.URL, "run-digest", cases, ""))
 	path := filepath.Join(t.TempDir(), "plan.json")
-	if err := WritePlan(path, plan); err != nil {
+	if err := NewStore(t.TempDir()).WritePlan(path, plan); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := ReadPlan(path)
