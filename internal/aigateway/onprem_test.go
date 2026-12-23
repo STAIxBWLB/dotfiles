@@ -486,6 +486,8 @@ func TestOnpremEndpointSteps(t *testing.T) {
 				t.Fatalf("want %s: %v %v", tc.want, got, err)
 			} else if !strings.Contains(got[0].Detail, "dashboard") || !strings.Contains(err.Error(), "dashboard") {
 				t.Fatalf("missing route guidance: %v %v", got, err)
+			} else if tc.inner != "{}" && (!strings.Contains(got[0].Detail, "inner first") || !strings.Contains(err.Error(), "inner first")) {
+				t.Fatalf("missing referenced combo: %v %v", got, err)
 			}
 
 		})

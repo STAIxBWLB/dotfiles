@@ -712,10 +712,13 @@ from `dot ai gateway routes` followed by `/<model>`, or refer to a combo
 whose steps meet the same rule. Use `combo:<name>` for a reference when
 the name contains a slash.
 
-The guard checks the top-level chat steps and each non-chat route, including
-steps in combos referenced by that route. For example, a local chat target
-cannot make a cloud embeddings route pass. Change endpoint overrides in
-the OmniRoute dashboard. When replacing a target shared by a combo and a
+The guard checks `models` and every `routes.<endpoint>.models` list together,
+including unknown endpoints. Only `routes.chat` is ignored because it mirrors
+`models`. Every list in a referenced combo must also pass, even if the
+reference came from a different endpoint. Absent or null `routes` adds
+nothing. Malformed routes and empty step lists fail the check. `combo set`
+and replacements change only `models`. Change endpoint routes in the
+OmniRoute dashboard. When replacing a target shared by a combo and a
 nested combo, update the nested combo first.
 
 The guard requires trimmed printable ASCII.
