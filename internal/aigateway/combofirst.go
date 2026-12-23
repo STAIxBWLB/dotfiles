@@ -63,10 +63,10 @@ type comboEnv struct {
 	// stripPrefix is settings.stripModelPrefix; stripKnown is false when
 	// GET /api/settings failed.
 	stripPrefix, stripKnown bool
-	// comboDefaults is settings.comboDefaults as stored, and expansion is
-	// settings.connectionAwareExpansion === true.
-	comboDefaults any
-	expansion     bool
+	// comboDefaultsReason is the settingsReason for settings.comboDefaults,
+	// computed once per run so a repeated reason shows the same cut key.
+	comboDefaultsReason string
+	expansion           bool
 	// catalogProviders are every provider the gateway's model list names
 	// for an exact model string, none when it lists none.
 	catalogProviders func(model string) []string
@@ -276,9 +276,26 @@ func settingsReason(obj any, where string, defaults bool) string {
 				continue
 			}
 		}
-		return where + " sets " + key + ", which can change the first target or is unknown to doctor"
+		return where + " sets " + shortKey(key) + ", which can change the first target or is unknown to doctor"
 	}
 	return ""
+}
+
+// shortKey caps a displayed settings key so a very long unknown key cannot
+// bloat every repeated reason. The cut stays on a rune boundary.
+func shortKey(key string) string {
+	const max = 40
+	if len(key) <= max {
+		return key
+	}
+	cut := 0
+	for _, r := range key {
+		if len(string(r)) > max-cut {
+			break
+		}
+		cut += len(string(r))
+	}
+	return key[:cut] + "..."
 }
 
 // resolveComboFirst judges combo c among all. Only a plain priority combo is
@@ -300,8 +317,8 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if why := settingsReason(c.raw["config"], "its config", false); why != "" {
 		return undetermined(why)
 	}
-	if why := settingsReason(env.comboDefaults, "comboDefaults in the gateway settings", true); why != "" {
-		return undetermined(why)
+	if env.comboDefaultsReason != "" {
+		return undetermined(env.comboDefaultsReason)
 	}
 	// connectionAwareExpansion.ts shouldApplyConnectionAwareExpansion falls
 	// back to the top level of the settings.
@@ -336,9 +353,16 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if env.hidden == nil {
 		return undetermined(env.hiddenReason)
 	}
-	if key, found := hiddenUnder(first, env); found {
+	if key, found, fallback := hiddenUnder(first, env); found {
 		if key == "" {
 			key = "an empty provider key"
+		}
+		if fallback {
+			running := env.release
+			if running == "" {
+				running = "unknown"
+			}
+			return undetermined("the gateway runs release " + running + ", not " + providerAliasRelease + ", the release the provider alias map was taken from, and the hidden-model list has entries under " + key + ", so doctor cannot tell whether its first step " + first.model + " is hidden")
 		}
 		return undetermined("the hidden-model list has entries under " + key + ", a provider its first step " + first.model + " could be, and doctor does not match models against that list")
 	}
@@ -447,10 +471,11 @@ func providerIdentities(step comboStep, nodes []Node) map[string]bool {
 }
 
 // hiddenUnder returns a hidden-list provider key with entries that the first
-// step's provider could be, and whether there is one: a stored key can itself
-// be empty. On a release other than the one the alias map was taken from, a
-// step whose provider is no node doctor read counts any entry.
-func hiddenUnder(step comboStep, env comboEnv) (string, bool) {
+// step's provider could be, whether there is one, and whether the match is
+// the fallback for a release other than the one the alias map was taken
+// from, where a step whose provider is no node doctor read counts any entry.
+// A stored key can itself be empty.
+func hiddenUnder(step comboStep, env comboEnv) (string, bool, bool) {
 	// The expanded identity set is for hidden-key matching only. Whether the
 	// step is on a node comes from the prefix's own single reading.
 	ids := providerIdentities(step, env.nodes)
@@ -466,13 +491,13 @@ func hiddenUnder(step comboStep, env comboEnv) (string, bool) {
 			continue
 		}
 		if ids[k] || ids[providerAliasIDs[k]] {
-			return k, true
+			return k, true, false
 		}
 		if env.release != providerAliasRelease && !onNode {
-			return k, true
+			return k, true, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // testsNext sends the reader to the tests finding, which knows the next step.
@@ -545,7 +570,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		catalogProviders: func(model string) []string { return routes.owners[model] },
 	}
 	env.stripPrefix, _ = settings["stripModelPrefix"].(bool)
-	env.comboDefaults = settings["comboDefaults"]
+	env.comboDefaultsReason = settingsReason(settings["comboDefaults"], "comboDefaults in the gateway settings", true)
 	env.expansion, _ = settings["connectionAwareExpansion"].(bool)
 	// A repeated test can change routing, so no combo suggests one while any
 	// outcome of this run is unknown or missing, whatever its provider.
