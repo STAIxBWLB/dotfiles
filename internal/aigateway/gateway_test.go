@@ -701,6 +701,55 @@ func TestPendingInstallReloadsLaunchAgent(t *testing.T) {
 	}
 }
 
+// A retried pending install must refuse a loose log before it rewrites the
+// service file or loads the service, leaving the pending mark as it was.
+func TestPendingInstallRefusesLooseLogBeforeReload(t *testing.T) {
+	m, entry, calls := fixture(t, "darwin")
+	ctx := t.Context()
+	if _, err := m.Setup(ctx, "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := m.readState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.InstallPending = true
+	if err := m.writeState(state); err != nil {
+		t.Fatal(err)
+	}
+	serviceBefore := load(t, m.serviceFile())
+	stdout, stderr := m.logFiles()
+	for _, path := range []string{stdout, stderr} {
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, calls, "", 0600)
+	if _, err := m.Install(ctx, "lab", entry, "", false); err == nil || !strings.Contains(err.Error(), "not owner-only") {
+		t.Fatalf("a loose log must refuse the retried install with the setup message: %v", err)
+	}
+	if got := load(t, calls); strings.Contains(got, "launchctl") {
+		t.Fatalf("a refused install must not load the service: %s", got)
+	}
+	if got := load(t, m.serviceFile()); got != serviceBefore {
+		t.Fatal("a refused install must not rewrite the service file")
+	}
+	if state, err := m.readState(); err != nil || !state.InstallPending {
+		t.Fatalf("a refused install must keep the pending mark: %+v, %v", state, err)
+	}
+	for _, path := range []string{stdout, stderr} {
+		if err := os.Chmod(path, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Install(ctx, "lab", entry, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, after, found := strings.Cut(load(t, calls), "launchctl bootout"); !found || !strings.Contains(after, "launchctl bootstrap") {
+		t.Fatalf("an owner-only log must finish the retried install: %s", load(t, calls))
+	}
+}
+
 // The service file is written before the new bind is saved, so a setup that
 // stops there must not leave the old bind looking proven.
 func TestSetupMarksBindPendingBeforeServiceFile(t *testing.T) {
