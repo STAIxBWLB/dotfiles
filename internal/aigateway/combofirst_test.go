@@ -621,3 +621,43 @@ func TestComboFirstMissingConnectionAfterLostReply(t *testing.T) {
 		}
 	}
 }
+
+func TestComboListedMarks(t *testing.T) {
+	const steps = `"models":[{"kind":"model","id":"a","model":"g1/qwen"},{"kind":"model","id":"b","model":"g2/qwen"}]`
+	const mark = `,"hiddenMembers":[{"endpoint":"chat","stepId":"a"}]`
+	for _, tc := range []struct {
+		name, fields, version, want string
+		fails                       bool
+	}{
+		{"skip", steps + mark, providerAliasRelease, "g2/qwen", true},
+		{"other release", steps + mark, "3.9.0", "g1/qwen", false},
+		{"legacy", steps, providerAliasRelease, "g1/qwen", false},
+		{"no match", steps + strings.Replace(mark, `"a"`, `"z"`, 1), providerAliasRelease, "undetermined", false},
+		{"missing id", steps + `,"hiddenMembers":[{"endpoint":"chat"}]`, providerAliasRelease, "undetermined", false},
+		{"other endpoint", steps + strings.Replace(mark, "chat", "images", 1), providerAliasRelease, "g1/qwen", false},
+		{"unsupported hidden step", strings.Replace(steps, `"id":"a"`, `"id":"a","connectionId":"pin"`, 1) + mark, providerAliasRelease, "undetermined", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := comboCase(t, `[{"id":"c","name":"x",`+tc.fields+`}]`, secondFails, func(dir string) { put(t, filepath.Join(dir, "running-version"), tc.version, 0600) })
+			if x.Fails != tc.fails || !strings.Contains(x.Detail, tc.want) {
+				t.Fatalf("%+v", x)
+			}
+		})
+	}
+	x := comboCase(t, `[{"id":"c","name":"x",`+steps+mark+`}]`, secondFails, func(dir string) { put(t, filepath.Join(dir, "hidden-absent"), "", 0600) })
+	undeterminedFor(t, "unreadable list", x, "hidden-model list")
+}
+
+func TestComboListedSearchPrefix(t *testing.T) {
+	c := comboFrom(map[string]any{"name": "x", "hiddenMembers": []any{}, "models": []any{
+		map[string]any{"id": "a", "kind": "model", "model": "tavily/search"},
+		map[string]any{"id": "b", "kind": "model", "model": "codex/gpt-5"},
+	}})
+	env := comboEnv{release: providerAliasRelease, stripKnown: true, hidden: map[string]int{},
+		nodes:            []Node{{ID: "gpu1", Prefix: "tavily"}},
+		listed:           func(model string) bool { return model == "codex/gpt-5" },
+		catalogProviders: func(string) []string { return nil }}
+	if got := resolveComboFirst(c, nil, env); got.outcome != comboUndetermined {
+		t.Fatalf("search prefix: %+v", got)
+	}
+}
