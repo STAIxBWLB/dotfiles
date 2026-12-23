@@ -1,9 +1,35 @@
 {
   "version": "3.8.55",
-  "scenarioChecksum": "0f0acf2f78d627a111a3131dc68486f63d6c33dc7e86add69a3aeb14aedc6bf0",
+  "scenarioChecksum": "3171b3fbbe4855c06cf02bea34539cb082dd031475a0d61a4a887835e918726b",
   "scenarios": [
     {
       "name": "priority-strings",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "alpha-model-1-codex-gpt-5",
@@ -14,6 +40,31 @@
     },
     {
       "name": "priority-objects",
+      "listed": [
+        {
+          "name": "beta",
+          "models": [
+            {
+              "id": "beta-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "beta-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "beta",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "beta-model-1-codex-gpt-5",
@@ -24,6 +75,32 @@
     },
     {
       "name": "priority-alias",
+      "listed": [
+        {
+          "name": "gamma",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "gamma-model-1-cx-gpt-5",
+              "kind": "model",
+              "model": "cx/gpt-5",
+              "providerId": "cx",
+              "weight": 0
+            },
+            {
+              "id": "gamma-model-2-ds-v4",
+              "kind": "model",
+              "model": "ds/v4",
+              "providerId": "ds",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "gamma",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "cx/gpt-5",
         "stepId": "gamma-model-1-cx-gpt-5",
@@ -34,6 +111,32 @@
     },
     {
       "name": "priority-node-prefix",
+      "listed": [
+        {
+          "name": "delta",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "delta-model-1-g1-qwen",
+              "kind": "model",
+              "model": "g1/qwen",
+              "providerId": "g1",
+              "weight": 0
+            },
+            {
+              "id": "delta-model-2-gpu1-qwen2",
+              "kind": "model",
+              "model": "gpu1/qwen2",
+              "providerId": "gpu1",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "delta",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "g1/qwen",
         "stepId": "delta-model-1-g1-qwen",
@@ -44,6 +147,32 @@
     },
     {
       "name": "strategy-round-robin",
+      "listed": [
+        {
+          "name": "rr",
+          "strategy": "round-robin",
+          "models": [
+            {
+              "id": "rr-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "rr-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "rr",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "rr-model-1-codex-gpt-5",
@@ -54,6 +183,35 @@
     },
     {
       "name": "composite-tiers",
+      "listed": [
+        {
+          "name": "ct",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "ct-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "config": {
+            "compositeTiers": {
+              "defaultTier": "a",
+              "tiers": {
+                "a": {
+                  "stepId": "s"
+                }
+              }
+            }
+          },
+          "sortOrder": 0,
+          "id": "ct",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "ct-model-1-codex-gpt-5",
@@ -64,6 +222,47 @@
     },
     {
       "name": "nested-combo",
+      "listed": [
+        {
+          "name": "outer",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "outer-ref-1-inner",
+              "kind": "combo-ref",
+              "comboName": "inner",
+              "weight": 0
+            },
+            {
+              "id": "outer-model-2-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "outer",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "inner",
+          "models": [
+            {
+              "id": "inner-model-1-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 1,
+          "id": "inner",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "claude/sonnet",
         "stepId": "inner-model-1-claude-sonnet",
@@ -74,6 +273,25 @@
     },
     {
       "name": "provider-wildcard",
+      "listed": [
+        {
+          "name": "wild",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "wild-wildcard-1-codex",
+              "kind": "provider-wildcard",
+              "providerId": "codex",
+              "modelPattern": "*",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "wild",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "wild-model-1-codex-gpt-5",
@@ -84,6 +302,37 @@
     },
     {
       "name": "schedule-valid",
+      "listed": [
+        {
+          "name": "sched",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "sched-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "schedule": {
+                "timezone": "UTC",
+                "windows": [
+                  {
+                    "days": [
+                      "Thu"
+                    ],
+                    "start": "00:00",
+                    "end": "23:59"
+                  }
+                ]
+              },
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "sched",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "sched-model-1-codex-gpt-5",
@@ -94,13 +343,44 @@
     },
     {
       "name": "schedule-invalid",
+      "listed": [
+        {
+          "name": "sched-bad",
+          "strategy": "priority",
+          "models": [],
+          "sortOrder": 0,
+          "id": "sched-bad",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "rejection": {
-        "status": 400,
-        "errorCode": "bad_request"
+        "status": 404,
+        "errorCode": "model_not_found"
       }
     },
     {
       "name": "pin-connection-id",
+      "listed": [
+        {
+          "name": "pin",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "pin-model-1-codex-gpt-5-conn-a",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "connectionId": "conn-a",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "pin",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "pin-model-1-codex-gpt-5-conn-a",
@@ -113,6 +393,29 @@
     },
     {
       "name": "pin-allowed-connections",
+      "listed": [
+        {
+          "name": "pin-allow",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "pin-allow-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0,
+              "allowedConnectionIds": [
+                "conn-a",
+                "conn-b"
+              ]
+            }
+          ],
+          "sortOrder": 0,
+          "id": "pin-allow",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "pin-allow-model-1-codex-gpt-5",
@@ -126,6 +429,41 @@
     },
     {
       "name": "provider-field-is-combo-name",
+      "listed": [
+        {
+          "name": "comboish",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "comboish-model-1-codex-inner",
+              "kind": "model",
+              "model": "codex/inner",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "comboish",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "inner",
+          "models": [
+            {
+              "id": "inner-model-1-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 1,
+          "id": "inner",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "rejection": {
         "status": 503,
         "errorCode": "ALL_TARGETS_SKIPPED"
@@ -133,6 +471,25 @@
     },
     {
       "name": "hidden-first-step",
+      "listed": [
+        {
+          "name": "hid",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "hid-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "hid",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/gpt-5",
         "stepId": "hid-model-1-codex-gpt-5",
@@ -143,6 +500,25 @@
     },
     {
       "name": "unlisted-first-step",
+      "listed": [
+        {
+          "name": "unlisted",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "unlisted-model-1-codex-mystery",
+              "kind": "model",
+              "model": "codex/mystery",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "unlisted",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "codex/mystery",
         "stepId": "unlisted-model-1-codex-mystery",
@@ -153,6 +529,25 @@
     },
     {
       "name": "unlisted-first-step-synced-provider",
+      "listed": [
+        {
+          "name": "unlisted",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "unlisted-model-1-codex-mystery",
+              "kind": "model",
+              "model": "codex/mystery",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "unlisted",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "rejection": {
         "status": 503,
         "errorCode": "ALL_TARGETS_SKIPPED"
@@ -160,6 +555,25 @@
     },
     {
       "name": "unreadable-provider",
+      "listed": [
+        {
+          "name": "unread",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "unread-model-1-mysteryprov-model-x",
+              "kind": "model",
+              "model": "mysteryprov/model-x",
+              "providerId": "mysteryprov",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "unread",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "dispatch": {
         "model": "mysteryprov/model-x",
         "stepId": "unread-model-1-mysteryprov-model-x",
@@ -170,6 +584,24 @@
     },
     {
       "name": "cycle-combo",
+      "listed": [
+        {
+          "name": "cyc",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "cyc-ref-1-cyc",
+              "kind": "combo-ref",
+              "comboName": "cyc",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "cyc",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "rejection": {
         "status": 404,
         "errorCode": "model_not_found"
@@ -177,6 +609,17 @@
     },
     {
       "name": "empty-models",
+      "listed": [
+        {
+          "name": "empty",
+          "strategy": "priority",
+          "models": [],
+          "sortOrder": 0,
+          "id": "empty",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "rejection": {
         "status": 404,
         "errorCode": "model_not_found"
@@ -184,9 +627,487 @@
     },
     {
       "name": "depth-limit",
+      "listed": [
+        {
+          "name": "d0",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "d0-ref-1-d1",
+              "kind": "combo-ref",
+              "comboName": "d1",
+              "weight": 0
+            }
+          ],
+          "config": {
+            "maxComboDepth": 1
+          },
+          "sortOrder": 0,
+          "id": "d0",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "d1",
+          "models": [
+            {
+              "id": "d1-ref-1-d2",
+              "kind": "combo-ref",
+              "comboName": "d2",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 1,
+          "id": "d1",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "d2",
+          "models": [
+            {
+              "id": "d2-ref-1-d3",
+              "kind": "combo-ref",
+              "comboName": "d3",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 2,
+          "id": "d2",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "d3",
+          "models": [
+            {
+              "id": "d3-ref-1-d4",
+              "kind": "combo-ref",
+              "comboName": "d4",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 3,
+          "id": "d3",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "d4",
+          "models": [
+            {
+              "id": "d4-ref-1-d5",
+              "kind": "combo-ref",
+              "comboName": "d5",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 4,
+          "id": "d4",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "d5",
+          "models": [
+            {
+              "id": "d5-ref-1-d6",
+              "kind": "combo-ref",
+              "comboName": "d6",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 5,
+          "id": "d5",
+          "version": 2,
+          "hiddenMembers": []
+        },
+        {
+          "name": "d6",
+          "models": [
+            {
+              "id": "d6-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 6,
+          "id": "d6",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
       "rejection": {
         "status": 404,
         "errorCode": "model_not_found"
+      }
+    },
+    {
+      "name": "hidden-exact",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": [
+            {
+              "stepId": "alpha-model-1-codex-gpt-5",
+              "model": "codex/gpt-5",
+              "endpoint": "chat"
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "hidden-alias",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-cx-gpt-5",
+              "kind": "model",
+              "model": "cx/gpt-5",
+              "providerId": "cx",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": [
+            {
+              "stepId": "alpha-model-1-cx-gpt-5",
+              "model": "cx/gpt-5",
+              "endpoint": "chat"
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "hidden-context",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-codex-gpt-5-1m",
+              "kind": "model",
+              "model": "codex/gpt-5[1m]",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": [
+            {
+              "stepId": "alpha-model-1-codex-gpt-5-1m",
+              "model": "codex/gpt-5[1m]",
+              "endpoint": "chat"
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "hidden-provider",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": [
+            {
+              "stepId": "alpha-model-1-codex-gpt-5",
+              "model": "codex/gpt-5",
+              "endpoint": "chat"
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "hidden-node",
+      "listed": [
+        {
+          "name": "delta",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "delta-model-1-g1-qwen",
+              "kind": "model",
+              "model": "g1/qwen",
+              "providerId": "g1",
+              "weight": 0
+            },
+            {
+              "id": "delta-model-2-gpu1-qwen2",
+              "kind": "model",
+              "model": "gpu1/qwen2",
+              "providerId": "gpu1",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "delta",
+          "version": 2,
+          "hiddenMembers": [
+            {
+              "stepId": "delta-model-1-g1-qwen",
+              "model": "g1/qwen",
+              "endpoint": "chat"
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "model": "gpu1/qwen2",
+        "stepId": "delta-model-2-gpu1-qwen2",
+        "provider": "gpu1",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "hidden-all",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-codex-gpt-5",
+              "kind": "model",
+              "model": "codex/gpt-5",
+              "providerId": "codex",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": [
+            {
+              "stepId": "alpha-model-1-codex-gpt-5",
+              "model": "codex/gpt-5",
+              "endpoint": "chat"
+            },
+            {
+              "stepId": "alpha-model-2-claude-sonnet",
+              "model": "claude/sonnet",
+              "endpoint": "chat"
+            }
+          ]
+        }
+      ],
+      "rejection": {
+        "status": 404,
+        "errorCode": "model_not_found"
+      }
+    },
+    {
+      "name": "empty-windows",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "unknown-zone",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
+      }
+    },
+    {
+      "name": "invalid-only",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
+      "rejection": {
+        "status": 404,
+        "errorCode": "model_not_found"
+      }
+    },
+    {
+      "name": "non-chat",
+      "listed": [
+        {
+          "name": "alpha",
+          "strategy": "priority",
+          "models": [
+            {
+              "id": "alpha-model-1-tavily-search",
+              "kind": "model",
+              "model": "tavily/search",
+              "providerId": "tavily",
+              "weight": 0
+            },
+            {
+              "id": "alpha-model-2-claude-sonnet",
+              "kind": "model",
+              "model": "claude/sonnet",
+              "providerId": "claude",
+              "weight": 0
+            }
+          ],
+          "sortOrder": 0,
+          "id": "alpha",
+          "version": 2,
+          "hiddenMembers": []
+        }
+      ],
+      "dispatch": {
+        "model": "claude/sonnet",
+        "stepId": "alpha-model-2-claude-sonnet",
+        "provider": "claude",
+        "connectionId": null,
+        "allowedConnectionIds": null
       }
     }
   ]
