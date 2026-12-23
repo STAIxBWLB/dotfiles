@@ -499,7 +499,7 @@ func TestAIGatewayProviderRemoveCleanup(t *testing.T) {
 func TestAIGatewayProviderRemoveRoute(t *testing.T) {
 	home := t.TempDir()
 	g := newProviderGateway(t, home, "")
-	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}, {"id": "b", "name": "peer", "provider": "openai", "isActive": true, "authType": "apikey", "priority": 1}}
+	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}, {"id": "b", "name": "peer\nname", "testStatus": "stored\tstatus", "lastError": "private-error", "provider": "openai", "isActive": true, "authType": "apikey", "priority": 1}}
 	if err := json.Unmarshal([]byte(`[{"id":"x","name":"coding","models":[],"routes":{"embeddings":{"models":[{"id":"both","allowedConnectionIds":["a","b"]},{"id":"only","allowedConnectionIds":["a"]}]},"chat":{"models":[{"id":"mirror","connectionId":"a"}]}}}]`), &g.combos); err != nil {
 		t.Fatal(err)
 	}
@@ -510,10 +510,10 @@ func TestAIGatewayProviderRemoveRoute(t *testing.T) {
 			args = append(args, "--dry-run")
 		}
 		out, err := providerRun(args...)
-		if err != nil || strings.Contains(out, "mirror") {
+		if err != nil || strings.Contains(out, "mirror") || strings.Contains(out, "private-error") {
 			t.Fatalf("%s %v", out, err)
 		}
-		for _, want := range []string{"embeddings step 1 both", "embeddings step 2 only", "b (peer, openai, on)", "without a connection", "dashboard"} {
+		for _, want := range []string{"embeddings step 1 both", "embeddings step 2 only", "b (peer name, openai, on, testStatus stored status)", "without a connection", "dashboard"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %s: %s", want, out)
 			}

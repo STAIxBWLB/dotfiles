@@ -23,7 +23,11 @@ func addAIGatewayProviderCmds(group *cobra.Command) {
 the provider. The gateway renumbers sibling priorities, prunes combo lists
 when another ID remains, keeps pins and route IDs, deletes proxy assignments
 and quota history and attempts to delete stored model data. Review the
-effects with --dry-run. The snapshot contains metadata only.`, Use: "remove <name>", Short: "Delete a provider connection from the gateway",
+effects with --dry-run. The snapshot contains metadata only.
+
+For other IDs in affected steps, dot shows the connection name, provider,
+on/off state and stored test status when available. It does not check
+whether these connections can serve the step.`, Use: "remove <name>", Short: "Delete a provider connection from the gateway",
 		Example: "dot ai gateway provider remove claude-credits --dry-run", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
 	for _, c := range []*cobra.Command{add, rotate, remove} {
 		c.Flags().Bool("dry-run", false, "show the change without reading the key or writing")

@@ -819,10 +819,15 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
   Dot cannot verify that last cleanup.
 - In combo `models`, OmniRoute tries to prune the ID from
   `allowedConnectionIds` when another ID remains. If that cleanup fails,
-  the connection is already gone and the command exits 1. Pins and lists
-  containing only the deleted ID stay in place and cannot select a connection.
+  the connection is already gone and the command exits 1. A pin to the
+  deleted ID or a list containing only that ID leaves the step without a
+  connection.
   Other endpoint routes keep even mixed lists. Dot ignores the `routes.chat`
   mirror. Review retained IDs in the dashboard and edit those routes there.
+- For other IDs and pins, the plan and report show the name, provider,
+  on/off state (or unknown) and any stored test status across all providers.
+  They flag IDs missing from the gateway. Dot does not check whether these
+  connections can serve the step.
 - Dot snapshots the provider's connection metadata and affected steps,
   then checks both again. Rerun if they changed. The gateway has no
   conditional DELETE, so an edit after that check can still race deletion.

@@ -544,41 +544,60 @@ func (s removalStep) mixed(id string) bool {
 	return slices.Contains(s.Allowed, id) && slices.ContainsFunc(s.Allowed, func(v string) bool { return v != id })
 }
 
-// The gateway prunes by ID alone, even if every other ID is already
-// dead. Only the connection inventory tells us whether a step has a choice.
-// Pass only rows for the deleted provider. A missing map entry cannot
-// serve the step. A present entry is true for active and false for unknown.
-func survivingIDs(peers []map[string]any, deleted string) map[string]bool {
-	live := make(map[string]bool, len(peers))
-	for _, row := range peers {
-		active, known := row["isActive"].(bool)
-		if key := str(row, "id"); key != deleted && (active || !known) {
-			live[key] = active
+// The inventory describes stored facts only. Routing eligibility depends on
+// the request and is decided by the gateway.
+func removalInventory(rows []map[string]any) map[string]string {
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		id := str(row, "id")
+		state := "unknown"
+		if on, ok := row["isActive"].(bool); ok {
+			state = "off"
+			if on {
+				state = "on"
+			}
 		}
+		fields := []string{firstNonEmpty(str(row, "name"), "-"), firstNonEmpty(str(row, "provider"), "-"), state}
+		if test := str(row, "testStatus"); test != "" {
+			fields = append(fields, "testStatus "+test)
+		}
+		out[id] = id + " (" + strings.Join(fields, ", ") + ")"
 	}
-	return live
+	return out
 }
 
-func (s removalStep) status(live map[string]bool) string {
-	unknown := false
+func (s removalStep) facts(deleted string, inventory map[string]string) string {
+	describe := func(id string) string {
+		if text, ok := inventory[id]; ok {
+			return text
+		}
+		return id + " (not on the gateway)"
+	}
+	var facts, others []string
 	for _, id := range s.Allowed {
-		if s.Pin != "" && s.Pin != id {
-			continue
+		if id != deleted {
+			others = append(others, describe(id))
 		}
-		active, listed := live[id]
-		if active {
-			return "The step is left with another connection in its list"
-		}
-		unknown = unknown || listed
 	}
-	if unknown {
-		return "dot cannot tell whether the step still has a usable connection"
+	if s.Pin == deleted {
+		return "The step pins the deleted ID and is without a connection."
 	}
-	return "The step is without a usable connection"
+	if len(others) == 0 {
+		facts = append(facts, "The step is without a connection")
+	} else {
+		facts = append(facts, "Other IDs: "+strings.Join(others, ", "))
+	}
+	if s.Pin != "" {
+		facts = append(facts, "The step pins "+describe(s.Pin))
+	}
+	if len(others) > 0 || s.Pin != "" {
+		facts = append(facts, "dot does not check whether these connections can serve the step")
+	}
+	return strings.Join(facts, ". ") + "."
 }
 
-func (s removalStep) retained(live map[string]bool) string {
-	return s.label() + ": the gateway keeps the deleted ID here. " + s.status(live) + ". Edit it in the OmniRoute dashboard"
+func (s removalStep) retained(deleted string, inventory map[string]string) string {
+	return s.label() + ": the gateway keeps the deleted ID here. " + s.facts(deleted, inventory) + " Edit it in the OmniRoute dashboard"
 }
 
 // Use a shape the snapshot redactor walks. The original steps, including
@@ -712,15 +731,13 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	priorities, changes := removalPriorities(before, id)
 	path := "/api/providers/" + url.PathEscape(id)
 	res.Plan = append([]string{"DELETE " + path}, changes...)
-	live := survivingIDs(before, id)
+	inventory := removalInventory(rows)
 	for _, step := range steps {
 		if step.Endpoint == "chat" && step.mixed(id) {
-			res.Plan = append(res.Plan, step.label()+": remove "+id+" from allowedConnectionIds and keep the other IDs. "+step.status(live))
-			if step.Pin != id {
-				continue
-			}
+			res.Plan = append(res.Plan, step.label()+": remove "+id+" from allowedConnectionIds and keep the other IDs. "+step.facts(id, inventory))
+			continue
 		}
-		res.Plan = append(res.Plan, step.retained(live))
+		res.Plan = append(res.Plan, step.retained(id, inventory))
 	}
 	res.Plan = append(res.Plan, "The gateway deletes proxy assignments and quota history and attempts to delete stored model data. The key stays valid at the provider.")
 	if dryRun {
@@ -777,21 +794,22 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	if err != nil {
 		return res, fmt.Errorf("the connection is gone but dot could not read combos: %w. Check the OmniRoute dashboard. Snapshot %s", err, res.Snapshot)
 	}
-	live = survivingIDs(peers, id)
+	inventory = removalInventory(after)
 	var failed []string
 	for _, step := range remaining {
 		if step.Endpoint == "chat" && step.mixed(id) {
 			failed = append(failed, step.label())
+			res.Notes = append(res.Notes, step.label()+": "+step.facts(id, inventory))
 			continue
 		}
-		res.Notes = append(res.Notes, step.retained(live))
+		res.Notes = append(res.Notes, step.retained(id, inventory))
 	}
 	if len(failed) > 0 {
 		return res, fmt.Errorf("the connection is gone but the gateway did not finish cleanup of %s. Edit the affected steps in the OmniRoute dashboard. Snapshot %s", strings.Join(failed, ", "), res.Snapshot)
 	}
 	for _, step := range steps {
 		if step.Endpoint == "chat" && step.mixed(id) && step.Pin != id {
-			res.Notes = append(res.Notes, step.label()+": the gateway removed the ID from allowedConnectionIds. "+step.status(live))
+			res.Notes = append(res.Notes, step.label()+": the gateway removed the ID from allowedConnectionIds. "+step.facts(id, inventory))
 		}
 	}
 	return res, nil

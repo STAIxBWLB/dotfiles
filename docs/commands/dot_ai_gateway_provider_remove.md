@@ -10,6 +10,10 @@ when another ID remains, keeps pins and route IDs, deletes proxy assignments
 and quota history and attempts to delete stored model data. Review the
 effects with --dry-run. The snapshot contains metadata only.
 
+For other IDs in affected steps, dot shows the connection name, provider,
+on/off state and stored test status when available. It does not check
+whether these connections can serve the step.
+
 ```
 dot ai gateway provider remove <name> [flags]
 ```
