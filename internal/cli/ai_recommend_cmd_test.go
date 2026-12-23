@@ -15,6 +15,9 @@ import (
 func goldenRecommendFixture(t *testing.T) (home, root string) {
 	t.Helper()
 	home, root = goldenProfilesInputFixture(t)
+	// Catalog and gateway state must both come from this fixture.
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	data, err := os.ReadFile(root)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +50,6 @@ func TestRecommendOffline(t *testing.T) {
 	http.DefaultTransport = refuseRecommendationHTTP{t}
 	t.Cleanup(func() { http.DefaultTransport = old })
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	before := snapshotTree(t, home)
 	run := func(flags ...string) (string, error) {
 		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "models", "recommend", "--as-of", "2026-01-03"}, flags...)...)
