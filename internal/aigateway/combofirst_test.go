@@ -632,6 +632,8 @@ func TestComboListedMarks(t *testing.T) {
 		{"skip", steps + mark, providerAliasRelease, "g2/qwen", true},
 		{"other release", steps + mark, "3.9.0", "g1/qwen", false},
 		{"legacy", steps, providerAliasRelease, "g1/qwen", false},
+		{"exact id", steps + strings.Replace(mark, `"a"`, `" a"`, 1), providerAliasRelease, "undetermined", false},
+		{"duplicate id", strings.Replace(steps, `"b"`, `"a"`, 1) + mark, providerAliasRelease, "undetermined", false},
 		{"no match", steps + strings.Replace(mark, `"a"`, `"z"`, 1), providerAliasRelease, "undetermined", false},
 		{"missing id", steps + `,"hiddenMembers":[{"endpoint":"chat"}]`, providerAliasRelease, "undetermined", false},
 		{"other endpoint", steps + strings.Replace(mark, "chat", "images", 1), providerAliasRelease, "g1/qwen", false},
