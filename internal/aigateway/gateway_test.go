@@ -427,6 +427,7 @@ func TestLaunchdStateReadsTheJobField(t *testing.T) {
 		"running":          {dump("\tactive count = 1", running, "\tjob state = running"), "running"},
 		"environment":      {dump(waiting, "\tenvironment = {", "\t\tDATA_DIR => /tmp/state = running", "\t}"), "waiting"},
 		"nested block":     {dump(waiting, "\tsockets = {", "\t\tstate = running", "\t}"), "waiting"},
+		"not running":      {dump("\tstate = not running", "\tjob state = running"), "not running"},
 		"job state only":   {dump("\tjob state = running"), ""},
 		"value with break": {dump(waiting, "\tenvironment = {", "\t\tDATA_DIR => /tmp/x", running, "\t}"), ""},
 		"longer value":     {dump("\tstate = running soon"), "running soon"},

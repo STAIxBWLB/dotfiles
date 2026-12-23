@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -45,7 +44,9 @@ func (m *Manager) providerKey(ctx context.Context, p config.GatewayProvider) (st
 
 func (m *Manager) keyFromFile(path string) (string, error) {
 	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		path = filepath.Join(m.home, rest)
+		// Not filepath.Join: it removes "dir/.." as text, which names another
+		// file when dir is a symlink. The system must resolve the path as written.
+		path = m.home + "/" + rest
 	}
 	// The open file is checked and read, so a swap of the path cannot pass a
 	// different file. O_NONBLOCK keeps a FIFO from hanging the open.

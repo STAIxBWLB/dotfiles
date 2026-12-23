@@ -56,6 +56,27 @@ func TestKeySourceFile(t *testing.T) {
 	}
 }
 
+// A path through a symlinked directory names the file the system finds there,
+// not the one left after "dir/.." is removed as text.
+func TestKeySourceFileKeepsThePathAsWritten(t *testing.T) {
+	home, data := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(data, "project", "live"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(data, "project", "live"), filepath.Join(home, "current")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(data, "project", "key"), providerSecret, 0600)
+	put(t, filepath.Join(home, "key"), "another-private-file", 0600)
+	m := New(home, "linux", true)
+	for _, path := range []string{"~/current/../key", home + "/current/../key"} {
+		got, err := m.providerKey(t.Context(), config.GatewayProvider{Provider: "openai", KeyFile: path})
+		if err != nil || got != providerSecret {
+			t.Errorf("%s must read the file behind the link: wrong file %v, error %v", path, got == "another-private-file", err)
+		}
+	}
+}
+
 func TestKeySourceKeychain(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":/bin:/usr/bin")
