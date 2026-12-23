@@ -80,7 +80,7 @@ func (c Change) validate() error {
 	names := map[string]bool{}
 	for i, label := range labels {
 		if !validLabel(label) {
-			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no network address")
+			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no IP address")
 		}
 		if i > 0 && names[label] {
 			return errors.New("a service is named twice in one switch")
@@ -88,7 +88,7 @@ func (c Change) validate() error {
 		names[label] = i > 0
 	}
 	if !validToken(c.Launch) || c.Seen != "" && !validToken(c.Seen) || c.Keep && !validToken(c.Restart) {
-		return errors.New("invalid launch, generation or restart policy. Use the ID that the runtime reports; a network address is not one")
+		return errors.New("invalid launch, generation or restart policy. Use the ID that the runtime reports; an IP address is not one")
 	}
 	if c.Transition != SideBySide && c.Transition != Exclusive {
 		return errors.New("invalid transition. Use side-by-side or exclusive")
@@ -433,7 +433,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		return op, &StepError{StepJournal, err}
 	}
 	if err := ended(ctx, limited); err != nil {
-		return op, &StepError{step, err} // Not sent: the journal write took too long.
+		// Not sent. The next journal write says so.
+		s.entry.Operations[len(s.entry.Operations)-1].Seen = SeenBefore
+		return op, &StepError{step, err}
 	}
 	switch op.Kind {
 	case KindRestart:

@@ -236,55 +236,23 @@ func (e Entry) valid() bool {
 	}
 	return (e.Transition == SideBySide || e.Transition == Exclusive) &&
 		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.Settled()) &&
-		(e.State != StateKept || e.Keep) && e.Keep == (e.Restart != "") &&
-		(e.Second != "") == (e.Transition == SideBySide && e.Before.State == Running) && e.Second != e.Service &&
-		e.operationsFit()
+		e.startsFit()
 }
 
-// newName is the service name of the instance that the switch starts.
-func (e *Entry) newName() string {
+// startsFit reports whether every recorded start is the one of the plan or, in
+// a restore, the one of the state from before. A recovery tells its own
+// instances from others by them.
+func (e *Entry) startsFit() bool {
+	name := e.Service
 	if e.Second != "" {
-		return e.Second
+		name = e.Second
 	}
-	return e.Service
-}
-
-// operationsFit reports whether every operation is one that this switch or its
-// restore sends. A recovery goes by them to tell its own instances from others.
-func (e *Entry) operationsFit() bool {
-	ids, started, restoring := map[string]bool{}, false, false
-	was := e.Before
 	for _, op := range e.Operations {
-		if ids[op.ID] || restoring && !op.Restoring {
-			return false
+		if op.Kind != KindStart {
+			continue
 		}
-		ids[op.ID], restoring = true, op.Restoring
-		old := was.State == Running && op.Service == e.Service
-		fits := false
-		switch op.Kind {
-		case KindStart:
-			if op.Restoring {
-				fits = old && op.Launch == was.Launch
-			} else {
-				fits = !started && op.Service == e.newName() && op.Launch == e.Launch
-				started = true
-			}
-			fits = fits && (op.Seen != SeenPlanned || op.Generation != "")
-		case KindStop:
-			if op.Restoring {
-				fits = started && op.Service == e.newName() && op.Generation != "" && op.Generation != was.Generation
-			} else {
-				fits = old && op.Generation == was.Generation
-			}
-		case KindRestart:
-			if op.Restoring {
-				fits = old && op.Generation != "" && op.Policy == was.Restart
-			} else {
-				fits = old && op.Generation == was.Generation && op.Previous == was.Restart && op.Policy == RestartNo ||
-					e.Keep && started && op.Service == e.newName() && op.Generation != "" && op.Previous == RestartNo && op.Policy == e.Restart
-			}
-		}
-		if !fits {
+		if op.Restoring && (e.Before.State != Running || op.Service != e.Service || op.Launch != e.Before.Launch) ||
+			!op.Restoring && (op.Service != name || op.Launch != e.Launch) {
 			return false
 		}
 	}

@@ -914,11 +914,14 @@ func TestCanceledIntentIsNotSent(t *testing.T) {
 			}
 			result, err := f.do(ctx)
 			cancel()
-			if count < at || restoring {
-				return
+			if count < at || restoring || result.State == aiserving.StateKept {
+				return // No forward change is left; the last write is the kept entry.
 			}
 			if want != "" || !errors.Is(err, context.Canceled) || result.State != aiserving.StateRestored {
 				t.Errorf("write %d: %q was sent, result = %+v, %v", at, want, result, err)
+			}
+			if text := f.journal(t); !strings.Contains(text, `"seen": "before"`) {
+				t.Errorf("write %d: the journal does not say that the change was not done: %s", at, text)
 			}
 			f.asBefore(t)
 		}
@@ -961,7 +964,7 @@ func TestForeignRestartPolicyStays(t *testing.T) {
 }
 
 func TestAddressesAreNoNames(t *testing.T) {
-	for _, address := range []string{"192.0.2.7", "gpu-192.0.2.7", "192.0.2.7:8000", "box:8000", "2001:db8::7", "fe80::1"} {
+	for _, address := range []string{"192.0.2.7", "192.0.2.7:8000", "2001:db8::7", "fe80::1"} {
 		for name, edit := range map[string]func(*aiserving.Change){
 			"host":    func(c *aiserving.Change) { c.Host = address },
 			"service": func(c *aiserving.Change) { c.Others = append(c.Others, address) },
@@ -981,7 +984,7 @@ func TestAddressesAreNoNames(t *testing.T) {
 			t.Errorf("read %s: %v", address, err)
 		}
 	}
-	for _, id := range []string{"sha256:0123456789abcdef", "llama-3.1-8b.q4", "1.2.3"} {
+	for _, id := range []string{"sha256:0123456789abcdef", "llama-3.1-8b.q4", "1.2.3", "vllm:8000", "2026-01-01T00:00:00Z"} {
 		f := setup(t, side, true)
 		f.Edit(func(h *host) { h.Launches[id] = h.Launches["new"] })
 		f.change.Launch = id

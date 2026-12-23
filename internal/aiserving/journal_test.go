@@ -106,9 +106,9 @@ func TestDamagedJournalRefuses(t *testing.T) {
 	}
 }
 
-// An operation that does not fit the plan would make a recovery take an
+// A start that does not fit the plan would make a recovery take an
 // instance for the wrong one.
-func TestJournalWithUnfitOperationsRefuses(t *testing.T) {
+func TestJournalWithUnfitStartRefuses(t *testing.T) {
 	for _, mode := range modes {
 		f := setup(t, mode, false)
 		f.change.Run = func(context.Context) error { panic("not reached") }
@@ -128,11 +128,6 @@ func TestJournalWithUnfitOperationsRefuses(t *testing.T) {
 			"restoring":     {start, start + ",\n          \"restoring\": true"},
 			"other launch":  {start, strings.Replace(start, `"new"`, `"old"`, 1)},
 			"other service": {start, strings.Replace(start, `"`+name+`"`, `"embed"`, 1)},
-			"kept":          {`"state": "running",` + "\n" + `      "started_at"`, `"state": "kept",` + "\n" + `      "started_at"`},
-		}
-		if mode == exclusive {
-			edits["stop of another"] = [2]string{`"generation": "old-1"` + ",\n          \"seen\"", `"generation": "old-9"` + ",\n          \"seen\""}
-			edits["other policy"] = [2]string{`"policy": "no"`, `"policy": "yes"`}
 		}
 		for what, edit := range edits {
 			damaged := strings.Replace(good, edit[0], edit[1], 1)
@@ -262,7 +257,7 @@ func TestImports(t *testing.T) {
 	}
 	for _, name := range []string{serving, fake} {
 		for _, direct := range imports[name] {
-			if direct == "net" || strings.HasPrefix(direct, "net/") || direct == "os/exec" {
+			if direct == "net" || strings.HasPrefix(direct, "net/") && direct != "net/netip" || direct == "os/exec" {
 				t.Errorf("%s imports %s", name, direct)
 			}
 		}

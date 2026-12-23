@@ -5,6 +5,7 @@ package aiserving
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
 )
 
@@ -39,8 +40,8 @@ const RestartNo = "no"
 // are labels: only the adapter knows addresses and credentials. A launch is the
 // ID of an immutable start specification that the adapter keeps. Launch IDs,
 // generations and restart policies have up to 128 letters, digits, dots,
-// underscores, hyphens and one colon, and none may be a network address: a
-// reading with any other value counts as failed.
+// underscores, colons and hyphens, and none may be an IP address: a reading
+// with any other value counts as failed.
 type Adapter interface {
 	// Inspect reads the host and changes nothing.
 	Inspect(ctx context.Context, host string) (HostState, error)
@@ -104,15 +105,21 @@ var (
 	// tokenText covers what the journal takes from the adapter. It has no room
 	// for a URL, a path or an argument.
 	tokenText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	// address matches an IPv4 address, a port at the end and an IPv6 address.
-	address = regexp.MustCompile(`(^|[^0-9.])[0-9]{1,3}(\.[0-9]{1,3}){3}($|[^0-9.])|:[0-9]{1,5}$|:.*:`)
 )
 
 // validLabel reports whether a name may stand for a host, service or device.
-func validLabel(s string) bool { return labelText.MatchString(s) && !address.MatchString(s) }
+func validLabel(s string) bool { return labelText.MatchString(s) && !isAddress(s) }
 
 // validToken reports whether an ID, generation or policy may be kept.
-func validToken(s string) bool { return tokenText.MatchString(s) && !address.MatchString(s) }
+func validToken(s string) bool { return tokenText.MatchString(s) && !isAddress(s) }
+
+// isAddress reports whether a text is an IP address, with or without a port. A
+// host name cannot be told from an ID.
+func isAddress(s string) bool {
+	_, err := netip.ParseAddr(s)
+	_, portErr := netip.ParseAddrPort(s)
+	return err == nil || portErr == nil
+}
 
 // wellFormed reports whether every name in a reading may enter the journal or
 // an error. A reading that is not counts as a failed one.
