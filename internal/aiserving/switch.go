@@ -1,0 +1,524 @@
+package aiserving
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+)
+
+// Transition says whether the old and the new instance run at the same time.
+type Transition string
+
+const (
+	SideBySide Transition = "side-by-side"
+	Exclusive  Transition = "exclusive"
+)
+
+// Timing holds the time limits and the pause between two readings. Every call
+// to the adapter has a limit: a stop has Idle, a start has Healthy, and every
+// other call has Probe. In a restore, all calls together have Restore.
+type Timing struct {
+	Idle     time.Duration // for the old instance to get idle and stop
+	Healthy  time.Duration // for the new instance to start and get healthy
+	Probe    time.Duration
+	Restore  time.Duration
+	Interval time.Duration
+}
+
+func (t Timing) valid() bool {
+	return min(t.Idle, t.Healthy, t.Probe, t.Restore, t.Interval) > 0
+}
+
+// Runtime is what a switch works with. Dir is the journal directory: it belongs
+// to the caller and must exist with mode 0700.
+type Runtime struct {
+	Adapter Adapter
+	Dir     string
+	Clock   Clock
+
+	saved func() // set by tests, called after each journal write
+}
+
+// Change is one switch.
+type Change struct {
+	Host    string
+	Service string
+	// Seen is the generation the caller saw, or empty for "not running".
+	Seen       string
+	Launch     string
+	Transition Transition
+	// Second is the free name under which a side-by-side instance runs. A
+	// service that is not running is started under its own name.
+	Second string
+	// Others names all other services on the host.
+	Others []string
+	// Keep keeps a verified new instance, with the restart policy Restart.
+	// Without it the state from before is always restored.
+	Keep    bool
+	Restart string
+	Timing  Timing
+	// Run runs while the new instance is up. The switch waits for it to return,
+	// also after its context has ended.
+	Run func(ctx context.Context) error
+}
+
+// beside reports whether the new instance runs next to the old one.
+func (c Change) beside(was Instance) bool {
+	return c.Transition == SideBySide && was.State == Running
+}
+
+func (c Change) validate() error {
+	labels := append([]string{c.Host, c.Service}, c.Others...)
+	if c.Transition == SideBySide && c.Seen != "" {
+		labels = append(labels, c.Second)
+	}
+	names := map[string]bool{}
+	for i, label := range labels {
+		if !validLabel.MatchString(label) {
+			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens")
+		}
+		if i > 0 && names[label] {
+			return errors.New("a service is named twice in one switch")
+		}
+		names[label] = i > 0
+	}
+	if !validToken.MatchString(c.Launch) || c.Seen != "" && !validToken.MatchString(c.Seen) || c.Keep && !validToken.MatchString(c.Restart) {
+		return errors.New("invalid launch, generation or restart policy")
+	}
+	if c.Transition != SideBySide && c.Transition != Exclusive {
+		return errors.New("invalid transition. Use side-by-side or exclusive")
+	}
+	if !c.Timing.valid() || c.Run == nil {
+		return errors.New("a switch needs a function, an interval and all time limits")
+	}
+	return nil
+}
+
+// Step names the part of a switch or restore that failed.
+type Step string
+
+const (
+	StepJournal    Step = "journal"
+	StepCheck      Step = "check"
+	StepIdle       Step = "wait-idle"
+	StepStopOld    Step = "stop-old"
+	StepStartNew   Step = "start-new"
+	StepHealthy    Step = "wait-healthy"
+	StepProbe      Step = "probe"
+	StepFunction   Step = "function"
+	StepWatch      Step = "watch"
+	StepKeep       Step = "keep"
+	StepRead       Step = "restore-read"
+	StepStopNew    Step = "restore-stop"
+	StepStartOld   Step = "restore-start"
+	StepPolicy     Step = "restore-policy"
+	StepOldHealthy Step = "restore-healthy"
+	StepOldProbe   Step = "restore-probe"
+	StepOthers     Step = "restore-others"
+)
+
+// StepError is a step that failed. It never holds the error of the adapter,
+// whose text could have an address or an argument in it.
+type StepError struct {
+	Step Step
+	Err  error
+}
+
+func (e *StepError) Error() string { return fmt.Sprintf("serving switch failed at %s: %v", e.Step, e.Err) }
+func (e *StepError) Unwrap() error { return e.Err }
+
+var (
+	errRuntime    = errors.New("the runtime did not give a usable answer")
+	errNotDone    = errors.New("the change did not take effect")
+	errUncertain  = errors.New("it is not certain whether the change took effect")
+	errForeign    = errors.New("an instance or value that is not part of this switch is in the place of the service")
+	errUnverified = errors.New("the answer did not verify the planned revision")
+	errFunction   = errors.New("the function returned an error")
+	// ErrLimit is the end of a time limit of Timing.
+	ErrLimit = errors.New("the time limit has passed")
+)
+
+// Result keeps what the function and the restore returned apart.
+type Result struct {
+	// State is the state of the journal entry, or empty when the switch was
+	// refused before it had one.
+	State EntryState
+	// Ran reports whether the function was called, Function what it returned.
+	Ran      bool
+	Function error
+	// Restore is the error of the restore, or nil when it succeeded or there
+	// was none.
+	Restore error
+}
+
+type session struct {
+	Runtime
+	timing    Timing
+	journal   *journal
+	entry     Entry
+	restoring bool // marks the changes of a restore
+}
+
+// Switch replaces the instance of a service, or starts it, and runs a function
+// while the new instance is up. The error is nil when the function succeeded
+// and the host is as asked: the new instance kept, or the state from before
+// restored.
+func Switch(ctx context.Context, rt Runtime, c Change) (Result, error) {
+	if err := c.validate(); err != nil {
+		return Result{}, err
+	}
+	// 1. The lock, and no open entry of this host.
+	j, err := openJournal(rt.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+	defer j.release()
+	if last, ok := j.find(c.Host); ok && !last.State.settled() {
+		return Result{State: last.State}, ErrUnsettled
+	}
+	s := &session{Runtime: rt, timing: c.Timing, journal: j, entry: Entry{
+		Host: c.Host, Service: c.Service, Transition: c.Transition, Keep: c.Keep, Launch: c.Launch, State: StateRunning,
+	}}
+	// 2. The checks.
+	h, err := s.inspect(ctx)
+	if err != nil {
+		return Result{}, &StepError{StepCheck, err}
+	}
+	if s.entry.Before, s.entry.Others, err = checkBefore(h, c); err != nil {
+		return Result{}, err
+	}
+	// 3. The journal entry.
+	if c.beside(s.entry.Before) {
+		s.entry.Second = c.Second
+	}
+	if c.Keep {
+		s.entry.Restart = c.Restart
+	}
+	s.entry.StartedAt = s.now()
+	if err := s.save(); err != nil {
+		return Result{}, &StepError{StepJournal, err}
+	}
+	var result Result
+	failed := s.forward(ctx, c, &result)
+	if s.entry.State == StateKept {
+		result.State = StateKept
+		return result, nil
+	}
+	// 8. In every other case the state from before.
+	s.fail(failed)
+	result.Restore = s.restore(ctx)
+	result.State = s.entry.State
+	return result, errors.Join(failed, result.Restore)
+}
+
+// fail notes the step of an error in the entry.
+func (s *session) fail(err error) {
+	if step, ok := errors.AsType[*StepError](err); ok {
+		s.entry.FailedStep = step.Step
+	}
+}
+
+// forward runs steps 4 to 7. The entry is kept afterwards, or the state from
+// before is due.
+func (s *session) forward(ctx context.Context, c Change, result *Result) error {
+	was, beside, name := s.entry.Before, s.entry.Second != "", c.Service
+	if beside {
+		name = c.Second
+	}
+	// 4. An exclusive switch stops the old instance first.
+	if was.State == Running && !beside {
+		if err := s.retire(ctx, func(HostState) error { return nil }); err != nil {
+			return err
+		}
+	}
+	// 5. The checks again, the start and the probe.
+	h, err := s.inspect(ctx)
+	if err == nil {
+		err = checkStart(h, c, was, s.entry.Others)
+	}
+	if err != nil {
+		return &StepError{StepCheck, err}
+	}
+	launch := h.Launches[c.Launch]
+	starting, cancel := s.Clock.Limit(ctx, c.Timing.Healthy)
+	defer cancel()
+	op, err := s.change(ctx, starting, StepStartNew, Operation{Kind: KindStart, Service: name, Launch: c.Launch})
+	if err != nil {
+		return err
+	}
+	if err := s.waitHealthy(ctx, starting, StepHealthy, name, op.Generation); err != nil {
+		return err
+	}
+	if err := s.verify(ctx, StepProbe, name, op.Generation, launch.Revision); err != nil {
+		return err
+	}
+	// steady is the rule of step 6 for one reading.
+	steady := func(h HostState, withOld bool) error {
+		if err := sameHealthy(h, name, op.Generation); err != nil {
+			return err
+		}
+		if withOld {
+			if err := sameHealthy(h, c.Service, was.Generation); err != nil {
+				return err
+			}
+		}
+		for _, n := range s.entry.Others {
+			if err := n.steady(h); err != nil {
+				return err
+			}
+		}
+		for _, device := range slices.Sorted(maps.Keys(launch.Memory)) {
+			if err := deviceUsable(h, device); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// 6. The function, under watch.
+	if err := s.watch(ctx, c, result, func(h HostState) error { return steady(h, beside) }); err != nil || !c.Keep {
+		return err
+	}
+	// 7. The new instance stays.
+	if beside {
+		if err := s.retire(ctx, func(h HostState) error { return steady(h, true) }); err != nil {
+			return err
+		}
+	}
+	if err := s.setRestart(ctx, StepKeep, name, op.Generation, RestartNo, c.Restart); err != nil {
+		return err
+	}
+	if h, err = s.inspect(ctx); err == nil {
+		err = steady(h, false)
+	}
+	if err != nil {
+		return &StepError{StepKeep, err}
+	}
+	s.entry.State = StateKept
+	if err := s.save(); err != nil {
+		s.entry.State = StateRunning
+		return &StepError{StepJournal, err}
+	}
+	return nil
+}
+
+// retire takes the old instance down: restart policy "no", idle, stop. check
+// must hold for the reading that allows the stop.
+func (s *session) retire(ctx context.Context, check func(HostState) error) error {
+	was, name := s.entry.Before, s.entry.Service
+	limited, cancel := s.Clock.Limit(ctx, s.timing.Idle)
+	defer cancel()
+	if err := s.setRestart(ctx, StepIdle, name, was.Generation, was.Restart, RestartNo); err != nil {
+		return err
+	}
+	err := s.poll(ctx, limited, StepIdle, func(h HostState) (bool, error) {
+		if err := check(h); err != nil {
+			return false, err
+		}
+		if err := same(h, name, was.Generation); err != nil {
+			return false, err
+		}
+		return isIdle(h.Services[name], name)
+	})
+	if err != nil {
+		return err
+	}
+	_, err = s.change(ctx, limited, StepStopOld, Operation{Kind: KindStop, Service: name, Generation: was.Generation})
+	return err
+}
+
+// watch runs the function and reads the host at the interval meanwhile, and
+// once more when the function has returned.
+func (s *session) watch(ctx context.Context, c Change, result *Result, steady func(HostState) error) error {
+	if err := ctx.Err(); err != nil {
+		return &StepError{StepFunction, err}
+	}
+	look := func() error {
+		h, err := s.inspect(ctx)
+		if err != nil {
+			return err
+		}
+		return steady(h)
+	}
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	// waiting ends when the function returns, which cuts the pause short.
+	waiting, returned := context.WithCancel(context.WithoutCancel(ctx))
+	result.Ran = true
+	go func() {
+		defer returned()
+		result.Function = c.Run(running)
+	}()
+	var broken error
+	for broken == nil && ctx.Err() == nil && s.Clock.Wait(waiting, c.Timing.Interval) == nil {
+		broken = look()
+	}
+	if broken != nil {
+		stop()
+	}
+	<-waiting.Done()
+	if err := ctx.Err(); err != nil {
+		return &StepError{StepFunction, err}
+	}
+	if broken == nil {
+		broken = look()
+	}
+	if broken != nil {
+		return &StepError{StepWatch, broken}
+	}
+	if result.Function != nil {
+		return &StepError{StepFunction, errFunction}
+	}
+	return nil
+}
+
+func (s *session) now() time.Time { return s.Clock.Now().UTC() }
+
+func (s *session) save() error {
+	s.entry.UpdatedAt = s.now()
+	if err := s.journal.save(s.entry); err != nil {
+		return err
+	}
+	if s.saved != nil {
+		s.saved()
+	}
+	return nil
+}
+
+// ended tells how a context ended: the caller cancelled, or a limit passed.
+func ended(ctx, limited context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if limited.Err() != nil {
+		return ErrLimit
+	}
+	return nil
+}
+
+func (s *session) inspect(ctx context.Context) (HostState, error) {
+	if err := ctx.Err(); err != nil {
+		return HostState{}, err
+	}
+	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
+	defer cancel()
+	h, err := s.Adapter.Inspect(limited, s.entry.Host)
+	if over := ended(ctx, limited); over != nil {
+		return HostState{}, over
+	}
+	if err != nil || !h.wellFormed() {
+		return HostState{}, errRuntime
+	}
+	return h, nil
+}
+
+// change is the only sender of a change. It writes the operation, sends it
+// once, reads the host and writes what it saw. The answer of the adapter does
+// not count: the change is done when the reading shows it.
+func (s *session) change(ctx, limited context.Context, step Step, op Operation) (Operation, error) {
+	if err := ended(ctx, limited); err != nil {
+		return op, &StepError{step, err}
+	}
+	id := make([]byte, 16)
+	_, _ = rand.Read(id) // It never fails.
+	op.ID, op.At, op.Restoring = hex.EncodeToString(id), s.now(), s.restoring
+	s.entry.Operations = append(s.entry.Operations, op)
+	if err := s.save(); err != nil {
+		return op, &StepError{StepJournal, err}
+	}
+	switch op.Kind {
+	case KindRestart:
+		_ = s.Adapter.SetRestart(limited, op.Service, op.Generation, op.Policy, op.ID)
+	case KindStop:
+		_ = s.Adapter.Stop(limited, op.Service, op.Generation, op.ID)
+	case KindStart:
+		_ = s.Adapter.Start(limited, op.Service, op.Launch, op.ID)
+	}
+	op.Seen = SeenUnknown
+	h, failed := s.inspect(ctx)
+	if failed == nil {
+		op.Seen = s.entry.sees(h, op)
+		switch op.Seen {
+		case SeenPlanned:
+			if op.Kind == KindStart {
+				op.Generation = h.Services[op.Service].Generation.v
+			}
+		case SeenBefore:
+			if failed = ended(ctx, limited); failed == nil {
+				failed = errNotDone
+			}
+		case SeenForeign:
+			failed = errForeign
+		default:
+			failed = errUncertain
+		}
+	}
+	s.entry.Operations[len(s.entry.Operations)-1] = op
+	if err := s.save(); err != nil {
+		return op, &StepError{StepJournal, err}
+	}
+	if failed != nil {
+		return op, &StepError{step, failed}
+	}
+	return op, nil
+}
+
+func (s *session) setRestart(ctx context.Context, step Step, service, generation, previous, policy string) error {
+	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
+	defer cancel()
+	_, err := s.change(ctx, limited, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
+	return err
+}
+
+// poll reads the host at the interval until done, an error or the limit.
+func (s *session) poll(ctx, limited context.Context, step Step, done func(HostState) (bool, error)) error {
+	for {
+		h, err := s.inspect(limited)
+		if err == nil {
+			var ok bool
+			if ok, err = done(h); ok && err == nil {
+				return nil
+			}
+		}
+		if err == nil {
+			err = s.Clock.Wait(limited, s.timing.Interval)
+		}
+		if over := ended(ctx, limited); over != nil {
+			err = over
+		}
+		if err != nil {
+			return &StepError{step, err}
+		}
+	}
+}
+
+// waitHealthy waits for one generation. A health that is not known yet is not
+// healthy; another generation ends the wait.
+func (s *session) waitHealthy(ctx, limited context.Context, step Step, service, generation string) error {
+	return s.poll(ctx, limited, step, func(h HostState) (bool, error) {
+		return is(h.Services[service].Healthy, true), same(h, service, generation)
+	})
+}
+
+// verify probes an instance once. Only the planned revision, without a fallback
+// and with zero cached tokens, counts.
+func (s *session) verify(ctx context.Context, step Step, service, generation string, revision Value[string]) error {
+	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
+	defer cancel()
+	answer, err := s.Adapter.Probe(limited, service, generation)
+	if over := ended(ctx, limited); over != nil {
+		return &StepError{step, over}
+	}
+	if err != nil {
+		return &StepError{step, errRuntime}
+	}
+	want, ok := text(revision)
+	if !ok || !is(answer.Revision, want) || !is(answer.Fallback, false) || !is(answer.CachedTokens, 0) {
+		return &StepError{step, errUnverified}
+	}
+	return nil
+}

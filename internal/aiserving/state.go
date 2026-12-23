@@ -1,0 +1,80 @@
+package aiserving
+
+// Seen is what a reading shows about one change.
+type Seen string
+
+const (
+	SeenPlanned Seen = "planned" // the change is in effect
+	SeenBefore  Seen = "before"  // the state from before the change
+	SeenForeign Seen = "foreign" // an instance or value that is not part of this switch
+	SeenUnknown Seen = "unknown"
+)
+
+// owner says whose instance runs under a service name.
+type owner int
+
+const (
+	ownerUnknown owner = iota
+	ownerNone          // nothing runs there
+	ownerOld           // the instance from before, or the one a restore started for it
+	ownerNew           // the instance the switch started
+	ownerForeign
+)
+
+// owner is the only place that decides whose instance runs under a name. The
+// switch, the restore and Recover all go by it.
+func (e *Entry) owner(h HostState, name string) (owner, ServiceState) {
+	s := h.service(name)
+	running, err := isRunning(s, name)
+	if err != nil {
+		return ownerUnknown, s
+	}
+	if !running {
+		return ownerNone, s
+	}
+	generation, ok := text(s.Generation)
+	if !ok {
+		return ownerUnknown, s
+	}
+	if name == e.Service && e.Before.State == Running && generation == e.Before.Generation {
+		return ownerOld, s
+	}
+	if !s.Op.known {
+		return ownerUnknown, s
+	}
+	for _, op := range e.Operations {
+		if op.Kind == KindStart && op.Service == name && op.ID == s.Op.v {
+			if op.Restoring {
+				return ownerOld, s
+			}
+			return ownerNew, s
+		}
+	}
+	return ownerForeign, s
+}
+
+// sees decides from a reading what became of a change.
+func (e *Entry) sees(h HostState, op Operation) Seen {
+	whose, s := e.owner(h, op.Service)
+	if whose == ownerUnknown {
+		return SeenUnknown
+	}
+	exact := whose != ownerNone && s.Generation.v == op.Generation
+	switch {
+	case op.Kind == KindStart && whose == ownerNone:
+		return SeenBefore
+	case op.Kind == KindStart && is(s.Op, op.ID):
+		return SeenPlanned
+	case op.Kind == KindStop && whose == ownerNone:
+		return SeenPlanned
+	case op.Kind == KindStop && exact:
+		return SeenBefore
+	case op.Kind == KindRestart && exact && !s.Restart.known:
+		return SeenUnknown
+	case op.Kind == KindRestart && exact && s.Restart.v == op.Policy:
+		return SeenPlanned
+	case op.Kind == KindRestart && exact && s.Restart.v == op.Previous:
+		return SeenBefore
+	}
+	return SeenForeign
+}

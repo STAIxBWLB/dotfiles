@@ -1,0 +1,297 @@
+// Package servingtest holds a serving runtime and a clock that exist only in
+// memory. Only tests import it.
+package servingtest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aiserving"
+)
+
+// Clock is a clock that moves only when somebody waits for it.
+type Clock struct {
+	mu     sync.Mutex
+	now    time.Time
+	limits []limit
+}
+
+type limit struct {
+	at     time.Time
+	cancel context.CancelFunc
+}
+
+// NewClock returns a clock at a fixed time.
+func NewClock() *Clock { return &Clock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)} }
+
+func (c *Clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+// Limit returns a context that ends when the clock has moved by d.
+func (c *Clock) Limit(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	limited, cancel := context.WithCancel(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.limits = append(c.limits, limit{c.now.Add(d), cancel})
+	return limited, cancel
+}
+
+// Wait moves the clock by d at once, limit by limit, and stops at the one that
+// ends ctx.
+func (c *Clock) Wait(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	target := c.now.Add(d)
+	for ctx.Err() == nil {
+		next := -1
+		for i, l := range c.limits {
+			if !l.at.After(target) && (next < 0 || l.at.Before(c.limits[next].at)) {
+				next = i
+			}
+		}
+		if next < 0 {
+			c.now = target
+			return nil
+		}
+		if c.limits[next].at.After(c.now) {
+			c.now = c.limits[next].at
+		}
+		c.limits[next].cancel()
+		c.limits = append(c.limits[:next], c.limits[next+1:]...)
+	}
+	return ctx.Err()
+}
+
+// Received is one change that the runtime received.
+type Received struct {
+	Kind    aiserving.Kind
+	Service string
+	Target  string // the generation, or the launch of a start
+	Policy  string
+	Op      string
+}
+
+func (r Received) String() string {
+	text := fmt.Sprintf("%s %s %s", r.Kind, r.Service, r.Target)
+	if r.Policy != "" {
+		text += " " + r.Policy
+	}
+	return text
+}
+
+// Fault is how one change goes wrong.
+type Fault struct {
+	Error    bool // the call returns an error
+	NoEffect bool // the change does not happen
+	Hang     bool // the call returns only when its context ends
+}
+
+// Secret is in every error of the runtime. It must not show up elsewhere.
+const Secret = "http://user:secret@192.0.2.7/?token=x --api-key=y"
+
+// Runtime is an aiserving.Adapter in memory. The hooks may be nil; n counts
+// from 1.
+type Runtime struct {
+	Clock *Clock
+	// Before runs before the n-th change is received, After when it is done.
+	Before, After func(n int, r Received)
+	// Fault says how the n-th change goes wrong.
+	Fault func(n int, r Received) Fault
+	// OnInspect may change the n-th reading, or fail it.
+	OnInspect func(n int, h *aiserving.HostState) error
+	// OnStart may change an instance that is started.
+	OnStart func(launch string, s *aiserving.ServiceState)
+	// OnProbe may change an answer, or fail it.
+	OnProbe func(launch string, a *aiserving.Answer) error
+
+	mu          sync.Mutex
+	host        aiserving.HostState
+	received    []Received
+	inspections int
+	calls       int
+	generations int
+}
+
+// New returns a runtime with a host.
+func New(host aiserving.HostState) *Runtime {
+	return &Runtime{Clock: NewClock(), host: clone(host)}
+}
+
+func clone(h aiserving.HostState) aiserving.HostState {
+	out := aiserving.HostState{Devices: maps.Clone(h.Devices), Services: maps.Clone(h.Services), Launches: maps.Clone(h.Launches)}
+	for name, s := range out.Services {
+		s.Memory = maps.Clone(s.Memory)
+		out.Services[name] = s
+	}
+	for name, l := range out.Launches {
+		l.Memory = maps.Clone(l.Memory)
+		out.Launches[name] = l
+	}
+	return out
+}
+
+// Host returns a copy of the host as it is.
+func (r *Runtime) Host() aiserving.HostState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return clone(r.host)
+}
+
+// Edit changes the host behind the back of the switch.
+func (r *Runtime) Edit(edit func(h *aiserving.HostState)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	edit(&r.host)
+}
+
+// Received returns the changes so far.
+func (r *Runtime) Received() []Received {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Received(nil), r.received...)
+}
+
+// Inspect implements aiserving.Adapter.
+func (r *Runtime) Inspect(ctx context.Context, _ string) (aiserving.HostState, error) {
+	r.mu.Lock()
+	r.inspections++
+	n, h := r.inspections, clone(r.host)
+	r.mu.Unlock()
+	if r.OnInspect != nil {
+		if err := r.OnInspect(n, &h); err != nil {
+			return aiserving.HostState{}, err
+		}
+	}
+	return h, ctx.Err()
+}
+
+// Hang waits until the context ends, by moving the clock.
+func (r *Runtime) Hang(ctx context.Context) {
+	_ = r.Clock.Wait(ctx, 1000*time.Hour)
+	<-ctx.Done()
+}
+
+func (r *Runtime) change(ctx context.Context, c Received, apply func() error) error {
+	r.mu.Lock()
+	r.calls++
+	n := r.calls
+	r.mu.Unlock()
+	if r.Before != nil {
+		r.Before(n, c)
+	}
+	var fault Fault
+	if r.Fault != nil {
+		fault = r.Fault(n, c)
+	}
+	r.mu.Lock()
+	r.received = append(r.received, c)
+	var err error
+	if !fault.NoEffect {
+		err = apply()
+	}
+	r.mu.Unlock()
+	if r.After != nil {
+		r.After(n, c)
+	}
+	if fault.Hang {
+		r.Hang(ctx)
+		return ctx.Err()
+	}
+	if fault.Error {
+		return errors.New(Secret)
+	}
+	return err
+}
+
+func (r *Runtime) running(service, generation string) (aiserving.ServiceState, error) {
+	s := r.host.Services[service]
+	state, _ := s.State.Get()
+	have, _ := s.Generation.Get()
+	if state != aiserving.Running || have != generation {
+		return s, errors.New("no such generation")
+	}
+	return s, nil
+}
+
+// SetRestart implements aiserving.Adapter.
+func (r *Runtime) SetRestart(ctx context.Context, service, generation, policy, op string) error {
+	return r.change(ctx, Received{aiserving.KindRestart, service, generation, policy, op}, func() error {
+		s, err := r.running(service, generation)
+		if err == nil {
+			s.Restart = aiserving.Known(policy)
+			r.host.Services[service] = s
+		}
+		return err
+	})
+}
+
+// Stop implements aiserving.Adapter.
+func (r *Runtime) Stop(ctx context.Context, service, generation, op string) error {
+	return r.change(ctx, Received{aiserving.KindStop, service, generation, "", op}, func() error {
+		s, err := r.running(service, generation)
+		if err == nil {
+			r.reserve(s.Memory, -1)
+			r.host.Services[service] = aiserving.ServiceState{State: aiserving.Known(aiserving.Stopped)}
+		}
+		return err
+	})
+}
+
+// Start implements aiserving.Adapter.
+func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
+	return r.change(ctx, Received{aiserving.KindStart, service, launch, "", op}, func() error {
+		l, ok := r.host.Launches[launch]
+		if state, _ := r.host.Services[service].State.Get(); !ok || state == aiserving.Running {
+			return errors.New("cannot start")
+		}
+		r.generations++
+		s := aiserving.ServiceState{
+			State:      aiserving.Known(aiserving.Running),
+			Generation: aiserving.Known(fmt.Sprintf("started-%d", r.generations)),
+			Op:         aiserving.Known(op), Launch: aiserving.Known(launch), Revision: l.Revision, Port: l.Port,
+			Memory: maps.Clone(l.Memory), Restart: aiserving.Known(aiserving.RestartNo), Healthy: aiserving.Known(true),
+			Running: aiserving.Known[int64](0), Queued: aiserving.Known[int64](0),
+		}
+		if r.OnStart != nil {
+			r.OnStart(launch, &s)
+		}
+		r.reserve(s.Memory, 1)
+		r.host.Services[service] = s
+		return nil
+	})
+}
+
+func (r *Runtime) reserve(memory map[string]aiserving.Value[int64], sign int64) {
+	for name, v := range memory {
+		bytes, _ := v.Get()
+		device := r.host.Devices[name]
+		free, _ := device.FreeBytes.Get()
+		device.FreeBytes = aiserving.Known(free - sign*bytes)
+		r.host.Devices[name] = device
+	}
+}
+
+// Probe implements aiserving.Adapter.
+func (r *Runtime) Probe(ctx context.Context, service, generation string) (aiserving.Answer, error) {
+	r.mu.Lock()
+	s, err := r.running(service, generation)
+	r.mu.Unlock()
+	if err != nil {
+		return aiserving.Answer{}, err
+	}
+	answer := aiserving.Answer{Revision: s.Revision, CachedTokens: aiserving.Known[int64](0), Fallback: aiserving.Known(false)}
+	launch, _ := s.Launch.Get()
+	if r.OnProbe != nil {
+		if err := r.OnProbe(launch, &answer); err != nil {
+			return aiserving.Answer{}, err
+		}
+	}
+	return answer, ctx.Err()
+}
