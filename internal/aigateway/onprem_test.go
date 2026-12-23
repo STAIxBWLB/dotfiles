@@ -455,14 +455,22 @@ func TestOnpremReplacementDrop(t *testing.T) {
 
 func TestOnpremEndpointSteps(t *testing.T) {
 	for _, tc := range []struct{ name, routes, inner, want string }{
-		{"null route uses default", `{"images":null}`, `{}`, ""},
+		{"null routes", `null`, `{}`, ""},
+		{"malformed routes", `[]`, `{}`, "routes"},
+		{"null route", `{"images":null}`, `{}`, "images"},
+		{"malformed route", `{"images":42}`, `{}`, "images"},
+		{"missing models", `{"images":{}}`, `{}`, "images"},
+		{"wrong models", `{"images":{"models":"g1/qwen"}}`, `{}`, "images"},
+		{"unknown key", `{"new-key":{"models":["openai/x"]}}`, `{}`, "new-key"},
+		{"unknown key bare", `{"new-key":{"models":["bare"]}}`, `{}`, "bare"},
+		{"nested unknown key", `{}`, `{"new-key":{"models":["bare"]}}`, "new-key"},
 		{"chat mirror", `{"chat":{"models":["openai/x"]}}`, `{}`, ""},
 		{"local", `{"images":{"models":["g1/x"]}}`, `{}`, ""},
 		{"cloud", `{"images":{"models":["openai/x"]}}`, `{}`, "openai/x"},
 		{"empty", `{"ocr":{"models":[]}}`, `{}`, "no targets"},
 		{"nested", `{"search":{"models":["inner"]}}`, `{"search":{"models":["openai/x"]}}`, "openai/x"},
 		{"inherited", `{}`, `{"embeddings":{"models":["openai/x"]}}`, "openai/x"},
-		{"no mixed endpoints", `{"images":{"models":["g1/x"]}}`, `{"images":{"models":["openai/x"]}}`, ""},
+		{"all lists even when parent overrides", `{"images":{"models":["g1/x"]}}`, `{"images":{"models":["openai/x"]}}`, "openai/x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := providerFixture(t, `[]`)
@@ -476,7 +484,10 @@ func TestOnpremEndpointSteps(t *testing.T) {
 				}
 			} else if len(got) != 1 || !strings.Contains(got[0].Detail, tc.want) || err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want %s: %v %v", tc.want, got, err)
+			} else if !strings.Contains(got[0].Detail, "dashboard") || !strings.Contains(err.Error(), "dashboard") {
+				t.Fatalf("missing route guidance: %v %v", got, err)
 			}
+
 		})
 	}
 }
@@ -503,12 +514,13 @@ func TestOnpremEndpointReachability(t *testing.T) {
 func TestOnpremInventoryFailures(t *testing.T) {
 	f, _ := providerFixture(t, `[]`)
 	f.t.Entry.OnpremCombos = []string{"coding"}
-	for _, bad := range []string{"nodes.json", "combos.json"} {
+	for _, bad := range []string{"nodes.json", "connections.json", "combos.json"} {
 		file := filepath.Join(f.dir, bad)
 		old := load(t, file)
 		put(t, file, `[{"name":"coding"}]`, 0600)
 		got := f.m.Checks(t.Context(), f.t, DoctorInput{})
-		if len(fails(got, "routes")) == 0 || len(fails(got, "onprem")) != 0 {
+		policy := fails(got, "onprem")
+		if len(fails(got, "routes")) == 0 || len(policy) != 1 || !strings.Contains(policy[0].Detail, "could not be checked") || !strings.Contains(policy[0].Detail, "without an id") || strings.Contains(policy[0].Detail, "no combo") {
 			t.Errorf("%s: failed inventory reported as absent: %v", bad, fails(got, "onprem"))
 		}
 		put(t, file, old, 0600)
@@ -535,5 +547,18 @@ func TestOnpremRecoveryInstructions(t *testing.T) {
 	_, err = f.m.PlanReplacement(t.Context(), f.t, ReplacementRequest{Action: "replace-model", Old: "openai/x", New: "g1/qwen"})
 	if err == nil || !strings.Contains(err.Error(), "inner first") || strings.Contains(f.requests(t), "PATCH") {
 		t.Fatalf("missing repair order: %v", err)
+	}
+}
+
+func TestOnpremCrossRouteReachability(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[
+ {"id":"c","name":"coding","models":["g1/qwen"],"routes":{"images":{"models":["mid"]}}},
+ {"id":"m","name":"mid","models":["g1/qwen"],"routes":{"future":{"models":["inner"]}}},
+ {"id":"i","name":"inner","models":["g1/qwen"]}]`, 0600)
+	_, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"openai/x"}, false)
+	if err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+		t.Fatalf("cross-route reference was missed: %v", err)
 	}
 }
