@@ -212,8 +212,8 @@ func modelNames(headers []string, parts replyParts) []string {
 
 // jsonModelNames reads the model fields at the top level of an object, token
 // by token: a struct would keep only the last of two fields. After a syntax
-// error the structure is not known, so from there a field counts at any depth
-// when it is written literally as "model".
+// error, which includes anything after the value, the structure is not known, so
+// from there a field counts at any depth when it is written literally as "model".
 func jsonModelNames(data []byte, add func(string)) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber() // A number outside float64 must not end the scan.
@@ -248,6 +248,12 @@ func jsonModelNames(data []byte, add func(string)) {
 				add(token)
 			}
 		}
+		if depth == 0 {
+			// The value has ended. The decoder would read another one, but a
+			// reply is a single value, so the rest is a syntax error.
+			looseModelNames(data[dec.InputOffset():], add)
+			return
+		}
 		if depth == 1 {
 			isKey = object // A value of the reply object has ended.
 		}
@@ -257,12 +263,18 @@ func jsonModelNames(data []byte, add func(string)) {
 var looseModel = regexp.MustCompile(`(?is)"model"\s*:\s*("(?:[^"\\]|\\.)*")`)
 
 func looseModelNames(data []byte, add func(string)) {
-	for _, match := range looseModel.FindAllSubmatch(data, -1) {
+	for {
+		match := looseModel.FindSubmatchIndex(data)
+		if match == nil {
+			return
+		}
+		value := data[match[2]:match[3]]
 		var name string
-		if json.Unmarshal(match[1], &name) != nil {
-			name = string(match[1]) // Not a valid string, so no accepted name.
+		if json.Unmarshal(value, &name) != nil {
+			name = string(value) // Not a valid string, so no accepted name.
 		}
 		add(name)
+		data = data[match[2]:] // In broken text the value can be a field too.
 	}
 }
 
