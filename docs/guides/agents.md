@@ -746,7 +746,8 @@ dot ai gateway provider rotate claude-credits --gateway personal
   running, because another process can answer on the port of a stopped one.
   After a setup or install that did not finish, rerun `dot ai gateway setup`
   first, because the old bind may still be in use. dot checks the bind again
-  after it has read the key, and setup and install wait until the key is sent.
+  after it has read the key. While the key is sent and tested, dot refuses
+  setup, install, start, stop and restart. Rerun them afterwards.
   Set `shared: true` on the entry only if every client of that gateway may
   spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one

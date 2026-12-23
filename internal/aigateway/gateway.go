@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -30,6 +31,7 @@ import (
 const (
 	stateDir    = ".local/share/dotfiles/ai/gateway"
 	stateFile   = stateDir + "/state.json"
+	changeLock  = stateDir + "/change.lock"
 	defaultPort = "20128"
 )
 
@@ -224,7 +226,49 @@ func (m *Manager) acquireChange(ctx context.Context) (func(), error) {
 	if m.platform != "darwin" && m.platform != "linux" {
 		return nil, errors.New("gateway service changes support macOS and Linux. Select a supported host")
 	}
-	return m.acquire(ctx, resourceguard.Options{HomeDir: m.home, ScopeKey: "tooling", Purpose: "OmniRoute gateway", Unbounded: true})
+	release, err := m.acquire(ctx, resourceguard.Options{HomeDir: m.home, ScopeKey: "tooling", Purpose: "OmniRoute gateway", Unbounded: true})
+	if err != nil {
+		return nil, err
+	}
+	// slots.maintenance can admit two changes at once, so this lock is what
+	// keeps a service change apart from a provider key on its way.
+	unlock, err := m.lockChange()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return func() { unlock(); release() }, nil
+}
+
+// lockChange takes the exclusive lock of the gateway state directory. The
+// kernel drops it when the process ends, so the file may stay behind.
+func (m *Manager) lockChange() (func(), error) {
+	root, err := os.OpenRoot(m.home)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	path := filepath.Join(m.home, changeLock)
+	refused := fmt.Errorf("cannot lock the gateway for this change. Check that %s and its parent are writable and inside the selected home", path)
+	dir, err := fileutil.HomeDirName(root, filepath.Dir(path))
+	if err != nil {
+		return nil, refused
+	}
+	if err := root.MkdirAll(dir, 0700); err != nil {
+		return nil, refused
+	}
+	f, err := root.OpenFile(filepath.Join(dir, filepath.Base(path)), os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, refused
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another gateway setup, install, service change or provider key write is running on this machine. Retry when it has finished")
+		}
+		return nil, refused
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // ValidateSetup checks the effective bind without acquiring admission or using a service manager.

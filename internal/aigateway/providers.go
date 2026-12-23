@@ -85,9 +85,16 @@ func creditText(s string) bool {
 // connection active (3.8.55, src/shared/utils/terminalStatus.ts).
 func creditsExhausted(status string) bool { return strings.EqualFold(status, "credits_exhausted") }
 
+// terminalStatus reports a failing status other than error, the one a failed
+// key test stores. A banned or expired connection fails for its own reason,
+// whatever error text an earlier test left on it.
+func terminalStatus(status string) bool {
+	return failingStatus(status) && !strings.EqualFold(status, "error")
+}
+
 // creditSignal reports a stored sign that the connection is out of credits.
 func (c connection) creditSignal() bool {
-	return isCloudProvider(c.Provider) && (creditsExhausted(c.Test) || failingStatus(c.Test) && creditText(c.lastError))
+	return isCloudProvider(c.Provider) && (creditsExhausted(c.Test) || strings.EqualFold(c.Test, "error") && creditText(c.lastError))
 }
 
 func creditDetail(id, provider string) string {
@@ -237,7 +244,7 @@ func checkProviderBind(t Target, p config.GatewayProvider, name string, status f
 	return nil
 }
 
-// holdProviderBind keeps gateway setup and install out until release is called,
+// holdProviderBind keeps gateway service changes out until release is called,
 // and checks the bind again: reading the key can wait for a person, and the
 // listener can change in that time. A shared entry accepts any bind.
 func (m *Manager) holdProviderBind(ctx context.Context, t Target, p config.GatewayProvider, name string, status func() (Report, error)) (func(), error) {

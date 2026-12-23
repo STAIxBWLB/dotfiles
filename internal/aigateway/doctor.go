@@ -249,6 +249,10 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		if isCloudProvider(c.Provider) && fresh[c.ID] != "failed" {
 			outOfCredit = outOfCredit || creditsExhausted(c.Test) || fresh[c.ID] != "ok" && c.creditSignal()
 		}
+		// The stored status was read after the tests, so a terminal one is a
+		// failure of its own.
+		terminal := outOfCredit && c.Active && terminalStatus(c.Test)
+		outOfCredit = outOfCredit && !terminal
 		if c.Malformed {
 			// Only a row the test inventory skipped was left untested; a row
 			// that turned malformed after its test keeps its fresh result.
@@ -271,7 +275,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		// A fresh result replaces the stored status, but never hides a
 		// connection that is inactive now.
-		if tested && c.Active {
+		if tested && c.Active && !terminal {
 			continue
 		}
 		// A connection that turned active after the test inventory was read

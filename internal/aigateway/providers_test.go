@@ -514,6 +514,74 @@ func TestProviderKeyPresenceReadsBothSpellings(t *testing.T) {
 	}
 }
 
+// slots.maintenance=2 admits a setup beside a key write, so admission always
+// grants here. The change lock must still keep them apart until the key is sent.
+func TestProviderKeyWriteExcludesSetup(t *testing.T) {
+	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
+	for name, start := range map[string]string{"add": `[]`, "rotate": conns} {
+		t.Run(name, func(t *testing.T) {
+			f, status := providerFixture(t, start)
+			change := f.m.ProviderAdd
+			if name == "rotate" {
+				change = f.m.ProviderRotate
+			}
+			other := New(f.home, "linux", true)
+			other.serviceHome = func() (string, error) { return f.home, nil }
+			other.acquire = f.m.acquire
+			other.run = func(_ context.Context, _ []string, command string, _ ...string) (string, error) {
+				t.Errorf("a refused change ran %s", command)
+				return "", os.ErrPermission
+			}
+			tried := 0
+			f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPatch || r.Method == http.MethodPost && r.URL.Path == "/api/providers" {
+					tried++
+					_, setup := other.Setup(t.Context(), f.t.Name, f.t.Entry, "0.0.0.0", false)
+					_, install := other.Install(t.Context(), f.t.Name, f.t.Entry, "3.8.55", false)
+					for _, err := range []error{setup, install, other.Control(t.Context(), f.t.Name, "restart")} {
+						if err == nil || !strings.Contains(err.Error(), "Retry when it has finished") {
+							t.Errorf("a service change must be refused while the key is sent: %v", err)
+						}
+					}
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+			if _, err := change(t.Context(), f.t, "credits", status, false); err != nil || tried != 1 {
+				t.Fatalf("the key write must succeed: tried %d, %v", tried, err)
+			}
+			release, err := other.acquireChange(t.Context())
+			if err != nil {
+				t.Fatalf("the lock must be free after the command: %v", err)
+			}
+			defer release()
+			before := f.requests(t)
+			if _, err := change(t.Context(), f.t, "credits", status, false); err == nil || strings.Contains(strings.TrimPrefix(f.requests(t), before), "PATCH ") {
+				t.Errorf("a key must not be sent during a service change: %v", err)
+			}
+		})
+	}
+}
+
+func TestProviderRotateRefusesInvalidUTF8(t *testing.T) {
+	f, status := providerFixture(t, `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`)
+	put(t, filepath.Join(f.home, "key"), providerSecret+"\xff\n", 0600)
+	_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+	if err == nil || !strings.Contains(err.Error(), "UTF-8") || strings.Contains(err.Error(), providerSecret) || strings.Contains(f.requests(t), "PATCH ") {
+		t.Fatalf("a key JSON would alter must not be sent: %v", err)
+	}
+}
+
+// Live traffic can ban a connection right after its test ran out of credits.
+func TestDoctorKeepsBanAfterFreshCreditFailure(t *testing.T) {
+	f, _ := providerFixture(t, `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"testStatus":"active"}]`)
+	f.t.Entry.Providers = nil
+	put(t, filepath.Join(f.dir, "error-text-a1"), creditError, 0600)
+	put(t, filepath.Join(f.dir, "auto-result"), "banned", 0600)
+	if got := f.m.Checks(t.Context(), f.t, DoctorInput{RunTests: true}); !hasFailing(got, "connection", "a1", "current status banned") {
+		t.Fatalf("a ban must fail doctor: %+v", got)
+	}
+}
+
 func fails(got []Finding, check string) []Finding {
 	return slices.DeleteFunc(slices.Clone(got), func(f Finding) bool { return !f.Fails || f.Check != check })
 }
@@ -558,6 +626,8 @@ func TestDoctorCreditFindings(t *testing.T) {
 	}{
 		{"stored exhausted", row("anthropic", "true", "credits_exhausted", ""), "", false, true, 0},
 		{"stored text", row("anthropic", "true", "error", creditError), "", false, true, 0},
+		{"banned, old credit text", row("anthropic", "true", "banned", creditError), "", false, false, 1},
+		{"expired, old credit text", row("anthropic", "true", "expired", creditError), "", false, false, 1},
 		{"stored other error", row("anthropic", "true", "error", "other-upstream"), "", false, false, 1},
 		{"node with the text", row("gpu1", "true", "error", creditError), "", false, false, 1},
 		{"inactive with text", row("anthropic", "false", "error", creditError), "", false, true, 1},

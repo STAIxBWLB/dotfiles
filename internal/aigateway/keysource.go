@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -35,8 +36,9 @@ func (m *Manager) providerKey(ctx context.Context, p config.GatewayProvider) (st
 	// One line break ends a file and the security output.
 	key = strings.TrimSuffix(strings.TrimSuffix(key, "\n"), "\r")
 	notKey := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
-	if key == "" || len(key) > maxKeyBytes || strings.ContainsFunc(key, notKey) {
-		return "", errors.New("the provider key source is empty, too large, or holds spaces or line breaks. Store only the API key in it and retry")
+	// JSON would replace invalid UTF-8, so the gateway would store another key.
+	if key == "" || len(key) > maxKeyBytes || !utf8.ValidString(key) || strings.ContainsFunc(key, notKey) {
+		return "", errors.New("the provider key source is empty, too large, not valid UTF-8, or holds spaces or line breaks. Store only the API key in it and retry")
 	}
 	return key, nil
 }
