@@ -576,41 +576,22 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 				continue
 			}
 			judged = append(judged, conn.ID)
-			// An active connection out of credits is reported, not failed
-			// (spec #665), so neither its failed test nor its stored status
-			// counts here.
-			if conn.noCredit {
-				spent = append(spent, conn.ID)
-				if f := fresh[conn.ID]; fresh != nil && f != "failed" && f != "ok" {
-					unsettled = append(unsettled, conn.ID)
-				}
-				continue
-			}
-			// --test results replace stored status; stored status is evidence
-			// of failure only, never of a pass. A skipped test settles
-			// nothing, and Checks ignores the stored status it leaves in
-			// place, so the combo does too. After a refused or errored test,
-			// which fails doctor by itself, stored status still counts.
-			// A connection with no result at all is unsettled too.
-			if f := fresh[conn.ID]; fresh != nil && conn.Active && !conn.Malformed {
-				switch f {
-				case "failed":
-					bad = append(bad, conn.ID+" failed its fresh test")
-					continue
-				case "ok":
-					continue
-				}
+			// Without a settled result the combo's health is not established,
+			// also for a connection the test inventory did not have.
+			f := fresh[conn.ID]
+			if fresh != nil && f != "failed" && f != "ok" && conn.Active && !conn.Malformed {
 				unsettled = append(unsettled, conn.ID)
-				if f == "unavailable" {
-					continue
-				}
 			}
-			switch {
-			case conn.Malformed:
+			switch v := conn.judge(f); {
+			case v.health == healthOutOfCredits:
+				spent = append(spent, conn.ID)
+			case v.reason == reasonMalformed:
 				bad = append(bad, conn.ID+" has no boolean isActive")
-			case !conn.Active:
+			case v.reason == reasonInactive:
 				bad = append(bad, conn.ID+" is inactive")
-			case failingStatus(conn.Test):
+			case v.reason == reasonTest:
+				bad = append(bad, conn.ID+" failed its fresh test")
+			case v.health == healthFailing:
 				bad = append(bad, conn.ID+" has stored status "+conn.Test)
 			}
 		}

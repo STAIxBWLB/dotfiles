@@ -644,6 +644,8 @@ problem. Both commands use stored connection results by default.
 - An active Anthropic or OpenAI connection that is out of credits is
   reported for information, also when a combo tries it first. An inactive
   one fails doctor. A passing test does not prove that credits remain.
+- A connection stored as `banned`, `expired` or `deactivated` fails doctor and
+  the combos that try it first, also after its test passed or was skipped.
 - A configured provider that is missing from the gateway or a subscription
   login fails doctor. So does a provider without `shared: true` when dot
   cannot show that the gateway is running and bound to loopback.
@@ -733,7 +735,9 @@ dot ai gateway provider rotate claude-credits --gateway personal
   cannot see an empty balance. OmniRoute also tests a new connection by
   itself, so `add` may bill an Anthropic key for two messages. A failed test
   exits nonzero and leaves the connection stored. Fix the cause and run
-  `rotate` to test again.
+  `rotate` to test again. When OmniRoute skips the test, the key stays
+  unverified. If an older failure is stored as well, `add` sets no `location`
+  label.
 - To delete a connection, use the OmniRoute dashboard for now. The key stays
   valid at the provider until you revoke it there.
 - `add` and `rotate` refuse when a connection they would change was edited
@@ -747,7 +751,8 @@ dot ai gateway provider rotate claude-credits --gateway personal
   After a setup or install that did not finish, rerun `dot ai gateway setup`
   first, because the old bind may still be in use. dot checks the bind again
   after it has read the key. While the key is sent and tested, dot refuses
-  setup, install, start, stop and restart. Rerun them afterwards.
+  setup, install, start, stop, restart and `dot ai gateway use`. Rerun them
+  afterwards.
   Set `shared: true` on the entry only if every client of that gateway may
   spend the key's credits.
 - `location` labels the provider in `dot ai models`. All connections of one

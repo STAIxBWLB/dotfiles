@@ -85,16 +85,93 @@ func creditText(s string) bool {
 // connection active (3.8.55, src/shared/utils/terminalStatus.ts).
 func creditsExhausted(status string) bool { return strings.EqualFold(status, "credits_exhausted") }
 
-// terminalStatus reports a failing status other than error, the one a failed
-// key test stores (3.8.55, the /api/providers/[id]/test route). A banned or expired connection fails for its own reason,
-// whatever error text an earlier test left on it.
+// terminalStatus matches the stored statuses that keep a connection out of
+// routing until someone acts (3.8.55, src/shared/utils/terminalStatus.ts).
+// credits_exhausted is in that set too and has its own rule.
 func terminalStatus(status string) bool {
-	return failingStatus(status) && !strings.EqualFold(status, "error")
+	switch strings.ToLower(status) {
+	case "banned", "expired", "deactivated":
+		return true
+	}
+	return false
 }
 
-// creditSignal reports a stored sign that the connection is out of credits.
-func (c connection) creditSignal() bool {
-	return isCloudProvider(c.Provider) && (creditsExhausted(c.Test) || strings.EqualFold(c.Test, "error") && creditText(c.lastError))
+type health int
+
+const (
+	healthUnknown      health = iota // no failure is known, and nothing was tested
+	healthUnsettled                  // a test was asked for and gave no result
+	healthPassing                    // the fresh test passed
+	healthOutOfCredits               // reported, not failed (issue #665)
+	healthFailing
+)
+
+type healthReason int
+
+const (
+	reasonNone healthReason = iota
+	reasonMalformed
+	reasonInactive
+	reasonTerminal // a banned, expired or deactivated connection
+	reasonTest     // the fresh test failed
+	reasonStored   // another failing stored status
+)
+
+// verdict is the one judgement of a connection. noCredit names the credit
+// cause, also on a connection that fails for another reason.
+type verdict struct {
+	health   health
+	reason   healthReason
+	noCredit bool
+}
+
+// judge combines the stored state of a connection, read after any test, with
+// the outcome of its fresh test: ok, failed, unavailable (skipped), refused,
+// error (no usable reply) or "" for none. The first matching rule wins. doctor,
+// the combo check and the provider commands all use it and only word the result.
+//
+// verifyProvider has the one exception: add and rotate also fail when their
+// test passed but error, failed or invalid is stored, because the test the
+// gateway runs itself on creation may be stored last.
+func (c connection) judge(fresh string) verdict {
+	var noCredit bool
+	if isCloudProvider(c.Provider) {
+		exhausted := c.exhausted || creditsExhausted(c.Test)
+		switch fresh {
+		case "failed":
+			noCredit = c.testNoCredit
+		case "ok":
+			// A pass cannot see a balance, so an exhausted status stays.
+			noCredit = exhausted
+		default:
+			// A failed key test stores the status error with its text
+			// (3.8.55, the /api/providers/[id]/test route). The text next to
+			// any other status is a leftover.
+			noCredit = exhausted || strings.EqualFold(c.Test, "error") && creditText(c.lastError)
+		}
+	}
+	switch {
+	case c.Malformed:
+		return verdict{healthFailing, reasonMalformed, noCredit}
+	case !c.Active:
+		return verdict{healthFailing, reasonInactive, noCredit}
+	case terminalStatus(c.Test):
+		return verdict{healthFailing, reasonTerminal, noCredit}
+	case noCredit:
+		return verdict{healthOutOfCredits, reasonNone, true}
+	case fresh == "failed":
+		return verdict{healthFailing, reasonTest, false}
+	case fresh == "ok":
+		return verdict{healthPassing, reasonNone, false}
+	case fresh == "unavailable":
+		// A skipped test leaves an older result in place (issue #699).
+		return verdict{healthUnsettled, reasonNone, false}
+	case failingStatus(c.Test):
+		return verdict{healthFailing, reasonStored, false}
+	case fresh != "":
+		return verdict{healthUnsettled, reasonNone, false}
+	}
+	return verdict{}
 }
 
 func creditDetail(id, provider string) string {
@@ -444,27 +521,43 @@ func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provid
 	}
 	c := conns[i].public()
 	res.After = c
+	skipped, _ := reply["skipped"].(bool)
+	fresh := outcome
+	if outcome == "unavailable" && !skipped {
+		fresh = "error"
+	}
+	conns[i].testNoCredit = noCredit
+	v := conns[i].judge(fresh)
 	state := "inactive"
 	if c.Active {
 		state = "active"
 	}
 	stored := fmt.Sprintf("The connection is stored and %s (status %s)", state, c.LastTest)
-	skipped, _ := reply["skipped"].(bool)
 	switch {
 	case testErr != nil:
 		return fmt.Errorf("the key of provider %s was written, but its test has no result (%s). %s. Check it with dot ai gateway routes, then rerun the test with dot ai gateway provider rotate", name, testFailure(testErr), stored)
-	case noCredit:
+	case v.reason == reasonTerminal:
+		return fmt.Errorf("the key of provider %s was written, but the gateway keeps its connection out of routing. %s. Fix the cause at the provider, reactivate the connection in OmniRoute, then run dot ai gateway provider rotate", name, stored)
+	case fresh == "failed" && v.noCredit:
 		return fmt.Errorf("the key of provider %s is out of credits, not a wrong key. %s. Add credits at the provider, then rerun the test with dot ai gateway provider rotate", name, stored)
-	case outcome == "failed":
+	case fresh == "failed":
 		return fmt.Errorf("the key of provider %s failed the gateway's test. %s. Check the key in its source, then run dot ai gateway provider rotate", name, stored)
-	case !c.Active:
+	case v.reason == reasonInactive || v.reason == reasonMalformed:
 		return fmt.Errorf("provider %s is not active after its test. %s. Check it in OmniRoute, then run dot ai gateway provider rotate", name, stored)
-	case outcome == "ok" && failingStatus(c.LastTest):
+	case fresh == "ok" && failingStatus(c.LastTest):
+		// The exception judge names.
 		return fmt.Errorf("the key of provider %s passed dot's test, but the gateway stores a failed result, which may come from the test it runs itself on creation. %s. Run dot ai gateway doctor --test to settle it", name, stored)
 	case skipped:
-		res.Notes = append(res.Notes, "OmniRoute skipped the connection test, so the key is not verified. Run dot ai gateway doctor --test later")
-	case outcome != "ok":
+		note := "OmniRoute skipped the connection test, so the key is not verified"
+		if failingStatus(c.LastTest) || creditsExhausted(c.LastTest) {
+			res.Unsettled = true
+			note += ". The stored status " + c.LastTest + " may come from the earlier key"
+		}
+		res.Notes = append(res.Notes, note+". Run dot ai gateway doctor --test later")
+	case fresh != "ok":
 		return fmt.Errorf("the test of provider %s returned no result OmniRoute 3.8.55 defines. %s. Check the gateway version, then run dot ai gateway doctor --test", name, stored)
+	case v.health == healthOutOfCredits:
+		res.Notes = append(res.Notes, creditDetail(id, provider))
 	}
 	return nil
 }

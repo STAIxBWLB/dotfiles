@@ -29,8 +29,11 @@ type providerGateway struct {
 	// testErrorID limits testError to one connection.
 	testErrorID string
 	onTest      func() // runs during a connection test
-	combos      []any
-	models      []any
+	// skipped makes a new connection active with this stored status and
+	// answers every test as skipped.
+	skipped string
+	combos  []any
+	models  []any
 }
 
 // newProviderGateway serves the fake for the fixture home, with one
@@ -129,13 +132,17 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/providers" && r.Method == "GET":
 		emit(map[string]any{"connections": g.conns})
 	case r.URL.Path == "/api/providers" && r.Method == "POST":
-		row := map[string]any{"id": "new1", "provider": body["provider"], "name": body["name"], "authType": "apikey", "isActive": false, "apiKey": "sk-****"}
+		row := map[string]any{"id": "new1", "provider": body["provider"], "name": body["name"], "authType": "apikey", "isActive": g.skipped != "", "testStatus": g.skipped, "apiKey": "sk-****"}
 		g.conns = append(g.conns, row)
 		w.WriteHeader(http.StatusCreated)
 		emit(map[string]any{"connection": row})
 	case isConn && isTest:
 		if g.onTest != nil {
 			g.onTest()
+		}
+		if g.skipped != "" {
+			emit(map[string]any{"skipped": true})
+			return
 		}
 		for _, row := range g.conns {
 			if row["id"] != id {
@@ -338,6 +345,23 @@ func TestAIGatewayProviderAddKeepsConcurrentLabel(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(locations); string(data) != "locations:\n  openai: Elsewhere\n" {
 		t.Fatalf("the other label must survive: %s", data)
+	}
+}
+
+// A stored failure next to a skipped test may predate the key, so add neither
+// fails nor treats the key as working.
+func TestAIGatewayProviderAddSkippedTestSetsNoLabel(t *testing.T) {
+	for status, labeled := range map[string]bool{"error": false, "credits_exhausted": false, "active": true} {
+		home := t.TempDir()
+		g := newProviderGateway(t, home, "          location: Credits\n          shared: true\n")
+		g.skipped = status
+		out, err := providerRun("add", "openai-credits")
+		if err != nil || !strings.Contains(out, "the key is not verified") || strings.Contains(out, "stored status "+status) == labeled {
+			t.Errorf("%s: %v %s", status, err, out)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")); (err == nil) != labeled {
+			t.Errorf("%s: label set %v, want %v", status, err == nil, labeled)
+		}
 	}
 }
 

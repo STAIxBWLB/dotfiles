@@ -591,6 +591,122 @@ func TestDoctorKeepsBanAfterFreshCreditFailure(t *testing.T) {
 	}
 }
 
+// Every stored state against every fresh outcome. Each row holds one letter per
+// outcome, in the order of outcomes.
+func TestConnectionVerdict(t *testing.T) {
+	outcomes := []string{"", "ok", "failed", "failed, credit", "unavailable", "refused", "error"}
+	letters := map[health]string{healthUnknown: "n", healthUnsettled: "u", healthPassing: "p", healthOutOfCredits: "C", healthFailing: "F"}
+	type row struct{ status, plain, credit string } // without and with credit text in lastError
+	for provider, rows := range map[string][]row{
+		"anthropic": {
+			{"", "npFCuuu", "npFCuuu"},
+			{"active", "npFCuuu", "npFCuuu"},
+			{"unavailable", "npFCuuu", "npFCuuu"},
+			{"error", "FpFCuFF", "CpFCCCC"},
+			{"failed", "FpFCuFF", "FpFCuFF"},
+			{"invalid", "FpFCuFF", "FpFCuFF"},
+			{"banned", "FFFFFFF", "FFFFFFF"},
+			{"expired", "FFFFFFF", "FFFFFFF"},
+			{"Deactivated", "FFFFFFF", "FFFFFFF"},
+			{"credits_exhausted", "CCFCCCC", "CCFCCCC"},
+		},
+		"gpu1": {
+			{"", "npFFuuu", "npFFuuu"},
+			{"active", "npFFuuu", "npFFuuu"},
+			{"unavailable", "npFFuuu", "npFFuuu"},
+			{"error", "FpFFuFF", "FpFFuFF"},
+			{"failed", "FpFFuFF", "FpFFuFF"},
+			{"invalid", "FpFFuFF", "FpFFuFF"},
+			{"banned", "FFFFFFF", "FFFFFFF"},
+			{"expired", "FFFFFFF", "FFFFFFF"},
+			{"deactivated", "FFFFFFF", "FFFFFFF"},
+			{"credits_exhausted", "npFFuuu", "npFFuuu"},
+		},
+	} {
+		for _, r := range rows {
+			for text, want := range map[string]string{"other-upstream": r.plain, creditError: r.credit} {
+				for i, outcome := range outcomes {
+					fresh, noCredit := strings.CutSuffix(outcome, ", credit")
+					c := connection{ID: "a1", Provider: provider, Active: true, Test: r.status, lastError: text, testNoCredit: noCredit}
+					v := c.judge(fresh)
+					if got := letters[v.health]; got != want[i:i+1] {
+						t.Errorf("%s, %q, %q, test %q: got %s, want %s", provider, r.status, text, outcome, got, want[i:i+1])
+					}
+					// An inactive or malformed connection always fails and
+					// keeps the credit cause.
+					c.Active = false
+					if off := c.judge(fresh); off != (verdict{healthFailing, reasonInactive, v.noCredit}) {
+						t.Errorf("inactive %s, %q, test %q: %+v", provider, r.status, outcome, off)
+					}
+					c.Malformed = true
+					if off := c.judge(fresh); off != (verdict{healthFailing, reasonMalformed, v.noCredit}) {
+						t.Errorf("malformed %s, %q, test %q: %+v", provider, r.status, outcome, off)
+					}
+				}
+			}
+		}
+	}
+	c := connection{Provider: "openai", Active: true, Test: "active", exhausted: true}
+	if v := c.judge("ok"); v.health != healthOutOfCredits {
+		t.Errorf("a status that the passing test cleared must stay reported: %+v", v)
+	}
+}
+
+// doctor --test, the combo check and rotate judge one connection alike. rotate
+// differs only where judge's comment or issue #665 says so.
+func TestVerdictCallersAgree(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, fresh, after string // stored before, test outcome, stored after
+		fails, rotateFails         bool
+		combo, note                string
+	}{
+		{"pass", "active", "ok", "", false, false, "no failing or inactive", ""},
+		{"pass, then banned", "active", "ok", "banned", true, true, "stored status banned", ""},
+		{"pass, then deactivated", "active", "ok", "deactivated", true, true, "stored status deactivated", ""},
+		{"exhausted, pass, then banned", "credits_exhausted", "ok", "banned", true, true, "stored status banned", ""},
+		{"pass, then exhausted", "active", "ok", "credits_exhausted", false, false, "out of credits", "out of credits"},
+		{"pass, then error", "active", "ok", "error", false, true, "no failing or inactive", ""},
+		{"skip on banned", "banned", "skip", "", true, true, "stored status banned", ""},
+		{"skip on expired", "expired", "skip", "", true, true, "stored status expired", ""},
+		{"skip on error", "error", "skip", "", false, false, "did not establish", "stored status error may"},
+		{"skip on exhausted", "credits_exhausted", "skip", "", false, false, "did not establish", "stored status credits_exhausted may"},
+		{"other failure", "active", "other-upstream", "", true, true, "failed its fresh test", ""},
+		// A new key without credits is not usable yet (issue #665).
+		{"credit failure", "active", creditError, "", false, true, "out of credits", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := func() (routeFixture, func() (Report, error)) {
+				f, status := providerFixture(t, `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x","testStatus":"`+tc.before+`"}]`)
+				put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"x","models":["anthropic/m"]}]`, 0600)
+				put(t, filepath.Join(f.dir, "models.json"), `[{"provider":"anthropic","model":"m","fullModel":"anthropic/m"}]`, 0600)
+				switch tc.fresh {
+				case "ok":
+				case "skip":
+					put(t, filepath.Join(f.dir, "skip-a1"), "", 0600)
+				default:
+					put(t, filepath.Join(f.dir, "error-text-a1"), tc.fresh, 0600)
+				}
+				if tc.after != "" {
+					put(t, filepath.Join(f.dir, "auto-result"), tc.after, 0600)
+				}
+				return f, status
+			}
+			f, _ := start()
+			got := f.m.Checks(t.Context(), f.t, DoctorInput{RunTests: true})
+			failing := slices.ContainsFunc(got, func(x Finding) bool { return x.Subject == "a1" && x.Fails })
+			x, ok := comboFinding(got, "x")
+			if failing != tc.fails || !ok || x.Fails != tc.fails || !strings.Contains(x.Detail, tc.combo) {
+				t.Errorf("want failing %v and a combo with %q: %+v", tc.fails, tc.combo, got)
+			}
+			f, status := start()
+			res, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+			if notes := strings.Join(res.Notes, " "); (err != nil) != tc.rotateFails || !strings.Contains(notes, tc.note) || res.Unsettled != strings.Contains(tc.note, "may") {
+				t.Errorf("rotate: want failure %v and note %q: %v, %q", tc.rotateFails, tc.note, err, notes)
+			}
+		})
+	}
+}
+
 func fails(got []Finding, check string) []Finding {
 	return slices.DeleteFunc(slices.Clone(got), func(f Finding) bool { return !f.Fails || f.Check != check })
 }

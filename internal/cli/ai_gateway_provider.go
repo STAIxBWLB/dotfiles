@@ -76,6 +76,10 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 	if !labeled {
 		return nil
 	}
+	if result.Unsettled {
+		p.Warn("The location label was not set, because the key is untested. After the connection works, set it for key %s with dot ai models labels set --location", key)
+		return nil
+	}
 	// Another run may have set the label since the first check; KeepLocation
 	// checks again under the label lock.
 	if _, err := aimodels.ManageLabels(ctx, opts, nil, aimodels.LabelEdit{Action: "set", Key: key, Fields: map[string]string{"location": entry.Location}, KeepLocation: true}); err != nil {

@@ -36,6 +36,9 @@ type WriteResult struct {
 	Connections []string `json:"connections,omitempty"`
 	// Notes reports accepted limits and side effects of an applied write.
 	Notes []string `json:"notes,omitempty"`
+	// Unsettled marks a provider key whose test was skipped while an older
+	// failing or exhausted status is stored.
+	Unsettled bool `json:"-"`
 }
 
 // lastWriterWins is reported on every applied write: the management API has

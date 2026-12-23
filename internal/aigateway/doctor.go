@@ -242,22 +242,17 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			continue
 		}
 		_, tested := fresh[c.ID]
-		// A fresh result outranks the stored error text. A stored
-		// credits_exhausted comes from live traffic, so a pass keeps it.
-		_, outOfCredit := credit[c.ID]
-		delete(credit, c.ID)
-		if isCloudProvider(c.Provider) && fresh[c.ID] != "failed" {
-			outOfCredit = outOfCredit || creditsExhausted(c.Test) || fresh[c.ID] != "ok" && c.creditSignal()
+		if _, ok := credit[c.ID]; ok {
+			conns[i].testNoCredit = fresh[c.ID] == "failed"
+			conns[i].exhausted = fresh[c.ID] != "failed"
+			delete(credit, c.ID)
 		}
-		// The stored status was read after the tests, so a terminal one is a
-		// failure of its own.
-		terminal := outOfCredit && c.Active && terminalStatus(c.Test)
-		outOfCredit = outOfCredit && !terminal
+		v := conns[i].judge(fresh[c.ID])
 		if c.Malformed {
 			// Only a row the test inventory skipped was left untested; a row
 			// that turned malformed after its test keeps its fresh result.
 			detail := "so dot cannot tell whether it routes"
-			if outOfCredit {
+			if v.noCredit {
 				detail += "; it is also out of credits"
 			} else if r := fresh[c.ID]; r == "ok" || r == "failed" {
 				detail += "; its fresh test result above was taken while it was active"
@@ -269,13 +264,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has no boolean isActive in the gateway inventory, "+detail+". Check the connection in OmniRoute and the gateway version", true)
 			continue
 		}
-		if outOfCredit && c.Active {
-			conns[i].noCredit = true
+		if v.health == healthOutOfCredits {
 			add("connection", c.ID, creditDetail(c.ID, c.Provider), false)
 		}
 		// A fresh result replaces the stored status, but never hides a
-		// connection that is inactive now.
-		if tested && c.Active && !terminal {
+		// connection that is inactive or out of routing now.
+		if tested && c.Active && v.reason != reasonTerminal {
 			continue
 		}
 		// A connection that turned active after the test inventory was read
@@ -291,7 +285,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				continue
 			}
 		}
-		if outOfCredit && c.Active {
+		if v.health == healthOutOfCredits {
 			continue
 		}
 		when := "never tested"
@@ -303,11 +297,11 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			status = "unknown"
 		}
 		switch {
-		case !c.Active && outOfCredit:
+		case v.reason == reasonInactive && v.noCredit:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+") and its key is out of credits. Add credits at the provider, then test it again in OmniRoute, or remove it", true)
-		case !c.Active:
+		case v.reason == reasonInactive:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+"). Reactivate it in OmniRoute or remove it", true)
-		case failingStatus(c.Test):
+		case v.health == healthFailing:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command", true)
 		default:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+")", false)
@@ -421,13 +415,13 @@ func comboByName(combos []Combo, name string) (Combo, bool) {
 }
 
 // failingStatus reports a stored testStatus that marks a connection as
-// failing now (3.8.55 writes error, failed, expired, invalid or banned).
+// failing now (3.8.55 writes error, failed, invalid and the terminal ones).
 func failingStatus(status string) bool {
 	switch strings.ToLower(status) {
-	case "error", "failed", "expired", "invalid", "banned":
+	case "error", "failed", "invalid":
 		return true
 	}
-	return false
+	return terminalStatus(status)
 }
 
 // alteredNote says when the key as displayed differs from the stored key:
