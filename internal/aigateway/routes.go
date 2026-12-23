@@ -64,7 +64,8 @@ type Routes struct {
 	aliases map[string]string
 	// conns is the connection inventory read with the nodes. It is kept even
 	// when a later route read fails, so doctor can still name connections.
-	conns []connection
+	conns      []connection
+	combosRead bool // Distinguish an empty inventory from an earlier read failure.
 	// providers maps a listed provider/model ID to the catalog's provider
 	// ID, which can differ from the target prefix (friendli vs friendliai).
 	providers map[string]string
@@ -663,6 +664,7 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	// Nodes and combos read before a catalog failure are kept for the caller.
 	r.Nodes = append(r.Nodes, nodes...)
 	r.Combos = append(r.Combos, combos...)
+	r.combosRead = true
 	models, aliases, providers, owners, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err

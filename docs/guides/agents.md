@@ -710,7 +710,15 @@ List combo names in `ai.gateways.<gateway>.onprem_combos`, for example
 spaces or `_ / . - [ ]`. Every step must use a compatible node prefix or ID
 from `dot ai gateway routes` followed by `/<model>`, or refer to a combo
 whose steps meet the same rule. Use `combo:<name>` for a reference when
-the name contains a slash. The guard requires trimmed printable ASCII.
+the name contains a slash.
+
+The guard checks the top-level chat steps and each non-chat route, including
+steps in combos referenced by that route. For example, a local chat target
+cannot make a cloud embeddings route pass. Change endpoint overrides in
+the OmniRoute dashboard. When replacing a target shared by a combo and a
+nested combo, update the nested combo first.
+
+The guard requires trimmed printable ASCII.
 It refuses cloud targets, bare model IDs, aliases, wildcards, cycles,
 ambiguous prefixes and connection pins outside the node. Use the node ID
 if a prefix also occurs in OmniRoute's model catalog. Such a prefix also

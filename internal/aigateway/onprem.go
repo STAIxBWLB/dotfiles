@@ -2,7 +2,9 @@ package aigateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,7 +20,8 @@ import (
 // stepProblem says why a step is not accepted. target is the refused step and
 // cloud its cloud provider, "" when the step is only unproven.
 type stepProblem struct {
-	target, cloud, why string
+	target, cloud, why   string
+	endpoint, dependency string
 }
 
 func (p *stepProblem) String() string {
@@ -34,6 +37,16 @@ func (p *stepProblem) String() string {
 
 // next names the way on, without a command built from the target.
 func (p *stepProblem) next() string {
+	if p.endpoint != "" {
+		if p.dependency != "" {
+			return fmt.Sprintf("Check combo %s first for the %q route in the OmniRoute dashboard, then retry", p.dependency, p.endpoint)
+		}
+		return fmt.Sprintf("Check the %q route in the OmniRoute dashboard and use a node shown by dot ai gateway routes", p.endpoint)
+	}
+	if p.dependency != "" {
+		return "Change the targets of combo " + p.dependency + " first with dot ai gateway combo set, then retry"
+	}
+
 	if p.cloud != "" {
 		return "Put cloud targets in a combo of their own"
 	}
@@ -41,16 +54,60 @@ func (p *stepProblem) next() string {
 }
 
 type onpremJudge struct {
-	nodes  []Node
-	conns  []connection
-	combos []Combo
+	nodes    []Node
+	conns    []connection
+	combos   []Combo
+	endpoint string
 	// proven names the combos that passed in this evaluation, so a combo that
 	// several steps reach is read once.
 	proven map[string]bool
 }
 
 func newOnpremJudge(nodes []Node, conns []connection, combos []Combo) onpremJudge {
-	return onpremJudge{nodes, conns, combos, map[string]bool{}}
+	return onpremJudge{nodes: nodes, conns: conns, combos: combos, proven: map[string]bool{}}
+}
+
+// A nested combo can override an endpoint even when its parent uses the
+// default steps. Walk each endpoint separately to avoid mixing dispatch trees.
+func onpremEndpoints(combos []Combo) []string {
+	names := map[string]bool{}
+	for _, c := range combos {
+		routes, _ := c.raw["routes"].(map[string]any)
+		for name := range routes {
+			if name != "chat" {
+				names[name] = true
+			}
+		}
+	}
+	return append([]string{"chat"}, slices.Sorted(maps.Keys(names))...)
+}
+
+// comboForEndpoint in 3.8.55 uses the top-level models for chat (routes.chat
+// is a mirror) and when no override exists. An empty override proves nothing.
+func endpointSteps(c Combo, endpoint string, fallback []any) []any {
+	if endpoint == "chat" || c.raw["routes"] == nil {
+		return fallback
+	}
+	routes, _ := c.raw["routes"].(map[string]any)
+	row, ok := routes[endpoint].(map[string]any)
+	if !ok {
+		return fallback
+	}
+	return anyList(row["models"])
+}
+
+func (j onpremJudge) checkEndpoints(c Combo, models []any) *stepProblem {
+	for _, endpoint := range onpremEndpoints(j.combos) {
+		j.endpoint = endpoint
+		j.proven = map[string]bool{}
+		if p := j.combo(c.Name, endpointSteps(c, endpoint, models), nil); p != nil {
+			if endpoint != "chat" {
+				p.endpoint = endpoint
+			}
+			return p
+		}
+	}
+	return nil
 }
 
 // combo judges the steps of the combo called name. path holds the combos that
@@ -78,7 +135,10 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 					continue
 				}
 				found = true
-				if p := j.combo(ref, anyList(c.raw["models"]), path); p != nil {
+				if p := j.combo(ref, endpointSteps(c, j.endpoint, anyList(c.raw["models"])), path); p != nil {
+					if p.dependency == "" {
+						p.dependency = ref
+					}
 					return p
 				}
 			}
@@ -275,18 +335,24 @@ func (j onpremJudge) node(name string) (string, string) {
 	return "", "node " + id + " has type " + rows[0].kind + ", which OmniRoute does not match by prefix"
 }
 
-func invalidComboName(combos []Combo) *stepProblem {
+func invalidComboName(combos []Combo) string {
 	for _, c := range combos {
 		if !config.ValidOnpremComboName(c.Name) {
-			return &stepProblem{target: "combo:" + c.Name, why: "the gateway returned an invalid combo name"}
+			return fmt.Sprintf("cannot check onprem_combos because combo %q (ID %q) has an invalid name. In the OmniRoute dashboard, rename it to a valid combo name and retry", c.Name, c.ID)
 		}
 	}
-	return nil
+	return ""
 }
 
 // onpremFindings reports each on-premises combo with a step the guard does
 // not accept.
 func onpremFindings(entry config.GatewayConfig, r Routes) []Finding {
+	if len(entry.OnpremCombos) == 0 {
+		return nil
+	}
+	if problem := invalidComboName(r.Combos); problem != "" {
+		return []Finding{{"onprem", "", problem, true}}
+	}
 	var out []Finding
 	j := newOnpremJudge(r.Nodes, r.conns, r.Combos)
 	for _, name := range entry.OnpremCombos {
@@ -296,12 +362,8 @@ func onpremFindings(entry config.GatewayConfig, r Routes) []Finding {
 				continue
 			}
 			found = true
-			p := invalidComboName(r.Combos)
-			if p == nil {
-				p = j.combo(name, anyList(c.raw["models"]), nil)
-			}
-			if p != nil {
-				out = append(out, Finding{"onprem", name, "this combo is in onprem_combos, but its " + p.String() + ". " + p.next() + ". Change the targets with dot ai gateway combo set, or take the combo out of onprem_combos", true})
+			if p := j.checkEndpoints(c, anyList(c.raw["models"])); p != nil {
+				out = append(out, Finding{"onprem", name, "this combo is in onprem_combos, but its " + p.String() + ". " + p.next(), true})
 			}
 		}
 		if !found {
@@ -313,8 +375,8 @@ func onpremFindings(entry config.GatewayConfig, r Routes) []Finding {
 
 // comboReaches reports whether from leads to the combo named to. seen holds
 // combo names. Combos that share one are all followed.
-func comboReaches(combos []Combo, from Combo, to string, seen map[string]bool) (bool, *stepProblem) {
-	for _, step := range anyList(from.raw["models"]) {
+func comboReaches(combos []Combo, from Combo, to, endpoint string, seen map[string]bool) (bool, *stepProblem) {
+	for _, step := range endpointSteps(from, endpoint, anyList(from.raw["models"])) {
 		parsed, problem := readOnpremStep(step, combos)
 		name := parsed.ref
 		if problem != nil {
@@ -329,7 +391,7 @@ func comboReaches(combos []Combo, from Combo, to string, seen map[string]bool) (
 		seen[name] = true
 		for _, c := range combos {
 			if c.Name == name {
-				if reached, p := comboReaches(combos, c, to, seen); reached || p != nil {
+				if reached, p := comboReaches(combos, c, to, endpoint, seen); reached || p != nil {
 					return reached, p
 				}
 			}
@@ -344,10 +406,12 @@ func (m *Manager) onpremGuard(ctx context.Context, t Target, combos []Combo, com
 	if len(t.Entry.OnpremCombos) == 0 {
 		return nil
 	}
-	if p := invalidComboName(combos); p != nil {
-		return fmt.Errorf("cannot check onprem_combos: %s. %s", p, p.next())
+	if problem := invalidComboName(combos); problem != "" {
+		return errors.New(problem)
 	}
 	guard := ""
+	endpoints := onpremEndpoints(combos)
+roots:
 	for _, c := range combos {
 		if !slices.Contains(t.Entry.OnpremCombos, c.Name) {
 			continue
@@ -356,13 +420,15 @@ func (m *Manager) onpremGuard(ctx context.Context, t Target, combos []Combo, com
 			guard = c.Name
 			break
 		}
-		reached, p := comboReaches(combos, c, combo.Name, map[string]bool{})
-		if p != nil {
-			return fmt.Errorf("cannot check onprem_combos for %s: %s. %s", c.Name, p, p.next())
-		}
-		if reached {
-			guard = c.Name
-			break
+		for _, endpoint := range endpoints {
+			reached, p := comboReaches(combos, c, combo.Name, endpoint, map[string]bool{})
+			if p != nil {
+				return fmt.Errorf("cannot check onprem_combos for %s: %s. %s", c.Name, p, p.next())
+			}
+			if reached {
+				guard = c.Name
+				break roots
+			}
 		}
 	}
 	if guard == "" {
@@ -385,7 +451,7 @@ func (m *Manager) onpremGuard(ctx context.Context, t Target, combos []Combo, com
 	if err != nil {
 		return err
 	}
-	if p := newOnpremJudge(nodes, conns, combos).combo(combo.Name, models, nil); p != nil {
+	if p := newOnpremJudge(nodes, conns, combos).checkEndpoints(combo, models); p != nil {
 		return fmt.Errorf("combo %s was not changed: %s, and combo %s is in onprem_combos. %s", combo.label(), p, guard, p.next())
 	}
 	return nil

@@ -455,6 +455,7 @@ func TestOnpremReplacementDrop(t *testing.T) {
 
 func TestOnpremEndpointSteps(t *testing.T) {
 	for _, tc := range []struct{ name, routes, inner, want string }{
+		{"null route uses default", `{"images":null}`, `{}`, ""},
 		{"chat mirror", `{"chat":{"models":["openai/x"]}}`, `{}`, ""},
 		{"local", `{"images":{"models":["g1/x"]}}`, `{}`, ""},
 		{"cloud", `{"images":{"models":["openai/x"]}}`, `{}`, "openai/x"},
