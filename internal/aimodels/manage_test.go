@@ -367,6 +367,53 @@ func TestLabelsRejectInvalidOperations(t *testing.T) {
 	}
 }
 
+// Another writer sets the label while this edit waits for the lock, so only a
+// check after the locked reread can see it.
+func TestLabelsKeepLocationWrittenWhileWaiting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keep    bool
+		written string
+		want    string
+	}{
+		"different location is kept":     {true, "Elsewhere", "Elsewhere"},
+		"same location passes":           {true, "Mine", "Mine"},
+		"callers without the field edit": {false, "Elsewhere", "Mine"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "ai-locations.yaml")
+			release, err := lockModelDirectory(t.Context(), file, "label map")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := ManageLabels(t.Context(), Options{LocationFile: file}, nil, LabelEdit{Action: "set", Key: "openai", Fields: map[string]string{fieldLocation: "Mine"}, KeepLocation: tc.keep})
+				done <- err
+			}()
+			time.Sleep(100 * time.Millisecond) // let the first read finish
+			if err := os.WriteFile(file, []byte("locations:\n  openai: "+tc.written+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			err = <-done
+			if refused := tc.keep && tc.written != "Mine"; refused != (err != nil) {
+				t.Fatalf("unexpected result: %v", err)
+			}
+			if err != nil {
+				for _, want := range []string{"openai", "Elsewhere", "Mine", "dot ai models labels set"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the refusal must hold %q: %v", want, err)
+					}
+				}
+			}
+			m, warning := readLocations(file)
+			if warning != "" || m.values["openai"][fieldLocation] != tc.want {
+				t.Fatalf("map holds %v, want %s (%s)", m.values, tc.want, warning)
+			}
+		})
+	}
+}
+
 func TestLabelsRefuseBusyMap(t *testing.T) {
 	home := t.TempDir()
 	opts := Options{Home: home, LocationFile: filepath.Join(home, "labels.yaml")}

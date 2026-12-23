@@ -36,6 +36,9 @@ type WriteResult struct {
 	Connections []string `json:"connections,omitempty"`
 	// Notes reports accepted limits and side effects of an applied write.
 	Notes []string `json:"notes,omitempty"`
+	// Unsettled marks a provider key whose test was skipped while an older
+	// failing or exhausted status is stored.
+	Unsettled bool `json:"-"`
 }
 
 // lastWriterWins is reported on every applied write: the management API has
@@ -239,7 +242,8 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 			continue
 		}
 		v, _ := raw.(map[string]any)
-		switch testOutcome(v) {
+		outcome, _ := testOutcome(v)
+		switch outcome {
 		case "ok":
 			tested++
 		case "failed":
@@ -273,24 +277,25 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 }
 
 // testOutcome reads a connection test response. A skipped test, or one with
-// no explicit result, did not run.
-func testOutcome(v map[string]any) string {
+// no explicit result, did not run. credit reports a failed test whose error
+// holds the exhausted-credit text; the text itself is never returned.
+func testOutcome(v map[string]any) (outcome string, credit bool) {
 	if v == nil {
-		return "unavailable"
+		return "unavailable", false
 	}
 	if b, _ := v["skipped"].(bool); b {
-		return "unavailable"
+		return "unavailable", false
 	}
 	// OmniRoute 3.8.55 answers a connection test with a boolean valid
 	// (chunks/81901.js). ok, success or healthy alone is not a test result,
 	// so such a reply is an unknown outcome, never a pass.
 	if b, isBool := v["valid"].(bool); isBool {
 		if b {
-			return "ok"
+			return "ok", false
 		}
-		return "failed"
+		return "failed", creditText(str(v, "error"))
 	}
-	return "unavailable"
+	return "unavailable", false
 }
 
 // adminScopeProbe is a read-only GET the pinned release reserves for the

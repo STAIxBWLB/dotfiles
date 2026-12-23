@@ -103,6 +103,13 @@ func (m *Manager) ApplyUse(ctx context.Context, plan UsePlan) (UseResult, error)
 		return result, err
 	}
 	defer release()
+	// The whole state is written back below, so a setup in between would lose
+	// its new bind address and its pending mark.
+	unlock, err := m.lockChange()
+	if err != nil {
+		return result, err
+	}
+	defer unlock()
 	state, err := m.readState()
 	if err != nil {
 		return result, err

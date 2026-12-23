@@ -1,0 +1,1 @@
+{"schema":"dot.ai.gateway.routes/v1","gateway":"lab","nodes":[],"combos":[],"models":[],"providers":[{"name":"openai-credits","provider":"openai","auth_type":"apikey","active":true,"last_test":"error","last_tested_at":"2026-12-20T10:00:00Z","key_present":true}]}

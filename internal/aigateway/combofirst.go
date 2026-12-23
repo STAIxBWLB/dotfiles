@@ -568,7 +568,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			continue
 		}
 		provider := r.provider
-		var bad, unsettled, judged []string
+		var bad, unsettled, judged, spent []string
 		for _, conn := range conns {
 			// Every connection of the provider is judged; pinned steps are
 			// undetermined by presence (spec #699).
@@ -576,35 +576,29 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 				continue
 			}
 			judged = append(judged, conn.ID)
-			// --test results replace stored status; stored status is evidence
-			// of failure only, never of a pass. A skipped test settles
-			// nothing, and Checks ignores the stored status it leaves in
-			// place, so the combo does too. After a refused or errored test,
-			// which fails doctor by itself, stored status still counts.
-			// A connection with no result at all is unsettled too.
-			if f := fresh[conn.ID]; fresh != nil && conn.Active && !conn.Malformed {
-				switch f {
-				case "failed":
-					bad = append(bad, conn.ID+" failed its fresh test")
-					continue
-				case "ok":
-					continue
-				}
+			// Without a settled result the combo's health is not established,
+			// also for a connection the test inventory did not have.
+			f := fresh[conn.ID]
+			if fresh != nil && f != "failed" && f != "ok" && conn.Active && !conn.Malformed {
 				unsettled = append(unsettled, conn.ID)
-				if f == "unavailable" {
-					continue
-				}
 			}
-			switch {
-			case conn.Malformed:
+			switch v := conn.judge(f); {
+			case v.health == healthOutOfCredits:
+				spent = append(spent, conn.ID)
+			case v.reason == reasonMalformed:
 				bad = append(bad, conn.ID+" has no boolean isActive")
-			case !conn.Active:
+			case v.reason == reasonInactive:
 				bad = append(bad, conn.ID+" is inactive")
-			case failingStatus(conn.Test):
+			case v.reason == reasonTest:
+				bad = append(bad, conn.ID+" failed its fresh test")
+			case v.health == healthFailing:
 				bad = append(bad, conn.ID+" has stored status "+conn.Test)
 			}
 		}
 		first := "first target " + r.step.model + " (step " + r.step.id + ")"
+		if len(spent) > 0 {
+			first += ", out of credits on connection " + strings.Join(spent, ", ")
+		}
 		switch {
 		case len(judged) == 0:
 			detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
@@ -616,6 +610,8 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". "+next, true)
 		case len(unsettled) > 0:
 			add("combo", c.label(), first+": the fresh tests did not establish the health of connection "+strings.Join(unsettled, ", ")+" (see the tests finding)", false)
+		case len(spent) > 0:
+			add("combo", c.label(), first+": no other problem with its connections", false)
 		default:
 			add("combo", c.label(), first+": no failing or inactive connection", false)
 		}

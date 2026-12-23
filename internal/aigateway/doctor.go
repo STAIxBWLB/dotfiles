@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -41,6 +42,9 @@ type DoctorInput struct {
 	// Without it doctor and status send no POST and read the stored results
 	// from GET /api/providers (#665 Reads).
 	RunTests bool
+	// Status is the report the command prints. The provider bind findings
+	// are judged from it, never from a second read.
+	Status *Report
 }
 
 // Checks reports the route-level doctor findings for one gateway.
@@ -87,6 +91,15 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		add("labels", shown, detail, false)
 	}
+	// The bind of a configured provider needs only the status report.
+	if in.Status != nil {
+		problem := providerBindProblem(t.Entry, *in.Status)
+		for _, name := range slices.Sorted(maps.Keys(t.Entry.Providers)) {
+			if problem != "" && !t.Entry.Providers[name].Shared {
+				add("provider", name, "configured without shared: true, but "+problem+". "+sharedNext, true)
+			}
+		}
+	}
 	v, err := m.api(ctx, t, http.MethodGet, "/api/settings", nil)
 	var settings map[string]any
 	if err == nil {
@@ -118,6 +131,11 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	// for a skipped or refused test. The stored status is not consulted, as
 	// a skipped test leaves an older result in place.
 	var fresh map[string]string
+	// credit maps the connections --test found out of credits to their
+	// provider: a failed test with the credit text, or a credits_exhausted
+	// status stored before the tests, which a passing test may clear although
+	// it cannot see a balance.
+	credit := map[string]string{}
 	// scopeRefused keeps the admin-probe outcome apart from the inventory
 	// reads: a refusal still names each connection a later read recovers.
 	scopeRefused, refusalNamed, testsRan := false, false, false
@@ -174,7 +192,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 					continue
 				}
 				v, _ := raw.(map[string]any)
-				fresh[c.ID] = testOutcome(v)
+				outcome, noCredit := testOutcome(v)
+				noCredit = noCredit && isCloudProvider(c.Provider)
+				fresh[c.ID] = outcome
+				if noCredit || outcome != "failed" && isCloudProvider(c.Provider) && creditsExhausted(c.Test) {
+					credit[c.ID] = c.Provider
+				}
 				// Only an explicit skip is a test that could not run; any
 				// other answer without a result is an error.
 				if skipped, _ := v["skipped"].(bool); skipped {
@@ -194,7 +217,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				if fresh[c.ID] == "ok" {
 					add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") passed its fresh test", false)
 				}
-				if fresh[c.ID] == "failed" {
+				if fresh[c.ID] == "failed" && !noCredit {
 					add("tests", c.ID, "connection "+c.ID+" ("+c.Provider+") failed its fresh test. Fix the upstream, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command. If the connection is obsolete, remove it in OmniRoute; deactivating it only contains the failure, and doctor keeps reporting it inactive", true)
 				}
 			}
@@ -214,16 +237,24 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 	}
 	// Stored connection state is current status, never a passed test. A
 	// connection --test just tested is reported by its fresh result above.
-	for _, c := range conns {
+	for i, c := range conns {
 		if c.ID == "" {
 			continue
 		}
 		_, tested := fresh[c.ID]
+		if _, ok := credit[c.ID]; ok {
+			conns[i].testNoCredit = fresh[c.ID] == "failed"
+			conns[i].exhausted = fresh[c.ID] != "failed"
+			delete(credit, c.ID)
+		}
+		v := conns[i].judge(fresh[c.ID])
 		if c.Malformed {
 			// Only a row the test inventory skipped was left untested; a row
 			// that turned malformed after its test keeps its fresh result.
 			detail := "so dot cannot tell whether it routes"
-			if r := fresh[c.ID]; r == "ok" || r == "failed" {
+			if v.noCredit {
+				detail += "; it is also out of credits"
+			} else if r := fresh[c.ID]; r == "ok" || r == "failed" {
 				detail += "; its fresh test result above was taken while it was active"
 			} else if tested {
 				detail += "; its test did not complete"
@@ -233,9 +264,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has no boolean isActive in the gateway inventory, "+detail+". Check the connection in OmniRoute and the gateway version", true)
 			continue
 		}
+		if v.health == healthOutOfCredits {
+			add("connection", c.ID, creditDetail(c.ID, c.Provider), false)
+		}
 		// A fresh result replaces the stored status, but never hides a
-		// connection that is inactive now.
-		if tested && c.Active {
+		// connection that is inactive or out of routing now.
+		if tested && c.Active && v.reason != reasonTerminal {
 			continue
 		}
 		// A connection that turned active after the test inventory was read
@@ -251,6 +285,9 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 				continue
 			}
 		}
+		if v.health == healthOutOfCredits {
+			continue
+		}
 		when := "never tested"
 		if c.Tested != "" {
 			when = "last tested " + c.Tested
@@ -260,14 +297,21 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			status = "unknown"
 		}
 		switch {
-		case !c.Active:
+		case v.reason == reasonInactive && v.noCredit:
+			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+") and its key is out of credits. Add credits at the provider, then test it again in OmniRoute, or remove it", true)
+		case v.reason == reasonInactive:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") is inactive with stored status "+status+" ("+when+"). Reactivate it in OmniRoute or remove it", true)
-		case failingStatus(c.Test):
+		case v.health == healthFailing:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+"). Fix the upstream, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command", true)
 		default:
 			add("connection", c.ID, "connection "+c.ID+" ("+c.Provider+") has current status "+status+" ("+when+")", false)
 		}
 	}
+	// A tested connection missing from the later inventory keeps its finding.
+	for _, id := range slices.Sorted(maps.Keys(credit)) {
+		add("connection", id, creditDetail(id, credit[id]), false)
+	}
+	out = append(out, providerFindings(t.Entry, conns)...)
 	if len(routes.Combos) > 0 {
 		// Combos survive only a catalog read failure (Routes keeps them).
 		m.judgeCombos(ctx, t, routes, conns, fresh, settings, err, add)
@@ -371,13 +415,13 @@ func comboByName(combos []Combo, name string) (Combo, bool) {
 }
 
 // failingStatus reports a stored testStatus that marks a connection as
-// failing now (3.8.55 writes error, failed, expired, invalid or banned).
+// failing now (3.8.55 writes error, failed, invalid and the terminal ones).
 func failingStatus(status string) bool {
 	switch strings.ToLower(status) {
-	case "error", "failed", "expired", "invalid", "banned":
+	case "error", "failed", "invalid":
 		return true
 	}
-	return false
+	return terminalStatus(status)
 }
 
 // alteredNote says when the key as displayed differs from the stored key:

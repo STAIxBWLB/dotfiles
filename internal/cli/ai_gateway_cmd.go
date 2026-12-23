@@ -37,6 +37,7 @@ func newAIGatewayCmd() *cobra.Command {
 		group.AddCommand(&cobra.Command{Use: item.action, Short: item.help, Example: "dot ai gateway " + item.action, Args: cobra.NoArgs, RunE: runAIGateway})
 	}
 	addAIGatewayRouteCmds(group)
+	addAIGatewayProviderCmds(group)
 	addAIGatewayReplacementCmds(group)
 	addAIGatewayUseCmds(group)
 	return group
@@ -136,7 +137,9 @@ func runAIGateway(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		// The snapshot that resolved the target, never a second read.
-		report.Checks = m.Checks(ctx, aigateway.Target{Name: name, Entry: entry}, gatewayDoctorInput(cmd, settings))
+		input := gatewayDoctorInput(cmd, settings)
+		input.Status = &report
+		report.Checks = m.Checks(ctx, aigateway.Target{Name: name, Entry: entry}, input)
 		if report.Checks == nil {
 			report.Checks = []aigateway.Finding{}
 		}
@@ -247,6 +250,9 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 	if ids := routes.UnknownActivation(); len(ids) > 0 {
 		return fmt.Errorf("gateway %s returned connections with a non-boolean isActive for node %s, so whether it routes is unknown. Check the connections in OmniRoute, then rerun this command; dot ai gateway doctor lists the rows", target.Name, strings.Join(ids, ", "))
 	}
+	if names := routes.UnknownProviders(); len(names) > 0 {
+		return fmt.Errorf("gateway %s returned a non-boolean isActive for provider connection %s, so whether it routes is unknown. Check the connections in OmniRoute, then rerun this command", target.Name, modelCell(strings.Join(names, ", ")))
+	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(routes)
 	}
@@ -266,6 +272,22 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 			tested += " (a health check ran after that test)"
 		}
 		p.Line("  %s  prefix %s  %s  %s  status %s, last tested %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, modelCell(n.LastTest), tested)
+	}
+	if len(routes.Providers) > 0 {
+		p.Line("Providers:")
+	}
+	for _, c := range routes.Providers {
+		active, key, tested := "inactive", "no key", "unknown"
+		if c.Active {
+			active = "active"
+		}
+		if c.KeyPresent {
+			key = "key present"
+		}
+		if c.LastTestedAt != "" {
+			tested = c.LastTestedAt
+		}
+		p.Line("  %s  %s  %s  %s  %s  status %s, last tested %s", modelCell(c.Name), modelCell(c.Provider), modelCell(c.AuthType), active, key, modelCell(c.LastTest), modelCell(tested))
 	}
 	p.Line("Combos:")
 	for _, c := range routes.Combos {
@@ -377,6 +399,13 @@ func unusedLabels(rows []aimodels.LabelRow) []string {
 	return keys
 }
 
+// doctorStatus is the status inside doctor --json. Its nil Checks hides the
+// report's own list, because findings already states each check once.
+type doctorStatus struct {
+	aigateway.Report
+	Checks []aigateway.Finding `json:"checks,omitempty"`
+}
+
 func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 	m, target, settings, err := gatewayTargetForCmd(cmd)
 	if err != nil {
@@ -391,7 +420,7 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	input := gatewayDoctorInput(cmd, settings)
-	input.RunTests = runTests
+	input.RunTests, input.Status = runTests, &status
 	findings := m.Checks(cmd.Context(), target, input)
 	if findings == nil {
 		findings = []aigateway.Finding{}
@@ -417,7 +446,7 @@ func runAIGatewayDoctor(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "status": status, "findings": findings}); err != nil {
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": "dot.ai.gateway.doctor/v1", "gateway": target.Name, "status": doctorStatus{Report: status}, "findings": findings}); err != nil {
 			return err
 		}
 	} else {

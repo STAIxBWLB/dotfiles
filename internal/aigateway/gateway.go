@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -15,8 +16,10 @@ import (
 	osExec "os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -30,6 +33,7 @@ import (
 const (
 	stateDir    = ".local/share/dotfiles/ai/gateway"
 	stateFile   = stateDir + "/state.json"
+	changeLock  = stateDir + "/change.lock"
 	defaultPort = "20128"
 )
 
@@ -60,6 +64,16 @@ type Report struct {
 	Health        string `json:"health"`
 	// Checks are the doctor findings; status only reports them.
 	Checks []Finding `json:"checks"`
+	// port is the enrolled port. With Listen it says which listener
+	// BindLoopback describes.
+	port string
+	// pending is set when the last setup or install did not finish. The
+	// running process may then still have an earlier bind.
+	pending bool
+	// listeners are the addresses that listen on port. listenersRead is false
+	// when dot did not read them or could not.
+	listeners     []netip.Addr
+	listenersRead bool
 }
 
 type Manager struct {
@@ -73,10 +87,12 @@ type Manager struct {
 	serviceHome    func() (string, error)
 	healthClient   *http.Client
 	mgmtClient     *http.Client
+	// listeners returns the addresses with a listening TCP socket on a port.
+	listeners func(ctx context.Context, port string) ([]netip.Addr, error)
 }
 
 func New(home, platform string, explicitHome bool) *Manager {
-	return &Manager{
+	m := &Manager{
 		home: home, platform: platform,
 		tooling: aitooling.New(aitooling.Options{HomeDir: home, ExplicitHome: explicitHome}),
 		files:   exec.NewRunner(false, slog.New(slog.NewTextHandler(io.Discard, nil))),
@@ -84,6 +100,8 @@ func New(home, platform string, explicitHome bool) *Manager {
 		waitTimeout: 60 * time.Second, waitInterval: time.Second,
 		serviceHome: currentServiceHome, healthClient: healthHTTP,
 	}
+	m.listeners = m.readListeners
+	return m
 }
 
 func currentServiceHome() (string, error) {
@@ -109,6 +127,10 @@ func command(ctx context.Context, env []string, bin string, args ...string) (str
 	if bin == "systemctl" || len(args) > 0 && args[0] == "backup" {
 		timeout = 5 * time.Minute
 	}
+	if bin == "security" {
+		// macOS may ask the user to approve the Keychain read.
+		timeout = 2 * time.Minute
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := osExec.CommandContext(ctx, bin, args...)
@@ -127,10 +149,12 @@ func command(ctx context.Context, env []string, bin string, args ...string) (str
 	return out.String(), err
 }
 
+const maxOutput = 64 << 10
+
 type boundedOutput struct{ out *strings.Builder }
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
-	if limit := 64<<10 - b.out.Len(); limit > 0 {
+	if limit := maxOutput - b.out.Len(); limit > 0 {
 		b.out.Write(p[:min(len(p), limit)])
 	}
 	return len(p), nil
@@ -159,8 +183,18 @@ func (m *Manager) readState() (hostState, error) {
 		if _, err := netip.ParseAddr(state.Listen); err != nil || !validPort(state.Port) {
 			return hostState{}, errors.New("invalid bind in local gateway state.json. Restore it or move it aside and rerun setup")
 		}
+		state.Port = plainPort(state.Port)
 	}
 	return state, nil
+}
+
+// plainPort drops leading zeros, which a URL allows. The system lists a port
+// without them.
+func plainPort(port string) string {
+	if n, err := strconv.ParseUint(port, 10, 16); err == nil {
+		return strconv.FormatUint(n, 10)
+	}
+	return port
 }
 
 func validPort(port string) bool {
@@ -214,7 +248,50 @@ func (m *Manager) acquireChange(ctx context.Context) (func(), error) {
 	if m.platform != "darwin" && m.platform != "linux" {
 		return nil, errors.New("gateway service changes support macOS and Linux. Select a supported host")
 	}
-	return m.acquire(ctx, resourceguard.Options{HomeDir: m.home, ScopeKey: "tooling", Purpose: "OmniRoute gateway", Unbounded: true})
+	release, err := m.acquire(ctx, resourceguard.Options{HomeDir: m.home, ScopeKey: "tooling", Purpose: "OmniRoute gateway", Unbounded: true})
+	if err != nil {
+		return nil, err
+	}
+	// slots.maintenance can admit two changes at once, so this lock is what
+	// keeps a service change apart from a provider key on its way and from
+	// another writer of state.json.
+	unlock, err := m.lockChange()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return func() { unlock(); release() }, nil
+}
+
+// lockChange takes the exclusive lock of the gateway state directory. The
+// kernel drops it when the process ends, so the file may stay behind.
+func (m *Manager) lockChange() (func(), error) {
+	root, err := os.OpenRoot(m.home)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	path := filepath.Join(m.home, changeLock)
+	refused := fmt.Errorf("cannot lock the gateway for this change. Check that %s and its parent are writable and inside the selected home", path)
+	dir, err := fileutil.HomeDirName(root, filepath.Dir(path))
+	if err != nil {
+		return nil, refused
+	}
+	if err := root.MkdirAll(dir, 0700); err != nil {
+		return nil, refused
+	}
+	f, err := root.OpenFile(filepath.Join(dir, filepath.Base(path)), os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, refused
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another gateway setup, install, use, service change or provider key write is running on this machine. Retry when it has finished")
+		}
+		return nil, refused
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // ValidateSetup checks the effective bind without acquiring admission or using a service manager.
@@ -278,6 +355,7 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	if port == "" {
 		port = defaultPort
 	}
+	port = plainPort(port)
 	next := hostState{Gateway: name, RunsHere: true, Listen: ip.String(), Port: port, Scheme: base.Scheme, DataDir: entry.DataDir, Events: prior.Events, InstallPending: true}
 	next.XDGConfigHome = prior.XDGConfigHome
 	if next.XDGConfigHome == nil {
@@ -304,6 +382,14 @@ func (m *Manager) Setup(ctx context.Context, name string, entry config.GatewayCo
 	binary, err := m.tooling.InspectOmniRoute(ctx)
 	if err != nil {
 		return "", err
+	}
+	// The service file changes before the saved bind does. Mark the saved bind
+	// unproven first, so a stop in between cannot leave the two silently apart.
+	if prior.RunsHere {
+		backupState.InstallPending = true
+		if err := m.writeServiceState(backupState); err != nil {
+			return installed.Detail, err
+		}
 	}
 	if err := m.renderService(binary.Path, next); err != nil {
 		return installed.Detail, err
@@ -341,7 +427,8 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 		return aitooling.ItemResult{}, err
 	}
 	state := check.state
-	reconcile := state.RunsHere && (check.changing || state.InstallPending)
+	pending := state.InstallPending
+	reconcile := state.RunsHere && (check.changing || pending)
 	if reconcile {
 		if err := m.checkServiceHome(); err != nil {
 			return aitooling.ItemResult{}, err
@@ -354,7 +441,13 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 	if err != nil || !reconcile {
 		return result, err
 	}
-	err = m.changeService(ctx, "restart")
+	if pending {
+		// The service file or the loaded service may differ from the saved
+		// state, and a restart alone would keep what is loaded.
+		err = m.reapply(ctx, state)
+	} else {
+		err = m.changeService(ctx, "restart")
+	}
 	if err == nil {
 		err = m.waitHealthy(ctx, entry, state)
 	}
@@ -363,6 +456,18 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 		result.Status = "reconciled"
 	}
 	return result, m.recordEvent(ctx, state, "install", err)
+}
+
+// reapply writes the service file from the saved state and loads it again.
+func (m *Manager) reapply(ctx context.Context, state hostState) error {
+	binary, err := m.tooling.InspectOmniRoute(ctx)
+	if err != nil {
+		return err
+	}
+	if err := m.renderService(binary.Path, state); err != nil {
+		return err
+	}
+	return m.activate(ctx)
 }
 
 type installCheck struct {
@@ -492,7 +597,7 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 		report.VersionStatus = "mismatch"
 	}
 	if state.RunsHere && state.Gateway == name {
-		report.RunsHere, report.Listen = true, state.Listen
+		report.RunsHere, report.Listen, report.port, report.pending = true, state.Listen, state.Port, state.InstallPending
 		listen, _ := netip.ParseAddr(state.Listen)
 		loopback := listen.IsLoopback()
 		report.BindLoopback = &loopback
@@ -502,6 +607,11 @@ func (m *Manager) Status(ctx context.Context, name string, entry config.GatewayC
 			report.Service = "unavailable"
 		} else {
 			report.Service = m.serviceStatus(ctx)
+		}
+		// Only the bind check of a provider key needs the listeners.
+		if loopback && report.Service == "running" && slices.ContainsFunc(slices.Collect(maps.Values(entry.Providers)), func(p config.GatewayProvider) bool { return !p.Shared }) {
+			found, err := m.listeners(ctx, state.Port)
+			report.listeners, report.listenersRead = found, err == nil
 		}
 		// The origin is probed whatever the supervisor reports: a supervisor
 		// that cannot be queried says nothing about the gateway's health.
