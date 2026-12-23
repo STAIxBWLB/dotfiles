@@ -146,7 +146,8 @@ func TestAdoptionPrivateReason(t *testing.T) {
 	home, _ := adoptionListing(t, `{"combos":[{"id":"x","name":"fast","strategy":"~/private-marker","models":[{"model":"example/model-a-gpu0"}]}]}`, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`)
 	file := filepath.Join(home, "deployment.json")
 	writeCLITestFile(t, file, `{"schema":"dot.ai.deployment/v1","scope":"example","bindings":[{"task":"coding","gateway":"lab","combo":"fast"}]}`)
-	for _, flag := range []string{"--json", "--json=false"} {
+	// The fixture clock is fixed. Store one observation and preview the other.
+	for _, flag := range []string{"--json", "--dry-run"} {
 		out, diag, err := runDotForTest("--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--observe", flag)
 		if err != nil || strings.Contains(out+diag, "private-marker") || !strings.Contains(out, "strategy") || !strings.Contains(out, "undetermined") {
 			t.Errorf("%s: unsafe or missing strategy explanation (%v)", flag, err)
