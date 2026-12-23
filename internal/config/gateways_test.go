@@ -108,6 +108,13 @@ func TestGatewayProviderValidation(t *testing.T) {
 			t.Errorf("valid provider refused: %v", err)
 		}
 	}
+	cfg := providerConfig(GatewayProvider{Provider: "openai", KeyFile: "/k"})
+	entry := cfg.Entries["lab"]
+	entry.OnpremCombos = []string{" "}
+	cfg.Entries["lab"] = entry
+	if _, _, err := cfg.Resolve("lab"); err == nil || !strings.Contains(err.Error(), "onprem_combos") {
+		t.Errorf("a blank combo name must be refused: %v", err)
+	}
 }
 
 func TestGatewayProviderLocationsAgree(t *testing.T) {
@@ -134,6 +141,19 @@ func TestGatewayProviderLocationsAgree(t *testing.T) {
 			if err != nil && !strings.Contains(err.Error(), field) {
 				t.Errorf("%s: both entries must be named: %v", name, err)
 			}
+		}
+	}
+}
+
+func TestOnpremComboName(t *testing.T) {
+	for _, name := range []string{"", " a", "a ", "a:b", "a+b", "a\tb", "é", strings.Repeat("a", 101)} {
+		if ValidOnpremComboName(name) {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	for _, name := range []string{"A_1/b.c- [d]", strings.Repeat("x", 100)} {
+		if !ValidOnpremComboName(name) {
+			t.Errorf("refused %q", name)
 		}
 	}
 }

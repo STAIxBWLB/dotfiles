@@ -693,10 +693,37 @@ admin-scoped token. A `partial` test result means at least one connection was
 skipped. The command exits 0 for partial coverage. Both `node set-url`
 and `replace-server --url` name skipped connections, explain why each was
 skipped and show the retest command for the selected gateway, for example
-`dot ai gateway doctor --test --gateway lab`. A refused test request exits
+`dot ai gateway doctor --test --gateway lab`. Use the same `--gateway`,
+`--config` and `--home` as the original command. A later health check stays
+in the report if the connection behind `last_test` skipped its retest,
+even if another connection passed. A refused test request exits
 nonzero and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
+
+### Keep a combo on premises
+
+List combo names in `ai.gateways.<gateway>.onprem_combos`, for example
+`onprem_combos: [coding, fast]`. Use 1-100 ASCII letters, digits, internal
+spaces or `_ / . - [ ]`. Every step must use a compatible node prefix or ID
+from `dot ai gateway routes` followed by `/<model>`, or refer to a combo
+whose steps meet the same rule. Use `combo:<name>` for a reference when
+the name contains a slash. The guard requires trimmed printable ASCII.
+It refuses cloud targets, bare model IDs, aliases, wildcards, cycles,
+ambiguous prefixes and connection pins outside the node. Use the node ID
+if a prefix also occurs in OmniRoute's model catalog. Such a prefix also
+makes the first-target check inconclusive.
+
+`combo set` and replacements that change combo steps check the changed
+combo and protect indirect references before the snapshot and again before
+writing. `doctor` exits 1 for missing listed combos, cloud targets and
+unproven steps, even if the model catalog is unavailable. Changes in the
+dashboard bypass the write check. Run `doctor` afterwards.
+
+This check covers only combo steps in OmniRoute 3.8.55. It does not follow
+alias tables, wildcard expansion or `stripModelPrefix`. It leaves judge and
+handoff models, automatic candidate pools and gateway-wide modality bridges
+outside the policy.
 
 ### Cloud API-key providers
 
@@ -709,6 +736,7 @@ ai:
       url: http://127.0.0.1:20128/v1
       token_env: OMNIROUTE_PERSONAL_TOKEN
       version: 3.8.55
+      onprem_combos: [coding, fast]
       providers:
         claude-credits:
           provider: anthropic

@@ -66,6 +66,20 @@ func TestAIGatewayReplacementDryRunAndGatewayFailure(t *testing.T) {
 	  {"id":"g/old","baseUrl":"https://other.example/v1"}
 	]}}`, server.URL+"/v1", agentSecret)
 	writeCLITestFile(t, qwen, initial)
+	configFile := filepath.Join(home, ".config/dotfiles/config.yaml")
+	original, err := os.ReadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, configFile, string(original)+"      onprem_combos: [coding]\n")
+	_, _, guardErr := runDotForTest("ai", "gateway", "replace-model", "g/old", "g/new")
+	if guardErr == nil || !strings.Contains(guardErr.Error(), "onprem_combos") || mutations.Load() != 0 {
+		t.Fatalf("replacement guard: %v", guardErr)
+	}
+	if data, err := os.ReadFile(qwen); err != nil || string(data) != initial {
+		t.Fatal("guard refusal changed client configuration")
+	}
+	writeCLITestFile(t, configFile, string(original))
 
 	for _, dry := range []bool{true, false} {
 		args := []string{"ai", "gateway", "replace-model", "g/old", "g/new"}
@@ -105,7 +119,7 @@ func TestAIGatewayReplacementDryRunAndGatewayFailure(t *testing.T) {
 	opencode := filepath.Join(home, ".config/opencode/opencode.json")
 	source := fmt.Sprintf(`{"model":"gateway/g/old","provider":{"gateway":{"options":{"baseURL":%q},"models":{"g/old":{}}}}}`, server.URL+"/v1")
 	writeCLITestFile(t, opencode, source)
-	_, _, err := runDotForTest("ai", "gateway", "replace-model", "g/old", "g/new")
+	_, _, err = runDotForTest("ai", "gateway", "replace-model", "g/old", "g/new")
 	if err == nil || !strings.Contains(err.Error(), "/provider/gateway/models/g~1new") || mutations.Load() != 1 {
 		t.Fatalf("undeclared model should refuse before a gateway write: %v, %d mutations", err, mutations.Load())
 	}

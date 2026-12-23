@@ -1,0 +1,454 @@
+package aigateway
+
+import (
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/text/encoding/unicode"
+)
+
+func TestComboSetRefusesCloudTargetOnPrem(t *testing.T) {
+	const conns = `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true},{"id":"conn1","provider":"gpu1","isActive":true}]`
+	const settings = `{"modelAliases":{"smart":"anthropic/claude-x"},"wildcardAliases":[{"pattern":"team-*","target":"openai/gpt-x"}]}`
+	for _, target := range []string{"anthropic/claude-x", "openai/gpt-x", "gpt-9", "claude-new", "smart", "team-a", "combo:cloud", "cloud"} {
+		f, _ := providerFixture(t, conns)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "settings.json"), settings, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"cloud","models":["anthropic/claude-x"]}]`, 0600)
+		_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", target}, false)
+		if err == nil || !strings.Contains(err.Error(), "onprem_combos") {
+			t.Errorf("%s must be refused: %v", target, err)
+		}
+		if strings.Contains(f.requests(t), "PATCH") || stateFiles(t, f) != "" {
+			t.Errorf("%s: the refusal must come before any snapshot or write", target)
+		}
+	}
+	f, _ := providerFixture(t, conns)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen",{"kind":"combo-ref","comboName":"inner"}]},{"id":"c2","name":"inner","models":["g1/qwen"]},{"id":"c3","name":"cloud","models":["g1/qwen"]}]`, 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
+		t.Errorf("a combo an on-premises combo reaches must be guarded: %v", err)
+	}
+	// A stored bare name counts as a reference too.
+	refs := load(t, filepath.Join(f.dir, "combos.json"))
+	put(t, filepath.Join(f.dir, "combos.json"), strings.Replace(refs, `{"kind":"combo-ref","comboName":"inner"}`, `"inner"`, 1), 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"anthropic/claude-x"}, false); err == nil || !strings.Contains(err.Error(), "combo coding is in onprem_combos") {
+		t.Errorf("a bare reference must be guarded: %v", err)
+	}
+	put(t, filepath.Join(f.dir, "combos.json"), refs, 0600)
+	if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g2/qwen"}, false); err != nil {
+		t.Errorf("a node target must pass: %v", err)
+	}
+	if _, err := f.m.ComboSet(t.Context(), f.t, "cloud", []string{"anthropic/claude-x"}, false); err != nil {
+		t.Errorf("a combo outside onprem_combos may go to the cloud: %v", err)
+	}
+}
+
+// combo set and doctor accept the same steps, and neither reads an alias route.
+// The settings and the alias table here would send several refused names to a
+// cloud provider, and must not turn an accepted step away.
+func TestOnPremGuardAcceptsOnlyProof(t *testing.T) {
+	const (
+		cloud    = "is served by the cloud provider"
+		unproven = "is not proven to be on-premises"
+	)
+	const nodes = `[{"id":"gpu1","type":"openai-compatible","prefix":"g1"},{"id":"gpu2","type":"anthropic-compatible","prefix":"g2"},
+		{"id":"n-alias","type":"openai-compatible","prefix":"cc"},{"id":"n-id","type":"openai-compatible","prefix":"deepseek"},
+		{"id":"n-space","type":"openai-compatible","prefix":"Meta-Llama"},{"id":"twin1","type":"openai-compatible","prefix":"twin"},
+		{"id":"twin2","type":"openai-compatible","prefix":"twin"},{"id":"sys","type":"systemone-compatible","prefix":"s1"}]`
+	const conns = `[{"id":"conn1","provider":"gpu1","isActive":true},{"id":"conn2","provider":"gpu2","isActive":true},{"id":"a1","provider":"anthropic","isActive":true}]`
+	const settings = `{"stripModelPrefix":true,"modelAliases":{"Team*":"openai/gpt-4o","qwen":"openai/gpt-4o"},"wildcardAliases":[{"pattern":"*","target":"openai/gpt-4o"}]}`
+	for _, tc := range []struct{ name, step, want string }{
+		{"node prefix", `"g1/qwen"`, ""},
+		{"node ID", `"gpu1/qwen"`, ""},
+		{"node of the other type", `"g2/qwen"`, ""},
+		{"model ID with a slash", `"g1/openai/gpt-oss"`, ""},
+		{"ID of a node with a catalog prefix", `"n-space/llama"`, ""},
+		{"provider field by ID", `{"model":"g1/qwen","providerId":"gpu1"}`, ""},
+		{"provider field by prefix", `{"kind":"model","model":"gpu1/qwen","provider":"g1"}`, ""},
+		{"pinned to its node", `{"model":"g1/qwen","connectionId":"conn1","allowedConnectionIds":["conn1"]}`, ""},
+		{"null fields", `{"model":"g1/qwen","providerId":null,"connectionId":null,"allowedConnectionIds":null}`, ""},
+		{"reference to proven steps", `{"kind":"combo-ref","comboName":"local"}`, ""},
+		{"bare reference", `"local"`, ""},
+		{"cloud provider", `"openai/gpt-4o"`, cloud},
+		{"reference to a cloud step", `{"kind":"combo-ref","comboName":"cloud"}`, cloud},
+		{"bare model", `"qwen-7b"`, unproven},
+		{"stored alias", `"team-fast"`, unproven},
+		{"wildcard key in modelAliases", `"teamfast"`, unproven},
+		{"unknown prefix", `"nope/qwen"`, unproven},
+		{"built-in provider", `"mistral/large"`, unproven},
+		{"node prefix that is a built-in alias", `"cc/qwen"`, unproven},
+		{"node prefix that is a built-in ID", `"deepseek/v3"`, unproven},
+		{"node prefix that is a catalog namespace", `"Meta-Llama/llama"`, unproven},
+		{"prefix of two nodes", `"twin/qwen"`, unproven},
+		{"node of a type OmniRoute does not match", `"s1/qwen"`, unproven},
+		{"no model", `"g1/"`, unproven},
+		{"wildcard", `"g1/*"`, unproven},
+		{"provider field of another node", `{"model":"g1/qwen","providerId":"gpu2"}`, unproven},
+		{"cloud provider field", `{"model":"g1/qwen","provider":"openai"}`, unproven},
+		{"provider field that is no string", `{"model":"g1/qwen","provider":7}`, unproven},
+		{"bare model with a provider field", `{"model":"qwen","providerId":"gpu1"}`, unproven},
+		{"pinned to another node", `{"model":"g1/qwen","connectionId":"conn2"}`, unproven},
+		{"allowed on an unlisted connection", `{"model":"g1/qwen","allowedConnectionIds":["conn1","gone"]}`, unproven},
+		{"malformed pin", `{"model":"g1/qwen","allowedConnectionIds":"conn1"}`, unproven},
+		{"unknown kind", `{"kind":"router","model":"g1/qwen"}`, unproven},
+		{"unknown shape", `7`, unproven},
+		{"reference to an empty combo", `{"kind":"combo-ref","comboName":"empty"}`, unproven},
+		{"reference to no combo", `{"kind":"combo-ref","comboName":"gone"}`, unproven},
+		{"reference to an unproven step", `{"kind":"combo-ref","comboName":"loose"}`, unproven},
+		{"cycle", `{"kind":"combo-ref","comboName":"loop"}`, unproven},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, conns)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "nodes.json"), nodes, 0600)
+			put(t, filepath.Join(f.dir, "settings.json"), settings, 0600)
+			put(t, filepath.Join(f.dir, "aliases.json"), `{"team-fast":"openai/gpt-4o"}`, 0600)
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/first",`+tc.step+`]},
+				{"id":"c2","name":"local","models":["g1/qwen","gpu2/qwen"]},{"id":"c3","name":"cloud","models":["anthropic/claude-x"]},
+				{"id":"c4","name":"empty","models":[]},{"id":"c5","name":"loose","models":["qwen-7b"]},
+				{"id":"c6","name":"loop","models":[{"kind":"combo-ref","comboName":"loop"}]}]`, 0600)
+			got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || !strings.Contains(got[0].Detail, tc.want)) {
+				t.Errorf("doctor: want %q, got %+v", tc.want, got)
+			}
+			combos, err := f.m.combos(t.Context(), f.t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = f.m.onpremGuard(t.Context(), f.t, combos, combos[0], anyList(combos[0].raw["models"]))
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("guard: want %q, got %v", tc.want, err)
+			}
+			if strings.Contains(f.requests(t), "/alias") {
+				t.Error("an alias route was read")
+			}
+		})
+	}
+}
+
+// The command itself takes plain targets.
+func TestComboSetOnPremWithAliasesAndStripping(t *testing.T) {
+	for target, ok := range map[string]bool{"g2/qwen": true, "gpu2/qwen": true, "combo:local": true, "team-fast": false, "teamfast": false, "openai/gpt-4o": false} {
+		f, _ := providerFixture(t, `[{"id":"conn1","provider":"gpu1","isActive":true}]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "settings.json"), `{"stripModelPrefix":true,"modelAliases":{"Team*":"openai/gpt-4o"}}`, 0600)
+		put(t, filepath.Join(f.dir, "aliases.json"), `{"team-fast":"openai/gpt-4o"}`, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen"]},{"id":"c2","name":"local","models":["g1/qwen"]}]`, 0600)
+		_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/qwen", target}, false)
+		if (err == nil) != ok || strings.Contains(f.requests(t), "PATCH") != ok || strings.Contains(f.requests(t), "/alias") {
+			t.Errorf("%s: want accepted %v, got %v\n%s", target, ok, err, f.requests(t))
+		}
+	}
+}
+
+// OmniRoute reads a string step that equals a combo name as that combo, also
+// with a slash. Only a new ambiguous target is refused.
+func TestOnPremGuardRefusesSlashReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name, step, target string
+		refused            bool
+	}{
+		{"string", `"g1/chat"`, "g1/chat", false},
+		{"explicit model", `{"kind":"model","model":"g1/chat"}`, "g1/chat", false},
+		{"string with spaces", `" g1/chat "`, "g1/chat", true},
+		{"object is a model", `{"model":"g1/chat"}`, "g1/chat", false},
+		{"explicit reference", `{"kind":"combo-ref","comboName":"g1/chat"}`, "combo:g1/chat", false},
+		{"by node ID", `"gpu1/chat"`, "gpu1/chat", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[`+tc.step+`]},{"id":"c2","name":"g1/chat","models":["g2/qwen"]}]`, 0600)
+			got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			if (len(got) != 0) != tc.refused {
+				t.Errorf("doctor: want refused %v, got %+v", tc.refused, got)
+			}
+			_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{tc.target}, true)
+			if (err != nil) != tc.refused {
+				t.Errorf("combo set: want refused %v, got %v", tc.refused, err)
+			}
+		})
+	}
+}
+
+// A missing, malformed, untrimmed or repeated field never proves a route.
+func TestOnPremGuardMalformedRows(t *testing.T) {
+	const (
+		node  = `{"id":"gpu1","type":"openai-compatible","prefix":"g1"}`
+		conn  = `{"id":"conn1","provider":"gpu1","isActive":true}`
+		combo = `{"id":"c2","name":"inner","models":["g1/qwen"]}`
+	)
+	for _, tc := range []struct {
+		name, nodes, conns, combos, step string
+		ok                               bool
+	}{
+		{"well formed", node, conn, combo, `{"model":"g1/qwen","providerId":"gpu1","connectionId":"conn1"}`, true},
+		{"node without an ID", `{"type":"openai-compatible","prefix":"g1"}`, conn, combo, `"g1/qwen"`, false},
+		{"node with a numeric ID", `{"id":7,"type":"openai-compatible","prefix":"g1"}`, conn, combo, `"g1/qwen"`, false},
+		{"second node without an ID", node + `,{"type":"openai-compatible","prefix":"g1"}`, conn, combo, `"g1/qwen"`, false},
+		{"second combo without an ID", node, conn, combo + `,{"name":"inner","models":["openai/x"]}`, `"inner"`, false},
+		{"node ID listed twice", node + `,{"id":"gpu1","type":"systemone-compatible","prefix":"g1"}`, conn, combo, `"g1/qwen"`, false},
+		{"untrimmed node type", `{"id":"gpu1","type":"openai-compatible ","prefix":"g1"}`, conn, combo, `"g1/qwen"`, false},
+		{"untrimmed node prefix", `{"id":"gpu1","type":"openai-compatible","prefix":"g1 "}`, conn, combo, `"g1/qwen"`, false},
+		{"untrimmed prefix in the step", node, conn, combo, `"g1 /qwen"`, false},
+		{"no prefix in the step", `{"id":"gpu1","type":"openai-compatible"}`, conn, combo, `"/qwen"`, false},
+		{"provider field against a node without a prefix", `{"id":"gpu1","type":"openai-compatible"}`, conn, combo, `{"model":"gpu1/qwen","provider":7}`, false},
+		{"empty provider field", `{"id":"gpu1","type":"openai-compatible"}`, conn, combo, `{"model":"gpu1/qwen","providerId":""}`, false},
+		{"untrimmed provider field", node, conn, combo, `{"model":"g1/qwen","providerId":" gpu1"}`, false},
+		{"numeric model", node, conn, combo, `{"model":7}`, false},
+		{"empty pin and a connection without an ID", node, `{"provider":"gpu1","isActive":true}`, combo, `{"model":"g1/qwen","connectionId":""}`, false},
+		{"numeric pin", node, `{"id":7,"provider":"gpu1"}`, combo, `{"model":"g1/qwen","connectionId":7}`, false},
+		{"null in the allowed list", node, conn, combo, `{"model":"g1/qwen","allowedConnectionIds":[null]}`, false},
+		{"pin listed for two providers", node, conn + `,{"id":"conn1","provider":"openai"}`, combo, `{"model":"g1/qwen","connectionId":"conn1"}`, false},
+		{"numeric kind", node, conn, combo, `{"kind":7,"model":"g1/qwen"}`, false},
+		{"reference without a name, and a combo without one", node, conn, `{"id":"c2","models":["g1/qwen"]}`, `{"kind":"combo-ref"}`, false},
+		{"numeric reference", node, conn, `{"id":"c2","name":7,"models":["g1/qwen"]}`, `{"kind":"combo-ref","comboName":7}`, false},
+		{"two combos of one name", node, conn, combo + `,{"id":"c3","name":"inner","models":["openai/x"]}`, `"inner"`, false},
+		{"untrimmed combo name", node, conn, combo + `,{"id":"c3","name":" inner ","models":["openai/x"]}`, `"inner"`, false},
+		{"models is no list", node, conn, `{"id":"c2","name":"inner","models":"g1/qwen"}`, `"inner"`, false},
+		{"null step", node, conn, combo, `null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[`+tc.conns+`]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "nodes.json"), `[`+tc.nodes+`]`, 0600)
+			// Keep the guarded name valid so the step determines the outcome.
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["gpu1/first",`+tc.step+`]},`+tc.combos+`]`, 0600)
+			if !tc.ok && strings.Contains(tc.name, "node") {
+				put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[`+tc.step+`]},`+tc.combos+`]`, 0600)
+			}
+			r, err := f.m.Routes(t.Context(), f.t)
+			if err != nil && !tc.ok {
+				// The read itself refuses the row, so doctor fails and
+				// combo set stops before a write.
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := onpremFindings(f.t.Entry, r)
+			if (len(got) == 0) != tc.ok {
+				t.Errorf("doctor: want accepted %v, got %+v", tc.ok, got)
+			}
+			err = f.m.onpremGuard(t.Context(), f.t, r.Combos, r.Combos[0], anyList(r.Combos[0].raw["models"]))
+			if (err == nil) != tc.ok {
+				t.Errorf("guard: want accepted %v, got %v", tc.ok, err)
+			}
+		})
+	}
+}
+
+// Every name in a step that could be a reference guards the combo it names.
+func TestOnPremGuardReachesThroughMalformedSteps(t *testing.T) {
+	for name, combos := range map[string]string{
+		"untrimmed string":  `{"id":"c1","name":"coding","models":[" inner "]}`,
+		"unknown kind":      `{"id":"c1","name":"coding","models":[{"kind":"router","model":"inner"}]}`,
+		"empty provider":    `{"id":"c1","name":"coding","models":[{"model":"inner","providerId":""}]}`,
+		"unused combo name": `{"id":"c1","name":"coding","models":[{"comboName":"other","model":"inner"}]}`,
+		"two of one name":   `{"id":"c1","name":"coding","models":["mid"]},{"id":"c3","name":"mid","models":["g1/a"]},{"id":"c4","name":"mid","models":["inner"]}`,
+	} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "combos.json"), `[`+combos+`,{"id":"c2","name":"inner","models":["g1/qwen"]}]`, 0600)
+		if _, err := f.m.ComboSet(t.Context(), f.t, "inner", []string{"openai/x"}, false); err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+			t.Errorf("%s: want a refusal, got %v", name, err)
+		}
+	}
+}
+
+// Only a node that states one of the two compatible types proves a route.
+func TestOnPremGuardNeedsNodeType(t *testing.T) {
+	for typ, ok := range map[string]bool{`"type":"openai-compatible",`: true, "": false, `"type":"",`: false, `"type":7,`: false, `"type":null,`: false} {
+		for _, target := range []string{"g1/qwen", "gpu1/qwen"} {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.Providers = nil
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"gpu1",`+typ+`"prefix":"g1"}]`, 0600)
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["`+target+`"]}]`, 0600)
+			if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); (len(got) == 0) != ok {
+				t.Errorf("doctor, %s with %q: %+v", target, typ, got)
+			}
+			if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{target}, false); (err == nil) != ok || strings.Contains(f.requests(t), "PATCH") != ok {
+				t.Errorf("combo set, %s with %q: %v", target, typ, err)
+			}
+		}
+	}
+}
+
+// The guard reads the combos again before the write, so an edit made after
+// the first check counts.
+func TestOnPremGuardUsesFreshCombos(t *testing.T) {
+	const (
+		coding = `{"id":"c1","name":"coding","models":["g1/qwen"]}`
+		inner  = `{"id":"c2","name":"inner","models":["g1/qwen"]}`
+	)
+	for _, tc := range []struct{ name, key, target, next string }{
+		{"the target turned to the cloud", "coding", "combo:inner", `[` + coding + `,{"id":"c2","name":"inner","models":["openai/gpt-4o"]}]`},
+		{"the combo became reachable", "inner", "openai/gpt-4o", `[{"id":"c1","name":"coding","models":["g1/qwen","inner"]},` + inner + `]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, `[]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[`+coding+`,`+inner+`]`, 0600)
+			put(t, filepath.Join(f.dir, "combos-next.json"), tc.next, 0600)
+			_, err := f.m.ComboSet(t.Context(), f.t, tc.key, []string{tc.target}, false)
+			if err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+				t.Errorf("want a refusal without a write, got %v", err)
+			}
+		})
+	}
+}
+
+// Reachability and judgement read a step alike: an explicit model step does
+// not guard a combo of the same name.
+func TestOnPremGuardIgnoresModelNamedLikeCombo(t *testing.T) {
+	for _, step := range []string{`{"kind":"model","model":"g1/chat"}`, `{"model":"g1/chat"}`} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[`+step+`]},{"id":"c2","name":"g1/chat","models":["g1/qwen"]}]`, 0600)
+		if _, err := f.m.ComboSet(t.Context(), f.t, "g1/chat", []string{"openai/x"}, true); err != nil {
+			t.Errorf("%s names a model, not the combo: %v", step, err)
+		}
+	}
+}
+
+// A target without a node name is refused, also beside a node without a prefix.
+func TestOnPremGuardRefusesEmptyPrefix(t *testing.T) {
+	for _, target := range []string{"/chat", " /chat"} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"gpu1","type":"openai-compatible"}]`, 0600)
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["`+target+`"]}]`, 0600)
+		if got := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); len(got) != 1 {
+			t.Errorf("doctor, %q: %+v", target, got)
+		}
+		if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{strings.TrimSpace(target)}, false); err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+			t.Errorf("combo set, %q: %v", target, err)
+		}
+	}
+}
+
+// The policy finding does not depend on the model catalog.
+func TestDoctorOnPremWithoutCatalog(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","openai/x"]},{"id":"c2","name":"fast","models":["g1/qwen"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "models.json"), `7`, 0600)
+	got := f.m.Checks(t.Context(), f.t, DoctorInput{})
+	if len(fails(got, "routes")) != 1 {
+		t.Fatalf("the fixture must fail the catalog read: %+v", got)
+	}
+	if on := fails(got, "onprem"); len(on) != 1 || on[0].Subject != "coding" || !strings.Contains(on[0].Detail, "openai/x") {
+		t.Errorf("want the cloud fallback of coding reported, got %+v", on)
+	}
+}
+
+// A combo that many steps reach is judged once.
+func TestOnPremGuardSharedReferences(t *testing.T) {
+	var combos []Combo
+	for i := range 60 {
+		next := "c" + strconv.Itoa(i+1)
+		steps := []any{next, next}
+		if i == 59 {
+			steps = []any{"g1/qwen"}
+		}
+		combos = append(combos, Combo{Name: "c" + strconv.Itoa(i), raw: map[string]any{"models": steps}})
+	}
+	done := make(chan *stepProblem, 1)
+	go func() {
+		done <- newOnpremJudge([]Node{{ID: "gpu1", Prefix: "g1", kind: "openai-compatible"}}, nil, combos).combo("top", []any{"c0"}, nil)
+	}()
+	select {
+	case p := <-done:
+		if p != nil {
+			t.Fatalf("every combo here is proven: %s", p)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("shared references are expanded again for every path")
+	}
+}
+
+func TestOnpremPrintableASCII(t *testing.T) {
+	bom, err := unicode.UTF8BOM.NewEncoder().String("")
+	if err != nil || bom == "" {
+		t.Fatal("missing byte order mark")
+	}
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/chat"]},{"id":"c2","name":"inner","models":["g1/chat"]}]`, 0600)
+	for _, bad := range []string{bom, " ", "\t", "\r", "é"} {
+		for _, pos := range []int{0, 1, 2} {
+			corrupt := func(s string) string { i := []int{0, len(s) / 2, len(s)}[pos]; return s[:i] + bad + s[i:] }
+			node := Node{ID: "gpu1", Prefix: "g1", kind: "openai-compatible"}
+			nodes := []Node{node}
+			combos := []Combo{{Name: "inner", raw: map[string]any{"models": []any{"g1/chat"}}}}
+			conns := []connection{{ID: "conn1", Provider: "gpu1"}}
+			judge := newOnpremJudge(nodes, conns, combos)
+			for _, step := range []any{corrupt("g1/chat"), corrupt("inner"), "g1/" + corrupt("chat"), corrupt("g1") + "/chat", corrupt("gpu1") + "/chat",
+				map[string]any{"kind": "combo-ref", "comboName": corrupt("inner")},
+				map[string]any{"model": corrupt("g1/chat")}, map[string]any{"model": "g1/chat", "provider": corrupt("g1")},
+				map[string]any{"model": "g1/chat", "providerId": corrupt("gpu1")},
+				map[string]any{"model": "g1/chat", "connectionId": corrupt("conn1")},
+				map[string]any{"model": "g1/chat", "allowedConnectionIds": []any{corrupt("conn1")}}} {
+				if ref, _ := readOnpremStep(step, combos); ref.ref != "" {
+					t.Fatalf("invalid reference %q", ref.ref)
+				}
+				if p := judge.combo("coding", []any{step}, nil); p == nil || p.cloud != "" {
+					t.Fatalf("accepted malformed step %#v", step)
+				}
+			}
+			nodes[0].ID = corrupt("gpu1")
+			if judge.combo("coding", []any{"g1/chat"}, nil) == nil {
+				t.Fatal("malformed node ID")
+			}
+			nodes[0] = node
+			nodes[0].Prefix = corrupt("g1")
+			if judge.combo("coding", []any{"gpu1/chat"}, nil) == nil {
+				t.Fatal("malformed prefix")
+			}
+			for _, target := range []string{corrupt("g1/chat"), corrupt("gpu1") + "/chat", corrupt("g1") + "/chat", "combo:" + corrupt("inner")} {
+				if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{target}, false); err == nil {
+					t.Fatalf("accepted %q", target)
+				}
+			}
+		}
+	}
+	if strings.Contains(f.requests(t), "PATCH") {
+		t.Fatal("invalid target written")
+	}
+}
+
+func TestOnpremChangedNodeAndAmbiguousTarget(t *testing.T) {
+	for _, objects := range []bool{false, true} {
+		f, _ := providerFixture(t, `[]`)
+		f.t.Entry.OnpremCombos = []string{"coding"}
+		old := `"g1/old"`
+		if objects {
+			old = `{"model":"g1/old"}`
+		}
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":[`+old+`]},{"id":"c2","name":"g1/chat","models":["g1/other"]}]`, 0600)
+		if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/chat"}, false); err == nil || !strings.Contains(err.Error(), "combo:") {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(f.dir, "nodes-next.json"), `[{"id":"gpu1","prefix":"g1","type":"other"}]`, 0600)
+		if _, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"g1/other"}, false); err == nil || !strings.Contains(err.Error(), "onprem_combos") || strings.Contains(f.requests(t), "PATCH") {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOnpremReplacementDrop(t *testing.T) {
+	f, _ := providerFixture(t, `[]`)
+	f.t.Entry.OnpremCombos = []string{"coding"}
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","openai/example"]}]`, 0600)
+	_, err := f.m.PlanReplacement(t.Context(), f.t, ReplacementRequest{Action: "replace-server", Old: "gpu1", DropFromCombos: true})
+	if err == nil || !strings.Contains(err.Error(), "cloud provider") || strings.Contains(f.requests(t), "PATCH") {
+		t.Fatal(err)
+	}
+}
