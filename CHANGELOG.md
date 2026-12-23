@@ -9,20 +9,20 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 ### New
 
 - `dot ai gateway doctor` checks the bind address, health, modality bridges, stored connection results, your agents' gateway URLs and models, and the model location map. It judges a plain priority combo by its first step and reports other combos as undetermined. It exits 1 when something needs action. Add `--test` to run fresh connection tests. (#694, #718, #740)
-- `dot ai gateway provider add` and `rotate` register Anthropic and OpenAI API keys on a gateway and replace them. You define them under `ai.gateways.<name>.providers`. An entry names a key file or a macOS keychain item, never the key. Without `shared: true` on the entry, both commands refuse unless `dot` can show that the gateway is running and reachable only from this machine, and the gateway `url` names the saved address, such as `http://127.0.0.1:20128/v1`, not `localhost`. Set `shared: true` only if every client of that gateway may spend the key's credits. `add` also refuses a key that another connection already seems to hold. They also test the connection, which can bill an Anthropic key for two one-token messages. To delete a connection, use the OmniRoute dashboard for now. `dot ai gateway routes --json` lists the registered providers. (#727)
+- `dot ai gateway provider add` and `rotate` register Anthropic and OpenAI API keys on a gateway and replace them. You define them under `ai.gateways.<name>.providers`. An entry names a key file or a macOS keychain item, never the key. Without `shared: true` on the entry, both commands refuse unless `dot` can show that the gateway runs on this machine and listens only on loopback, and the gateway `url` names the saved address, such as `http://127.0.0.1:20128/v1`, not `localhost`. `dot` cannot see a reverse proxy or tunnel that forwards to that address, so anyone you let in that way can also spend the key's credits. Set `shared: true` only if every client of that gateway may spend the key's credits. `add` also refuses a key that another connection already seems to hold. They also test the connection, which can bill an Anthropic key for two one-token messages. To delete a connection, use the OmniRoute dashboard for now. `dot ai gateway routes --json` lists the registered providers. (#727)
 - `dot ai eval import`, `show` and `export` keep model evaluation results on your machine, from `dot.ai.eval/v1` JSON or case-row CSV. Results that break a rule are kept apart as quarantined, and an export leaves private case content out unless you ask for it. `dot ai eval compare BASELINE CANDIDATE` pairs the cases of two stored runs and shows what changed. (#710, #729, #731)
 - `dot ai models profiles import`, `list`, `show` and `export` keep notes on what each model is good for on your machine: declared capabilities, judgments, test observations and limits, from `dot.ai.profiles/v1` JSON. They work offline and say nothing about whether a model is up now. Import refuses text that looks like a credential. (#732)
 - `remote.ssh_reuse: true` lets `dot remote` open one SSH connection per host and reuse it for ssh, rsync and Git push. It is off by default, and a host whose own SSH config already shares connections is left alone. (#695, #728)
 
 ### Improved
 
-- `dot ai gateway routes` shows the status and time of a node's most recent connection test, and a node change reports each connection it could not retest. (#717)
+- `dot ai gateway routes` shows the stored status and time of the most recent test among a node's active connections (all of its connections when none is active), and a node change reports each connection it could not retest. (#717)
 - `dot remote run --plan --json` and `dot remote verify --plan --json` print the plan for the best busy host when every pool host is busy, with a `busy` field that gives the reason, instead of exiting 75. A host that meets all resource limits is preferred. (#720, #726)
 
 ### Fixed
 
 - When a host pool refuses or defers a launch, `dot remote run` and `dot remote verify` say why for each host, and with `--expect-plan` they name only the planned host. (#716, #720)
-- `dot remote run --plan` with a command but no `--` now explains the missing `--`. (#720)
+- `dot remote run --plan --json` followed by more than one argument without `--` now explains the missing `--`. (#720)
 - `dot apps install --defaults` failed because Homebrew disabled the `arc` cask. Arc is no longer offered; `dot apps backup arc` still works. (#712)
 
 ### Action needed
