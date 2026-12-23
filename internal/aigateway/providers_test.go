@@ -1448,3 +1448,39 @@ func TestProviderRemoveDeadIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderRemoveSiblingStatus(t *testing.T) {
+	const none = "without a usable connection"
+	for _, tc := range []struct{ name, sibling, want string }{
+		{"active", `,{"id":"b","provider":"anthropic","isActive":true,"priority":1}`, "another connection"},
+		{"inactive", `,{"id":"b","provider":"anthropic","isActive":false,"priority":1}`, none},
+		{"unreadable", `,{"id":"b","provider":"anthropic","isActive":"true","priority":1}`, "cannot tell whether the step still has a usable connection"},
+		{"other provider", `,{"id":"b","provider":"openai","isActive":true,"priority":1}`, none},
+		{"dead", "", none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, "["+removeTarget+tc.sibling+"]")
+			put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+			for _, dry := range []bool{true, false} {
+				res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", dry, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check := func(lines []string) {
+					t.Helper()
+					for _, step := range []string{"chat step 1 mixed:", "embeddings step 1 both:"} {
+						if !slices.ContainsFunc(lines, func(line string) bool {
+							return strings.Contains(line, step) && strings.Contains(line, tc.want)
+						}) {
+							t.Errorf("dry=%t: want %s %s in %v", dry, step, tc.want, lines)
+						}
+					}
+				}
+				check(res.Plan)
+				if !dry {
+					check(res.Notes)
+				}
+			}
+		})
+	}
+}
