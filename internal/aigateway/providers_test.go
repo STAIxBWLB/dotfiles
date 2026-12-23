@@ -1302,7 +1302,7 @@ func TestProviderRemovePlan(t *testing.T) {
 		}
 	}
 	notes := strings.Join(res.Notes, " ")
-	for _, want := range []string{"embeddings", "both", "only", "without a usable connection", "another connection", "dashboard", "not revoked", "providers.credits"} {
+	for _, want := range []string{"embeddings", "both", "only", "without a connection", "b (older, anthropic, on)", "dashboard", "not revoked", "providers.credits"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("missing %s in %s", want, notes)
 		}
@@ -1428,7 +1428,7 @@ func TestProviderRemoveDeadIDs(t *testing.T) {
 		}
 		check := func(lines []string) {
 			t.Helper()
-			for step, want := range map[string]string{"pruned": "without a usable connection", "retained": "without a usable connection", "locked": "without a usable connection", "live": "another connection"} {
+			for step, want := range map[string]string{"pruned": "gone (not on the gateway)", "retained": "gone (not on the gateway)", "locked": "without a connection", "live": "b (older, anthropic, on)"} {
 				if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, " "+step+":") && strings.Contains(line, want) }) {
 					t.Errorf("missing status for %s: %v", step, lines)
 				}
@@ -1450,38 +1450,48 @@ func TestProviderRemoveDeadIDs(t *testing.T) {
 }
 
 func TestProviderRemoveSiblingStatus(t *testing.T) {
-	const none = "without a usable connection"
-	for _, tc := range []struct{ name, sibling, want string }{
-		{"active", `,{"id":"b","provider":"anthropic","isActive":true,"priority":1}`, "another connection"},
-		{"inactive", `,{"id":"b","provider":"anthropic","isActive":false,"priority":1}`, none},
-		{"unreadable", `,{"id":"b","provider":"anthropic","isActive":"true","priority":1}`, "cannot tell whether the step still has a usable connection"},
-		{"other provider", `,{"id":"b","provider":"openai","isActive":true,"priority":1}`, none},
-		{"dead", "", none},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, _ := providerFixture(t, "["+removeTarget+tc.sibling+"]")
-			put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
-			for _, dry := range []bool{true, false} {
-				res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", dry, nil)
-				if err != nil {
-					t.Fatal(err)
+	const rows = `[
+` + removeTarget + `,
+	{"id":"b","name":"active","provider":"anthropic","isActive":true,"priority":1},
+	{"id":"c","name":"disabled","provider":"anthropic","isActive":false,"priority":2},
+	{"id":"d","name":"empty","provider":"anthropic","isActive":true,"testStatus":"credits_exhausted","lastError":"private-error","priority":3},
+	{"id":"e","name":"other","provider":"openai","isActive":true,"priority":1},
+	{"id":"f","name":"unclear","provider":"anthropic","isActive":"true","priority":4}]`
+	f, _ := providerFixture(t, rows)
+	combos := strings.ReplaceAll(removeCombos, `["a","b"]`, `["a","b","c","d","e","gone","f"]`)
+	combos = strings.Replace(combos, `"id":"both"`, `"id":"both","connectionId":"e"`, 1)
+	put(t, filepath.Join(f.dir, "combos.json"), combos, 0600)
+	for _, dry := range []bool{true, false} {
+		res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", dry, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(lines []string) {
+			t.Helper()
+			for _, step := range []string{"chat step 1 mixed:", "embeddings step 1 both:"} {
+				i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, step) })
+				if i < 0 {
+					t.Fatalf("missing %s", step)
 				}
-				check := func(lines []string) {
-					t.Helper()
-					for _, step := range []string{"chat step 1 mixed:", "embeddings step 1 both:"} {
-						if !slices.ContainsFunc(lines, func(line string) bool {
-							return strings.Contains(line, step) && strings.Contains(line, tc.want)
-						}) {
-							t.Errorf("dry=%t: want %s %s in %v", dry, step, tc.want, lines)
-						}
+				for _, want := range []string{"b (active, anthropic, on)", "c (disabled, anthropic, off)", "d (empty, anthropic, on, testStatus credits_exhausted)", "e (other, openai, on)", "gone (not on the gateway)", "f (unclear, anthropic, unknown)", "does not check whether these connections can serve the step"} {
+					if !strings.Contains(lines[i], want) {
+						t.Errorf("missing %s for %s", want, step)
 					}
 				}
-				check(res.Plan)
-				if !dry {
-					check(res.Notes)
+				if strings.Contains(step, "embeddings") && !strings.Contains(lines[i], "pins e (other, openai, on)") {
+					t.Error("missing pin details")
 				}
 			}
-		})
+			for _, bad := range []string{"usable", "working connection", "private-error"} {
+				if strings.Contains(strings.Join(lines, " "), bad) {
+					t.Errorf("unexpected %s", bad)
+				}
+			}
+		}
+		check(res.Plan)
+		if !dry {
+			check(res.Notes)
+		}
 	}
 }
 

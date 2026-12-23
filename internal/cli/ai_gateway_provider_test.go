@@ -513,7 +513,7 @@ func TestAIGatewayProviderRemoveRoute(t *testing.T) {
 		if err != nil || strings.Contains(out, "mirror") {
 			t.Fatalf("%s %v", out, err)
 		}
-		for _, want := range []string{"embeddings step 1 both", "embeddings step 2 only", "another connection", "without a usable connection", "dashboard"} {
+		for _, want := range []string{"embeddings step 1 both", "embeddings step 2 only", "b (peer, openai, on)", "without a connection", "dashboard"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %s: %s", want, out)
 			}
