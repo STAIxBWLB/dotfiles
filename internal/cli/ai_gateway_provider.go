@@ -19,10 +19,16 @@ func addAIGatewayProviderCmds(group *cobra.Command) {
 		Example: "dot ai gateway provider add claude-credits --gateway personal", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
 	rotate := &cobra.Command{Use: "rotate <name>", Short: "Replace a provider key on the gateway and test it",
 		Example: "dot ai gateway provider rotate claude-credits", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
-	for _, c := range []*cobra.Command{add, rotate} {
+	remove := &cobra.Command{Long: `Delete one Anthropic or OpenAI API-key connection. The key stays valid at
+the provider. The gateway renumbers sibling priorities, prunes combo lists
+when another ID remains, keeps pins and route IDs, deletes proxy assignments
+and quota history and attempts to delete stored model data. Review the
+effects with --dry-run. The snapshot contains metadata only.`, Use: "remove <name>", Short: "Delete a provider connection from the gateway",
+		Example: "dot ai gateway provider remove claude-credits --dry-run", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
+	for _, c := range []*cobra.Command{add, rotate, remove} {
 		c.Flags().Bool("dry-run", false, "show the change without reading the key or writing")
 	}
-	provider.AddCommand(add, rotate)
+	provider.AddCommand(add, rotate, remove)
 	group.AddCommand(provider)
 }
 
@@ -39,6 +45,7 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 	labeled := cmd.Name() == "add" && entry.Location != "" && key != ""
 	status := func() (aigateway.Report, error) { return m.Status(ctx, target.Name, target.Entry) }
 	var result aigateway.WriteResult
+	p := printerFrom(cmd)
 	switch cmd.Name() {
 	case "add":
 		if labeled {
@@ -49,8 +56,9 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 		result, err = m.ProviderAdd(ctx, target, name, status, dry)
 	case "rotate":
 		result, err = m.ProviderRotate(ctx, target, name, status, dry)
+	case "remove":
+		result, err = m.ProviderRemove(ctx, target, name, dry, func(line string) { p.Line("%s", modelCell(line)) })
 	}
-	p := printerFrom(cmd)
 	for _, note := range result.Notes {
 		p.Warn("%s", modelCell(note))
 	}
@@ -62,6 +70,10 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 	}
 	if dry {
 		for _, step := range result.Plan {
+			if cmd.Name() == "remove" {
+				p.Line("Dry run. %s", modelCell(step))
+				continue
+			}
 			p.Line("Dry run. Would run %s", modelCell(step))
 		}
 		if labeled {

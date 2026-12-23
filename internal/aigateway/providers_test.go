@@ -1281,7 +1281,7 @@ const removeCombos = `[{"id":"x","name":"coding","models":[{"id":"mixed","model"
 func TestProviderRemovePlan(t *testing.T) {
 	f, _ := providerFixture(t, removeRows)
 	put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
-	dry, err := f.m.ProviderRemove(t.Context(), f.t, "credits", true)
+	dry, err := f.m.ProviderRemove(t.Context(), f.t, "credits", true, nil)
 	if err != nil || stateFiles(t, f) != "" || strings.Contains(f.requests(t), "DELETE") {
 		t.Fatalf("dry run wrote or failed: %v", err)
 	}
@@ -1291,7 +1291,7 @@ func TestProviderRemovePlan(t *testing.T) {
 			t.Errorf("missing %s in %s", want, plan)
 		}
 	}
-	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1337,7 +1337,7 @@ func TestProviderRemoveDrift(t *testing.T) {
 				file = "combos-next.json"
 			}
 			put(t, filepath.Join(f.dir, file), next, 0600)
-			_, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+			_, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
 			if name == "unrelated" {
 				if err != nil {
 					t.Fatal(err)
@@ -1357,7 +1357,7 @@ func TestProviderRemoveFailures(t *testing.T) {
 			f, _ := providerFixture(t, removeRows)
 			put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
 			put(t, filepath.Join(f.dir, flag), "true", 0600)
-			res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+			res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
 			if flag == "priority-drift" {
 				if err != nil || !strings.Contains(strings.Join(res.Notes, " "), want) {
 					t.Fatalf("unexpected priority: %v %v", err, res.Notes)
@@ -1375,6 +1375,43 @@ func TestProviderRemoveFailures(t *testing.T) {
 			}
 			if res.Snapshot == "" || !strings.Contains(err.Error(), res.Snapshot) {
 				t.Fatalf("missing snapshot: %v", err)
+			}
+		})
+	}
+}
+
+func TestProviderRemoveSelection(t *testing.T) {
+	const alternate = `{"id":"z","provider":"openai","authType":"apikey","name":"credits"}`
+	for _, tc := range []struct {
+		name, rows, want string
+		configured       bool
+	}{
+		{"removed entry", "[" + alternate + "]", "", false},
+		{"provider narrows", "[" + alternate + "," + removeTarget + "]", "", true},
+		{"ambiguous", "[" + alternate + "," + removeTarget + "]", "Rename", false},
+		{"unknown", "[]", "routes", false},
+		{"login", "[" + strings.Replace(removeTarget, "apikey", "oauth", 1) + "]", "routes", true},
+		{"other provider", "[" + strings.Replace(alternate, "openai", "other", 1) + "]", "routes", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := providerFixture(t, tc.rows)
+			if !tc.configured {
+				f.t.Entry.Providers = nil
+			}
+			res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || stateFiles(t, f) != "" || strings.Contains(f.requests(t), "DELETE") {
+					t.Fatalf("unexpected result %v", err)
+				}
+				return
+			}
+			id := "z"
+			if tc.configured {
+				id = "a"
+			}
+			notes := strings.Join(res.Notes, " ")
+			if err != nil || !strings.Contains(f.requests(t), "DELETE /api/providers/"+id) || strings.Contains(notes, "providers.credits") != tc.configured || !strings.Contains(notes, "dot ai models labels") {
+				t.Fatalf("unexpected removal: %+v %v", res, err)
 			}
 		})
 	}
