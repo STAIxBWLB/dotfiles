@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 )
 
 func TestAIGatewayCLIUsesFixtureConfigWithoutActivation(t *testing.T) {
@@ -290,6 +292,30 @@ func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	writeCLITestFile(t, filepath.Join(bin, "fail-test"), "")
 	if out, diag, err := runDotForTest("ai", "gateway", "doctor"); ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "conn1") || !strings.Contains(out+diag, "current status error") || !strings.Contains(out+diag, "last tested 2026-12-20T10:00:00Z") {
 		t.Fatalf("doctor must exit 1 naming the connection, its stored status and last-tested time: %v %s %s", err, out, diag)
+	}
+	// The JSON states each finding once: status leaves its own list out.
+	out, _, err = runDotForTest("ai", "gateway", "doctor", "--json")
+	var doctor struct {
+		Status   map[string]json.RawMessage `json:"status"`
+		Findings []aigateway.Finding        `json:"findings"`
+	}
+	if ErrorExitCode(err) != 1 || json.Unmarshal([]byte(out), &doctor) != nil || len(doctor.Findings) < 2 || string(doctor.Status["health"]) != `"healthy"` {
+		t.Fatalf("doctor --json must exit 1 with its findings and the status: %v %s", err, out)
+	}
+	if _, found := doctor.Status["checks"]; found {
+		t.Errorf("the status in doctor --json must have no checks: %s", out)
+	}
+	for _, f := range doctor.Findings {
+		detail, err := json.Marshal(f.Detail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(out, string(detail)); n != 1 {
+			t.Errorf("a finding occurs %d times in doctor --json: %s", n, detail)
+		}
+	}
+	if n := strings.Count(out, "Combo verdicts are for"); n != 1 {
+		t.Errorf("the combo claim occurs %d times in doctor --json", n)
 	}
 	if data, err := os.ReadFile(filepath.Join(bin, "writes.log")); err == nil {
 		t.Fatalf("doctor and status must send no write to the gateway: %s", data)
