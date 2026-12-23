@@ -744,8 +744,8 @@ dot ai gateway provider rotate claude-credits --gateway personal
   after dot first read it. Rerun the command.
 - `add` refuses a key that another connection of the provider seems to hold.
   OmniRoute would rename that connection and reset its settings, custom headers
-  and extra keys included. Give the entry the name of that connection, or rename
-  the connection in OmniRoute, then run `rotate`.
+  and extra keys included. Give the entry the name of that connection and run
+  `rotate`. If the keys are in fact different, add the new one in OmniRoute.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
   loopback. The port and address in `url` must be the enrolled ones, and
   `localhost` counts for a loopback bind. The enrolled service must also be

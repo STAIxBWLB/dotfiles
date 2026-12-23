@@ -11,6 +11,9 @@ to the key. For OpenAI it lists models, so it cannot see an empty balance.
 OmniRoute also tests a new connection by itself, so an Anthropic key may be
 billed for two such messages.
 
+add refuses a key that another connection of the provider seems to hold,
+because OmniRoute would reset the settings of that connection.
+
 ```
 dot ai gateway provider add <name> [flags]
 ```

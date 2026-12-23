@@ -305,12 +305,13 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			w.WriteHeader(n)
 			emit(map[string]any{"error": body})
 		case r.Method == "POST" && path == "/api/providers":
-			// 3.8.55 updates a connection with the same name or key in place.
+			// 3.8.55 updates a connection with the same name or key in place
+			// and replaces its provider-specific settings.
 			conns, _ := read("connections.json").([]any)
 			var row map[string]any
 			for _, c := range conns {
 				crow := c.(map[string]any)
-				if crow["provider"] == body["provider"] && (crow["name"] == body["name"] || crow["apiKey"] == body["apiKey"]) {
+				if crow["provider"] == body["provider"] && (crow["name"] == body["name"] || holdsKey(crow, str(body, "apiKey"))) {
 					row = crow
 				}
 			}
@@ -319,6 +320,7 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				conns = append(conns, row)
 			}
 			row["name"], row["apiKey"], row["authType"], row["isActive"], row["testStatus"] = body["name"], body["apiKey"], "apikey", false, "unknown"
+			row["providerSpecificData"] = map[string]any{}
 			write("connections.json", conns)
 			w.WriteHeader(http.StatusCreated)
 			emit(map[string]any{"connection": map[string]any{"id": row["id"], "name": row["name"]}})

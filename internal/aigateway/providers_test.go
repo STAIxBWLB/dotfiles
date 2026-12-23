@@ -103,6 +103,7 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 		"masked":         {`"provider":"anthropic","apiKey":"` + mask + `"`, true},
 		"other spelling": {`"provider":"anthropic","api_key":"` + mask + `"`, true},
 		"revealed":       {`"provider":"anthropic","apiKey":"` + providerSecret + `"`, true},
+		"both spellings": {`"provider":"anthropic","apiKey":"x","api_key":"` + mask + `"`, true},
 		"other key":      {`"provider":"anthropic","apiKey":"` + providerSecret[:8] + `****zzzz"`, false},
 		"other provider": {`"provider":"openai","apiKey":"` + mask + `"`, false},
 	} {
@@ -121,8 +122,8 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "earlier") || !strings.Contains(err.Error(), "provider rotate") || strings.Contains(f.requests(t), "POST ") {
 				t.Fatalf("want a refusal that names the connection before any write: %v", err)
 			}
-			if strings.Contains(err.Error(), providerSecret) || strings.Contains(err.Error(), mask) {
-				t.Error("the refusal shows the key or its mask")
+			if all := err.Error() + stateFiles(t, f) + f.requests(t); strings.Contains(all, providerSecret) || strings.Contains(all, mask) {
+				t.Error("the key or its mask reached the output, a file or a URL")
 			}
 		})
 	}
@@ -130,6 +131,29 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 
 // The previous key is not in the snapshot, so a failed read-back must not send
 // the reader to it for a restore.
+func TestProviderUncertainWriteNamesUsableSteps(t *testing.T) {
+	for _, code := range []int{302, 500} {
+		err := providerMutationError(&HTTPError{Method: "POST", Path: "/api/providers", Status: code}, "credits", "/snap")
+		if !strings.Contains(err.Error(), "uncertain") || !strings.Contains(err.Error(), "provider rotate") || !strings.Contains(err.Error(), "no key") {
+			t.Errorf("HTTP %d: %v", code, err)
+		}
+	}
+	if err := providerMutationError(&HTTPError{Method: "POST", Path: "/api/providers", Status: 400}, "credits", "/snap"); !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Errorf("HTTP 400: %v", err)
+	}
+}
+
+func TestHoldsKeyMasksShortKeysLikeTheGateway(t *testing.T) {
+	for shown, want := range map[string]bool{"abc****abc": true, "abc": true, "abc****": false, "": false} {
+		if holdsKey(map[string]any{"authType": "apikey", "apiKey": shown}, "abc") != want {
+			t.Errorf("%q: want %v", shown, want)
+		}
+	}
+	if holdsKey(map[string]any{"authType": "oauth", "apiKey": "abc"}, "abc") {
+		t.Error("the gateway reuses API-key connections only")
+	}
+}
+
 func TestProviderReadBackFailureNamesUsableSteps(t *testing.T) {
 	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
 	for name, start := range map[string]string{"add": `[]`, "rotate": conns} {
@@ -166,26 +190,29 @@ func TestProviderReadBackFailureNamesUsableSteps(t *testing.T) {
 }
 
 // A connection that takes the key between the last read and the request is
-// still reused by the gateway, and add says so.
-func TestProviderAddReportsReusedKey(t *testing.T) {
-	const row = `[{"id":"old1","provider":"anthropic","name":"earlier","authType":"apikey","isActive":true,"lastError":"upstream text","apiKey":"`
-	f, status := providerFixture(t, row+`other"}]`)
-	f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/providers" {
-			put(t, filepath.Join(f.dir, "connections.json"), row+providerSecret+`"}]`, 0600)
+// still reused by the gateway. add fails then and keeps a failed test in view.
+func TestProviderAddFailsOnReusedConnection(t *testing.T) {
+	for _, testFails := range []bool{false, true} {
+		const row = `[{"id":"old1","provider":"anthropic","name":"earlier","authType":"apikey","isActive":true,"lastError":"upstream text","apiKey":"`
+		f, status := providerFixture(t, row+`other"}]`)
+		if testFails {
+			put(t, filepath.Join(f.dir, "fail-old1"), "", 0600)
 		}
-		return http.DefaultTransport.RoundTrip(r)
-	})}
-	res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "reused") || !strings.Contains(res.Notes[0], "earlier") {
-		t.Fatalf("the reused connection and its earlier name must be reported: %v", res.Notes)
-	}
-	snapshot := load(t, res.Snapshot)
-	if !strings.Contains(snapshot, "earlier") || strings.Contains(snapshot, providerSecret) || strings.Contains(snapshot, "upstream text") || strings.Contains(snapshot, "apiKey") {
-		t.Fatalf("the snapshot holds the earlier name and no credential or error text: %s", snapshot)
+		f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost && r.URL.Path == "/api/providers" {
+				put(t, filepath.Join(f.dir, "connections.json"), row+providerSecret+`"}]`, 0600)
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+		res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+		if err == nil || !strings.Contains(err.Error(), "was named earlier") || !strings.Contains(err.Error(), "Check them in OmniRoute") ||
+			strings.Contains(err.Error(), "failed the gateway's test") != testFails || !strings.Contains(f.requests(t), "POST /api/providers/old1/test") {
+			t.Fatalf("test fails %v: %v", testFails, err)
+		}
+		snapshot := load(t, res.Snapshot)
+		if !strings.Contains(snapshot, "earlier") || strings.Contains(snapshot, providerSecret) || strings.Contains(snapshot, "upstream text") || strings.Contains(snapshot, "apiKey") {
+			t.Fatalf("the snapshot holds the earlier name and no credential or error text: %s", snapshot)
+		}
 	}
 }
 

@@ -339,13 +339,19 @@ func (m *Manager) holdProviderBind(t Target, p config.GatewayProvider, name stri
 }
 
 // holdsKey reports whether a listed connection shows this key. 3.8.55 lists the
-// first eight and the last four characters around four asterisks
-// (dist/.build/next/server/chunks/69749.js, module 689755), or the whole key
-// when ALLOW_API_KEY_REVEAL is on. Two keys can share a mask, which only means
-// a refusal.
+// first eight characters, four asterisks and the last four
+// (src/shared/utils/apiKeyMask.ts, maskStoredApiKey), or the whole key when
+// ALLOW_API_KEY_REVEAL is on. Two keys can share a mask, which only means a
+// refusal.
 func holdsKey(row map[string]any, key string) bool {
-	shown := str(row, "apiKey", "api_key")
-	return shown != "" && (shown == key || shown == key[:min(8, len(key))]+"****"+key[max(0, len(key)-4):])
+	if auth := str(row, "authType", "auth_type"); auth != "" && auth != "apikey" {
+		return false
+	}
+	mask := key[:min(8, len(key))] + "****" + key[max(0, len(key)-4):]
+	return slices.ContainsFunc([]string{"apiKey", "api_key"}, func(field string) bool {
+		shown := str(row, field)
+		return shown != "" && (shown == key || shown == mask)
+	})
 }
 
 // ProviderAdd registers a configured provider. The key goes only into the
@@ -399,20 +405,19 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if slices.ContainsFunc(now, named) {
 		return res, exists
 	}
-	// The gateway updates a connection that holds the same key in place, and
-	// resets its priority and default model, so the snapshot must still
-	// describe every connection of this provider.
+	// The gateway updates a connection that holds the same key in place, so
+	// the snapshot must still describe every connection of this provider.
 	if !sameProviderRows(same, providerRows(now, p.Provider)) {
 		return res, fmt.Errorf("the %s connections changed while dot was preparing the request, so nothing was sent. Rerun the command to use their current state", p.Provider)
 	}
 	for _, row := range now {
 		if str(row, "provider") == p.Provider && holdsKey(row, key) {
-			return res, fmt.Errorf("the connection %s seems to hold this key already, so nothing was sent. Adding the key again would rename that connection and reset its settings, custom headers and extra keys included. Rename the entry to %s, or rename the connection to %s in OmniRoute, then use dot ai gateway provider rotate. For a separate connection, use another key", str(row, "name"), str(row, "name"), name)
+			return res, fmt.Errorf("the connection %s seems to hold this key already, so nothing was sent. OmniRoute would rename it and reset its settings, custom headers and extra keys included. To keep it, name the entry %s and run dot ai gateway provider rotate. If the keys are in fact different, add this one in OmniRoute", str(row, "name"), str(row, "name"))
 		}
 	}
 	raw, err := m.api(ctx, t, http.MethodPost, "/api/providers", map[string]any{"provider": p.Provider, "name": name, "apiKey": key})
 	if err != nil {
-		return res, mutationError(err, res.Snapshot)
+		return res, providerMutationError(err, name, res.Snapshot)
 	}
 	reply, _ := raw.(map[string]any)
 	created, _ := reply["connection"].(map[string]any)
@@ -420,12 +425,16 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if validID("connection", id) != nil {
 		return res, &providerReadBackError{res.Snapshot, name, errors.New("the gateway returned no connection ID")}
 	}
+	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
 	for _, row := range now {
 		if str(row, "id") == id {
-			res.Notes = append(res.Notes, fmt.Sprintf("the gateway reused an existing connection that holds this key. Its earlier name was %s and it is now %s. OmniRoute 3.8.55 also resets its other settings, custom headers and extra keys included. The snapshot holds the earlier routing values only", str(row, "name"), name))
+			reused := fmt.Sprintf("the gateway reused the connection that was named %s instead of creating one, and may have reset its settings, custom headers and extra keys included. Check them in OmniRoute. Snapshot %s holds only its earlier metadata", str(row, "name"), res.Snapshot)
+			if err != nil {
+				return res, fmt.Errorf("%s. Also, %w", reused, err)
+			}
+			return res, errors.New(reused)
 		}
 	}
-	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
 	return res, err
 }
 
@@ -468,7 +477,7 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 		return res, err
 	}
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/providers/"+url.PathEscape(id), map[string]any{"apiKey": key}); err != nil {
-		return res, mutationError(err, res.Snapshot)
+		return res, providerMutationError(err, name, res.Snapshot)
 	}
 	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
 	return res, err
@@ -529,10 +538,28 @@ func (e *providerReadBackError) Error() string {
 	if e.cause != nil {
 		what = "failed: " + e.cause.Error()
 	}
-	return fmt.Sprintf("read-back of provider %s %s. The key may have been written. Check the connection with dot ai gateway routes first. If its key is wrong, run dot ai gateway provider rotate with a key you know. If the connection should not exist, delete it in OmniRoute. Snapshot %s holds only the earlier metadata, no key", e.name, what, e.snapshot)
+	return fmt.Sprintf("read-back of provider %s %s. %s", e.name, what, providerRecovery(e.snapshot))
 }
 
 func (e *providerReadBackError) Unwrap() error { return e.cause }
+
+func providerRecovery(snapshot string) string {
+	return "The key may have been written. Check the connection with dot ai gateway routes first. If its key is wrong, run dot ai gateway provider rotate with a key you know. If the connection should not exist, delete it in OmniRoute. Snapshot " + snapshot + " holds only the earlier metadata, no key"
+}
+
+// providerMutationError is mutationError for a key write. Only a 4xx answer
+// proves that nothing was changed.
+func providerMutationError(err error, name, snapshot string) error {
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status >= 400 && he.Status < 500 {
+		return mutationError(err, snapshot)
+	}
+	what := "the request failed"
+	if he != nil {
+		what = fmt.Sprintf("%s %s returned HTTP %d", he.Method, he.Path, he.Status)
+	}
+	return fmt.Errorf("the result of writing the key of provider %s is uncertain: %s. %s", name, what, providerRecovery(snapshot))
+}
 
 // verifyProvider tests a written connection and reads it back afterwards: a
 // new connection is stored inactive, and a passing test activates it. OmniRoute
