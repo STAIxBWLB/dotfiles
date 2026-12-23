@@ -24,7 +24,9 @@ Manage local AI evaluation records
 
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
 * [dot ai eval compare](dot_ai_eval_compare.md)	 - Compare two accepted evaluation runs
+* [dot ai eval decisions](dot_ai_eval_decisions.md)	 - Inspect offline model selections
 * [dot ai eval export](dot_ai_eval_export.md)	 - Export deterministic dot.ai.eval/v1 JSON
 * [dot ai eval import](dot_ai_eval_import.md)	 - Import dot.ai.eval/v1 JSON or CSV records
+* [dot ai eval select](dot_ai_eval_select.md)	 - Record an offline model selection for a whole scope
 * [dot ai eval show](dot_ai_eval_show.md)	 - List evaluation runs or show a run's public observations
 

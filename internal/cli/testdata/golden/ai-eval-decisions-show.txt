@@ -1,0 +1,12 @@
+Nothing was checked against a running service.
+example / coding-v1 (current true, historical false)
+  Decided 2026-01-03T00:00:00Z, recorded 2026-01-04T00:00:00Z
+  Checksum: sha256:8dee58d30875ca0303d1624dd2f3d6f6187e2d0a47cb9580ec252c7b0c525ef5
+  Supersedes: missing, superseded by: missing
+  Reason: Use the local variant for coding.
+  Task: coding
+    primary example-model-a-gpu0: example/model-a (sha256:9b52470f9edb42d4d66c34950712f2e7af0375c8a5cf332c73506ace25c28d79)
+      variant: {"revision":"example-rev-1","quantization":"q4_k_m","devices":["gpu0"],"context_tokens":32768}
+      route: lab / example/model-a-gpu0
+    exception example-model-a-gpu0 no-evidence: The original trial has no stored run.
+  profile example-model-a-gpu0: current
