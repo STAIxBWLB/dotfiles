@@ -4,6 +4,7 @@
 // OMNIROUTE_PKG names the package root; set by the parent process.
 import path from "node:path";
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const PKG = process.env.OMNIROUTE_PKG;
 
@@ -33,7 +34,7 @@ export async function resolve(specifier, context, next) {
     base = path.join(PKG, specifier.slice("@omniroute/".length));
   if (base) {
     const hit = tryFiles(base);
-    if (hit) return { url: new URL("file://" + hit).href, shortCircuit: true };
+    if (hit) return { url: pathToFileURL(hit).href, shortCircuit: true };
   }
   return next(specifier, context);
 }

@@ -5,16 +5,15 @@
 // Input (env SCENARIO_JSON): the scenario object from the scenario file.
 // Output (stdout): {"dispatch": {...}} | {"rejection": {status, errorCode}}
 const { handleComboChat } = await import(
-  process.env.OMNIROUTE_PKG + "/open-sse/services/combo.ts"
+  "@omniroute/open-sse/services/combo.ts"
 );
 
 const scenario = JSON.parse(process.env.SCENARIO_JSON);
-const pkg = process.env.OMNIROUTE_PKG;
-const { createProviderNode } = await import(pkg + "/src/lib/db/providers/nodes.ts");
-const { createProviderConnection } = await import(pkg + "/src/lib/db/providers.ts");
-const { replaceSyncedAvailableModelsForConnection } = await import(pkg + "/src/lib/db/models.ts");
-const { parseModel } = await import(pkg + "/open-sse/services/model.ts");
-const { getComboPreflightModelInfo } = await import(pkg + "/src/sse/handlers/chat/comboPreflightModelInfo.ts");
+const { createProviderNode } = await import("@/lib/db/providers/nodes.ts");
+const { createProviderConnection } = await import("@/lib/db/providers.ts");
+const { replaceSyncedAvailableModelsForConnection } = await import("@/lib/db/models.ts");
+const { parseModel } = await import("@omniroute/open-sse/services/model.ts");
+const { getComboPreflightModelInfo } = await import("@/sse/handlers/chat/comboPreflightModelInfo.ts");
 
 // Seed only the discovery inputs. The release decides which provider owns
 // a requested address and whether its active catalog is authoritative.

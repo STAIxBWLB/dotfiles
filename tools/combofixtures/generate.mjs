@@ -56,8 +56,10 @@ const scenarios = JSON.parse(scenarioBytes.toString("utf8"));
 const checksum = createHash("sha256").update(scenarioBytes).digest("hex");
 
 const probe = path.join(HERE, "probe.mts");
-const loader = path.join(HERE, "loader.mjs");
-const guard = path.join(HERE, "guard.mjs");
+const loader = pathToFileURL(path.join(HERE, "loader.mjs")).href;
+const guard = pathToFileURL(path.join(HERE, "guard.mjs")).href;
+const tsx = pathToFileURL(path.join(pkgRoot, "node_modules/tsx/dist/esm/index.mjs")).href;
+const polyfill = pathToFileURL(path.join(pkgRoot, "open-sse/utils/setupPolyfill.ts")).href;
 const results = [];
 for (const scenario of scenarios) {
   const work = mkdtempSync(path.join(tmpdir(), "combofixtures-"));
@@ -66,11 +68,17 @@ for (const scenario of scenarios) {
   const stage = path.join(work, "probe");
   try {
     mkdirSync(stage);
-    copyFileSync(probe, path.join(stage, "probe.mts"));
+    const staged = path.join(stage, "probe.mts");
+    copyFileSync(probe, staged);
     const child = spawnSync(
       process.execPath,
-      ["--import", "node:module", "--import", pathToFileURL(guard).href, "--input-type=module", "-e",
-       `import { register } from "node:module"; register(${JSON.stringify(pathToFileURL(loader).href)}); await import(${JSON.stringify(pkgRoot + "/node_modules/tsx/dist/esm/index.mjs")}); await import(${JSON.stringify(pkgRoot + "/open-sse/utils/setupPolyfill.ts")}); await import(${JSON.stringify(pathToFileURL(path.join(stage, "probe.mts")).href)});`],
+      ["--import", guard, "--input-type=module", "-e", `
+        import { register } from "node:module";
+        register(${JSON.stringify(loader)});
+        await import(${JSON.stringify(tsx)});
+        await import(${JSON.stringify(polyfill)});
+        await import(${JSON.stringify(pathToFileURL(staged).href)});
+      `],
       {
         cwd: work,
         env: {

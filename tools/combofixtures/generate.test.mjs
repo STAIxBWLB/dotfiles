@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const generator = fileURLToPath(new URL("./generate.mjs", import.meta.url));
 
-function generate(t, source, args = [], version = "3.8.55") {
-  const root = mkdtempSync(path.join(tmpdir(), "combo-test-"));
+function generate(t, source, args = [], version = "3.8.55", prefix = "combo-test-") {
+  const root = mkdtempSync(path.join(tmpdir(), prefix));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const loader = path.join(root, "node_modules/tsx/dist/esm");
   const scratch = path.join(root, "tmp");
@@ -49,6 +49,7 @@ function generate(t, source, args = [], version = "3.8.55") {
   }
   writeFileSync(path.join(root, "open-sse/services/combo.ts"), `
     import assert from "node:assert/strict";
+    import "@/lib/db/providers/nodes";
     export async function handleComboChat({ isModelAvailable, handleSingleModel }) {
       assert.equal(await isModelAvailable("lab/missing"), "model_not_in_catalog");
       assert.equal(await isModelAvailable("lab/listed"), true);
@@ -111,4 +112,20 @@ test("the staged probe reports catalog misses and dispatches listed models", t =
   const fixture = JSON.parse(output);
   assert.equal(fixture.scenarios.length, 1);
   assert.equal(fixture.scenarios[0].dispatch.model, "lab/listed");
+});
+
+test("a caught WebSocket attempt cannot produce a fixture", t => {
+  // An invalid scheme keeps this offline even without the guard.
+  const source = `
+    try { new WebSocket("data:,fixture"); } catch {}
+    console.log(JSON.stringify({ rejection: { status: 400 } }));
+    process.exit(0);
+  `;
+  assert.match(run(t, source), /network access blocked/);
+});
+
+test("package paths with URL delimiters preserve direct and alias imports", t => {
+  const { child, output } = generate(t, "", [], undefined, "combo #? ");
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(JSON.parse(output).scenarios[0].dispatch.model, "lab/listed");
 });

@@ -11,6 +11,11 @@ function blocked() {
 }
 
 globalThis.fetch = blocked;
+// Native WebSocket can connect without using the patched socket methods.
+// Keep its constants and prototype available to modules that inspect them.
+if (globalThis.WebSocket) {
+  globalThis.WebSocket = new Proxy(globalThis.WebSocket, { construct: blocked, apply: blocked });
+}
 // tsx checks for its parent CLI's Unix pipe even when loaded directly.
 // Simulate the absent pipe without opening any socket.
 const parentPipe = path.join(process.env.TMPDIR, `tsx-${process.getuid()}`, `${process.ppid}.pipe`);
