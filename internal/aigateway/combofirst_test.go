@@ -343,6 +343,7 @@ func TestComboFirstProviderRule(t *testing.T) {
 		{"stripModelPrefix true", `"deepseek/v3"`, deepseekFails, "stripModelPrefix is on", files("models.json", dsListed, "settings.json", `{"stripModelPrefix":true}`)},
 		{"provider field names a node", `{"providerId":"gpu1","model":"deepseek/v3"}`, firstFails, "names provider gpu1", ds},
 		{"provider field is another alias", `{"providerId":"ds","model":"deepseek/v3"}`, deepseekFails, "names provider ds", ds},
+		{"node prefix starts a catalog model ID", `"Meta-Llama/m"`, firstFails, "also begins model IDs", files("nodes.json", node("Meta-Llama"), "models.json", row("gpu1", "Meta-Llama/m"))},
 		{"node prefix is a built-in id", `"openai/m"`, firstFails, "names node gpu1", files("nodes.json", node("openai"), "models.json", row("gpu1", "openai/m"))},
 		{"node prefix is an alias", `"ds/m"`, firstFails, "names node gpu1", files("nodes.json", node("ds"), "models.json", row("gpu1", "ds/m"))},
 		{"node prefix is an alias with no built-in target", `"aq/m"`, firstFails, "names node gpu1", files("nodes.json", node("aq"), "models.json", row("gpu1", "aq/m"))},
@@ -618,5 +619,47 @@ func TestComboFirstMissingConnectionAfterLostReply(t *testing.T) {
 		if !x.Fails || !strings.Contains(x.Detail, "Add a connection") || strings.Contains(x.Detail, testsNext) != lost {
 			t.Errorf("lost reply %v: %+v", lost, x)
 		}
+	}
+}
+
+func TestComboListedMarks(t *testing.T) {
+	const steps = `"models":[{"kind":"model","id":"a","model":"g1/qwen"},{"kind":"model","id":"b","model":"g2/qwen"}]`
+	const mark = `,"hiddenMembers":[{"endpoint":"chat","stepId":"a"}]`
+	for _, tc := range []struct {
+		name, fields, version, want string
+		fails                       bool
+	}{
+		{"skip", steps + mark, providerAliasRelease, "g2/qwen", true},
+		{"other release", steps + mark, "3.9.0", "g1/qwen", false},
+		{"legacy", steps, providerAliasRelease, "g1/qwen", false},
+		{"exact id", steps + strings.Replace(mark, `"a"`, `" a"`, 1), providerAliasRelease, "undetermined", false},
+		{"duplicate id", strings.Replace(steps, `"b"`, `"a"`, 1) + mark, providerAliasRelease, "undetermined", false},
+		{"no match", steps + strings.Replace(mark, `"a"`, `"z"`, 1), providerAliasRelease, "undetermined", false},
+		{"missing id", steps + `,"hiddenMembers":[{"endpoint":"chat"}]`, providerAliasRelease, "undetermined", false},
+		{"other endpoint", steps + strings.Replace(mark, "chat", "images", 1), providerAliasRelease, "g1/qwen", false},
+		{"unsupported hidden step", strings.Replace(steps, `"id":"a"`, `"id":"a","connectionId":"pin"`, 1) + mark, providerAliasRelease, "undetermined", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := comboCase(t, `[{"id":"c","name":"x",`+tc.fields+`}]`, secondFails, func(dir string) { put(t, filepath.Join(dir, "running-version"), tc.version, 0600) })
+			if x.Fails != tc.fails || !strings.Contains(x.Detail, tc.want) {
+				t.Fatalf("%+v", x)
+			}
+		})
+	}
+	x := comboCase(t, `[{"id":"c","name":"x",`+steps+mark+`}]`, secondFails, func(dir string) { put(t, filepath.Join(dir, "hidden-absent"), "", 0600) })
+	undeterminedFor(t, "unreadable list", x, "hidden-model list")
+}
+
+func TestComboListedSearchPrefix(t *testing.T) {
+	c := comboFrom(map[string]any{"name": "x", "hiddenMembers": []any{}, "models": []any{
+		map[string]any{"id": "a", "kind": "model", "model": "tavily/search"},
+		map[string]any{"id": "b", "kind": "model", "model": "codex/gpt-5"},
+	}})
+	env := comboEnv{release: providerAliasRelease, stripKnown: true, hidden: map[string]int{},
+		nodes:            []Node{{ID: "gpu1", Prefix: "tavily"}},
+		listed:           func(model string) bool { return model == "codex/gpt-5" },
+		catalogProviders: func(string) []string { return nil }}
+	if got := resolveComboFirst(c, nil, env); got.outcome != comboUndetermined {
+		t.Fatalf("search prefix: %+v", got)
 	}
 }

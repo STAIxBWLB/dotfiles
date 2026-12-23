@@ -316,6 +316,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		// Combos survive only a catalog read failure (Routes keeps them).
 		m.judgeCombos(ctx, t, routes, conns, fresh, settings, err, add)
 	}
+	// The guard needs the nodes and combos only, not the model catalog.
+	if routes.combosRead {
+		out = append(out, onpremFindings(t.Entry, routes)...)
+	} else if len(t.Entry.OnpremCombos) > 0 && err != nil {
+		add("onprem", "", "onprem_combos could not be checked: "+err.Error(), true)
+	}
 	if err != nil {
 		add("routes", "", err.Error(), true)
 		// The base URL check needs only local config, so it still runs.

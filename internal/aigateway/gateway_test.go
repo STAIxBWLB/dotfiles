@@ -748,6 +748,9 @@ func TestPendingInstallRefusesLooseLogBeforeReload(t *testing.T) {
 	if _, after, found := strings.Cut(load(t, calls), "launchctl bootout"); !found || !strings.Contains(after, "launchctl bootstrap") {
 		t.Fatalf("an owner-only log must finish the retried install: %s", load(t, calls))
 	}
+	if state, err := m.readState(); err != nil || state.InstallPending {
+		t.Fatalf("a finished install must clear the pending mark: %+v, %v", state, err)
+	}
 }
 
 // The service file is written before the new bind is saved, so a setup that

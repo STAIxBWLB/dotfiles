@@ -38,6 +38,8 @@ type GatewayConfig struct {
 	// Providers are the cloud API-key connections dot registers on this
 	// gateway, by connection name. They hold a key source, never a key.
 	Providers map[string]GatewayProvider `yaml:"providers,omitempty"`
+	// OnpremCombos names the combos that must never route to a cloud provider.
+	OnpremCombos []string `yaml:"onprem_combos,omitempty"`
 }
 
 // GatewayProvider is one cloud API-key provider. Exactly one key source is set.
@@ -108,9 +110,21 @@ func (g GatewaysConfig) Resolve(name string) (string, GatewayConfig, error) {
 	return name, entry, nil
 }
 
+var comboNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_/. [\]\-]{1,100}$`)
+
+// ValidOnpremComboName follows comboNameBaseSchema without normalizing input.
+func ValidOnpremComboName(name string) bool {
+	return comboNamePattern.MatchString(name) && strings.Trim(name, " ") == name
+}
+
 // validateGatewayProviders names the failing field and never its value: a
 // pasted key could sit in any of them.
 func validateGatewayProviders(gateway string, entry GatewayConfig) error {
+	for _, combo := range entry.OnpremCombos {
+		if !ValidOnpremComboName(combo) {
+			return fmt.Errorf("invalid ai.gateways.%s.onprem_combos. Use 1-100 ASCII letters, digits, internal spaces or _ / . - [ ]", gateway)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(entry.Providers)) {
 		if !gatewayID.MatchString(name) {
 			return fmt.Errorf("invalid entry name under ai.gateways.%s.providers. Use letters, digits, - and _, at most 63 characters", gateway)

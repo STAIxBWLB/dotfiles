@@ -29,6 +29,7 @@ const (
 	comboResolved comboFirstOutcome = iota
 	// comboUndetermined: doctor does not judge this combo.
 	comboUndetermined
+	comboRejected
 )
 
 // comboStep is one plain model step (src/lib/combos/steps.ts
@@ -139,7 +140,13 @@ func firstNonEmpty(vs ...string) string {
 // when it names a combo (shouldTreatAsComboRef) and a wildcard when its model
 // part has a * (parseProviderWildcardPattern); an object's kind, model,
 // providerId or provider, id, connectionId and allowedConnectionIds are read.
-func plainStep(entry any, comboName string, index int, comboNames map[string]bool) (*comboStep, string) {
+func plainStep(entry any, comboName string, index int, comboNames map[string]bool, listed bool) (*comboStep, string) {
+	if listed {
+		row, _ := entry.(map[string]any)
+		if trimmed(row, "id") == "" || trimmed(row, "kind") == "" {
+			return nil, "a listed step without a kind or ID"
+		}
+	}
 	var raw, provider, id string
 	switch v := entry.(type) {
 	case string:
@@ -171,6 +178,9 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		}
 		provider = firstNonEmpty(trimmed(v, "providerId"), trimmed(v, "provider"))
 		id = trimmed(v, "id")
+		if listed {
+			id = str(v, "id")
+		}
 	default:
 		return nil, "a step doctor does not recognize"
 	}
@@ -298,32 +308,67 @@ func shortKey(key string) string {
 	return key[:cut] + "..."
 }
 
-// resolveComboFirst judges combo c among all. Only a plain priority combo is
-// judged, and only by its first entry: the priority strategy keeps the stored
-// order (comboSetup.ts:96), and doctor neither skips hidden steps nor drops
-// non-chat ones, so that entry is judged only when no hidden-list entry could
-// apply to its provider and the gateway lists its model. Anything else is
-// undetermined (spec #699).
-func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
-	undetermined := func(reason string) comboFirst {
-		return comboFirst{outcome: comboUndetermined, reason: reason}
-	}
+func comboSettingsReason(c Combo, env comboEnv) string {
 	// comboSetup.ts:96 normalizeRoutingStrategy(combo.strategy || "priority"):
 	// a missing, null or empty strategy is priority. Only the exact stored
 	// string priority is judged; doctor ports no other normalization.
 	if raw, has := c.raw["strategy"]; has && raw != nil && raw != "" && raw != "priority" {
-		return undetermined(fmt.Sprintf("its strategy %v is not priority", raw))
+		return fmt.Sprintf("its strategy %v is not priority", raw)
 	}
 	if why := settingsReason(c.raw["config"], "its config", false); why != "" {
-		return undetermined(why)
+		return why
 	}
 	if env.comboDefaultsReason != "" {
-		return undetermined(env.comboDefaultsReason)
+		return env.comboDefaultsReason
 	}
 	// connectionAwareExpansion.ts shouldApplyConnectionAwareExpansion falls
 	// back to the top level of the settings.
 	if env.expansion {
-		return undetermined("connectionAwareExpansion is on in the gateway settings")
+		return "connectionAwareExpansion is on in the gateway settings"
+	}
+	return ""
+}
+
+// listedChatSteps uses only chat marks. Other endpoints have their own steps.
+// Require a unique ID for each step so a mark cannot skip two targets.
+func listedChatSteps(steps []comboStep, marks []any) ([]comboStep, string) {
+	hidden := make(map[string]bool, len(steps))
+	for _, step := range steps {
+		if _, duplicate := hidden[step.id]; duplicate {
+			return nil, "two listed steps have the same ID"
+		}
+		hidden[step.id] = false
+	}
+	for _, mark := range marks {
+		row, _ := mark.(map[string]any)
+		endpoint := str(row, "endpoint")
+		if endpoint == "" {
+			return nil, "a hidden member has no endpoint"
+		}
+		if endpoint != "chat" {
+			continue
+		}
+		id := str(row, "stepId")
+		if _, ok := hidden[id]; !ok {
+			return nil, "a hidden chat member has no matching step ID"
+		}
+		hidden[id] = true
+	}
+	return slices.DeleteFunc(steps, func(step comboStep) bool { return hidden[step.id] }), ""
+}
+
+// resolveComboFirst uses the pinned release's chat marks when available.
+// The model list is still required: an unmarked step can be non-chat.
+func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
+	undetermined := func(reason string) comboFirst {
+		return comboFirst{outcome: comboUndetermined, reason: reason}
+	}
+	marks, listed := c.raw["hiddenMembers"].([]any)
+	listed = listed && env.release == providerAliasRelease
+	if !listed {
+		if reason := comboSettingsReason(c, env); reason != "" {
+			return undetermined(reason)
+		}
 	}
 	names := map[string]bool{}
 	for _, o := range all {
@@ -335,16 +380,44 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	// shape it does not judge to reach a later step.
 	var steps []comboStep
 	for i, entry := range anyList(c.raw["models"]) {
-		step, what := plainStep(entry, c.Name, i, names)
+		step, what := plainStep(entry, c.Name, i, names, listed)
 		if step == nil {
 			return undetermined("its steps include " + what)
 		}
 		steps = append(steps, *step)
 	}
-	if len(steps) == 0 {
+	if listed {
+		if env.hidden == nil {
+			return undetermined(env.hiddenReason)
+		}
+		if _, ok := c.raw["models"].([]any); !ok {
+			return undetermined("its models field is not a list")
+		}
+		empty := len(steps) == 0
+		var reason string
+		steps, reason = listedChatSteps(steps, marks)
+		if reason != "" {
+			return undetermined(reason)
+		}
+		if len(steps) == 0 {
+			routes, _ := c.raw["routes"].(map[string]any)
+			for endpoint := range routes {
+				if endpoint != "chat" {
+					return undetermined("it has no visible chat step but has a route for another endpoint")
+				}
+			}
+			why := "all chat steps are hidden"
+			if empty {
+				why = "it has no chat steps"
+			}
+			return comboFirst{outcome: comboRejected, reason: "rejected by OmniRoute because " + why + ". Add a visible chat step in the dashboard"}
+		}
+		if reason := comboSettingsReason(c, env); reason != "" {
+			return undetermined(reason)
+		}
+	} else if len(steps) == 0 {
 		return undetermined("it has no entry in models")
 	}
-	// Doctor looks at entry 0 only and never skips a step (spec #699).
 	first := steps[0]
 	provider, why := stepProvider(first, env)
 	if why != "" {
@@ -353,18 +426,20 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	if env.hidden == nil {
 		return undetermined(env.hiddenReason)
 	}
-	if key, found, fallback := hiddenUnder(first, env); found {
-		if key == "" {
-			key = "an empty provider key"
-		}
-		if fallback {
-			running := env.release
-			if running == "" {
-				running = "unknown"
+	if !listed {
+		if key, found, fallback := hiddenUnder(first, env); found {
+			if key == "" {
+				key = "an empty provider key"
 			}
-			return undetermined("the gateway runs release " + running + ", not " + providerAliasRelease + ", the release the provider alias map was taken from, and the hidden-model list has entries under " + key + ", so doctor cannot tell whether its first step " + first.model + " is hidden")
+			if fallback {
+				running := env.release
+				if running == "" {
+					running = "unknown"
+				}
+				return undetermined("the gateway runs release " + running + ", not " + providerAliasRelease + ", the release the provider alias map was taken from, and the hidden-model list has entries under " + key + ", so doctor cannot tell whether its first step " + first.model + " is hidden")
+			}
+			return undetermined("the hidden-model list has entries under " + key + ", a provider its first step " + first.model + " could be, and doctor does not match models against that list")
 		}
-		return undetermined("the hidden-model list has entries under " + key + ", a provider its first step " + first.model + " could be, and doctor does not match models against that list")
 	}
 	if !env.listed(first.model) {
 		return undetermined("the gateway does not list " + first.model + ", so doctor cannot tell whether OmniRoute serves it for chat")
@@ -372,16 +447,20 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	return comboFirst{outcome: comboResolved, step: first, provider: provider}
 }
 
-// providerReading reads a provider name without precedence (spec #699). It
-// has one reading when exactly one of these holds: it is the id or prefix of
+// providerReading reads a provider name without precedence (specs #699 and
+// #737). It has one reading when exactly one of these holds: it is the id or prefix of
 // exactly one node doctor read; it is a built-in provider id of the pinned
 // release; it is a provider alias of that release whose target is a built-in
-// id. Doctor ports none of the release's node precedence, reserved-prefix or
+// id. A node prefix that begins model IDs in the release's catalog has none,
+// because parseModel may read the whole string as one model; a node ID does.
+// Doctor ports none of the release's node precedence, reserved-prefix or
 // grandfathering rules (reservedProviderPrefixes.ts,
 // providerPrefixCollision.ts): any overlap is reported, never resolved.
 func providerReading(name string, nodes []Node) (string, string) {
 	var nodeIDs []string
+	byID := false
 	for _, n := range nodes {
+		byID = byID || n.ID == name
 		if (n.ID == name || n.Prefix == name) && !slices.Contains(nodeIDs, n.ID) {
 			nodeIDs = append(nodeIDs, n.ID)
 		}
@@ -393,6 +472,8 @@ func providerReading(name string, nodes []Node) (string, string) {
 		return "", "provider " + name + " is shared by several nodes (" + strings.Join(nodeIDs, ", ") + ")"
 	case len(nodeIDs) == 1 && (builtin || target != ""):
 		return "", "provider " + name + " names node " + nodeIDs[0] + " and is also a built-in provider id or alias"
+	case len(nodeIDs) == 1 && !byID && catalogNamespaces[strings.ToLower(name)]:
+		return "", "provider " + name + " is the prefix of node " + nodeIDs[0] + " and also begins model IDs in OmniRoute's own catalog"
 	case len(nodeIDs) == 1:
 		return nodeIDs[0], ""
 	case builtin && target != "" && target != name:
@@ -504,7 +585,7 @@ func hiddenUnder(step comboStep, env comboEnv) (string, bool, bool) {
 const testsNext = "See the tests finding for the next step"
 
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed, take each combo as one OmniRoute accepts, take the gateway's model list as naming the chat models it serves, and read the first step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release it skips steps marked hidden for chat. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
 
 // hiddenModels reads GET /api/provider-models hiddenModelsByProvider, built
 // by getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,
@@ -588,6 +669,9 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 	for _, c := range routes.Combos {
 		r := resolveComboFirst(c, routes.Combos, env)
 		switch r.outcome {
+		case comboRejected:
+			add("combo", c.label(), r.reason, true)
+			continue
 		case comboUndetermined:
 			add("combo", c.label(), "first target undetermined: "+r.reason, false)
 			continue
