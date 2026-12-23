@@ -100,7 +100,7 @@ for (const scenario of scenarios) {
       if (child.error?.code === "ETIMEDOUT") {
         reason = `probe timed out after ${timeout} ms. Check the scenario or increase --timeout-ms.`;
       } else if (child.status === 77) {
-        reason = "network access blocked. Check the release and scenario for unexpected requests.";
+        reason = "network access blocked or child process denied. Check the release and scenario for unexpected requests or commands.";
       } else {
         const cause = child.error?.code ?? child.signal ?? `status ${child.status}`;
         reason = `probe failed (${cause}). Check the package and scenario inputs.`;

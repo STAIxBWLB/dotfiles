@@ -1,5 +1,6 @@
 // Preloaded in the disposable probe only. A thrown error can be caught
 // and mistaken for a release rejection. Exit before returning to the caller.
+import childProcess from "node:child_process";
 import path from "node:path";
 import net from "node:net";
 import dns from "node:dns";
@@ -11,7 +12,7 @@ function blocked() {
 }
 
 globalThis.fetch = blocked;
-// Native WebSocket can connect without using the patched socket methods.
+// Refuse construction even when the runtime rejects the port before connecting.
 // Keep its constants and prototype available to modules that inspect them.
 if (globalThis.WebSocket) {
   globalThis.WebSocket = new Proxy(globalThis.WebSocket, { construct: blocked, apply: blocked });
@@ -32,4 +33,9 @@ for (const api of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resol
     if (/^(lookup|resolve|reverse)/.test(name)) api[name] = blocked;
   }
 }
+// A subprocess would run outside this probe's network guard.
+for (const method of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
+  childProcess[method] = blocked;
+}
+childProcess.ChildProcess.prototype.spawn = blocked;
 syncBuiltinESMExports();

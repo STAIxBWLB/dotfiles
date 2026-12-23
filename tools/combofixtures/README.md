@@ -40,8 +40,8 @@ Run the offline generator checks by hand with
 Each scenario runs in a fresh temporary data directory and home that are
 removed afterwards. The probe sets `NODE_TEST_CONTEXT` so the pinned
 release skips background version checks. It simulates an absent local
-tsx parent pipe without opening a socket. A blocked network call stops the
-probe even if the release catches exceptions. The guard covers the Node
+tsx parent pipe without opening a socket. A network call or child process launch
+stops the probe even if the release catches exceptions. The guard covers the Node
 APIs used by this release. Use only a trusted package.
 
 The output records,

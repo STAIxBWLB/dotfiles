@@ -1,5 +1,7 @@
 // Hand-run regression checks. A synthetic loader stands in for the release.
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +29,8 @@ function generate(t, source, args = [], version = "3.8.55", prefix = "combo-test
     "src/lib/db/providers.ts": "export function createProviderConnection({ provider }) { return { id: provider }; }",
     "src/lib/db/models.ts": `
       import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:net";
       export function replaceSyncedAvailableModelsForConnection(provider, connection, rows) {
         assert.equal(provider, globalThis.nodeID);
         assert.equal(connection, "example-node");
@@ -49,6 +53,8 @@ function generate(t, source, args = [], version = "3.8.55", prefix = "combo-test
   }
   writeFileSync(path.join(root, "open-sse/services/combo.ts"), `
     import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:net";
     import "@/lib/db/providers/nodes";
     export async function handleComboChat({ isModelAvailable, handleSingleModel }) {
       assert.equal(await isModelAvailable("lab/missing"), "model_not_in_catalog");
@@ -129,3 +135,47 @@ test("package paths with URL delimiters preserve direct and alias imports", t =>
   assert.equal(child.status, 0, child.stderr);
   assert.equal(JSON.parse(output).scenarios[0].dispatch.model, "lab/listed");
 });
+
+test("an ordinary loopback WebSocket is blocked before connecting", async t => {
+  let connections = 0;
+  const server = createServer(socket => {
+    connections++;
+    socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const source = `
+    try {
+      const ws = new WebSocket("ws://127.0.0.1:${server.address().port}");
+      ws.onerror = () => process.exit(3);
+    } catch { process.exit(3); }
+    setTimeout(() => process.exit(4), 1000);
+  `;
+  assert.match(run(t, source), /network access blocked/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(connections, 0);
+});
+
+const launches = {
+  spawn: 'spawn(process.execPath, ["-v"])',
+  spawnSync: 'spawnSync(process.execPath, ["-v"])',
+  execFile: 'execFile(process.execPath, ["-v"])',
+  execFileSync: 'execFileSync(process.execPath, ["-v"])',
+  exec: 'exec("true")',
+  execSync: 'execSync("true")',
+  fork: 'fork("missing-fixture.mjs", [], { silent: true })',
+  ChildProcess: 'new ChildProcess().spawn({ file: process.execPath, args: [process.execPath, "-v"] })',
+};
+
+for (const [method, launch] of Object.entries(launches)) {
+  test(`a caught ${method} attempt cannot produce a fixture`, t => {
+    const source = `
+      import { ${method} } from "node:child_process";
+      try { ${launch}; } catch {}
+      console.log(JSON.stringify({ rejection: { status: 400 } }));
+      process.exit(0);
+    `;
+    assert.match(run(t, source), /child process/);
+  });
+}
