@@ -77,3 +77,63 @@ func TestGatewayCandidateValidation(t *testing.T) {
 		t.Fatalf("unknown fallback accepted: %v", err)
 	}
 }
+
+func providerConfig(p GatewayProvider) GatewaysConfig {
+	return GatewaysConfig{Entries: map[string]GatewayConfig{"lab": {Version: "3.8.55", URL: "http://127.0.0.1:20128/v1", Providers: map[string]GatewayProvider{"credits": p}}}}
+}
+
+func TestGatewayProviderValidation(t *testing.T) {
+	const secret = "sk-pasted-secret"
+	for name, tc := range map[string]struct {
+		p    GatewayProvider
+		want string
+	}{
+		"claude":         {GatewayProvider{Provider: "claude", KeyFile: "/k"}, "subscription login"},
+		"codex":          {GatewayProvider{Provider: "codex", KeyFile: "/k"}, "subscription login"},
+		"claude-web":     {GatewayProvider{Provider: "claude-web", KeyFile: "/k"}, "subscription login"},
+		"off allowlist":  {GatewayProvider{Provider: secret, KeyFile: "/k"}, "credits.provider"},
+		"no source":      {GatewayProvider{Provider: "openai"}, "exactly one key source"},
+		"two sources":    {GatewayProvider{Provider: "openai", KeyFile: "/k", KeyKeychain: secret}, "exactly one key source"},
+		"key as a path":  {GatewayProvider{Provider: "openai", KeyFile: secret}, "credits.key_file"},
+		"spaced service": {GatewayProvider{Provider: "openai", KeyKeychain: secret + " "}, "credits.key_keychain"},
+		"location":       {GatewayProvider{Provider: "openai", KeyFile: "/k", Location: secret + "\n"}, "credits.location"},
+	} {
+		_, _, err := providerConfig(tc.p).Resolve("lab")
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+			t.Errorf("%s: want a refusal naming %q without the value: %v", name, tc.want, err)
+		}
+	}
+	for _, p := range []GatewayProvider{{Provider: "anthropic", KeyFile: "~/.secrets/a.key", Location: "Credits"}, {Provider: "openai", KeyKeychain: "svc", Shared: true}} {
+		if _, _, err := providerConfig(p).Resolve("lab"); err != nil {
+			t.Errorf("valid provider refused: %v", err)
+		}
+	}
+}
+
+func TestGatewayProviderLocationsAgree(t *testing.T) {
+	entry := func(p map[string]GatewayProvider) GatewayConfig {
+		return GatewayConfig{Version: "3.8.55", URL: "http://127.0.0.1:20128/v1", Providers: p}
+	}
+	at := func(location string) GatewayProvider {
+		return GatewayProvider{Provider: "openai", KeyFile: "/k", Location: location}
+	}
+	for name, tc := range map[string]struct {
+		entries map[string]GatewayConfig
+		both    []string
+	}{
+		"one gateway":  {map[string]GatewayConfig{"lab": entry(map[string]GatewayProvider{"a": at("X"), "b": at("Y")})}, []string{"lab.providers.a", "lab.providers.b"}},
+		"two gateways": {map[string]GatewayConfig{"lab": entry(map[string]GatewayProvider{"a": at("X")}), "home": entry(map[string]GatewayProvider{"b": at("Y")})}, []string{"lab.providers.a", "home.providers.b"}},
+		"no location":  {map[string]GatewayConfig{"lab": entry(map[string]GatewayProvider{"a": at("X"), "b": at("")})}, nil},
+		"same label":   {map[string]GatewayConfig{"lab": entry(map[string]GatewayProvider{"a": at("X"), "b": at("X")})}, nil},
+	} {
+		_, _, err := GatewaysConfig{Entries: tc.entries}.Resolve("lab")
+		if (err != nil) != (tc.both != nil) {
+			t.Errorf("%s: unexpected result: %v", name, err)
+		}
+		for _, field := range tc.both {
+			if err != nil && !strings.Contains(err.Error(), field) {
+				t.Errorf("%s: both entries must be named: %v", name, err)
+			}
+		}
+	}
+}

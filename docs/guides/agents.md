@@ -641,6 +641,14 @@ problem. Both commands use stored connection results by default.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
+- An active Anthropic or OpenAI connection that is out of credits is
+  reported for information, also when a combo tries it first. An inactive
+  one fails doctor. A passing test does not prove that credits remain.
+- A connection stored as `banned`, `expired` or `deactivated` fails doctor and
+  the combos that try it first, also after its test passed or was skipped.
+- A configured provider that is missing from the gateway or a subscription
+  login fails doctor. So does a provider without `shared: true` when dot
+  cannot show that the gateway is running and bound to loopback.
 - The report lists location map keys marked unused by `dot ai models labels`
   for information. If an agent config could not be read, the marking may
   be wrong for keys that agent uses.
@@ -659,7 +667,8 @@ unless a stored failure already fails it.
 `dot ai gateway routes` lists nodes, ordered combo targets and the model
 IDs listed in the gateway's configured catalog. Use `--json` for
 `dot.ai.gateway.routes/v1`. The catalog does not confirm that a model can
-serve a request.
+serve a request. Connections to built-in providers are listed under
+`providers`, which shows whether a key is present and never the key.
 
 For each node, `last_test` is the stored status of its most recently tested
 active connection, and `last_tested_at` is when that connection was tested.
@@ -685,6 +694,84 @@ skipped. The notes name the skipped connections and the command exits 0. Run
 and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
+
+### Cloud API-key providers
+
+Register Anthropic and OpenAI API keys under the gateway that should use them:
+
+```yaml
+ai:
+  gateways:
+    personal:
+      url: http://127.0.0.1:20128/v1
+      token_env: OMNIROUTE_PERSONAL_TOKEN
+      version: 3.8.55
+      providers:
+        claude-credits:
+          provider: anthropic
+          key_file: ~/.secrets/anthropic-gateway.key
+          location: Anthropic API credits
+        openai-credits:
+          provider: openai
+          key_keychain: dotfiles-gateway-openai
+          location: OpenAI API credits
+```
+
+```bash
+dot ai gateway provider add claude-credits --gateway personal --dry-run
+dot ai gateway provider add claude-credits --gateway personal
+dot ai gateway provider rotate claude-credits --gateway personal
+```
+
+- Each entry names one key source, never the key. The source holds only the
+  key, in printable ASCII without spaces or asterisks. `key_file` must be a regular
+  file you own with no group or other permission, such as mode 0600.
+  `key_keychain` names a generic password service in your macOS keychains and
+  works only with your own home, not a separate `--home`. `security` searches
+  the keychains in their search order and uses the first match, so give the
+  service a name that no other keychain item uses.
+- These commands need an admin-scoped token. A dry run does not read the key.
+- `add` and `rotate` run OmniRoute's connection test. For Anthropic it sends
+  a one-token message billed to the key. For OpenAI it lists models, so it
+  cannot see an empty balance. OmniRoute also tests a new connection by
+  itself, so `add` may bill an Anthropic key for two messages. A failed test
+  exits nonzero and leaves the connection stored. Fix the cause and run
+  `rotate` to test again. When OmniRoute skips the test, the key stays
+  unverified. If an older failure is stored as well, `add` sets no `location`
+  label.
+- To delete a connection, use the OmniRoute dashboard for now. The key stays
+  valid at the provider until you revoke it there.
+- `add` and `rotate` refuse when a connection they would change was edited
+  after dot first read it. Rerun the command.
+- `add` refuses a key that another connection of the provider seems to hold.
+  OmniRoute would rename that connection and reset its settings, custom headers
+  and extra keys included. Give the entry the name of that connection and run
+  `rotate`. If the keys are in fact different, add the new one in OmniRoute.
+- `add` and `rotate` refuse a gateway that dot cannot show to be bound to
+  loopback. The address and port in `url` must be the enrolled ones, such as
+  `http://127.0.0.1:20128/v1`. The name `localhost` is refused, because it can
+  lead to another process on the same port. `dot ai gateway move` changes `url`
+  together with the agent configs that use it. The enrolled service must also be
+  running, because another process can answer on the port of a stopped one.
+  dot also reads which addresses listen on the enrolled port and refuses when
+  one is outside loopback or none is the saved address. A systemd drop-in or an
+  edited service file can cause that.
+  After a setup or install that did not finish, rerun `dot ai gateway setup`
+  first, because the old bind may still be in use. dot checks the bind again
+  after it has read the key. While the key is sent and tested, dot refuses
+  setup, install, start, stop, restart and `dot ai gateway use`. Rerun them
+  afterwards.
+  Set `shared: true` on the entry only if every client of that gateway may
+  spend the key's credits.
+- `location` labels the provider in `dot ai models`. All connections of one
+  provider share the label, so entries for one provider must agree.
+- dot refuses the `claude`, `codex` and `claude-web` providers because they
+  reuse a personal subscription login.
+
+Keep Claude Code and the Codex CLI on their own subscription sign-in. Pointing
+them at the gateway moves their usage to API billing that subscription API
+credits do not cover. OpenCode, pi, qwen and jcode can name a cloud combo as an
+extra model. dot does not make it their default.
 
 ### Replace a server, model or gateway URL
 
