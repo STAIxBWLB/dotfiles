@@ -564,3 +564,64 @@ func TestOnpremCrossRouteReachability(t *testing.T) {
 		t.Fatalf("cross-route reference was missed: %v", err)
 	}
 }
+
+func TestOnpremRequiresNodeID(t *testing.T) {
+	const id = "openai-compatible-chat-Lab_1.2-a"
+	for _, prefix := range []string{"jina-ai", "lab"} {
+		for _, route := range []bool{false, true} {
+			for _, name := range []string{prefix, id} {
+				f, _ := providerFixture(t, `[]`)
+				f.t.Entry.OnpremCombos = []string{"coding"}
+				put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"`+id+`","type":"openai-compatible","prefix":"`+prefix+`"}]`, 0600)
+				target := name + "/example"
+				model, extra := target, ""
+				if route {
+					model = id + "/chat"
+					extra = `,"routes":{"embeddings":{"models":["` + target + `"]}}`
+				}
+				put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"coding","models":["`+model+`"]`+extra+`}]`, 0600)
+				findings := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+				_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{model}, false)
+				if name == id {
+					if err != nil || len(findings) != 0 {
+						t.Errorf("ID with prefix %s, route %t: %v %v", prefix, route, err, findings)
+					}
+					continue
+				}
+				if err == nil || len(findings) != 1 || strings.Contains(f.requests(t), "PATCH") || stateFiles(t, f) != "" {
+					t.Errorf("prefix %s, route %t: want refusal before snapshot, got %v %v", prefix, route, err, findings)
+					continue
+				}
+				for _, msg := range []string{findings[0].Detail, err.Error()} {
+					for _, want := range []string{target, id, "<node ID>/<model>", "dot ai gateway routes", "not proven"} {
+						if !strings.Contains(msg, want) {
+							t.Errorf("missing %q in %s", want, msg)
+						}
+					}
+					if route && !strings.Contains(msg, "embeddings") {
+						t.Error(msg)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestOnpremNodeIDShape(t *testing.T) {
+	for id, ok := range map[string]bool{
+		"openai-compatible-chat-a": true, "openai-compatible-responses-X_0.1-z": true, "anthropic-compatible-A": true, "anthropic-compatible-cc-a": true,
+		"openai-compatible-test": false, "openai-compatible-chat-": false, "anthropic-compatible-": false, "OpenAI-compatible-chat-a": false, "anthropic-compatible-test!": false, "openai-compatible-chat-a b": false,
+	} {
+		judge := newOnpremJudge([]Node{{ID: id, Prefix: "lab", kind: "openai-compatible"}}, nil, nil)
+		if p := judge.combo("coding", []any{id + "/model"}, nil); (p == nil) != ok {
+			t.Errorf("ID %q, want allowed %t, got %v", id, ok, p)
+		}
+	}
+	const id = "openai-compatible-chat-a"
+	node := Node{ID: id, Prefix: "lab", kind: "openai-compatible"}
+	for _, other := range []Node{node, {ID: "anthropic-compatible-b", Prefix: id, kind: "anthropic-compatible"}} {
+		if newOnpremJudge([]Node{node, other}, nil, nil).combo("coding", []any{id + "/model"}, nil) == nil {
+			t.Errorf("accepted collision with %+v", other)
+		}
+	}
+}
