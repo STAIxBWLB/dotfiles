@@ -17,7 +17,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 ### Improved
 
 - `dot ai gateway routes` shows the status and time of a node's most recent connection test, and a node change reports each connection it could not retest. (#717)
-- `dot remote run --plan` and `dot remote verify --plan` print the plan for the best busy host when every pool host is busy, with a `busy` field that gives the reason, instead of exiting 75. A host that meets all resource limits is preferred. (#720, #726)
+- `dot remote run --plan --json` and `dot remote verify --plan --json` print the plan for the best busy host when every pool host is busy, with a `busy` field that gives the reason, instead of exiting 75. A host that meets all resource limits is preferred. (#720, #726)
 
 ### Fixed
 
