@@ -497,15 +497,20 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	return res, err
 }
 
-// otherProvider returns another provider that holds a connection name. The
-// gateway keeps names apart per provider, so the wanted one may hold it too.
+// otherProvider returns the provider that holds a connection name, when no
+// connection of the wanted provider has it.
 func otherProvider(rows []map[string]any, name, provider string) string {
+	other := ""
 	for _, row := range rows {
-		if other := str(row, "provider"); str(row, "name") == name && other != provider {
-			return other
+		if str(row, "name") != name {
+			continue
 		}
+		if str(row, "provider") == provider {
+			return ""
+		}
+		other = str(row, "provider")
 	}
-	return ""
+	return other
 }
 
 func nameConflict(name, provider, other string) error {
@@ -536,7 +541,7 @@ func (m *Manager) providerRow(ctx context.Context, t Target, name, provider stri
 		}
 	}
 	switch {
-	case otherProvider(rows, name, provider) != "":
+	case len(found) == 0 && otherProvider(rows, name, provider) != "":
 		return nil, nameConflict(name, provider, otherProvider(rows, name, provider))
 	case len(found) == 0:
 		return nil, fmt.Errorf("gateway %s has no %s connection named %s. Check the names with dot ai gateway routes, or register it with dot ai gateway provider add", t.Name, provider, name)
@@ -564,7 +569,7 @@ func (m *Manager) snapshotProvider(ctx context.Context, t Target, change string,
 	// A second connection that took the name since makes it ambiguous, so it
 	// counts as a change too.
 	now := slices.DeleteFunc(rows, func(r map[string]any) bool {
-		return str(r, "id") != str(row, "id") && str(r, "name") != str(row, "name")
+		return str(r, "id") != str(row, "id") && (str(r, "name") != str(row, "name") || str(r, "provider") != str(row, "provider"))
 	})
 	if !sameProviderRows(before, now) {
 		return path, errors.New("the provider connection changed while dot was preparing the update, so nothing was sent. Rerun the command to use its current state")
@@ -692,11 +697,12 @@ func providerFindings(entry config.GatewayConfig, conns []connection) []Finding 
 	}
 	for _, name := range slices.Sorted(maps.Keys(entry.Providers)) {
 		provider := entry.Providers[name].Provider
-		if other := slices.IndexFunc(conns, func(c connection) bool { return c.Name == name && c.Provider != provider }); other >= 0 {
-			out = append(out, Finding{"provider", name, nameConflict(name, provider, conns[other].Provider).Error(), true})
-			continue
-		}
+		named := slices.IndexFunc(conns, func(c connection) bool { return c.Name == name })
 		if !slices.ContainsFunc(conns, func(c connection) bool { return c.Name == name && c.Provider == provider }) {
+			if named >= 0 {
+				out = append(out, Finding{"provider", name, nameConflict(name, provider, conns[named].Provider).Error(), true})
+				continue
+			}
 			out = append(out, Finding{"provider", name, "configured " + provider + " provider is missing from the gateway. Register it with dot ai gateway provider add, or remove the entry from ai.gateways", true})
 		}
 	}
