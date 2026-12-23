@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -259,11 +260,82 @@ func TestManyModelNamesTakeLinearTime(t *testing.T) {
 	for i := range count {
 		fmt.Fprintf(&body, `{"model":"%06x"}`, i)
 	}
+	trial := Trial{}
+	for i := range count {
+		trial.AcceptServed = append(trial.AcceptServed, fmt.Sprintf("%06x", i))
+	}
+	ex := &executor{plan: Plan{Trial: trial}}
 	start := time.Now()
-	if got := len(modelNames(nil, []byte(body.String()))); got != count {
-		t.Fatalf("%d names", got)
+	if out := ex.decide(rawReply{status: 200, data: []byte(body.String())}, false); out.stop || out.failureType != "invalid-reply" {
+		t.Fatalf("outcome = %+v", out)
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Fatalf("took %s", took)
+	}
+}
+
+// The body of a 101 is the connection itself, and closing the request does not
+// end a read of it.
+func TestSwitchingProtocolsDoesNotOutlastTheTimeouts(t *testing.T) {
+	two := textCaseJSON + "," + strings.Replace(textCaseJSON, "x1", "last", 1)
+	for name, want := range map[string]struct {
+		failure string
+		sent    int32
+	}{"a": {"http-101", 2}, "other": {"served-not-accepted", 1}} {
+		var sent atomic.Int32
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			sent.Add(1)
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\nX-Omniroute-Model: " + name + "\r\n\r\n")
+			_ = rw.Flush()
+			<-done
+		}))
+		home := t.TempDir()
+		start := time.Now()
+		_ = runPlan(t, home, gatewayPlan(t, srv.URL, "run-101", two, "a"), RunOptions{})
+		took := time.Since(start)
+		close(done)
+		srv.Close()
+		if c := storedCase(t, home, "run-101", "x1"); c.FailureType != want.failure || sent.Load() != want.sent || took > 4*time.Second {
+			t.Errorf("%s: sent %d in %s, x1 = %+v", name, sent.Load(), took, c)
+		}
+	}
+}
+
+// The key in a call ID counts before the function and its arguments.
+func TestKeyInCallIDIsInvalidBeforeTheCheck(t *testing.T) {
+	t.Setenv("EVAL_KEY_ID", "s3cret")
+	call := strings.Replace(toolCallReplyJSON("served-model", "other_tool", `{"q":"wrong"}`), "call-1", "call-s3cret", 1)
+	home := t.TempDir()
+	m, url := replies(t, call)
+	if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-id", toolCaseJSON, `,"key_env":"EVAL_KEY_ID"`)), RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if c := storedCase(t, home, "run-id", "t1"); c.Status != "error" || c.FailureType != "invalid-reply" || m.count() != 1 {
+		t.Fatalf("sent %d, t1 = %+v", m.count(), c)
+	}
+}
+
+func TestJournalHoldsNoPrompt(t *testing.T) {
+	home := t.TempDir()
+	journal := NewStore(home).journalPath("run-prompt")
+	var kept []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		kept, _ = os.ReadFile(journal)
+		_, _ = io.WriteString(w, chatReplyJSON("served-model", "ok", "stop", -1, -1))
+	}))
+	defer srv.Close()
+	cases := strings.Replace(textCaseJSON, `"prompt":"p"`, `"prompt":"a private prompt"`, 1)
+	if err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-prompt", cases, "")), RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(kept, []byte(`"total": 1`)) || bytes.Contains(kept, []byte("private prompt")) {
+		t.Fatalf("journal = %s", kept)
 	}
 }

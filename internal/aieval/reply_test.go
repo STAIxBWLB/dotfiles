@@ -20,8 +20,9 @@ type scripted struct {
 	cancel context.CancelFunc
 	// late cancels when the whole body has been delivered, before the read
 	// that reports the end.
-	late bool
-	sent int
+	late  bool
+	small bool // one byte per read
+	sent  int
 }
 
 func (s *scripted) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -40,6 +41,9 @@ type scriptedBody struct {
 func (b *scriptedBody) Close() error { return nil }
 
 func (b *scriptedBody) Read(p []byte) (int, error) {
+	if b.script.small {
+		p = p[:1]
+	}
 	n, err := b.Reader.Read(p)
 	if !errors.Is(err, io.EOF) {
 		if b.script.late {
@@ -172,6 +176,9 @@ func TestReplyOutcomeEdges(t *testing.T) {
 		"too large with another name":       {textCaseJSON, 200, `{"model":"other"}` + big, io.EOF, "served-not-accepted"},
 		"at the limit":                      {textCaseJSON, 200, big, io.EOF, "served-unknown"},
 		"malformed without a name":          {textCaseJSON, 200, "oops", io.EOF, "served-unknown"},
+		"null choice":                       {textCaseJSON, 200, `{"model":"served-model","choices":[null]}`, io.EOF, "invalid-reply"},
+		"choice without message":            {textCaseJSON, 200, `{"model":"served-model","choices":[{"finish_reason":"stop"}]}`, io.EOF, "invalid-reply"},
+		"null choice in stream":             {streamCaseJSON, 200, "data: {\"model\":\"served-model\",\"choices\":[null]}\n\n" + event + "data: [DONE]\n\n", io.EOF, "invalid-reply"},
 		"empty":                             {textCaseJSON, 200, "", io.EOF, "served-unknown"},
 		"malformed with a name":             {textCaseJSON, 200, `{"model":"served-model",`, io.EOF, "invalid-reply"},
 		"negative count without a name":     {textCaseJSON, 200, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":-1}}`, io.EOF, "served-unknown"},
@@ -220,6 +227,8 @@ func TestModelNames(t *testing.T) {
 		"data: {\"model\":\"a\"}\ndata: {\"model\":\"b\"}\n":           "a b",
 		"data: {\"model\":\"a\"}\rdata: {\"model\":\"b\"}\r":           "a b",
 		"data: {oops\n\n: note\nevent: x\ndata: {\"model\":\"b\"}":     "b",
+		": note\r\rdata: {\"model\":\"b\"}\r\rdata: [DONE]\r\r":        "b",
+		": note\r\n\r\ndata: {\"model\":\r\ndata: \"b\"}\r\n":          "b",
 		"oops\n{\"model\":\"b\"}\n":                                    "b",
 		`[{"model":"nested"}]`:                                         "",
 		"":                                                             "",
@@ -230,6 +239,20 @@ func TestModelNames(t *testing.T) {
 	}
 	if got := modelNames([]string{"h", "", "h"}, []byte(`{"model":"b"}`)); !slices.Equal(got, []string{"h", "b"}) {
 		t.Errorf("with headers: %q", got)
+	}
+}
+
+// Each line break of an event stream ends a line, in any split of the reads.
+func TestStreamLineBreaks(t *testing.T) {
+	for _, br := range []string{"\n", "\r\n", "\r"} {
+		for name, want := range map[string]string{"served-model": "", "other": "served-not-accepted"} {
+			body := ": note" + br + br + `data: {"model":"` + name + `","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}` + br + br + "data: [DONE]" + br
+			// The read after the marker would fail.
+			c, _ := runScript(t, &scripted{status: 200, body: body, end: errors.New("must not be read"), small: true}, streamCaseJSON, "s1")
+			if c.FailureType != want || (c.Status == "pass") != (want == "") {
+				t.Errorf("%q, %s: case = %+v", br, name, c)
+			}
+		}
 	}
 }
 

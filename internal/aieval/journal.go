@@ -27,7 +27,9 @@ type journalState struct {
 	FinishedIDs []string    `json:"finished_ids"`
 	KeepPrivate bool        `json:"keep_private"`
 	Served      servedModel `json:"served"`
-	Plan        Plan        `json:"plan"`
+	// Total is the number of cases. The plan itself stays out, because it holds
+	// the prompts, and --close gets it from the operator.
+	Total int `json:"total"`
 	// The plan file that started the run. Plan does not carry them.
 	SourceName   string `json:"source_name,omitempty"`
 	SourceDigest string `json:"source_sha256,omitempty"`
@@ -171,7 +173,7 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 		Harness:     plan.Harness,
 		StartedAt:   ex.started,
 		KeepPrivate: ex.keepPrivate,
-		Plan:        plan,
+		Total:       len(plan.Trial.Cases),
 
 		SourceName:   plan.ProvenanceName,
 		SourceDigest: plan.SourceDigest,
@@ -417,7 +419,7 @@ func (s Store) Status(id string) ([]StatusEntry, error) {
 			ID:        runID,
 			State:     st,
 			Finished:  len(state.FinishedIDs),
-			Total:     len(state.Plan.Trial.Cases),
+			Total:     state.Total,
 			StartedAt: state.StartedAt.Format(time.RFC3339Nano),
 		})
 	}

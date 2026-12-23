@@ -76,7 +76,7 @@ func goldenEvalJournalFixture(t *testing.T) (home, root string) {
 	}
 	raw, err := json.Marshal(map[string]any{
 		"plan_id": plan.Trial.ID, "checksum": plan.Checksum, "harness_version": plan.Harness,
-		"started_at": "2026-12-23T00:00:00Z", "cases": []any{}, "finished_ids": []string{}, "plan": plan,
+		"started_at": "2026-12-23T00:00:00Z", "cases": []any{}, "finished_ids": []string{}, "total": len(plan.Trial.Cases),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestAIEvalCloseJSONAndText(t *testing.T) {
 	}
 	raw, _ := json.Marshal(map[string]any{
 		"plan_id": plan.Trial.ID, "checksum": plan.Checksum, "harness_version": plan.Harness,
-		"started_at": "2026-12-23T00:00:00Z", "cases": []any{}, "finished_ids": []string{}, "plan": plan,
+		"started_at": "2026-12-23T00:00:00Z", "cases": []any{}, "finished_ids": []string{}, "total": len(plan.Trial.Cases),
 	})
 	if err := os.WriteFile(filepath.Join(home, ".local/share/dotfiles/ai/eval/journal", plan.Trial.ID+".json"), raw, 0600); err != nil {
 		t.Fatal(err)
@@ -323,5 +323,31 @@ func TestAIEvalPlanTextIsTerminalSafe(t *testing.T) {
 	var summary aieval.PlanSummary
 	if err != nil || json.Unmarshal([]byte(out), &summary) != nil || summary.Model != model {
 		t.Errorf("JSON must keep the exact model: %v %q", err, out)
+	}
+}
+
+func TestAIEvalPlanTextShowsWhatThePlanBinds(t *testing.T) {
+	home, root := goldenEvalTrialFixture(t)
+	out, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := aieval.ReadPlan(root + "-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{plan.Schema, plan.RandomToken, plan.Checksum, plan.URL, plan.Harness} {
+		if part == "" || !strings.Contains(out, part) {
+			t.Errorf("plan text lacks %q: %s", part, out)
+		}
+	}
+}
+
+func TestAIEvalStatusRefusesInvalidID(t *testing.T) {
+	home, _ := goldenEvalJournalFixture(t)
+	for _, id := range []string{"", "../x", "Upper"} {
+		if out, _, err := runDotForTest("--home", home, "ai", "eval", "status", id); err == nil || out != "" {
+			t.Errorf("status %q: %q, %v", id, out, err)
+		}
 	}
 }

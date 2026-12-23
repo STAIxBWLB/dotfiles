@@ -644,7 +644,7 @@ func TestCloseRunFromJournal(t *testing.T) {
 	done := Case{ID: "text-1", Kind: "service", Category: "text", Status: "pass"}
 	state := journalState{
 		PlanID: "trial-1", Checksum: plan.Checksum, Harness: plan.Harness,
-		StartedAt: time.Now().UTC(), Cases: []Case{done}, FinishedIDs: []string{"text-1"}, Plan: plan,
+		StartedAt: time.Now().UTC(), Cases: []Case{done}, FinishedIDs: []string{"text-1"}, Total: len(plan.Trial.Cases),
 	}
 	if err := store.writeJournal(state); err != nil {
 		t.Fatal(err)

@@ -83,7 +83,7 @@ type toolFunction struct {
 type chatReply struct {
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
-		Message      struct {
+		Message      *struct {
 			Role      string `json:"role"`
 			Content   string `json:"content"`
 			ToolCalls []struct {
@@ -100,7 +100,7 @@ type chatReply struct {
 }
 
 type streamChunk struct {
-	Choices []struct {
+	Choices []*struct {
 		Index        int    `json:"index"`
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {

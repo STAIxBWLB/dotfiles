@@ -80,16 +80,11 @@ func (raw *rawReply) readRaw(ctx context.Context, body io.Reader, start time.Tim
 		raw.data = append(raw.data, buf[:kept]...)
 		if stream && kept > 0 {
 			raw.arrived = append(raw.arrived, arrival{len(raw.data), decimal(time.Since(start).Seconds())})
-			for scan := len(raw.data) - kept; ; {
-				end := bytes.IndexByte(raw.data[scan:], '\n')
-				if end < 0 {
-					break
-				}
-				scan += end + 1
-				if text, ok := dataField(raw.data[line:scan]); ok && string(text) == endMarker {
+			for end := lineEnd(raw.data, len(raw.data)-kept); end > 0; end = lineEnd(raw.data, end) {
+				if text, ok := dataField(raw.data[line:end]); ok && string(text) == endMarker {
 					return
 				}
-				line = scan
+				line = end
 			}
 		}
 		switch {
@@ -106,6 +101,20 @@ func (raw *rawReply) readRaw(ctx context.Context, body io.Reader, start time.Tim
 }
 
 const endMarker = "[DONE]"
+
+// lineEnd returns the offset after the first line break at or after from, or 0
+// when there is none. A line of an event stream ends with LF, CR LF or CR.
+func lineEnd(data []byte, from int) int {
+	i := bytes.IndexAny(data[from:], "\r\n")
+	if i < 0 {
+		return 0
+	}
+	end := from + i + 1
+	if data[end-1] == '\r' && end < len(data) && data[end] == '\n' {
+		end++
+	}
+	return end
+}
 
 // dataField returns the value of a data line of an event stream.
 func dataField(line []byte) ([]byte, bool) {
@@ -130,9 +139,11 @@ func streamEvents(data []byte) (events []streamEvent, other []byte) {
 			open = streamEvent{}
 		}
 	}
-	offset := 0
-	for line := range bytes.Lines(data) {
-		offset += len(line)
+	for start, offset := 0, 0; start < len(data); start = offset {
+		if offset = lineEnd(data, start); offset == 0 {
+			offset = len(data)
+		}
+		line := data[start:offset]
 		text := bytes.TrimSpace(line)
 		value, isData := dataField(line)
 		switch {
@@ -246,12 +257,17 @@ func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 	valid := false
 	if success {
 		// Also for a reply that fails below: what it reported is kept.
-		valid = parse(raw, stream, &out)
+		valid = parse(raw, stream, &out) &&
+			!slices.ContainsFunc(out.toolCalls, func(call toolCallOut) bool { return e.hasKey(call.ID) })
+	}
+	accepted := map[string]bool{}
+	for _, name := range e.plan.Trial.AcceptServed {
+		accepted[name] = true
 	}
 	names := modelNames(raw.headers, raw.data)
 	fail := func(failureType string) { out.status, out.failureType = "error", failureType }
 	switch {
-	case slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(e.plan.Trial.AcceptServed, name) }):
+	case slices.ContainsFunc(names, func(name string) bool { return !accepted[name] }):
 		fail("served-not-accepted")
 		out.stop = true
 	case raw.interrupted:
@@ -355,8 +371,8 @@ func oneMeaning(events []streamEvent) bool {
 
 func parsePlain(data []byte, out *replyOutcome) bool {
 	var reply chatReply
-	if json.Unmarshal(data, &reply) != nil || len(reply.Choices) == 0 {
-		return false
+	if json.Unmarshal(data, &reply) != nil || len(reply.Choices) == 0 || reply.Choices[0].Message == nil {
+		return false // A null choice has no message either.
 	}
 	out.finishReason = reply.Choices[0].FinishReason
 	out.content = reply.Choices[0].Message.Content
@@ -378,6 +394,9 @@ func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 			return false
 		}
 		for _, choice := range chunk.Choices {
+			if choice == nil {
+				return false
+			}
 			if choice.FinishReason != "" {
 				out.finishReason = choice.FinishReason
 			}
@@ -456,7 +475,10 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) re
 		if e.plan.Route == "gateway" {
 			raw.headers = resp.Header.Values("X-Omniroute-Model")
 		}
-		raw.readRaw(ctx, resp.Body, start, stream)
+		// The body of a 101 is the open connection, which no deadline ends.
+		if raw.status != http.StatusSwitchingProtocols {
+			raw.readRaw(ctx, resp.Body, start, stream)
+		}
 	}
 	raw.wallSeconds = decimal(time.Since(start).Seconds())
 	if raw.err != nil && !raw.interrupted && !errors.Is(raw.err, errReplyTooLarge) && reqCtx.Err() != nil {

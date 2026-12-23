@@ -453,7 +453,7 @@ func TestCloseAfterProcessDeath(t *testing.T) {
 	if err := store.makePrivateDir(filepath.Join(store.dir, journalDir)); err != nil {
 		t.Fatal(err)
 	}
-	state := journalState{PlanID: "run-dead", Checksum: plan.Checksum, Harness: plan.Harness, StartedAt: time.Now().UTC(), Plan: plan,
+	state := journalState{PlanID: "run-dead", Checksum: plan.Checksum, Harness: plan.Harness, StartedAt: time.Now().UTC(), Total: len(plan.Trial.Cases),
 		Cases: []Case{{ID: "x1", Kind: "service", Category: "text", Status: "pass"}}, FinishedIDs: []string{"x1"}}
 	if err := store.writeJournal(state); err != nil {
 		t.Fatal(err)
@@ -801,7 +801,7 @@ func TestJournalMustBeARegularFileInTheStore(t *testing.T) {
 	if err := other.makePrivateDir(filepath.Join(other.dir, journalDir)); err != nil {
 		t.Fatal(err)
 	}
-	if err := other.writeJournal(journalState{PlanID: "run-link", Checksum: plan.Checksum, Plan: plan}); err != nil {
+	if err := other.writeJournal(journalState{PlanID: "run-link", Checksum: plan.Checksum, Total: 1}); err != nil {
 		t.Fatal(err)
 	}
 	for name, place := range map[string]func(path string) error{

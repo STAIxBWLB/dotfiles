@@ -100,11 +100,12 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(plan.Summary(keySet))
 	}
 	w := cmd.OutOrStdout()
-	if _, err := fmt.Fprintf(w, "plan %s: %d requests, %d output tokens maximum, checksum %s\n",
-		plan.Trial.ID, plan.Requests, plan.TokenBudget, plan.Checksum); err != nil {
+	if _, err := fmt.Fprintf(w, "plan %s (%s): %d requests, %d output tokens maximum, checksum %s\n",
+		plan.Trial.ID, plan.Schema, plan.Requests, plan.TokenBudget, plan.Checksum); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "  route %s url %s model %s harness %s\n", plan.Route, evalCell(plan.URL), evalCell(plan.Trial.Model), plan.Harness); err != nil {
+	if _, err := fmt.Fprintf(w, "  route %s url %s model %s harness %s random prefix %s\n",
+		plan.Route, evalCell(plan.URL), evalCell(plan.Trial.Model), plan.Harness, plan.RandomToken); err != nil {
 		return err
 	}
 	if plan.KeyEnv != "" {
@@ -196,7 +197,9 @@ func runAIEvalStatus(cmd *cobra.Command, args []string) error {
 	}
 	var id string
 	if len(args) == 1 {
-		id = args[0]
+		if id = args[0]; !aieval.ValidRunID(id) {
+			return errors.New("invalid evaluation run ID. Use the ID shown by dot ai eval status")
+		}
 	}
 	entries, err := aieval.NewStore(home).Status(id)
 	if err != nil {

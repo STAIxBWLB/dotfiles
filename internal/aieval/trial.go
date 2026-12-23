@@ -405,3 +405,6 @@ func SchemeIsHTTP(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	return err == nil && u.Scheme == "http"
 }
+
+// ValidRunID reports whether text can be the ID of a run.
+func ValidRunID(text string) bool { return validID.MatchString(text) }
