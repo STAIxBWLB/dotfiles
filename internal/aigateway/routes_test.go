@@ -306,12 +306,14 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			emit(map[string]any{"error": body})
 		case r.Method == "POST" && path == "/api/providers":
 			// 3.8.55 updates a connection with the same name or key in place
-			// and replaces its provider-specific settings.
+			// and replaces its provider-specific settings. It compares the
+			// trimmed keys. storedKey is the key behind a masked apiKey.
+			trim := func(s string) string { return strings.Trim(s, " \t\r\n\ufeff") }
 			conns, _ := read("connections.json").([]any)
 			var row map[string]any
 			for _, c := range conns {
 				crow := c.(map[string]any)
-				if crow["provider"] == body["provider"] && (crow["name"] == body["name"] || holdsKey(crow, str(body, "apiKey"))) {
+				if crow["provider"] == body["provider"] && (crow["name"] == body["name"] || trim(str(crow, "storedKey", "apiKey")) == trim(str(body, "apiKey"))) {
 					row = crow
 				}
 			}

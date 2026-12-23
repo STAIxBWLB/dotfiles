@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/resourceguard"
@@ -95,20 +96,38 @@ func TestProviderAddRotate(t *testing.T) {
 // OmniRoute 3.8.55 updates a connection that holds the same key in place and
 // replaces its provider-specific settings, so add must not send the request.
 func TestProviderAddRefusesKeyInUse(t *testing.T) {
-	mask := providerSecret[:8] + "****" + providerSecret[len(providerSecret)-4:]
+	// JavaScript's slice(0, 8) and slice(-4), on UTF-16 units.
+	jsMask := func(key string) string {
+		units := utf16.Encode([]rune(key))
+		return string(utf16.Decode(units[:min(8, len(units))])) + "****" + string(utf16.Decode(units[max(0, len(units)-4):]))
+	}
+	mask := jsMask(providerSecret)
+	row := func(provider, field, stored, shown string) string {
+		data, err := json.Marshal(map[string]any{"id": "old1", "name": "earlier", "authType": "apikey", "isActive": true, "provider": provider, "storedKey": stored, field: shown,
+			"providerSpecificData": map[string]any{"customHeaders": map[string]any{"x": "y"}, "extraApiKeys": []string{"k2"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	padded := "\ufeff" + providerSecret + " \n"
 	for name, tc := range map[string]struct {
-		row     string
-		refused bool
+		row, file string
+		refused   bool
 	}{
-		"masked":         {`"provider":"anthropic","apiKey":"` + mask + `"`, true},
-		"other spelling": {`"provider":"anthropic","api_key":"` + mask + `"`, true},
-		"revealed":       {`"provider":"anthropic","apiKey":"` + providerSecret + `"`, true},
-		"both spellings": {`"provider":"anthropic","apiKey":"x","api_key":"` + mask + `"`, true},
-		"other key":      {`"provider":"anthropic","apiKey":"` + providerSecret[:8] + `****zzzz"`, false},
-		"other provider": {`"provider":"openai","apiKey":"` + mask + `"`, false},
+		"masked":           {row("anthropic", "apiKey", providerSecret, mask), providerSecret, true},
+		"other spelling":   {row("anthropic", "api_key", providerSecret, mask), providerSecret, true},
+		"revealed":         {row("anthropic", "apiKey", providerSecret, providerSecret), providerSecret, true},
+		"padded, masked":   {row("anthropic", "apiKey", padded, jsMask(padded)), providerSecret, true},
+		"padded, revealed": {row("anthropic", "apiKey", padded, padded), providerSecret, true},
+		"file with a BOM":  {row("anthropic", "apiKey", providerSecret, mask), "\ufeff" + providerSecret, true},
+		"other key":        {row("anthropic", "apiKey", "sk-other-zzzz", jsMask("sk-other-zzzz")), providerSecret, false},
+		"other padded key": {row("anthropic", "apiKey", "sk-other-zzzz\n", jsMask("sk-other-zzzz\n")), providerSecret, false},
+		"other provider":   {row("openai", "apiKey", providerSecret, mask), providerSecret, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, status := providerFixture(t, `[{"id":"old1","name":"earlier","authType":"apikey","isActive":true,"providerSpecificData":{"customHeaders":{"x":"y"},"extraApiKeys":["k2"]},`+tc.row+`}]`)
+			f, status := providerFixture(t, `[`+tc.row+`]`)
+			put(t, filepath.Join(f.home, "key"), tc.file+"\n", 0600)
 			_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
 			if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), `"extraApiKeys":["k2"]`) {
 				t.Error("the settings of the earlier connection were lost")
@@ -119,8 +138,17 @@ func TestProviderAddRefusesKeyInUse(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "earlier") || !strings.Contains(err.Error(), "provider rotate") || strings.Contains(f.requests(t), "POST ") {
-				t.Fatalf("want a refusal that names the connection before any write: %v", err)
+			wants := []string{"earlier", "provider rotate"}
+			if tc.file != providerSecret {
+				wants = []string{"byte order mark"}
+			}
+			if err == nil || strings.Contains(f.requests(t), "POST ") {
+				t.Fatalf("want a refusal before any write: %v", err)
+			}
+			for _, want := range wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal lacks %q: %v", want, err)
+				}
 			}
 			if all := err.Error() + stateFiles(t, f) + f.requests(t); strings.Contains(all, providerSecret) || strings.Contains(all, mask) {
 				t.Error("the key or its mask reached the output, a file or a URL")
@@ -140,6 +168,26 @@ func TestProviderUncertainWriteNamesUsableSteps(t *testing.T) {
 	}
 	if err := providerMutationError(&HTTPError{Method: "POST", Path: "/api/providers", Status: 400}, "credits", "/snap"); !strings.Contains(err.Error(), "Nothing was changed") {
 		t.Errorf("HTTP 400: %v", err)
+	}
+}
+
+// A passing test does not show whether a connection without a boolean isActive
+// routes, so the report must not call it inactive.
+func TestProviderReportsUnknownActivation(t *testing.T) {
+	for _, active := range []string{"", `,"isActive":"yes"`} {
+		f, status := providerFixture(t, `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`)
+		tested := false
+		f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if tested && r.Method == http.MethodGet && r.URL.Path == "/api/providers" {
+				put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","apiKey":"x","testStatus":"active"`+active+`}]`, 0600)
+			}
+			tested = tested || strings.HasSuffix(r.URL.Path, "/test")
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+		_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+		if err == nil || !strings.Contains(err.Error(), "no boolean isActive") || !strings.Contains(err.Error(), "gateway version") || strings.Contains(err.Error(), "inactive") {
+			t.Errorf("isActive %q: %v", active, err)
+		}
 	}
 }
 
@@ -684,7 +732,7 @@ func TestProviderRotateRefusesInvalidUTF8(t *testing.T) {
 	f, status := providerFixture(t, `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`)
 	put(t, filepath.Join(f.home, "key"), providerSecret+"\xff\n", 0600)
 	_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
-	if err == nil || !strings.Contains(err.Error(), "UTF-8") || strings.Contains(err.Error(), providerSecret) || strings.Contains(f.requests(t), "PATCH ") {
+	if err == nil || !strings.Contains(err.Error(), "plain ASCII") || strings.Contains(err.Error(), providerSecret) || strings.Contains(f.requests(t), "PATCH ") {
 		t.Fatalf("a key JSON would alter must not be sent: %v", err)
 	}
 }

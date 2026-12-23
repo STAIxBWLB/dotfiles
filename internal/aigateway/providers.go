@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -342,15 +343,25 @@ func (m *Manager) holdProviderBind(t Target, p config.GatewayProvider, name stri
 // first eight characters, four asterisks and the last four
 // (src/shared/utils/apiKeyMask.ts, maskStoredApiKey), or the whole key when
 // ALLOW_API_KEY_REVEAL is on. Two keys can share a mask, which only means a
-// refusal.
+// refusal. The gateway trims both keys before it compares them
+// (src/lib/db/providers.ts, createProviderConnection) but lists the stored one
+// as it is, so a listed key with white space at an edge is compared by the
+// characters that are left.
 func holdsKey(row map[string]any, key string) bool {
 	if auth := str(row, "authType", "auth_type"); auth != "" && auth != "apikey" {
 		return false
 	}
+	// providerKey accepts ASCII only, so bytes and JavaScript characters agree.
 	mask := key[:min(8, len(key))] + "****" + key[max(0, len(key)-4):]
+	edge := func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
 	return slices.ContainsFunc([]string{"apiKey", "api_key"}, func(field string) bool {
 		shown := str(row, field)
-		return shown != "" && (shown == key || shown == mask)
+		trimmed := strings.TrimFunc(shown, edge)
+		if trimmed == shown {
+			return shown != "" && (shown == key || shown == mask)
+		}
+		head, tail, masked := strings.Cut(trimmed, "****")
+		return trimmed == key || masked && strings.HasPrefix(key, head) && strings.HasSuffix(key, tail)
 	})
 }
 
@@ -591,6 +602,9 @@ func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provid
 	if c.Active {
 		state = "active"
 	}
+	if v.reason == reasonMalformed {
+		state = "in an unknown activation state"
+	}
 	stored := fmt.Sprintf("The connection is stored and %s (status %s)", state, c.LastTest)
 	switch {
 	case testErr != nil:
@@ -601,7 +615,9 @@ func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provid
 		return fmt.Errorf("the key of provider %s is out of credits, not a wrong key. %s. Add credits at the provider, then rerun the test with dot ai gateway provider rotate", name, stored)
 	case fresh == "failed":
 		return fmt.Errorf("the key of provider %s failed the gateway's test. %s. Check the key in its source, then run dot ai gateway provider rotate", name, stored)
-	case v.reason == reasonInactive || v.reason == reasonMalformed:
+	case v.reason == reasonMalformed:
+		return fmt.Errorf("the key of provider %s was written, but the gateway returned no boolean isActive for its connection, so dot cannot tell whether it routes. %s. Check the connection in OmniRoute and the gateway version before you run dot ai gateway provider rotate again, which may bill the key for another test", name, stored)
+	case v.reason == reasonInactive:
 		return fmt.Errorf("provider %s is not active after its test. %s. Check it in OmniRoute, then run dot ai gateway provider rotate", name, stored)
 	case fresh == "ok" && failingStatus(c.LastTest):
 		// The exception judge names.
