@@ -14,9 +14,10 @@ import (
 	"time"
 )
 
-// A reply is handled in three steps, the same for a plain, a streamed and an
-// HTTP error reply: readRaw records it, modelNames collects the names in it,
-// and decide alone gives the outcome.
+// A reply is handled in four steps, the same for a plain, a streamed and an
+// HTTP error reply: readRaw records it, divide splits it once, modelNames
+// collects the names in its parts, and decide alone gives the outcome. The
+// parsers use the same parts.
 
 const maxReplyBytes = 8 << 20
 
@@ -122,6 +123,29 @@ func dataField(line []byte) ([]byte, bool) {
 	return bytes.TrimSpace(value), ok
 }
 
+// replyParts is a reply as both the names and the check read it.
+type replyParts struct {
+	// events are the JSON texts. A plain reply is a single one.
+	events []streamEvent
+	other  []byte // stream text outside the event format
+	plain  bool
+}
+
+// divide splits a reply. The request decides whether it is a stream, never the
+// first characters of the text. Only a body that is one JSON value is a plain
+// reply to a stream request too.
+func divide(data []byte, stream bool) replyParts {
+	text := bytes.TrimPrefix(data, []byte("\ufeff"))
+	if !stream || json.Valid(text) {
+		return replyParts{events: []streamEvent{{text, len(data)}}, plain: true}
+	}
+	events, other := streamEvents(text)
+	for i := range events {
+		events[i].end += len(data) - len(text)
+	}
+	return replyParts{events: events, other: other}
+}
+
 type streamEvent struct {
 	data []byte
 	end  int // offset after the event's last line
@@ -167,7 +191,7 @@ var streamField = regexp.MustCompile(`^(:|(event|id|retry):)`)
 // modelNames returns the distinct model names a reply reports: in the gateway
 // headers and in every part of the body that was read, also when the body is
 // cut off or not valid.
-func modelNames(headers []string, data []byte) []string {
+func modelNames(headers []string, parts replyParts) []string {
 	var names []string
 	seen := map[string]bool{"": true} // An empty name is none.
 	add := func(name string) {
@@ -179,16 +203,10 @@ func modelNames(headers []string, data []byte) []string {
 	for _, name := range headers {
 		add(name)
 	}
-	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\ufeff")))
-	if len(data) > 0 && (data[0] == '{' || data[0] == '[') {
-		jsonModelNames(data, add)
-		return names
-	}
-	events, other := streamEvents(data)
-	for _, event := range events {
+	for _, event := range parts.events {
 		jsonModelNames(event.data, add)
 	}
-	looseModelNames(other, add)
+	looseModelNames(parts.other, add)
 	return names
 }
 
@@ -253,11 +271,12 @@ func looseModelNames(data []byte, add func(string)) {
 // means that the check can run.
 func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 	out := replyOutcome{wallSeconds: raw.wallSeconds, interrupted: raw.interrupted}
+	parts := divide(raw.data, stream)
 	success := raw.status >= 200 && raw.status <= 299
 	valid := false
 	if success {
 		// Also for a reply that fails below: what it reported is kept.
-		valid = parse(raw, stream, &out) &&
+		valid = parse(raw, parts, stream, &out) &&
 			!slices.ContainsFunc(out.toolCalls, func(call toolCallOut) bool { return e.hasKey(call.ID) })
 	}
 	if e.accepted == nil {
@@ -266,7 +285,7 @@ func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 			e.accepted[name] = true
 		}
 	}
-	names := modelNames(raw.headers, raw.data)
+	names := modelNames(raw.headers, parts)
 	fail := func(failureType string) { out.status, out.failureType = "error", failureType }
 	switch {
 	case slices.ContainsFunc(names, func(name string) bool { return !e.accepted[name] }):
@@ -325,10 +344,12 @@ func (e *executor) noteServed(out replyOutcome, names []string) {
 // parse fills the outcome from a 2xx reply and reports whether the reply is
 // valid. A reply with more than one meaning is not used at all. What an
 // otherwise broken one reported before the break is kept.
-func parse(raw rawReply, stream bool, out *replyOutcome) bool {
-	events, ended := []streamEvent{{data: raw.data}}, raw.err == nil
+func parse(raw rawReply, parts replyParts, stream bool, out *replyOutcome) bool {
+	if parts.plain && stream {
+		return false
+	}
+	events, ended := parts.events, raw.err == nil
 	if stream {
-		events, _ = streamEvents(bytes.TrimPrefix(raw.data, []byte("\ufeff")))
 		marker := slices.IndexFunc(events, func(event streamEvent) bool { return string(event.data) == endMarker })
 		if ended = marker >= 0; ended {
 			events = events[:marker]
@@ -340,7 +361,7 @@ func parse(raw rawReply, stream bool, out *replyOutcome) bool {
 	if stream {
 		return parseStream(raw, events, out) && ended
 	}
-	return ended && parsePlain(raw.data, out)
+	return ended && parsePlain(events[0].data, out)
 }
 
 // oneMeaning reports whether no object of the reply repeats a field and the
@@ -387,7 +408,8 @@ func parsePlain(data []byte, out *replyOutcome) bool {
 	return applyUsage(out, reply.Usage)
 }
 
-// parseStream reads the events up to the first one that is not valid.
+// parseStream reads the events up to the first one that is not valid. After the
+// finish reason the answer is over, so only usage and empty deltas may follow.
 func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 	var content strings.Builder
 	for _, event := range events {
@@ -399,11 +421,15 @@ func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 			if choice == nil {
 				return false
 			}
+			d := choice.Delta
+			output := d.Content != "" || d.Reasoning != "" || hasFragment(d.ToolCalls)
+			if output && out.finishReason != "" {
+				return false
+			}
 			if choice.FinishReason != "" {
 				out.finishReason = choice.FinishReason
 			}
-			d := choice.Delta
-			if out.firstOutput == nil && (d.Content != "" || d.Reasoning != "" || hasFragment(d.ToolCalls)) {
+			if output && out.firstOutput == nil {
 				out.firstOutput = raw.arrivalOf(event.end)
 			}
 			content.WriteString(d.Content)

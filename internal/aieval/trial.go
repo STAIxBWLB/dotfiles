@@ -117,6 +117,18 @@ func DecodeTrial(data []byte) (Trial, error) {
 	if err := trial.validate(); err != nil {
 		return trial, err
 	}
+	// The decoded case no longer tells an empty field from an absent one.
+	var given struct {
+		Cases []map[string]json.RawMessage `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &given); err != nil {
+		return trial, errors.New("invalid trial JSON value. Check the dot.ai.eval.trial/v1 field types and retry")
+	}
+	for i, c := range trial.Cases {
+		if err := unusedField(c.Check, given.Cases[i]); err != nil {
+			return trial, fmt.Errorf("case %s: %w", c.ID, err)
+		}
+	}
 	return trial, nil
 }
 
@@ -234,8 +246,7 @@ func (c TrialCase) validate() error {
 		if len(c.ExpectJSON) == 0 {
 			return errors.New("expect_json is required for this case kind")
 		}
-		var obj map[string]any
-		if err := json.Unmarshal(c.ExpectJSON, &obj); err != nil || obj == nil {
+		if !isJSONObject(c.ExpectJSON) {
 			return errors.New("expect_json must be a JSON object")
 		}
 	case "tool":
@@ -246,9 +257,7 @@ func (c TrialCase) validate() error {
 		if err := validExpectContains(c.ExpectContains); err != nil {
 			return err
 		}
-		var params, args map[string]any
-		if json.Unmarshal(c.Tool.Parameters, &params) != nil || params == nil ||
-			json.Unmarshal(c.ExpectArgs, &args) != nil || args == nil {
+		if !isJSONObject(c.Tool.Parameters) || !isJSONObject(c.ExpectArgs) {
 			return errors.New("tool parameters and expect_arguments must be JSON objects")
 		}
 	case "retrieval":
@@ -262,35 +271,49 @@ func (c TrialCase) validate() error {
 	default:
 		return errors.New("invalid case check. Use text, stream, structured, tool or retrieval")
 	}
-	return c.unusedField()
+	data, err := json.Marshal(c)
+	if err != nil {
+		return errors.New("cannot encode the case. Check its JSON fields")
+	}
+	var given map[string]json.RawMessage
+	if err := json.Unmarshal(data, &given); err != nil {
+		return errors.New("cannot read the case. Check its JSON fields")
+	}
+	return unusedField(c.Check, given)
 }
 
-// unusedField refuses a field that the case's check ignores. Without this a
-// trial would seem to test something it does not.
-func (c TrialCase) unusedField() error {
-	const tool, retrieval = "tool", "retrieval"
-	given := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
-	for _, f := range []struct {
-		name   string
-		set    bool
-		checks []string
-	}{
-		{"prompt", c.Prompt != "", []string{"text", "stream", "structured", tool}},
-		{"expect_contains", c.ExpectContains != nil, []string{"text", "stream", tool, retrieval}},
-		{"expect_json", given(c.ExpectJSON), []string{"structured"}},
-		{"tool", c.Tool != nil, []string{tool}},
-		{"expect_arguments", given(c.ExpectArgs), []string{tool}},
-		{"tool_result", c.ToolResult != "", []string{tool}},
-		{"question", c.Question != "", []string{retrieval}},
-		{"needle", c.Needle != "", []string{retrieval}},
-		{"filler_words", c.FillerWords != nil, []string{retrieval}},
-		{"depth_percent", c.DepthPercent != nil, []string{retrieval}},
-	} {
-		if f.set && !slices.Contains(f.checks, c.Check) {
-			return fmt.Errorf("field %s does not apply to check %s. Remove it or use another check", f.name, c.Check)
+// caseFields names the checks that use a field.
+var caseFields = []struct {
+	name   string
+	checks []string
+}{
+	{"prompt", []string{"text", "stream", "structured", "tool"}},
+	{"expect_contains", []string{"text", "stream", "tool", "retrieval"}},
+	{"expect_json", []string{"structured"}},
+	{"tool", []string{"tool"}},
+	{"expect_arguments", []string{"tool"}},
+	{"tool_result", []string{"tool"}},
+	{"question", []string{"retrieval"}},
+	{"needle", []string{"retrieval"}},
+	{"filler_words", []string{"retrieval"}},
+	{"depth_percent", []string{"retrieval"}},
+}
+
+// unusedField refuses a field that the case's check ignores, also an empty one.
+// Without this a trial would seem to test something it does not. Only null
+// counts as absent.
+func unusedField(check string, given map[string]json.RawMessage) error {
+	for _, f := range caseFields {
+		if raw, ok := given[f.name]; ok && string(raw) != "null" && !slices.Contains(f.checks, check) {
+			return fmt.Errorf("field %s does not apply to check %s. Remove it or use another check", f.name, check)
 		}
 	}
 	return nil
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage // Numbers stay text: 1e400 is valid.
+	return json.Unmarshal(raw, &fields) == nil && fields != nil
 }
 
 const maxRetrievalFillerWords = 100000

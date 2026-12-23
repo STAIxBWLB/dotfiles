@@ -836,14 +836,36 @@ func TestJournalMustBeARegularFileInTheStore(t *testing.T) {
 	}
 }
 
+// 1e400 is a JSON number, although no float64 holds it.
+func TestTrialKeepsNumbersExact(t *testing.T) {
+	for _, c := range []string{
+		`{"id":"j","kind":"service","check":"structured","category":"structured","prompt":"p","expect_json":{"a":1e400}}`,
+		strings.Replace(toolCaseJSON, `{"q":"x"}`, `{"q":1e400}`, 1),
+	} {
+		data := strings.Replace(baseTrialJSON, `"cases": [`, `"cases": [`+c+`,`, 1)
+		if !strings.Contains(data, "1e400") {
+			t.Fatal("the case has no such number")
+		}
+		if _, err := DecodeTrial([]byte(data)); err != nil {
+			t.Error(err)
+		}
+	}
+	if !jsonEqual([]byte(`{"a":10e399}`), []byte(`{"a":1e400}`)) || jsonEqual([]byte(`{"a":1e401}`), []byte(`{"a":1e400}`)) {
+		t.Error("numbers are not compared exactly")
+	}
+}
+
 func TestUnusedEmptyListIsRefused(t *testing.T) {
 	const structured = `{"id":"j","kind":"service","check":"structured","category":"structured","prompt":"p","expect_json":{"a":1}`
-	for extra, ok := range map[string]bool{"": true, `,"expect_contains":null`: true, `,"expect_contains":[]`: false} {
+	for extra, ok := range map[string]bool{
+		"": true, `,"expect_contains":null`: true, `,"expect_contains":[]`: false,
+		`,"question":null`: true, `,"question":""`: false, `,"needle":""`: false, `,"tool_result":""`: false,
+	} {
 		data := strings.Replace(baseTrialJSON, `"cases": [`, `"cases": [`+structured+extra+`},`, 1)
 		if data == baseTrialJSON {
 			t.Fatal("the base trial has no case list")
 		}
-		if _, err := DecodeTrial([]byte(data)); (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "expect_contains does not apply") {
+		if _, err := DecodeTrial([]byte(data)); (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "does not apply to check structured") {
 			t.Errorf("%q: %v", extra, err)
 		}
 	}

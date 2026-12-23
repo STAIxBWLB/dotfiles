@@ -210,35 +210,92 @@ func TestToolIdentityWinsOverTokenOverflow(t *testing.T) {
 }
 
 func TestModelNames(t *testing.T) {
-	for body, want := range map[string]string{
+	check := func(stream bool, table map[string]string) {
+		for body, want := range table {
+			if got := strings.Join(modelNames(nil, divide([]byte(body), stream)), " "); got != want {
+				t.Errorf("stream %v, %q: names %q, want %q", stream, body, got, want)
+			}
+		}
+	}
+	whole := map[string]string{ // one JSON value, whatever was requested
 		`{"model":"a","x":1e400,"MODEL":"b"}`:                          "a b",
 		`{"model":"a","meta":{"model":"nested"},"list":["model","x"]}`: "a",
 		`{"model":"a","x":1e400,"meta":{"model":"nested"}}`:            "a",
-		`{"model":"a"} {"model":"b"}`:                                  "a b",
 		`{"model":"a","text":"\"model\":\"quoted\""}`:                  "a",
-		`{"a":oops,"model":"b"}`:                                       "b",
-		`{"a":[{,"model":"b"}`:                                         "b",
-		`{"model":"a" "model":"b"}`:                                    "a b",
-		"{\"model\":\"b\nb\"}":                                         "\"b\nb\"",
-		`{"model":"a","meta":{"model":"nested"},"cut":"off`:            "a",
-		`{"model":"cut o`:                                              "",
+		`{"m\u006fdel":"b"}`:                                           "b",
 		"\ufeff{\"model\":\"b\"}":                                      "b",
-		"data: {\"model\":\ndata: \"b\"}\n\n":                          "b",
-		"data: {\"model\":\"a\"}\ndata: {\"model\":\"b\"}\n":           "a b",
-		"data: {\"model\":\"a\"}\rdata: {\"model\":\"b\"}\r":           "a b",
-		"data: {oops\n\n: note\nevent: x\ndata: {\"model\":\"b\"}":     "b",
-		": note\r\rdata: {\"model\":\"b\"}\r\rdata: [DONE]\r\r":        "b",
-		": note\r\n\r\ndata: {\"model\":\r\ndata: \"b\"}\r\n":          "b",
-		"oops\n{\"model\":\"b\"}\n":                                    "b",
+		"\n{\"model\":\n\"b\"}\n":                                      "b",
 		`[{"model":"nested"}]`:                                         "",
 		"":                                                             "",
-	} {
-		if got := strings.Join(modelNames(nil, []byte(body)), " "); got != want {
-			t.Errorf("%q: names %q, want %q", body, got, want)
+	}
+	check(false, whole)
+	check(true, whole)
+	check(false, map[string]string{
+		`{"model":"a"} {"model":"b"}`:                        "a b",
+		`{"a":oops,"model":"b"}`:                             "b",
+		`{"a":[{,"model":"b"}`:                               "b",
+		`{"model":"a" "model":"b"}`:                          "a b",
+		"{\"model\":\"b\nb\"}":                               "\"b\nb\"",
+		`{"model":"a","meta":{"model":"nested"},"cut":"off`:  "a",
+		`{"m\u006fdel":"a","cut":"off`:                       "a",
+		`{"model":"cut o`:                                    "",
+		"data: {\"model\":\"a\"}\n\ndata: {\"model\":\"b\"}": "a b",
+	})
+	// The second name is split over two data lines.
+	const events = "data: {\"model\":\"a\"}\n\ndata: {\"model\":\ndata: \"b\",\"choices\":[]}\n\n"
+	streams := map[string]string{
+		events:                            "a b",
+		strings.TrimSpace(events)[:60]:    "a b",
+		"data: {\"m\\u006fdel\":\"b\"}\n": "b",
+		"data: {\"model\":\"a\"}\rdata: {\"model\":\"b\"}\r":       "a b",
+		"data: {oops\n\n: note\nevent: x\ndata: {\"model\":\"b\"}": "b",
+		": note\r\rdata: {\"model\":\"b\"}\r\rdata: [DONE]\r\r":    "b",
+		": note\r\n\r\ndata: {\"model\":\r\ndata: \"b\"}\r\n":      "b",
+		"oops\n{\"model\":\"b\"}\n":                                "b",
+		`{"model":"a","cut":"off`:                                  "a",
+		`{"error":{"model":"b"},"cut":"off`:                        "b",
+	}
+	for _, line := range []string{"{}", "[", "[]", "{", `{"x":`, `"x"`, "1", "null", "oops", "\ufeff", " ", ": note", "data: {}", "data: [DONE]"} {
+		streams[line+"\n"+events] = "a b"
+		streams[line+"\n\n"+events] = "a b"
+	}
+	check(true, streams)
+	if got := modelNames([]string{"h", "", "h"}, divide([]byte(`{"model":"b"}`), false)); !slices.Equal(got, []string{"h", "b"}) {
+		t.Errorf("with headers: %q", got)
+	}
+}
+
+// The parser and the name collector see the same events.
+func TestTextBeforeEventsHidesNoModel(t *testing.T) {
+	const reply = "data: {\"model\":\"served-model\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n" +
+		"data: {\"model\":\ndata: \"NAME\",\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	two := streamCaseJSON + "," + strings.Replace(streamCaseJSON, "s1", "last", 1)
+	for _, line := range []string{"", "{}\n", "[\n", "[]\n\n", "\ufeff"} {
+		for name, sent := range map[string]int{"served-model": 2, "other": 1} {
+			script := &scripted{status: 200, body: line + strings.Replace(reply, "NAME", name, 1), end: io.EOF}
+			c, _ := runScript(t, script, two, "s1")
+			if (c.Status == "pass") != (sent == 2) || (c.FailureType == "served-not-accepted") != (sent == 1) || script.sent != sent {
+				t.Errorf("%q, %s: sent %d, case = %+v", line, name, script.sent, c)
+			}
 		}
 	}
-	if got := modelNames([]string{"h", "", "h"}, []byte(`{"model":"b"}`)); !slices.Equal(got, []string{"h", "b"}) {
-		t.Errorf("with headers: %q", got)
+}
+
+func TestNothingIsAnsweredAfterTheFinishReason(t *testing.T) {
+	for after, ok := range map[string]bool{
+		`{"choices":[],"usage":{"prompt_tokens":1}}`:                      true,
+		`{"choices":[{"delta":{}}]}`:                                      true,
+		`{"choices":[{"delta":{"content":"","tool_calls":[{}]}}]}`:        true,
+		`{"choices":[{"delta":{"content":"hi"}}]}`:                        false,
+		`{"choices":[{"delta":{"reasoning_content":"hm"}}]}`:              false,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}`:            false,
+		`{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`: false,
+	} {
+		body := streamReply(`{"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`, after)
+		c, _ := runScript(t, &scripted{status: 200, body: body, end: io.EOF}, streamCaseJSON, "s1")
+		if (c.Status == "pass") != ok || !ok && c.FailureType != "invalid-reply" {
+			t.Errorf("%s: case = %+v", after, c)
+		}
 	}
 }
 
