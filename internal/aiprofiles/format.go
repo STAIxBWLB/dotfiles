@@ -453,15 +453,19 @@ func scanEvidence(id string, list []Evidence) error {
 // only the profile and field. This catches common mistakes; it is not a
 // proof that a file is free of secrets.
 func scanText(id, field string, values ...string) error {
+	label := "field " + field
+	if id != "" {
+		label = "profile " + id + " " + label
+	}
 	for _, value := range values {
 		if value == "" {
 			continue
 		}
 		if looksLikeCredential(value) {
-			return fmt.Errorf("profile %s field %s looks like a credential. Remove it and retry", id, field)
+			return fmt.Errorf("%s looks like a credential. Remove it and retry", label)
 		}
 		if textHoldsBadURL(value) {
-			return fmt.Errorf("profile %s field %s holds a URL with user information or a query. Remove it and retry", id, field)
+			return fmt.Errorf("%s holds a URL with user information or a query. Remove it and retry", label)
 		}
 	}
 	return nil
@@ -626,12 +630,7 @@ func (p *Profile) normalize() {
 		}
 	}
 	p.Aliases = nonempty(p.Aliases)
-	if p.Variant != nil {
-		p.Variant.Devices = nonempty(p.Variant.Devices)
-		if reflect.ValueOf(*p.Variant).IsZero() {
-			p.Variant = nil
-		}
-	}
+	p.Variant = NormalizeVariant(p.Variant)
 	if d := p.Declared; d != nil {
 		d.InputModalities = nonempty(d.InputModalities)
 		d.OutputModalities = nonempty(d.OutputModalities)
@@ -645,10 +644,13 @@ func (p *Profile) normalize() {
 	}
 }
 
-func contentDigest(p Profile) (string, error) {
+func contentDigest(p Profile) (string, error) { return ProfileDigest(p) }
+
+// ProfileDigest identifies profile content independently of import history.
+func ProfileDigest(p Profile) (string, error) {
 	c := p
 	c.Provenance = nil
-	data, err := json.Marshal(c)
+	data, err := aieval.CanonicalJSON(c, false)
 	if err != nil {
 		return "", err
 	}
@@ -657,4 +659,27 @@ func contentDigest(p Profile) (string, error) {
 
 func sortProfiles(ps []Profile) {
 	slices.SortFunc(ps, func(a, b Profile) int { return strings.Compare(a.ID, b.ID) })
+}
+
+// ValidID, ValidChecksum and ValidTask share the profile vocabulary with decision records.
+func ValidID(id string) bool          { return validID.MatchString(id) }
+func ValidChecksum(value string) bool { return validChecksum.MatchString(value) }
+func ValidTask(task string) bool      { return slices.Contains(tasks, task) }
+
+// CheckText applies the profile disclosure rules without echoing the value.
+func CheckText(field string, values ...string) error {
+	return scanText("", field, values...)
+}
+
+func (v Variant) Validate() error { return v.validate("reference") }
+
+// NormalizeVariant removes absent devices and an empty variant in both formats.
+func NormalizeVariant(v *Variant) *Variant {
+	if v != nil {
+		v.Devices = nonempty(v.Devices)
+		if reflect.ValueOf(*v).IsZero() {
+			return nil
+		}
+	}
+	return v
 }

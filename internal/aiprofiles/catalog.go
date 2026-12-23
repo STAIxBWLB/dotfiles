@@ -512,3 +512,18 @@ func ReportWithEvidenceFrom(reported []ReportedProfile, checksums map[string]str
 	}
 	return out
 }
+
+// StateDir checks the shared AI state path without creating it on reads.
+func (c Catalog) StateDir(create bool) (string, error) {
+	if err := c.checkHome(); err != nil {
+		return "", err
+	}
+	if create {
+		return c.dir, c.makePrivateDir(c.dir)
+	}
+	err := c.checkDir(c.dir)
+	if os.IsNotExist(err) {
+		err = nil
+	}
+	return c.dir, err
+}

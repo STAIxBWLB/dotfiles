@@ -37,12 +37,7 @@ func storedDecisionFixture(t *testing.T) (string, string) {
 	}
 	store.Records[0]["recorded_at"] = "2026-01-04T00:00:00Z"
 	// Only freeze the local timestamp. The decision checksum must remain valid.
-	var doc map[string]any
-	if err = json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	doc["records"] = store.Records
-	data, err = json.Marshal(doc)
+	data, err = json.Marshal(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,5 +67,46 @@ func TestDecisionText(t *testing.T) {
 		if name == "decisions-list" && strings.Contains(out, "local variant") {
 			t.Fatal("list printed reason")
 		}
+	}
+}
+
+func TestDecisionRefusalRedactsInput(t *testing.T) {
+	home, file := decisionFixture(t)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-" + strings.Repeat("a", 20)
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	writeCLITestFile(t, bad, strings.Replace(string(data), "Use the local variant for coding.", secret, 1))
+	for _, args := range [][]string{{"select", bad}, {"select", bad, "--json"}, {"decisions", "show", secret}} {
+		out, stderr, err := runDotForTest(append([]string{"--home", home, "ai", "eval"}, args...)...)
+		if err == nil || strings.Contains(out+stderr+err.Error(), secret) {
+			t.Fatal("unsafe refusal")
+		}
+	}
+}
+
+func TestDecisionReadOnlyCommands(t *testing.T) {
+	home, file := storedDecisionFixture(t)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := filepath.Join(home, ".local/share/dotfiles/ai/decisions.json")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"select", file, "--dry-run", "--json"}, {"decisions", "list", "--json"}, {"decisions", "show", "coding-v1", "--json"}} {
+		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "eval"}, args...)...)
+		if err != nil || !json.Valid([]byte(out)) {
+			t.Fatal(err, out)
+		}
+		if args[1] == "list" && strings.Contains(out, "reason") {
+			t.Fatal("list exposed a reason")
+		}
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("unexpected write")
 	}
 }

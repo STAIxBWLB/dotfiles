@@ -45,6 +45,7 @@ func newAIEvalCmd() *cobra.Command {
 	}
 	compare.Flags().Bool("json", false, "emit a dot.ai.eval.compare/v1 JSON report")
 	group.AddCommand(importCmd, show, export, compare)
+	addDecisionCommands(group)
 	return group
 }
 
