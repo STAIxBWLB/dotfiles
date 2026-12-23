@@ -331,6 +331,28 @@ func TestKeyInCallIDIsInvalidBeforeTheCheck(t *testing.T) {
 	}
 }
 
+// After a syntax error only a field written literally as "model" counts.
+func TestModelAfterSyntaxErrorCountsWhenLiteral(t *testing.T) {
+	two := textCaseJSON + "," + strings.Replace(textCaseJSON, "x1", "last", 1)
+	for field, want := range map[string]struct {
+		failure string
+		sent    int32
+	}{`"model"`: {"served-not-accepted", 1}, `"MODEL"`: {"served-not-accepted", 1}, `"m\u006fdel"`: {"http-503", 2}} {
+		var sent atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			sent.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":oops,"deep":{`+field+`:"other"}}`)
+		}))
+		home := t.TempDir()
+		_ = runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-after", two, "")), RunOptions{})
+		srv.Close()
+		if c := storedCase(t, home, "run-after", "x1"); c.FailureType != want.failure || sent.Load() != want.sent {
+			t.Errorf("%s: sent %d, x1 = %+v", field, sent.Load(), c)
+		}
+	}
+}
+
 func TestJournalFailureStopsBeforeTheFollowUp(t *testing.T) {
 	home := t.TempDir()
 	journal := NewStore(home).journalPath("run-follow")

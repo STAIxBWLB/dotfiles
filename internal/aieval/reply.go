@@ -194,8 +194,8 @@ func modelNames(headers []string, data []byte) []string {
 
 // jsonModelNames reads the model fields at the top level of an object, token
 // by token: a struct would keep only the last of two fields. After a syntax
-// error the nesting is not known, so from there a model field counts at any
-// depth.
+// error the structure is not known, so from there a field counts at any depth
+// when it is written literally as "model".
 func jsonModelNames(data []byte, add func(string)) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber() // A number outside float64 must not end the scan.
