@@ -952,7 +952,12 @@ resolved gateway URL no longer matches. `dot ai eval run PLAN-FILE` without
 `--send` previews what would be sent and exits 0; only `run --send` makes
 requests, to `POST <base>/chat/completions`, and stores the finished run as
 an accepted run. Cold trials keep every request's first line unique, so no
-two requests share a prompt prefix. A key named by `key_env` is read from
+two requests share a prompt prefix. Every model name a reply reports must be
+in `accept_served`, also in an HTTP error or a reply that was cut off, and a
+complete 2xx reply must report one. Otherwise the trial stops and its
+remaining cases are `missing`. An HTTP error or a cut-off reply without a
+name is an `error` of that case only. A case that an interrupt or the total
+timeout cuts short has no result, and the command exits 1. A key named by `key_env` is read from
 the environment at send time and goes only into the `Authorization` header;
 it is never written to the plan, journal, store, or output. `dot ai eval
 status` lists in-flight and interrupted runs from their journals; an

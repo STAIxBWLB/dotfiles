@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // PlanSchema is the exchange format for a reviewed plan. A plan binds a
@@ -121,8 +124,39 @@ func DecodePlan(data []byte) (Plan, error) {
 	if err := plan.Trial.validate(); err != nil {
 		return plan, err
 	}
-	return plan, nil
+	return plan, plan.checkTrial()
 }
+
+// checkTrial refuses a plan whose outer fields do not follow from its trial.
+// The checksum only shows that the file is whole: anyone can compute it again
+// for a file that sends the key to another address than the trial names.
+func (p Plan) checkTrial() error {
+	want := ResolvedTrial{Trial: p.Trial, Route: "direct", URL: p.Trial.Endpoint.URL}
+	if p.Trial.Endpoint.Gateway != "" {
+		// Only a new resolution can check the URL, which run does.
+		want.Route, want.Target, want.URL = "gateway", p.Trial.Endpoint.Gateway, p.URL
+	}
+	for _, field := range []struct {
+		name string
+		same bool
+	}{
+		{"route", p.Route == want.Route},
+		{"gateway", p.Gateway == want.Target},
+		{"url", p.URL == want.URL && config.ValidateGatewayEndpointURL(p.URL) == nil},
+		{"key_env", p.KeyEnv == p.Trial.Endpoint.KeyEnv},
+		{"allow_http", p.AllowHTTP == p.Trial.Endpoint.AllowHTTP},
+		{"requests", p.Requests == want.Requests()},
+		{"token_budget", p.TokenBudget == want.TokenBudget()},
+		{"random_prefix_token", validToken.MatchString(p.RandomToken)},
+	} {
+		if !field.same {
+			return fmt.Errorf("plan field %s does not match its trial. Run dot ai eval plan again", field.name)
+		}
+	}
+	return nil
+}
+
+var validToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // WritePlan writes the plan exclusively with owner-only permissions. An
 // existing file is refused: a plan is reviewed before it runs, and a

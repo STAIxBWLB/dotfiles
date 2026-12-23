@@ -104,7 +104,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 		plan.Trial.ID, plan.Requests, plan.TokenBudget, plan.Checksum); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "  route %s url %s model %s harness %s\n", plan.Route, plan.URL, plan.Trial.Model, plan.Harness); err != nil {
+	if _, err := fmt.Fprintf(w, "  route %s url %s model %s harness %s\n", plan.Route, evalCell(plan.URL), evalCell(plan.Trial.Model), plan.Harness); err != nil {
 		return err
 	}
 	if plan.KeyEnv != "" {
@@ -155,11 +155,10 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if !send {
-		asJSON, _ := cmd.Flags().GetBool("json")
 		if err := aieval.CheckPlanEligible(home, plan, runOptions(cmd)); err != nil {
 			return err
 		}
-		return aieval.Preview(plan, cmd.OutOrStdout(), asJSON)
+		return aieval.Preview(plan, runOptions(cmd))
 	}
 	return aieval.RunPlan(cmd.Context(), home, plan, runOptions(cmd))
 }
@@ -172,6 +171,7 @@ func runOptions(cmd *cobra.Command) aieval.RunOptions {
 		JSON:        asJSON,
 		Out:         cmd.OutOrStdout(),
 		Version:     harnessVersion(cmd),
+		Show:        evalCell,
 	}
 	// Re-resolve the gateway name at run time so a moved URL refuses.
 	opts.Resolve = func(name string) (string, error) {

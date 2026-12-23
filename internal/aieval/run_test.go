@@ -318,7 +318,7 @@ func TestRunFailureTypes(t *testing.T) {
 	t.Run("invalid reply", func(t *testing.T) {
 		home := t.TempDir()
 		srv := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) {
-			return 200, nil, `{"choices":[]}`
+			return 200, nil, `{"model":"served-model","choices":[]}`
 		}})
 		defer srv.Close()
 		cases := `{"id":"i1","kind": "service", "check": "text", "category":"text","prompt":"p","expect_contains":["x"]}`
@@ -368,10 +368,7 @@ func TestRunFailureTypes(t *testing.T) {
 			url:     srv.URL + "/v1",
 			started: time.Now().UTC(),
 		}
-		out, err := ex.request(context.Background(), chatRequest{Model: "served-model"}, false)
-		if err != nil {
-			t.Fatalf("request: %v", err)
-		}
+		out := ex.request(context.Background(), chatRequest{Model: "served-model"}, false)
 		if out.status != "error" || out.failureType != "timeout" {
 			t.Fatalf("out = %+v", out)
 		}

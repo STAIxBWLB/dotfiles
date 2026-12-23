@@ -97,23 +97,25 @@ func TestUnacceptedModelStopsTrialInEveryReplyForm(t *testing.T) {
 	const good = `{"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`
 	const other = `{"model":"other","choices":[{"delta":{"content":"hi"}}]}`
 	for name, tc := range map[string]struct{ first, body string }{
-		"stream, other first":      {streamCaseJSON, streamReply(other, good)},
-		"stream, other last":       {streamCaseJSON, streamReply(good, other)},
-		"stream, then cut":         {streamCaseJSON, "data: " + other + "\n\n"},
-		"stream, then broken":      {streamCaseJSON, streamReply(other, `{`)},
-		"stream, then too large":   {streamCaseJSON, "data: " + other + "\n\n" + strings.Repeat("x", maxReplyBytes)},
-		"stream, bad usage":        {streamCaseJSON, streamReply(other, withUsage(good, `{"prompt_tokens":-1}`))},
-		"stream, name after break": {streamCaseJSON, streamReply(good, `{`, other)},
-		"stream, cut in the event": {streamCaseJSON, `data: {"model":"other","choices":[{"del`},
-		"stream, two names":        {streamCaseJSON, streamReply(`{"model":"other","model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`)},
-		"stream, plain reply":      {streamCaseJSON, "{\n  \"model\":\n  \"other\"\n}"},
-		"reply with two names":     {textCaseJSON, `{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"Model":"served-model"}`},
-		"reply cut":                {textCaseJSON, `{"model":"other","choices":[{"mess`},
-		"reply too large":          {textCaseJSON, `{"model":"other","choices":[{"message":{"content":"` + strings.Repeat("x", maxReplyBytes) + `"}}]}`},
-		"reply without a choice":   {textCaseJSON, `{"model":"other","choices":[]}`},
-		"reply with bad usage":     {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":-1}`)},
-		"tool, first reply":        {toolCaseJSON, `{"model":"other","choices":[]}`},
-		"reply with broken usage":  {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":1.5}`)},
+		"stream, other first":       {streamCaseJSON, streamReply(other, good)},
+		"stream, other last":        {streamCaseJSON, streamReply(good, other)},
+		"stream, then cut":          {streamCaseJSON, "data: " + other + "\n\n"},
+		"stream, then broken":       {streamCaseJSON, streamReply(other, `{`)},
+		"stream, then too large":    {streamCaseJSON, "data: " + other + "\n\n" + strings.Repeat("x", maxReplyBytes)},
+		"stream, bad usage":         {streamCaseJSON, streamReply(other, withUsage(good, `{"prompt_tokens":-1}`))},
+		"stream, name after break":  {streamCaseJSON, streamReply(good, `{`, other)},
+		"stream, cut in the event":  {streamCaseJSON, `data: {"model":"other","choices":[{"del`},
+		"stream, two names":         {streamCaseJSON, streamReply(`{"model":"other","model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`)},
+		"stream, plain reply":       {streamCaseJSON, "{\n  \"model\":\n  \"other\"\n}"},
+		"reply with two names":      {textCaseJSON, `{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"Model":"served-model"}`},
+		"stream, large number":      {streamCaseJSON, streamReply(`{"model":"served-model","x":1e400,"model":"other","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`)},
+		"reply with a large number": {textCaseJSON, `{"model":"served-model","x":1e400,"model":"other","choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}`},
+		"reply cut":                 {textCaseJSON, `{"model":"other","choices":[{"mess`},
+		"reply too large":           {textCaseJSON, `{"model":"other","choices":[{"message":{"content":"` + strings.Repeat("x", maxReplyBytes) + `"}}]}`},
+		"reply without a choice":    {textCaseJSON, `{"model":"other","choices":[]}`},
+		"reply with bad usage":      {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":-1}`)},
+		"tool, first reply":         {toolCaseJSON, `{"model":"other","choices":[]}`},
+		"reply with broken usage":   {textCaseJSON, withUsage(chatReplyJSON("other", "ok", "stop", -1, -1), `{"prompt_tokens":1.5}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -614,6 +616,166 @@ func TestTotalTimeoutInAnErrorBody(t *testing.T) {
 	}
 	if c := storedCase(t, home, "run-stall", "x1"); c.Status != "missing" || c.FailureType != "" {
 		t.Fatalf("x1 = %+v", c)
+	}
+}
+
+// A malformed event has arrived, and then the last stream stalls.
+func TestTotalTimeoutAfterABrokenEvent(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "data: {\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	trial := trialFor(t, srv.URL, "run-stall", streamCaseJSON, "")
+	trial.TotalTimeoutSecs = ptrInt64(1)
+	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("a trial cut by its total timeout must fail: %v", err)
+	}
+	if c := storedCase(t, home, "run-stall", "s1"); c.Status != "missing" || c.FailureType != "" {
+		t.Fatalf("s1 = %+v", c)
+	}
+}
+
+func TestStreamAnswersAreNotCombined(t *testing.T) {
+	part := func(index, text, finish string) string {
+		return `{"index":` + index + `,"delta":{"content":"` + text + `"},"finish_reason":"` + finish + `"}`
+	}
+	event := func(parts ...string) string {
+		return `{"model":"served-model","choices":[` + strings.Join(parts, ",") + `]}`
+	}
+	for name, tc := range map[string]struct{ body, status, failure string }{
+		"separate events": {streamReply(event(part("0", "h", "")), event(part("1", "i", "stop"))), "error", "invalid-reply"},
+		"one event":       {streamReply(event(part("0", "h", ""), part("1", "i", "stop"))), "error", "invalid-reply"},
+		"one answer":      {streamReply(event(part("1", "h", "")), event(), event(part("1", "i", "stop"))), "pass", ""},
+	} {
+		home := t.TempDir()
+		_, url := replies(t, tc.body)
+		if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-two", streamCaseJSON, "")), RunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if c := storedCase(t, home, "run-two", "s1"); c.Status != tc.status || c.FailureType != tc.failure {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+// A valid reply without the expected text is a failed check, not an error.
+func TestMissingTextFailsStreamAndRetrieval(t *testing.T) {
+	for id, tc := range map[string]struct{ cases, body string }{
+		"s1": {streamCaseJSON, streamReply(`{"model":"served-model","choices":[{"delta":{"content":"bye"},"finish_reason":"stop"}]}`)},
+		"r1": {`{"id":"r1","kind":"service","check":"retrieval","category":"retrieval","question":"q","needle":"N","filler_words":5,"depth_percent":50,"expect_contains":["N"]}`,
+			chatReplyJSON("served-model", "bye", "stop", -1, -1)},
+	} {
+		home := t.TempDir()
+		_, url := replies(t, tc.body)
+		if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-fail", tc.cases, "")), RunOptions{}); err != nil {
+			t.Fatalf("a failed check is a result: %v", err)
+		}
+		if c := storedCase(t, home, "run-fail", id); c.Status != "fail" || c.FailureType != "" {
+			t.Errorf("%s = %+v", id, c)
+		}
+	}
+}
+
+// The checksum of a changed plan can be computed again, so the outer fields
+// must follow from the trial.
+func TestPlanMustMatchItsTrial(t *testing.T) {
+	direct := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-x", textCaseJSON, `,"key_env":"EVAL_KEY"`))
+	gateway := gatewayPlan(t, "http://127.0.0.1:9", "run-x", textCaseJSON, "a")
+	for name, tc := range map[string]struct {
+		plan   Plan
+		change func(*Plan)
+		field  string // refused for this field, or accepted
+	}{
+		"direct":             {direct, func(*Plan) {}, ""},
+		"gateway":            {gateway, func(*Plan) {}, ""},
+		"other url":          {direct, func(p *Plan) { p.URL = "http://192.0.2.1/v1" }, "url"},
+		"gateway as direct":  {gateway, func(p *Plan) { p.Route = "direct" }, "route"},
+		"gateway not named":  {gateway, func(p *Plan) { p.Gateway = "" }, "gateway"},
+		"gateway url broken": {gateway, func(p *Plan) { p.URL = "http://user:pw@127.0.0.1/v1" }, "url"},
+		"direct as gateway":  {direct, func(p *Plan) { p.Route, p.Gateway = "gateway", "gw" }, ""},
+		"other key":          {direct, func(p *Plan) { p.KeyEnv = "OTHER_KEY" }, "key_env"},
+		"plain HTTP":         {direct, func(p *Plan) { p.AllowHTTP = true }, "allow_http"},
+		"requests":           {direct, func(p *Plan) { p.Requests = 0 }, "requests"},
+		"budget":             {direct, func(p *Plan) { p.TokenBudget = 1 }, "token_budget"},
+		"token":              {direct, func(p *Plan) { p.RandomToken = "" }, "random_prefix_token"},
+	} {
+		plan := tc.plan
+		tc.change(&plan)
+		sum, err := plan.checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.Checksum = sum
+		data, err := json.Marshal(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := DecodePlan(data)
+		runErr := CheckPlanEligible(t.TempDir(), plan, RunOptions{Version: "dev"})
+		wantOK := name == "direct" || name == "gateway"
+		for _, err := range []error{readErr, runErr} {
+			if (err == nil) != wantOK || err != nil && !strings.Contains(err.Error(), "plan field "+tc.field) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
+func TestPlanMismatchNamesTheFirstField(t *testing.T) {
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-x", textCaseJSON, ""))
+	plan.URL, plan.KeyEnv, plan.Requests = "http://192.0.2.1/v1", "OTHER_KEY", 0
+	for range 20 {
+		if err := plan.checkTrial(); err == nil || !strings.Contains(err.Error(), "plan field url ") {
+			t.Fatalf("error = %v", err)
+		}
+	}
+}
+
+func TestCloseKeepsTheSourceAndCountsResults(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-src", textCaseJSON, ""))
+	plan.ProvenanceName, plan.SourceDigest = "first.json", strings.Repeat("a", 64)
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ex := &executor{client: srv.Client(), url: srv.URL + "/v1", plan: plan, started: time.Now().UTC(), cachedCases: map[string]bool{}}
+	// The import fails, so the journal stays with the cancelled case in it.
+	broken := plan
+	broken.SourceDigest = "not a digest"
+	if stored, err := store.runTrial(ctx, broken, ex); stored || err == nil {
+		t.Fatalf("the store must refuse a bad digest: %v, %v", stored, err)
+	}
+	entries, err := store.Status("run-src")
+	if err != nil || len(entries) != 1 || entries[0].Finished != 0 || entries[0].Total != 1 {
+		t.Fatalf("a cancelled case is not finished: %+v, %v", entries, err)
+	}
+	// Give the journal its real source, as a normal run writes it.
+	data, err := store.readJournal("run-src")
+	var state journalState
+	if err != nil || json.Unmarshal(data, &state) != nil || state.SourceName != "first.json" {
+		t.Fatalf("journal = %s, %v", data, err)
+	}
+	state.SourceDigest = plan.SourceDigest
+	if err := store.writeJournal(state); err != nil {
+		t.Fatal(err)
+	}
+	renamed := plan
+	renamed.ProvenanceName, renamed.SourceDigest = "copy.json", strings.Repeat("b", 64)
+	if err := store.CloseRun(renamed); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.Show("run-src", false)
+	if err != nil || runs[0].Provenance.SourceName != "first.json" || runs[0].Provenance.SourceSHA256 != plan.SourceDigest {
+		t.Fatalf("provenance = %+v, %v", runs, err)
 	}
 }
 

@@ -296,3 +296,32 @@ func TestAIEvalCloseJSONAndText(t *testing.T) {
 	}
 	_ = store
 }
+
+// A trial file must not steer the terminal while its plan is reviewed.
+func TestAIEvalPlanTextIsTerminalSafe(t *testing.T) {
+	home, root := goldenEvalTrialFixture(t)
+	const model = "golden/model\r\x1b[2Kurl https://good.example"
+	quoted, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, root, strings.Replace(goldenTrialJSON, `"model": "golden/model"`, `"model": `+string(quoted), 1))
+	planText, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewText, _, err := runDotForTest("--home", home, "ai", "eval", "run", root+"-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"plan": planText, "preview": previewText} {
+		if strings.ContainsAny(out, "\r\x1b") || !strings.Contains(out, "[shown altered]") || !strings.Contains(out, "http://127.0.0.1:9/v1") {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "eval", "run", root+"-plan.json", "--json")
+	var summary aieval.PlanSummary
+	if err != nil || json.Unmarshal([]byte(out), &summary) != nil || summary.Model != model {
+		t.Errorf("JSON must keep the exact model: %v %q", err, out)
+	}
+}

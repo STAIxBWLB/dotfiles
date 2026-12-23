@@ -28,6 +28,9 @@ type journalState struct {
 	KeepPrivate bool      `json:"keep_private"`
 	Served      []string  `json:"served,omitempty"`
 	Plan        Plan      `json:"plan"`
+	// The plan file that started the run. Plan does not carry them.
+	SourceName   string `json:"source_name,omitempty"`
+	SourceDigest string `json:"source_sha256,omitempty"`
 }
 
 func (s Store) journalPath(id string) string {
@@ -133,16 +136,16 @@ func (s Store) refuseDuplicate(id string) error {
 
 // checkPlanGateway re-resolves the gateway name at run time through
 // the supplied resolver and refuses when the URL moved.
-func (s Store) checkPlanGateway(plan Plan, resolve func(name string) (string, error)) error {
-	if resolve == nil || plan.Route != "gateway" || plan.Gateway == "" {
+func (s Store) checkPlanGateway(plan Plan, opts RunOptions) error {
+	if opts.Resolve == nil || plan.Route != "gateway" || plan.Gateway == "" {
 		return nil
 	}
-	url, err := resolve(plan.Gateway)
+	url, err := opts.Resolve(plan.Gateway)
 	if err != nil {
 		return fmt.Errorf("gateway %s no longer resolves: %w", plan.Gateway, err)
 	}
 	if url != plan.URL {
-		return fmt.Errorf("gateway %s now resolves to %s, not the planned %s. Run dot ai eval plan again", plan.Gateway, url, plan.URL)
+		return fmt.Errorf("gateway %s now resolves to %s, not the planned %s. Run dot ai eval plan again", plan.Gateway, opts.show(url), opts.show(plan.URL))
 	}
 	return nil
 }
@@ -169,6 +172,9 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 		StartedAt:   ex.started,
 		KeepPrivate: ex.keepPrivate,
 		Plan:        plan,
+
+		SourceName:   plan.ProvenanceName,
+		SourceDigest: plan.SourceDigest,
 	}
 	if err := s.reserve(state); err != nil {
 		return false, err
@@ -181,17 +187,17 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 			continue
 		}
 		served := len(ex.servedModels)
-		result, identityBad := ex.executeCase(ctx, tc)
-		if ctx.Err() != nil && (result.FailureType == "timeout" || result.FailureType == "connection") {
-			// The interrupt or the total timeout cut this case short, so it
-			// has no result. A case that finished before keeps its own.
-			result = missingCase(tc)
+		result, end := ex.executeCase(ctx, tc)
+		if result.Status == "missing" {
 			ex.servedModels = ex.servedModels[:served]
 		}
-		stop = identityBad
+		ex.interrupted = ex.interrupted || end.interrupted
+		stop = end.stop
 		cases = append(cases, result)
 		state.Cases = append(state.Cases, result)
-		state.FinishedIDs = append(state.FinishedIDs, tc.ID)
+		if result.Status != "missing" {
+			state.FinishedIDs = append(state.FinishedIDs, tc.ID)
+		}
 		state.Served = append([]string(nil), ex.servedModels...)
 		if err := s.writeJournal(state); err != nil {
 			return false, err
@@ -440,6 +446,11 @@ func (s Store) CloseRun(plan Plan) error {
 	}
 	if state.Checksum != plan.Checksum {
 		return fmt.Errorf("the journal of run %s belongs to another plan file. Close it with the plan file that started it, which has checksum %s. A new plan cannot close it", id, state.Checksum)
+	}
+	// The run came from the file that started it, also when this one is a
+	// renamed or reformatted copy.
+	if state.SourceDigest != "" {
+		plan.ProvenanceName, plan.SourceDigest = state.SourceName, state.SourceDigest
 	}
 	byID := make(map[string]Case, len(state.Cases))
 	for _, c := range state.Cases {

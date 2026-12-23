@@ -1,0 +1,221 @@
+package aieval
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// scripted answers every request with one body. After the body the read ends
+// with end, or with the error of a context that cancel has just ended.
+type scripted struct {
+	status int
+	body   string
+	end    error
+	cancel context.CancelFunc
+	sent   int
+}
+
+func (s *scripted) RoundTrip(req *http.Request) (*http.Response, error) {
+	_, _ = io.Copy(io.Discard, req.Body)
+	s.sent++
+	body := &scriptedBody{Reader: strings.NewReader(s.body), script: s, ctx: req.Context()}
+	return &http.Response{StatusCode: s.status, Header: http.Header{}, Body: body, Request: req}, nil
+}
+
+type scriptedBody struct {
+	io.Reader
+	script *scripted
+	ctx    context.Context
+}
+
+func (b *scriptedBody) Close() error { return nil }
+
+func (b *scriptedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	if b.script.cancel != nil {
+		b.script.cancel()
+		<-b.ctx.Done()
+		return n, b.ctx.Err()
+	}
+	return n, b.script.end
+}
+
+// runScript runs a trial of the given cases against the script and returns the
+// stored first case.
+func runScript(t *testing.T, script *scripted, cases string, first string) (Case, error) {
+	t.Helper()
+	previous := http.DefaultTransport
+	http.DefaultTransport = script
+	defer func() { http.DefaultTransport = previous }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if script.cancel != nil {
+		script.cancel = cancel
+	}
+	home := t.TempDir()
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-reply", cases, ""))
+	err := RunPlan(ctx, home, plan, RunOptions{Version: "dev", Out: io.Discard})
+	return storedCase(t, home, "run-reply", first), err
+}
+
+// The contract of issue 707, part 3: every kind of reply, every kind of name
+// and every way a request can end.
+func TestReplyOutcomes(t *testing.T) {
+	const (
+		plain  = `{NAME"choices":[{"finish_reason":"stop","message":{"content":"ok hi"}}]}`
+		stream = `data: {NAME"choices":[{"delta":{"content":"ok hi"},"finish_reason":"stop"}]}` + "\n\n"
+	)
+	cut := errors.New("connection reset")
+	kinds := map[string]struct {
+		cases   string
+		status  int
+		body    string
+		held    string // the part that arrives before an interrupt
+		end     error
+		failure string // with an accepted name
+		noName  string
+	}{
+		"plain":      {textCaseJSON, 200, plain, plain, io.EOF, "", "served-unknown"},
+		"streamed":   {streamCaseJSON, 200, stream + "data: [DONE]\n\n", stream, io.EOF, "", "served-unknown"},
+		"HTTP error": {textCaseJSON, 503, `{NAME"error":"down"}`, `{NAME"err`, io.EOF, "http-503", "http-503"},
+		"cut off":    {textCaseJSON, 200, plain[:30], plain[:30], cut, "connection", "connection"},
+	}
+	names := map[string]string{"accepted": `"model":"served-model",`, "not accepted": `"model":"other",`, "no name": ""}
+	for kindName, kind := range kinds {
+		id := kind.cases[7:9]
+		for nameKind, name := range names {
+			for _, mode := range []string{"normal", "interrupted", "interrupted on the last case"} {
+				t.Run(kindName+"/"+nameKind+"/"+mode, func(t *testing.T) {
+					script := &scripted{status: kind.status, body: strings.Replace(kind.body, "NAME", name, 1), end: kind.end}
+					failure := map[string]string{"accepted": kind.failure, "no name": kind.noName, "not accepted": "served-not-accepted"}[nameKind]
+					status := map[bool]string{true: "pass", false: "error"}[failure == ""]
+					stops := strings.HasPrefix(failure, "served-")
+					if mode != "normal" {
+						script.body = strings.Replace(kind.held, "NAME", name, 1)
+						script.cancel = func() {}
+						stops = true
+						if nameKind != "not accepted" {
+							status, failure = "missing", ""
+						}
+					}
+					cases := kind.cases
+					if mode != "interrupted on the last case" {
+						cases += "," + strings.Replace(kind.cases, id, "last", 1)
+					}
+					c, err := runScript(t, script, cases, id)
+					if c.Status != status || c.FailureType != failure {
+						t.Errorf("case = %+v", c)
+					}
+					if (err != nil) != stops {
+						t.Errorf("run error = %v", err)
+					}
+					if want := map[bool]int{true: 1, false: 2}[stops]; script.sent != want {
+						t.Errorf("sent %d requests, want %d", script.sent, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestReplyOutcomeEdges(t *testing.T) {
+	const event = `data: {"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\n"
+	unnamed := strings.Replace(event, `"model":"served-model",`, "", 1)
+	big := strings.Repeat(" ", maxReplyBytes)
+	for name, tc := range map[string]struct {
+		cases   string
+		status  int
+		body    string
+		end     error
+		failure string
+	}{
+		"stream without end marker or name": {streamCaseJSON, 200, unnamed, io.EOF, "served-unknown"},
+		"stream without end marker":         {streamCaseJSON, 200, event, io.EOF, "invalid-reply"},
+		"stream open after the end marker":  {streamCaseJSON, 200, event + "data: [DONE]\n", errors.New("must not be read"), ""},
+		"name after the end marker":         {streamCaseJSON, 200, event + "data: [DONE]\n\ndata: {\"model\":\"other\"}\n\n", io.EOF, "served-not-accepted"},
+		"too large without a name":          {textCaseJSON, 200, big + "  ", io.EOF, "reply-too-large"},
+		"too large with another name":       {textCaseJSON, 200, `{"model":"other"}` + big, io.EOF, "served-not-accepted"},
+		"at the limit":                      {textCaseJSON, 200, big, io.EOF, "served-unknown"},
+		"malformed without a name":          {textCaseJSON, 200, "oops", io.EOF, "served-unknown"},
+		"empty":                             {textCaseJSON, 200, "", io.EOF, "served-unknown"},
+		"malformed with a name":             {textCaseJSON, 200, `{"model":"served-model",`, io.EOF, "invalid-reply"},
+		"negative count without a name":     {textCaseJSON, 200, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":-1}}`, io.EOF, "served-unknown"},
+		"request timeout inside a reply":    {textCaseJSON, 200, `{"model":"served-model",`, context.DeadlineExceeded, "timeout"},
+		"error body cut off":                {textCaseJSON, 503, `{"err`, io.ErrUnexpectedEOF, "http-503"},
+		"event stream to a plain request":   {textCaseJSON, 200, strings.Replace(event, "served-model", "other", 1), io.EOF, "served-not-accepted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := runScript(t, &scripted{status: tc.status, body: tc.body, end: tc.end}, tc.cases, tc.cases[7:9])
+			if c.FailureType != tc.failure || (c.Status == "pass") != (tc.failure == "") {
+				t.Errorf("case = %+v", c)
+			}
+		})
+	}
+}
+
+// A token total that is too large must not hide why the trial stopped.
+func TestToolIdentityWinsOverTokenOverflow(t *testing.T) {
+	const usage = `{"prompt_tokens":9223372036854775807}`
+	home := t.TempDir()
+	_, url := replies(t, withUsage(toolCallReplyJSON("served-model", "lookup", `{"q":"x"}`), usage),
+		withUsage(chatReplyJSON("other", "42", "stop", -1, -1), usage))
+	if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-sum", toolCaseJSON, "")), RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if c := storedCase(t, home, "run-sum", "t1"); c.FailureType != "served-not-accepted" || c.InputTokens != nil {
+		t.Fatalf("t1 = %+v", c)
+	}
+}
+
+func TestModelNames(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"model":"a","x":1e400,"MODEL":"b"}`:                          "a b",
+		`{"model":"a","meta":{"model":"nested"},"list":["model","x"]}`: "a",
+		`{"model":"a"} {"model":"b"}`:                                  "a b",
+		`{"model":"a","text":"\"model\":\"quoted\""}`:                  "a",
+		`{"a":oops,"model":"b"}`:                                       "b",
+		`{"a":[{,"model":"b"}`:                                         "b",
+		`{"model":"a" "model":"b"}`:                                    "a b",
+		"{\"model\":\"b\nb\"}":                                         "\"b\nb\"",
+		`{"model":"a","meta":{"model":"nested"},"cut":"off`:            "a",
+		`{"model":"cut o`:                                              "",
+		"\ufeff{\"model\":\"b\"}":                                      "b",
+		"data: {\"model\":\ndata: \"b\"}\n\n":                          "b",
+		"data: {\"model\":\"a\"}\ndata: {\"model\":\"b\"}\n":           "a b",
+		"data: {\"model\":\"a\"}\rdata: {\"model\":\"b\"}\r":           "a b",
+		"data: {oops\n\n: note\nevent: x\ndata: {\"model\":\"b\"}":     "b",
+		"oops\n{\"model\":\"b\"}\n":                                    "b",
+		`[{"model":"nested"}]`:                                         "",
+		"":                                                             "",
+	} {
+		if got := strings.Join(modelNames(nil, []byte(body)), " "); got != want {
+			t.Errorf("%q: names %q, want %q", body, got, want)
+		}
+	}
+	if got := modelNames([]string{"h", "", "h"}, []byte(`{"model":"b"}`)); !slices.Equal(got, []string{"h", "b"}) {
+		t.Errorf("with headers: %q", got)
+	}
+}
+
+func TestFirstOutputIsTheArrivalOfItsEvent(t *testing.T) {
+	raw := rawReply{arrived: []arrival{{10, 1}, {20, 2}, {30, 3}}}
+	for size, want := range map[int]decimal{5: 1, 10: 1, 11: 2, 30: 3} {
+		if got := raw.arrivalOf(size); got == nil || *got != want {
+			t.Errorf("%d bytes: %v, want %v", size, got, want)
+		}
+	}
+	var read rawReply
+	read.readRaw(context.Background(), strings.NewReader("data: [DONE]\n"), time.Now(), true)
+	if len(read.arrived) != 1 || read.err != nil {
+		t.Errorf("read = %+v", read)
+	}
+}

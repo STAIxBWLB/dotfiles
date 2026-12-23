@@ -7,13 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 )
 
 // executeCase runs one trial case. The second return value reports a
 // served-identity stop: the trial must not send further requests.
-func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, bool) {
+func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 	switch tc.Check {
 	case "text":
 		return e.runTextLike(ctx, tc, false)
@@ -26,7 +25,7 @@ func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, bool) {
 	case "retrieval":
 		return e.runRetrieval(ctx, tc)
 	}
-	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "invalid-reply"}, false
+	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "invalid-reply"}, caseEnd{}
 }
 
 func (e *executor) coldPrefix(caseID string, round int) string {
@@ -44,50 +43,23 @@ func (e *executor) baseRequest(tc TrialCase, stream bool) chatRequest {
 	}
 }
 
-// checkIdentity judges every model name a reply reported, also when the reply
-// failed in another way: a reply from another model must end the trial. It
-// keeps every name, so the run has a served model only when all replies agree.
-func (e *executor) checkIdentity(out *replyOutcome) {
-	for _, name := range out.models {
-		if !slices.Contains(e.plan.Trial.AcceptServed, name) {
-			out.status, out.failureType, out.stop = "error", "served-not-accepted", true
-			return
-		}
-	}
-	if len(out.models) == 0 && out.status != "error" {
-		out.status, out.failureType, out.stop = "error", "served-unknown", true
-		return
-	}
-	e.servedModels = append(e.servedModels, out.models...)
-}
-
-func (e *executor) runTextLike(ctx context.Context, tc TrialCase, stream bool) (Case, bool) {
-	out, err := e.request(ctx, e.baseRequest(tc, stream), stream)
-	if err != nil {
-		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
-	}
-	if out.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), out.stop
+func (e *executor) runTextLike(ctx context.Context, tc TrialCase, stream bool) (Case, caseEnd) {
+	out := e.request(ctx, e.baseRequest(tc, stream), stream)
+	if out.status != "" || out.interrupted {
+		return e.caseResult(tc, tc.Prompt, "", out)
 	}
 	if containsAll(out.content, tc.ExpectContains) {
 		out.status = "pass"
 	} else {
 		out.status = "fail"
 	}
-	c := e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out})
-	if e.keepPrivate {
-		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(out.content)}
-	}
-	return c, false
+	return e.caseResult(tc, tc.Prompt, out.content, out)
 }
 
-func (e *executor) runStructured(ctx context.Context, tc TrialCase) (Case, bool) {
-	out, err := e.request(ctx, e.baseRequest(tc, false), false)
-	if err != nil {
-		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
-	}
-	if out.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out}), out.stop
+func (e *executor) runStructured(ctx context.Context, tc TrialCase) (Case, caseEnd) {
+	out := e.request(ctx, e.baseRequest(tc, false), false)
+	if out.status != "" || out.interrupted {
+		return e.caseResult(tc, tc.Prompt, "", out)
 	}
 	trimmed := strings.TrimSpace(out.content)
 	if !json.Valid([]byte(trimmed)) {
@@ -97,38 +69,31 @@ func (e *executor) runStructured(ctx context.Context, tc TrialCase) (Case, bool)
 	} else {
 		out.status = "fail"
 	}
-	c := e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{out})
-	if e.keepPrivate {
-		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(out.content)}
-	}
-	return c, false
+	return e.caseResult(tc, tc.Prompt, out.content, out)
 }
 
-func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
+func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 	req := e.baseRequest(tc, false)
 	req.Tools = []toolSpec{{
 		Type:     "function",
 		Function: toolFunction{Name: tc.Tool.Name, Description: tc.Tool.Description, Parameters: canonicalRaw(tc.Tool.Parameters)},
 	}}
 	req.ToolChoice = map[string]any{"type": "function", "function": map[string]any{"name": tc.Tool.Name}}
-	first, err := e.request(ctx, req, false)
-	if err != nil {
-		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
-	}
-	if first.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), first.stop
+	first := e.request(ctx, req, false)
+	if first.status != "" || first.interrupted {
+		return e.caseResult(tc, tc.Prompt, "", first)
 	}
 	if len(first.toolCalls) != 1 || first.toolCalls[0].Function.Name != tc.Tool.Name ||
 		!jsonEqual(json.RawMessage(first.toolCalls[0].Function.Arguments), tc.ExpectArgs) {
 		first.status = "fail"
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
+		return e.caseResult(tc, tc.Prompt, "", first)
 	}
 	call := first.toolCalls[0]
 	if call.ID == "" || e.key != "" && strings.Contains(call.ID, e.key) {
 		// The follow-up needs the ID, and an echoed key must not go into a
 		// request body.
 		first.status, first.failureType = "error", "invalid-reply"
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first}), false
+		return e.caseResult(tc, tc.Prompt, "", first)
 	}
 	// Second request: dot plays the tool host and reports the result.
 	// The ID is the only part taken from the reply; the call itself is the
@@ -146,23 +111,16 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, bool) {
 		MaxTokens:       e.plan.Trial.MaxOutputTokens,
 		ReasoningEffort: e.plan.Trial.ReasoningEffort,
 	}
-	second, err := e.request(ctx, follow, false)
-	if err != nil {
-		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
-	}
-	if second.status == "error" {
-		return e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second}), second.stop
+	second := e.request(ctx, follow, false)
+	if second.status != "" || second.interrupted {
+		return e.caseResult(tc, tc.Prompt, "", first, second)
 	}
 	if containsAll(second.content, tc.ExpectContains) {
 		first.status, second.status = "pass", "pass"
 	} else {
 		first.status, second.status = "fail", "fail"
 	}
-	c := e.caseResult(tc, []string{tc.Prompt}, []replyOutcome{first, second})
-	if e.keepPrivate {
-		c.Private = &Private{Prompt: e.redact(tc.Prompt), Output: e.redact(second.content)}
-	}
-	return c, false
+	return e.caseResult(tc, tc.Prompt, second.content, first, second)
 }
 
 // canonicalRaw gives the form the plan checksum covers, so one checksum stands
@@ -205,7 +163,7 @@ func retrievalPrompt(tc TrialCase) string {
 	return strings.TrimSpace(b.String()) + "\n" + tc.Question
 }
 
-func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, bool) {
+func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 	prompt := retrievalPrompt(tc)
 	req := chatRequest{
 		Model:           e.plan.Trial.Model,
@@ -214,23 +172,16 @@ func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, bool) 
 		MaxTokens:       e.plan.Trial.MaxOutputTokens,
 		ReasoningEffort: e.plan.Trial.ReasoningEffort,
 	}
-	out, err := e.request(ctx, req, false)
-	if err != nil {
-		return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "error", FailureType: "connection"}, false
-	}
-	if out.status == "error" {
-		return e.caseResult(tc, []string{prompt}, []replyOutcome{out}), out.stop
+	out := e.request(ctx, req, false)
+	if out.status != "" || out.interrupted {
+		return e.caseResult(tc, prompt, "", out)
 	}
 	if containsAll(out.content, tc.ExpectContains) {
 		out.status = "pass"
 	} else {
 		out.status = "fail"
 	}
-	c := e.caseResult(tc, []string{prompt}, []replyOutcome{out})
-	if e.keepPrivate {
-		c.Private = &Private{Prompt: e.redact(prompt), Output: e.redact(out.content)}
-	}
-	return c, false
+	return e.caseResult(tc, prompt, out.content, out)
 }
 
 // runSummary prints a one-line outcome for a stored run after a run.

@@ -1,25 +1,20 @@
 package aieval
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"net/http"
 	"os"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
-
-const maxReplyBytes = 8 << 20
 
 const firstOutputDefinition = "first non-empty content, reasoning or tool-call fragment on a streamed reply"
 
@@ -33,6 +28,15 @@ type RunOptions struct {
 	// Resolve re-resolves a gateway name to its inference URL at run
 	// time; supplied by the CLI, which owns gateway config access.
 	Resolve func(name string) (string, error)
+	// Show makes text from the plan file safe for a terminal.
+	Show func(text string) string
+}
+
+func (o RunOptions) show(text string) string {
+	if o.Show == nil {
+		return strconv.Quote(text)
+	}
+	return o.Show(text)
 }
 
 type chatMessage struct {
@@ -97,6 +101,7 @@ type chatReply struct {
 
 type streamChunk struct {
 	Choices []struct {
+		Index        int    `json:"index"`
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
 			Role      string `json:"role"`
@@ -128,29 +133,6 @@ type chatReplyUsage struct {
 	} `json:"completion_tokens_details"`
 }
 
-// replyOutcome is one request's classified result.
-type replyOutcome struct {
-	status       string // pass, fail, or error
-	failureType  string
-	finishReason string
-	// models are the distinct served models the reply reported, in its body
-	// and, on a gateway route, in its X-Omniroute-Model headers.
-	models       []string
-	content      string
-	toolCalls    []toolCallOut
-	inputTokens  *int64
-	outputTokens *int64
-	reasoning    *int64
-	cached       *int64
-	firstOutput  *decimal
-	wallSeconds  decimal
-	// stop reports a served identity the trial does not accept, or none.
-	// The trial must send nothing more.
-	stop bool
-	// badUsage reports a negative token count.
-	badUsage bool
-}
-
 type executor struct {
 	client       *http.Client
 	url          string
@@ -164,6 +146,9 @@ type executor struct {
 	// cachedCases names the cases in which a reply reported cached tokens,
 	// also when the stored total is missing.
 	cachedCases map[string]bool
+	// interrupted reports that a request was stopped before its reply was
+	// complete.
+	interrupted bool
 }
 
 // CheckPlanEligible runs the read-only eligibility checks shared by
@@ -171,17 +156,20 @@ type executor struct {
 // rule, gateway resolution and stored/journaled run ID. It sends nothing
 // and does not read the key value.
 func CheckPlanEligible(home string, plan Plan, opts RunOptions) error {
+	if err := plan.checkTrial(); err != nil {
+		return err
+	}
 	store := NewStore(home)
 	if err := store.checkHome(); err != nil {
 		return err
 	}
 	if plan.Harness != opts.Version {
-		return fmt.Errorf("plan was made by harness %s but this dot is %s. Run dot ai eval plan again", plan.Harness, opts.Version)
+		return fmt.Errorf("plan was made by harness %s but this dot is %s. Run dot ai eval plan again", opts.show(plan.Harness), opts.Version)
 	}
 	if plan.KeyEnv != "" && !IsLoopback(plan.URL) && SchemeIsHTTP(plan.URL) && !plan.AllowHTTP {
 		return errors.New("plain HTTP to a non-loopback endpoint with a key requires allow_http. Set allow_http in the trial endpoint")
 	}
-	if err := store.checkPlanGateway(plan, opts.Resolve); err != nil {
+	if err := store.checkPlanGateway(plan, opts); err != nil {
 		return err
 	}
 	if err := store.refuseDuplicate(plan.Trial.ID); err != nil {
@@ -240,12 +228,16 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 	if summary.Counts["missing"] > 0 {
 		return errors.New("trial incomplete: some cases have no result. The run is stored; check dot ai eval show")
 	}
+	if ex.interrupted {
+		return errors.New("trial interrupted: a request was stopped before its reply was complete. The run is stored; check dot ai eval show")
+	}
 	return nil
 }
 
 // Preview prints what run --send would do, without making requests.
-func Preview(plan Plan, w io.Writer, asJSON bool) error {
-	if asJSON {
+func Preview(plan Plan, opts RunOptions) error {
+	w := opts.Out
+	if opts.JSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(PlanSummary{
@@ -264,293 +256,13 @@ func Preview(plan Plan, w io.Writer, asJSON bool) error {
 		})
 	}
 	if _, err := fmt.Fprintf(w, "dry run: %d requests, %d output tokens maximum, url %s, model %s\n",
-		plan.Requests, plan.TokenBudget, plan.URL, plan.Trial.Model); err != nil {
+		plan.Requests, plan.TokenBudget, opts.show(plan.URL), opts.show(plan.Trial.Model)); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan."); err != nil {
 		return err
 	}
 	return nil
-}
-
-func (e *executor) request(ctx context.Context, req chatRequest, stream bool) (replyOutcome, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return replyOutcome{}, errors.New("cannot encode the request")
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return replyOutcome{}, errors.New("cannot build the request")
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if e.key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+e.key)
-	}
-	start := time.Now()
-	resp, err := e.client.Do(httpReq)
-	out := replyOutcome{}
-	if err != nil {
-		out.wallSeconds = decimal(time.Since(start).Seconds())
-		if isTimeoutErr(err) {
-			out.status, out.failureType = "error", "timeout"
-		} else {
-			out.status, out.failureType = "error", "connection"
-		}
-		return out, nil
-	}
-	defer resp.Body.Close()
-	if e.plan.Route == "gateway" {
-		for _, name := range resp.Header.Values("X-Omniroute-Model") {
-			out.addModel(name)
-		}
-	}
-	capped := &cappedReader{r: resp.Body, left: maxReplyBytes}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		data, err := io.ReadAll(capped)
-		out.addModels(data)
-		out.status, out.failureType = "error", "http-"+strconv.Itoa(resp.StatusCode)
-		if err != nil && ctx.Err() != nil {
-			// The interrupt or the total timeout cut the reply short.
-			out.failRead(err)
-		}
-	} else if stream {
-		readStream(capped, start, &out)
-	} else {
-		readReply(capped, &out)
-	}
-	out.wallSeconds = decimal(time.Since(start).Seconds())
-	if out.badUsage {
-		out.inputTokens, out.outputTokens, out.reasoning, out.cached = nil, nil, nil, nil
-		out.status, out.failureType = "error", "invalid-reply"
-	}
-	e.checkIdentity(&out)
-	return out, nil
-}
-
-var errReplyTooLarge = errors.New("reply exceeds the size limit")
-
-// cappedReader fails when the reply holds more than left bytes, line endings
-// included.
-type cappedReader struct {
-	r    io.Reader
-	left int64
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.left == 0 {
-		var extra [1]byte
-		n, err := c.r.Read(extra[:])
-		if n > 0 {
-			return 0, errReplyTooLarge
-		}
-		return 0, err
-	}
-	n, err := c.r.Read(p[:min(int64(len(p)), c.left)])
-	c.left -= int64(n)
-	return n, err
-}
-
-// failRead classifies an error met while the reply was read.
-func (out *replyOutcome) failRead(err error) {
-	out.status = "error"
-	switch {
-	case errors.Is(err, errReplyTooLarge):
-		out.failureType = "reply-too-large"
-	case isTimeoutErr(err):
-		out.failureType = "timeout"
-	default:
-		out.failureType = "connection"
-	}
-}
-
-func (out *replyOutcome) addModel(name string) {
-	if name != "" && !slices.Contains(out.models, name) {
-		out.models = append(out.models, name)
-	}
-}
-
-// addModels adds every model name at the top level of a JSON reply. Decoding
-// into a struct keeps only the last of two model fields and nothing of a reply
-// that is cut or broken, so the names are read token by token.
-func (out *replyOutcome) addModels(data []byte) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	depth, key, isKey := 0, "", false
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			return
-		}
-		switch token := token.(type) {
-		case json.Delim:
-			if token == '{' || token == '[' {
-				depth++
-				isKey = depth == 1 && token == '{'
-				if depth == 1 && token == '[' {
-					return // Not a reply object.
-				}
-				continue
-			}
-			depth--
-		case string:
-			if depth == 1 && isKey {
-				key, isKey = token, false
-				continue
-			}
-			// encoding/json ignores the case of a field name too.
-			if depth == 1 && strings.EqualFold(key, "model") {
-				out.addModel(token)
-			}
-		}
-		if depth == 1 {
-			isKey = true // A value of the reply object has ended.
-		}
-	}
-}
-
-func readReply(body io.Reader, out *replyOutcome) {
-	data, err := io.ReadAll(body)
-	// A reply that is cut or broken may still name another model.
-	out.addModels(data)
-	if err != nil {
-		out.failRead(err)
-		return
-	}
-	var reply chatReply
-	err = json.Unmarshal(data, &reply)
-	if err != nil || len(reply.Choices) == 0 {
-		out.status, out.failureType = "error", "invalid-reply"
-		return
-	}
-	out.finishReason = reply.Choices[0].FinishReason
-	out.content = reply.Choices[0].Message.Content
-	for _, call := range reply.Choices[0].Message.ToolCalls {
-		out.toolCalls = append(out.toolCalls, toolCallOut{
-			ID: call.ID, Type: call.Type,
-			Function: functionCall{Name: call.Function.Name, Arguments: call.Function.Arguments},
-		})
-	}
-	applyUsage(out, reply.Usage)
-}
-
-func applyUsage(out *replyOutcome, u *chatReplyUsage) {
-	if u == nil {
-		return
-	}
-	// A negative count is impossible, so none of the reply's counts is kept.
-	for _, v := range []*int64{u.PromptTokens, u.CompletionTokens, u.TotalTokens} {
-		if v != nil && *v < 0 {
-			out.badUsage = true
-		}
-	}
-	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil && *u.PromptTokensDetails.CachedTokens < 0 {
-		out.badUsage = true
-	}
-	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil && *u.CompletionTokensDetails.ReasoningTokens < 0 {
-		out.badUsage = true
-	}
-	if out.badUsage {
-		return
-	}
-	if u.PromptTokens != nil {
-		out.inputTokens = u.PromptTokens
-	}
-	if u.CompletionTokens != nil {
-		out.outputTokens = u.CompletionTokens
-	}
-	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens != nil {
-		out.cached = u.PromptTokensDetails.CachedTokens
-	}
-	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil {
-		out.reasoning = u.CompletionTokensDetails.ReasoningTokens
-	}
-}
-
-// readStream reads server-sent events as they arrive, so the first output is
-// timed when it comes in and not when the reply is complete. After a broken
-// event it reads on, but only for the model names.
-func readStream(body io.Reader, start time.Time, out *replyOutcome) {
-	invalid := func() { out.status, out.failureType = "error", "invalid-reply" }
-	tools := map[int]*toolCallOut{}
-	var content strings.Builder
-	var plain bytes.Buffer // a reply that is no event stream
-	broken, started, isPlain := false, false, false
-	lines := bufio.NewReader(body)
-	for {
-		line, err := lines.ReadString('\n')
-		text := strings.TrimSpace(line)
-		if !started && text != "" {
-			started, isPlain = true, text[0] == '{'
-		}
-		data, isData := strings.CutPrefix(text, "data:")
-		data = strings.TrimSpace(data)
-		if isData {
-			out.addModels([]byte(data))
-		}
-		if isPlain {
-			plain.WriteString(line)
-			if err != nil {
-				out.addModels(plain.Bytes())
-			}
-		}
-		if err != nil && !errors.Is(err, io.EOF) && !broken {
-			out.failRead(err)
-			return
-		}
-		if isData && data == "[DONE]" {
-			break
-		}
-		var chunk streamChunk
-		if isData && !broken {
-			broken = json.Unmarshal([]byte(data), &chunk) != nil
-		}
-		if isData && !broken {
-			applyUsage(out, chunk.Usage)
-			for _, choice := range chunk.Choices {
-				if choice.FinishReason != "" {
-					out.finishReason = choice.FinishReason
-				}
-				d := choice.Delta
-				if out.firstOutput == nil && (d.Content != "" || d.Reasoning != "" || len(d.ToolCalls) > 0) {
-					out.firstOutput = ptrDecimal(decimal(time.Since(start).Seconds()))
-				}
-				content.WriteString(d.Content)
-				for _, call := range d.ToolCalls {
-					entry, ok := tools[call.Index]
-					if !ok {
-						entry = &toolCallOut{Type: "function"}
-						tools[call.Index] = entry
-					}
-					if call.ID != "" {
-						entry.ID = call.ID
-					}
-					if call.Function.Name != "" {
-						entry.Function.Name = call.Function.Name
-					}
-					entry.Function.Arguments += call.Function.Arguments
-				}
-			}
-		}
-		if err != nil {
-			invalid() // The end marker is missing.
-			return
-		}
-	}
-	if broken || out.finishReason == "" {
-		invalid()
-		return
-	}
-	out.content = content.String()
-	for _, i := range slices.Sorted(maps.Keys(tools)) {
-		out.toolCalls = append(out.toolCalls, *tools[i])
-	}
-}
-
-func isTimeoutErr(err error) bool {
-	var netErr interface{ Timeout() bool }
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	return errors.Is(err, context.DeadlineExceeded)
 }
 
 func (e *executor) redact(text string) string {
@@ -560,8 +272,23 @@ func (e *executor) redact(text string) string {
 	return strings.ReplaceAll(text, e.key, "[key redacted]")
 }
 
-// caseResult builds the stored Case for one trial case.
-func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcome) Case {
+// caseEnd tells the trial how a case ended, apart from its result.
+type caseEnd struct {
+	stop        bool // a served identity ends the trial
+	interrupted bool // an interrupt or the total timeout stopped a request
+}
+
+// caseResult builds the stored Case for one trial case. A case with a stopped
+// request has no result, unless the reply named a model that is not accepted.
+func (e *executor) caseResult(tc TrialCase, prompt, output string, outs ...replyOutcome) (Case, caseEnd) {
+	var end caseEnd
+	for _, o := range outs {
+		end.stop = end.stop || o.stop
+		end.interrupted = end.interrupted || o.interrupted
+	}
+	if end.interrupted && !end.stop {
+		return missingCase(tc), end
+	}
 	c := Case{
 		ID: tc.ID, Kind: "service", Category: tc.Category,
 		FinishReason: lastFinish(outs), Requests: ptrInt64(int64(len(outs))),
@@ -589,7 +316,9 @@ func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcom
 				return nil
 			}
 			if *a > math.MaxInt64-*b {
-				c.Status, c.FailureType = "error", "invalid-reply"
+				if c.Status != "error" {
+					c.Status, c.FailureType = "error", "invalid-reply"
+				}
 				return nil
 			}
 			return ptrInt64(*a + *b)
@@ -604,11 +333,11 @@ func (e *executor) caseResult(tc TrialCase, prompts []string, outs []replyOutcom
 			e.cachedCases[tc.ID] = true
 		}
 	}
-	if e.keepPrivate && len(prompts) > 0 {
-		c.Private = &Private{Prompt: e.redact(prompts[len(prompts)-1])}
+	if e.keepPrivate {
+		c.Private = &Private{Prompt: e.redact(prompt), Output: e.redact(output)}
 	}
 	c.FinishReason = e.redact(c.FinishReason)
-	return c
+	return c, end
 }
 
 func applyOutcome(c *Case, o replyOutcome) {
