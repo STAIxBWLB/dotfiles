@@ -184,7 +184,7 @@ func sameReplacementOperation(before, after WriteResult) bool {
 	for _, value := range []*any{&before.Before, &before.After, &after.Before, &after.After} {
 		if node, ok := (*value).(Node); ok {
 			node.LastTest, node.LastTestedAt = "", ""
-			node.HealthCheckAfterTest = false
+			node.HealthCheckedAt = ""
 			*value = node
 		}
 	}

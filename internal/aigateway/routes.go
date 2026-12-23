@@ -31,8 +31,9 @@ type Node struct {
 	Active       bool   `json:"active"`
 	LastTest     string `json:"last_test"`
 	LastTestedAt string `json:"last_tested_at,omitempty"`
-	// HealthCheckAfterTest qualifies the stored status in text reports.
-	HealthCheckAfterTest bool `json:"-"`
+	// HealthCheckedAt qualifies LastTest only when this connection's
+	// scheduled health check ran after its most recent test.
+	HealthCheckedAt string `json:"health_checked_at,omitempty"`
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
@@ -348,7 +349,10 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 			latest, latestID = tested, c.ID
 			n.LastTest, n.LastTestedAt = c.Test, c.Tested
 			checked, err := time.Parse(time.RFC3339Nano, c.Checked)
-			n.HealthCheckAfterTest = err == nil && checked.After(tested)
+			n.HealthCheckedAt = ""
+			if err == nil && checked.After(tested) {
+				n.HealthCheckedAt = c.Checked
+			}
 		}
 	}
 	return n

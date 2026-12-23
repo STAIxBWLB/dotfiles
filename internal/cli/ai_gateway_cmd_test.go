@@ -428,9 +428,17 @@ func installFakeGateway(t *testing.T, bin string) string {
 	return server.URL
 }
 
-func TestAIGatewayNodeWriteReportsSkippedConnectionsOnTestError(t *testing.T) {
-	for _, mode := range []string{"text", "json"} {
-		t.Run(mode, func(t *testing.T) {
+const skippedTestNote = "connection test coverage is incomplete. Skipped: leased (gateway skipped the test). Run dot ai gateway doctor --test --gateway lab"
+
+func TestAIGatewayNodeWriteReportsSkippedConnections(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		refused bool
+	}{
+		{"text", false}, {"json", false}, {"text", true}, {"json", true},
+	} {
+		t.Run(fmt.Sprintf("%s/refused=%t", tc.mode, tc.refused), func(t *testing.T) {
+			mode := tc.mode
 			home := t.TempDir()
 			t.Setenv("PATH", "/usr/bin:/bin")
 			const token = "oma_fixture-route-token"
@@ -460,7 +468,11 @@ func TestAIGatewayNodeWriteReportsSkippedConnectionsOnTestError(t *testing.T) {
 				case "POST /api/providers/leased/test":
 					fmt.Fprint(w, `{"skipped":true}`)
 				case "POST /api/providers/refused/test":
-					http.Error(w, rejectedBody, http.StatusForbidden)
+					if tc.refused {
+						http.Error(w, rejectedBody, http.StatusForbidden)
+					} else {
+						fmt.Fprint(w, `{"valid":true}`)
+					}
 				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -473,18 +485,21 @@ func TestAIGatewayNodeWriteReportsSkippedConnectionsOnTestError(t *testing.T) {
 				args = append(args, "--json")
 			}
 			out, diag, err := runDotForTest(args...)
-			if err == nil || ErrorExitCode(err) == 0 || !strings.Contains(err.Error(), "a connection test could not run") {
+			if !tc.refused && err != nil {
+				t.Fatalf("partial coverage: %v", err)
+			}
+			if tc.refused && (err == nil || ErrorExitCode(err) == 0 || !strings.Contains(err.Error(), "a connection test could not run")) {
 				t.Fatalf("the refused test must fail the command: %v", err)
 			}
 			if mode == "json" {
 				var report struct{ Notes []string }
-				if err := json.Unmarshal([]byte(out), &report); err != nil || !strings.Contains(strings.Join(report.Notes, "\n"), "Skipped: leased") {
+				if err := json.Unmarshal([]byte(out), &report); err != nil || !strings.Contains(strings.Join(report.Notes, "\n"), skippedTestNote) {
 					t.Fatalf("JSON must name the skipped connection: %v, %s", err, out)
 				}
-			} else if !strings.Contains(out+diag, "Skipped: leased") {
+			} else if !strings.Contains(out+diag, skippedTestNote) {
 				t.Fatalf("text must name the skipped connection: %s%s", out, diag)
 			}
-			if displayed := out + diag + err.Error(); strings.Contains(displayed, rejectedBody) || strings.Contains(displayed, token) {
+			if displayed := out + diag + fmt.Sprint(err); strings.Contains(displayed, rejectedBody) || strings.Contains(displayed, token) {
 				t.Fatal("the failed write report leaked fixture credentials or an HTTP response body")
 			}
 		})

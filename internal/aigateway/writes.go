@@ -192,17 +192,17 @@ func (m *Manager) nodeRaw(ctx context.Context, t Target, id string) (map[string]
 
 // TestNode tests active connections, restricted to allowed when non-nil.
 func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []string) (string, error) {
-	result, _, err := m.testNode(ctx, t, id, allowed)
+	result, _, _, err := m.testNode(ctx, t, id, allowed)
 	return result, err
 }
 
-func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []string) (string, []string, error) {
+func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []string) (string, []string, int, error) {
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return "unavailable", nil, err
+		return "unavailable", nil, 0, err
 	}
 	tested, failed := 0, false
-	var skipped []string
+	reasons := make(map[string]string)
 	covered := make(map[string]bool, len(allowed))
 	for _, cid := range allowed {
 		covered[cid] = false
@@ -215,8 +215,10 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 		if allowed != nil {
 			seen, ok := covered[c.ID]
 			if !ok {
-				if c.Active || c.Malformed {
-					skipped = append(skipped, c.ID)
+				if c.Malformed {
+					reasons[c.ID] = "activation unknown after preflight"
+				} else if c.Active {
+					reasons[c.ID] = "became active after preflight"
 				}
 				continue
 			}
@@ -231,7 +233,7 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 		}
 		if !c.Active {
 			if allowed != nil {
-				skipped = append(skipped, c.ID)
+				reasons[c.ID] = "no longer active"
 			}
 			continue
 		}
@@ -251,7 +253,7 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 			failed = true
 		default:
 			if skippedByGateway, _ := v["skipped"].(bool); skippedByGateway {
-				skipped = append(skipped, c.ID)
+				reasons[c.ID] = "gateway skipped the test"
 			} else {
 				reqErr = errors.Join(reqErr, fmt.Errorf("the test of connection %s returned no result OmniRoute 3.8.55 defines, so it could not be verified. Check the gateway version", c.ID))
 			}
@@ -259,20 +261,22 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 	}
 	for cid, seen := range covered {
 		if !seen {
-			skipped = append(skipped, cid)
+			reasons[cid] = "no longer listed on this node"
 		}
 	}
-	slices.Sort(skipped)
-	skipped = slices.Compact(skipped)
+	var skipped []string
+	for _, cid := range slices.Sorted(maps.Keys(reasons)) {
+		skipped = append(skipped, cid+" ("+reasons[cid]+")")
+	}
 	switch {
 	case failed:
-		return "failed", skipped, reqErr
+		return "failed", skipped, tested, reqErr
 	case reqErr != nil || tested == 0:
-		return "unavailable", skipped, reqErr
+		return "unavailable", skipped, tested, reqErr
 	case len(skipped) > 0:
-		return "partial", skipped, nil
+		return "partial", skipped, tested, nil
 	default:
-		return "ok", nil, nil
+		return "ok", nil, tested, nil
 	}
 }
 
@@ -523,9 +527,15 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// A failed test stays in res.Test; a refused test request still fails
 	// the command so automation sees a nonzero exit.
 	var skipped []string
-	res.Test, skipped, err = m.testNode(ctx, t, id, covered)
+	var tested int
+	res.Test, skipped, tested, err = m.testNode(ctx, t, id, covered)
+	if tested > 0 {
+		// The read-back preceded the fresh test. Preserve the original snapshot.
+		node.HealthCheckedAt = ""
+		res.After = node
+	}
 	if len(skipped) > 0 {
-		res.Notes = append(res.Notes, "connection test coverage is incomplete. Skipped: "+strings.Join(skipped, ", "))
+		res.Notes = append(res.Notes, "connection test coverage is incomplete. Skipped: "+strings.Join(skipped, ", ")+". Run dot ai gateway doctor --test --gateway "+t.Name)
 	}
 	if err != nil {
 		return res, fmt.Errorf("node %s was updated (test result: %s), but a connection test could not run: %w. Snapshot %s holds the prior state", id, res.Test, err, res.Snapshot)
