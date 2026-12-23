@@ -719,7 +719,6 @@ ai:
 dot ai gateway provider add claude-credits --gateway personal --dry-run
 dot ai gateway provider add claude-credits --gateway personal
 dot ai gateway provider rotate claude-credits --gateway personal
-dot ai gateway provider remove claude-credits --gateway personal --dry-run
 ```
 
 - Each entry names one key source, never the key. `key_file` must be a regular
@@ -732,9 +731,12 @@ dot ai gateway provider remove claude-credits --gateway personal --dry-run
 - `add` and `rotate` run OmniRoute's connection test. For Anthropic it sends
   a one-token message billed to the key. For OpenAI it lists models, so it
   cannot see an empty balance. OmniRoute also tests a new connection by
-  itself, so `add` may bill an Anthropic key for two messages. A failed test exits nonzero and leaves the
-  connection stored. Fix the cause and run `rotate` to test again.
-- All three commands refuse when a connection they would change was edited
+  itself, so `add` may bill an Anthropic key for two messages. A failed test
+  exits nonzero and leaves the connection stored. Fix the cause and run
+  `rotate` to test again.
+- To delete a connection, use the OmniRoute dashboard for now. The key stays
+  valid at the provider until you revoke it there.
+- `add` and `rotate` refuse when a connection they would change was edited
   after dot first read it. Rerun the command. If `add` finds the key on an
   existing connection, OmniRoute renames that connection and resets its
   priority and default model. The snapshot holds the earlier values.

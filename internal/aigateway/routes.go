@@ -474,7 +474,7 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 		active, wellFormed := activation(row)
 		out = append(out, connection{ID: str(row, "id"), Provider: str(row, "provider"),
 			// The list reply masks apiKey; only its presence is kept.
-			Name: str(row, "name"), AuthType: str(row, "authType", "auth_type"), KeyPresent: str(row, "apiKey") != "",
+			Name: str(row, "name"), AuthType: str(row, "authType", "auth_type"), KeyPresent: str(row, "apiKey", "api_key") != "",
 			lastError: str(row, "lastError", "last_error"),
 			Active:    active, Malformed: !wellFormed, Test: str(row, "testStatus", "test_status"),
 			// lastHealthCheckAt is a health check, not a test (3.8.55

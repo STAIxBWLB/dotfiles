@@ -43,6 +43,5 @@ dot ai gateway provider add claude-credits --dry-run
 
 * [dot ai gateway](dot_ai_gateway.md)	 - Manage an OmniRoute gateway
 * [dot ai gateway provider add](dot_ai_gateway_provider_add.md)	 - Register a configured provider and test its key
-* [dot ai gateway provider remove](dot_ai_gateway_provider_remove.md)	 - Delete a provider connection from the gateway
 * [dot ai gateway provider rotate](dot_ai_gateway_provider_rotate.md)	 - Replace a provider key on the gateway and test it
 

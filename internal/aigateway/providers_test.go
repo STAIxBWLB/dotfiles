@@ -63,7 +63,7 @@ func TestProviderLabelKeysCoverAllowlist(t *testing.T) {
 	}
 }
 
-func TestProviderAddRotateRemove(t *testing.T) {
+func TestProviderAddRotate(t *testing.T) {
 	f, status := providerFixture(t, `[]`)
 	res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
 	if err != nil {
@@ -85,19 +85,6 @@ func TestProviderAddRotateRemove(t *testing.T) {
 	}
 	if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), providerSecret+"-2") {
 		t.Fatal("rotate must send the new key")
-	}
-	put(t, filepath.Join(f.dir, "frozen"), "", 0600)
-	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false); err == nil || !strings.Contains(err.Error(), "still on the gateway") {
-		t.Fatalf("a delete that kept the connection must fail: %v", err)
-	}
-	if err := os.Remove(filepath.Join(f.dir, "frozen")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false); err != nil {
-		t.Fatal(err)
-	}
-	if got := load(t, filepath.Join(f.dir, "connections.json")); got != "[]" {
-		t.Fatalf("remove must delete the connection: %s", got)
 	}
 	if strings.Contains(stateFiles(t, f)+f.requests(t), providerSecret) {
 		t.Fatal("the key reached a dot file or a URL")
@@ -182,10 +169,7 @@ func TestProviderDryRunWritesNothingAndReadsNoKey(t *testing.T) {
 	if _, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.m.ProviderRemove(t.Context(), f.t, "credits", true); err != nil {
-		t.Fatal(err)
-	}
-	for _, method := range []string{"POST", "PATCH", "DELETE"} {
+	for _, method := range []string{"POST", "PATCH"} {
 		if strings.Contains(f.requests(t), method) {
 			t.Fatalf("a dry run sent a write: %s", f.requests(t))
 		}
@@ -434,7 +418,7 @@ func TestProviderAddRefusesChangedInventory(t *testing.T) {
 	}
 }
 
-// rotate and remove refuse a connection that someone edited after dot read
+// rotate refuses a connection that someone edited after dot read
 // it, also when its ID stays the same.
 func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 	const old = `{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"defaultModel":"a","updatedAt":"2026-12-21T00:00:00Z","apiKey":"x"}`
@@ -455,41 +439,77 @@ func TestProviderWritesRefuseChangedConnection(t *testing.T) {
 		"is_active":     {strings.Replace(snake, `"is_active":true`, `"is_active":false`, 1), false, snake},
 		"updated_at":    {strings.Replace(snake, "}", `,"updated_at":"2026-12-22T00:00:00Z"}`, 1), false, snake},
 		"masked key":    {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"y"`, 1), false, snake},
+		"api_key":       {strings.Replace(snake, `"apiKey":"x"`, `"apiKey":"x","api_key":"y"`, 1), false, snake},
+		"lastTestedAt":  {strings.Replace(old, "}", `,"lastTestedAt":"2026-12-22T00:00:00Z"}`, 1), false, ""},
+		"group":         {strings.Replace(old, "}", `,"group":"team"}`, 1), false, ""},
 		"same, snake":   {snake, true, snake},
 	} {
 		if tc.first == "" {
 			tc.first = old
 		}
-		for _, write := range []string{"rotate", "remove"} {
-			t.Run(name+"/"+write, func(t *testing.T) {
-				f, status := providerFixture(t, `[`+tc.first+`]`)
-				put(t, filepath.Join(f.dir, "connections-next.json"), `[`+tc.next+`]`, 0600)
-				var err error
-				method := "PATCH "
-				if write == "rotate" {
-					_, err = f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
-				} else {
-					method = "DELETE "
-					_, err = f.m.ProviderRemove(t.Context(), f.t, "credits", false)
+		t.Run(name, func(t *testing.T) {
+			f, status := providerFixture(t, `[`+tc.first+`]`)
+			put(t, filepath.Join(f.dir, "connections-next.json"), `[`+tc.next+`]`, 0600)
+			_, err := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+			if tc.ok {
+				if err != nil || !strings.Contains(f.requests(t), "PATCH ") {
+					t.Fatalf("an unchanged connection must be written: %v", err)
 				}
-				if tc.ok {
-					if err != nil || !strings.Contains(f.requests(t), method) {
-						t.Fatalf("an unchanged connection must be written: %v", err)
-					}
-					return
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "changed while") {
+				t.Errorf("want a refusal, got %v", err)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "Rerun") || strings.Contains(err.Error(), "provider add")) {
+				t.Errorf("the refusal must ask for a rerun only: %v", err)
+			}
+			for _, sent := range []string{"PATCH ", "POST ", "PUT "} {
+				if strings.Contains(f.requests(t), sent) {
+					t.Errorf("a write request was sent: %s", f.requests(t))
 				}
-				if err == nil || !strings.Contains(err.Error(), "changed while") {
-					t.Errorf("want a refusal, got %v", err)
-				}
-				if err != nil && (!strings.Contains(err.Error(), "Rerun") || strings.Contains(err.Error(), "provider add")) {
-					t.Errorf("the refusal must ask for a rerun only: %v", err)
-				}
-				for _, sent := range []string{"PATCH ", "DELETE ", "POST ", "PUT "} {
-					if strings.Contains(f.requests(t), sent) {
-						t.Errorf("a write request was sent: %s", f.requests(t))
-					}
-				}
-			})
+			}
+		})
+	}
+}
+
+func TestProviderSnapshotKeepsRoutingSettings(t *testing.T) {
+	const row = `{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"masked-key","lastError":"upstream-text",` +
+		`"providerSpecificData":{"baseUrl":"https://specific.invalid"},"group":"team","maxConcurrent":3,"proxyEnabled":false,"perKeyProxyEnabled":true}`
+	for _, write := range []string{"add", "rotate"} {
+		f, status := providerFixture(t, `[`+row+`]`)
+		name, change := "credits", f.m.ProviderRotate
+		if write == "add" {
+			name, change = "second", f.m.ProviderAdd
+			f.t.Entry.Providers["second"] = f.t.Entry.Providers["credits"]
+		}
+		res, err := change(t.Context(), f.t, name, status, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := strings.Join(strings.Fields(load(t, res.Snapshot)), "")
+		for _, want := range []string{`"group":"team"`, `"maxConcurrent":3`, `"proxyEnabled":false`, `"perKeyProxyEnabled":true`} {
+			if !strings.Contains(snapshot, want) {
+				t.Errorf("%s: the snapshot lacks %s: %s", write, want, snapshot)
+			}
+		}
+		for _, secret := range []string{"masked-key", "upstream-text", "providerSpecificData", "specific.invalid", providerSecret} {
+			if strings.Contains(snapshot, secret) {
+				t.Errorf("%s: the snapshot holds %s", write, secret)
+			}
+		}
+	}
+}
+
+func TestProviderKeyPresenceReadsBothSpellings(t *testing.T) {
+	f, _ := providerFixture(t, `[{"id":"a","provider":"anthropic","name":"one","auth_type":"apikey","is_active":true,"api_key":"masked-key"},{"id":"b","provider":"anthropic","name":"two","authType":"apikey","isActive":true}]`)
+	conns, err := f.m.connections(t.Context(), f.t)
+	if err != nil || len(conns) != 2 {
+		t.Fatalf("connections: %+v, %v", conns, err)
+	}
+	for i, want := range []bool{true, false} {
+		out, err := json.Marshal(conns[i].public())
+		if err != nil || conns[i].public().KeyPresent != want || strings.Contains(string(out), "masked-key") {
+			t.Errorf("connection %s: %s, %v", conns[i].ID, out, err)
 		}
 	}
 }

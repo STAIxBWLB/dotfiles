@@ -322,22 +322,15 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			write("connections.json", conns)
 			w.WriteHeader(http.StatusCreated)
 			emit(map[string]any{"connection": map[string]any{"id": row["id"], "name": row["name"]}})
-		case (r.Method == "PATCH" || r.Method == "DELETE") && strings.HasPrefix(path, "/api/providers/"):
+		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/providers/"):
 			conns, _ := read("connections.json").([]any)
-			kept := []any{}
 			for _, c := range conns {
 				crow := c.(map[string]any)
 				if crow["id"] == strings.TrimPrefix(path, "/api/providers/") {
-					if r.Method == "DELETE" && !frozen() {
-						continue
-					}
-					if r.Method == "PATCH" {
-						crow["apiKey"] = body["apiKey"]
-					}
+					crow["apiKey"] = body["apiKey"]
 				}
-				kept = append(kept, crow)
 			}
-			write("connections.json", kept)
+			write("connections.json", conns)
 			emit(map[string]any{"message": "ok"})
 		case r.Method == "GET" && path == "/api/combos":
 			combos := read("combos.json")

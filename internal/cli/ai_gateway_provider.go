@@ -19,12 +19,10 @@ func addAIGatewayProviderCmds(group *cobra.Command) {
 		Example: "dot ai gateway provider add claude-credits --gateway personal", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
 	rotate := &cobra.Command{Use: "rotate <name>", Short: "Replace a provider key on the gateway and test it",
 		Example: "dot ai gateway provider rotate claude-credits", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
-	remove := &cobra.Command{Use: "remove <name>", Short: "Delete a provider connection from the gateway",
-		Example: "dot ai gateway provider remove claude-credits --dry-run", Args: cobra.ExactArgs(1), RunE: runAIGatewayProvider}
-	for _, c := range []*cobra.Command{add, rotate, remove} {
+	for _, c := range []*cobra.Command{add, rotate} {
 		c.Flags().Bool("dry-run", false, "show the change without reading the key or writing")
 	}
-	provider.AddCommand(add, rotate, remove)
+	provider.AddCommand(add, rotate)
 	group.AddCommand(provider)
 }
 
@@ -51,8 +49,6 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 		result, err = m.ProviderAdd(ctx, target, name, status, dry)
 	case "rotate":
 		result, err = m.ProviderRotate(ctx, target, name, status, dry)
-	case "remove":
-		result, err = m.ProviderRemove(ctx, target, name, dry)
 	}
 	p := printerFrom(cmd)
 	for _, note := range result.Notes {

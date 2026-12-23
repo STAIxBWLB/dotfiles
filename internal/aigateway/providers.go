@@ -177,10 +177,13 @@ func (m *Manager) checkProviderScope(ctx context.Context, t Target) error {
 }
 
 // providerSnapshotFields is an allowlist: a connection row also holds a
-// masked key and upstream error text, which must not reach a file.
-var providerSnapshotFields = []string{"id", "provider", "name", "authType", "isActive", "priority", "globalPriority", "defaultModel", "testStatus", "lastTested", "createdAt", "updatedAt",
+// masked key, upstream error text and providerSpecificData, which can carry
+// credentials. None of them may reach a file.
+var providerSnapshotFields = []string{"id", "provider", "name", "authType", "isActive", "priority", "globalPriority", "defaultModel", "testStatus", "lastTested", "lastTestedAt", "createdAt", "updatedAt",
+	"group", "maxConcurrent", "proxyEnabled", "perKeyProxyEnabled",
 	// The other spelling of the same fields, which the readers here accept too.
-	"auth_type", "is_active", "global_priority", "default_model", "test_status", "last_tested", "created_at", "updated_at"}
+	"auth_type", "is_active", "global_priority", "default_model", "test_status", "last_tested", "created_at", "updated_at",
+	"max_concurrent", "proxy_enabled", "per_key_proxy_enabled"}
 
 func providerMetadata(rows []map[string]any) []any {
 	out := []any{}
@@ -339,7 +342,7 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	if err := checkProviderBind(t, p, name, status); err != nil {
 		return res, err
 	}
-	row, err := m.providerRow(ctx, t, name, []string{p.Provider})
+	row, err := m.providerRow(ctx, t, name, p.Provider)
 	if err != nil {
 		return res, err
 	}
@@ -373,60 +376,21 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	return res, err
 }
 
-// ProviderRemove deletes a cloud API-key connection by name. The config entry
-// may already be gone, so only the gateway has to know the name.
-func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dryRun bool) (WriteResult, error) {
-	res := WriteResult{Change: "provider-remove-" + name, DryRun: dryRun}
-	if !validName(name) {
-		return res, errors.New("invalid provider name. Use a name shown by dot ai gateway routes")
-	}
-	providers := config.CloudProviders
-	if p, ok := t.Entry.Providers[name]; ok {
-		providers = []string{p.Provider}
-	}
-	row, err := m.providerRow(ctx, t, name, providers)
-	if err != nil {
-		return res, err
-	}
-	id := str(row, "id")
-	res.Plan = []string{"DELETE /api/providers/" + id}
-	if dryRun {
-		return res, nil
-	}
-	if err := m.checkProviderScope(ctx, t); err != nil {
-		return res, err
-	}
-	if res.Snapshot, err = m.snapshotProvider(ctx, t, res.Change, row); err != nil {
-		return res, err
-	}
-	if _, err := m.api(ctx, t, http.MethodDelete, "/api/providers/"+url.PathEscape(id), nil); err != nil {
-		return res, mutationError(err, res.Snapshot)
-	}
-	after, err := m.connectionRows(ctx, t)
-	if err != nil {
-		return res, &ReadBackError{res.Snapshot, "provider " + name, err}
-	}
-	if slices.ContainsFunc(after, func(r map[string]any) bool { return str(r, "id") == id }) {
-		return res, fmt.Errorf("provider %s is still on the gateway after the delete request. Check it with dot ai gateway routes and retry. Snapshot %s holds its metadata", name, res.Snapshot)
-	}
-	return res, nil
-}
-
 // providerRow finds the one API-key connection with this name.
-func (m *Manager) providerRow(ctx context.Context, t Target, name string, providers []string) (map[string]any, error) {
+func (m *Manager) providerRow(ctx context.Context, t Target, name, provider string) (map[string]any, error) {
 	rows, err := m.connectionRows(ctx, t)
 	if err != nil {
 		return nil, err
 	}
 	var found []map[string]any
 	for _, row := range rows {
-		if str(row, "name") == name && slices.Contains(providers, str(row, "provider")) {
+		if str(row, "name") == name && str(row, "provider") == provider {
 			found = append(found, row)
 		}
 	}
 	switch {
 	case len(found) == 0:
-		return nil, fmt.Errorf("gateway %s has no %s connection named %s. Check the names with dot ai gateway routes, or register it with dot ai gateway provider add", t.Name, strings.Join(providers, " or "), name)
+		return nil, fmt.Errorf("gateway %s has no %s connection named %s. Check the names with dot ai gateway routes, or register it with dot ai gateway provider add", t.Name, provider, name)
 	case len(found) > 1:
 		return nil, fmt.Errorf("gateway %s has more than one connection named %s. Rename or remove one in OmniRoute, then retry", t.Name, name)
 	case str(found[0], "authType", "auth_type") != "apikey":

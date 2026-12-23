@@ -149,9 +149,6 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 				emit(map[string]any{"valid": true})
 			}
 		}
-	case isConn && r.Method == "DELETE":
-		g.conns = slices.DeleteFunc(g.conns, func(row map[string]any) bool { return row["id"] == id })
-		emit(map[string]any{"message": "ok"})
 	case isConn && r.Method == "PATCH":
 		emit(map[string]any{"connection": map[string]any{"id": id}})
 	default:
@@ -204,10 +201,6 @@ func TestAIGatewayProviderLifecycleKeepsKeyOut(t *testing.T) {
 	}
 	g.echo = 0
 	step(false, "rotate", "openai-credits")
-	step(false, "remove", "openai-credits")
-	if len(g.conns) != 0 {
-		t.Fatal("remove must delete the connection")
-	}
 	all := printed.String() + strings.Join(g.seen, "\n")
 	for path, content := range treeOf(t, home) {
 		if filepath.Base(path) != "provider.key" {
