@@ -11,6 +11,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
@@ -150,7 +151,7 @@ func (b binding) clientCode(c client, g config.GatewayConfig) string {
 
 // Doctor explanations can include paths or tokens anywhere in a value.
 func firstReason(reason string) string {
-	if reason == "" || strings.ContainsAny(reason, `/\`) || strings.Contains(reason, "oma_") {
+	if reason == "" || strings.ContainsAny(reason, `/\`) || strings.Contains(reason, "oma_") || aiprofiles.CheckText("reason", reason) != nil {
 		return "Check the combo in gateway doctor"
 	}
 	return reason

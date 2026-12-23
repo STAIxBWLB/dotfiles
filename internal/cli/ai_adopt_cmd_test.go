@@ -143,8 +143,11 @@ func TestAdoptionListingAcceptsComboName(t *testing.T) {
 }
 
 func TestAdoptionPrivateReason(t *testing.T) {
-	for _, strategy := range []string{"/private-marker", "at /private-marker", "'/private-marker'", "key=/private-marker", "~/private-marker", `C:\private-marker`, "oma_private-marker", "round-robin"} {
-		t.Run(strategy, func(t *testing.T) {
+	dashes := strings.Repeat("-", 5)
+	header := dashes + "BEGIN PRIVATE KEY" + dashes
+	bearer := "Bearer " + strings.Repeat("fake", 6)
+	for i, strategy := range []string{"/private-marker", "at /private-marker", "'/private-marker'", "key=/private-marker", "~/private-marker", `C:\private-marker`, "oma_private-marker", header, bearer, "round-robin"} {
+		t.Run(fmt.Sprintf("case-%d", i), func(t *testing.T) {
 			want := "Check the combo in gateway doctor"
 			if strategy == "round-robin" {
 				want = "its strategy round-robin is not priority"
@@ -155,12 +158,12 @@ func TestAdoptionPrivateReason(t *testing.T) {
 			// The fixture clock is fixed. Store one observation and preview the other.
 			for _, flag := range []string{"--json", "--dry-run"} {
 				out, diag, err := runDotForTest("--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--observe", flag)
-				if err != nil || strings.Contains(out+diag, "private-marker") || !strings.Contains(out, want) || !strings.Contains(out, "undetermined") {
+				if err != nil || (strategy != "round-robin" && strings.Contains(out+diag, strategy)) || strings.Contains(out+diag, "private-marker") || !strings.Contains(out, want) || !strings.Contains(out, "undetermined") {
 					t.Errorf("%s: unsafe or missing explanation (%v)", flag, err)
 				}
 			}
 			data, err := os.ReadFile(filepath.Join(home, ".local/share/dotfiles/ai/adoptions.json"))
-			if err != nil || strings.Contains(string(data), "private-marker") {
+			if err != nil || strings.Contains(string(data), strategy) || strings.Contains(string(data), "private-marker") {
 				t.Fatal("unsafe or missing receipts", err)
 			}
 		})
