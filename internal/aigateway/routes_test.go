@@ -546,6 +546,32 @@ func TestRoutesReadsNodesCombosAndModels(t *testing.T) {
 	}
 }
 
+func TestNodeHealthTimeFollowsSelectedTest(t *testing.T) {
+	const later = "2026-12-20T10:00:00.123+00:00"
+	const tested = "2026-12-20T09:00:00Z"
+	for _, tc := range []struct{ checked, want string }{
+		{later, later}, {tested, ""}, {"2026-12-20T10:00:00+02:00", ""}, {"invalid", ""}, {"", ""},
+	} {
+		n := nodeFrom(map[string]any{"id": "gpu1"}, []connection{
+			{Provider: "gpu1", ID: "old", Active: true, Test: "ok", Tested: "2026-12-20T08:00:00Z", Checked: later},
+			{Provider: "gpu1", ID: "new", Active: true, Test: "error", Tested: tested, Checked: tc.checked},
+			{Provider: "gpu1", ID: "inactive", Test: "ok", Tested: later, Checked: "2026-12-21T00:00:00Z"},
+		})
+		data, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		value, present := fields["health_checked_at"]
+		if present != (tc.want != "") || present && value != tc.want || n.LastTestedAt != tested {
+			t.Errorf("checked %q: %s", tc.checked, data)
+		}
+	}
+}
+
 func TestRoutesReportsLatestRecordedNodeTest(t *testing.T) {
 	f := newRouteFixture(t, "linux")
 	// Compare parsed times: the passing test looks later by lexical order.
@@ -635,6 +661,8 @@ func TestReplacementReplanIgnoresOnlyNodeTestMetadata(t *testing.T) {
 				}
 			} else if err != nil || len(result.Writes) != 1 || result.Writes[0].Snapshot == "" {
 				t.Fatalf("expected one applied write after a retest, got %v", err)
+			} else if tc.check {
+				assertRetestedHealthTime(t, result.Writes[0])
 			}
 		})
 	}

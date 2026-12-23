@@ -268,7 +268,7 @@ func runAIGatewayRoutes(cmd *cobra.Command, _ []string) error {
 		if n.LastTestedAt != "" {
 			tested = n.LastTestedAt
 		}
-		if n.HealthCheckAfterTest {
+		if n.HealthCheckedAt != "" {
 			tested += " (a health check ran after that test)"
 		}
 		p.Line("  %s  prefix %s  %s  %s  status %s, last tested %s", n.ID, modelCell(n.Prefix), modelCell(n.BaseURL), active, modelCell(n.LastTest), tested)
