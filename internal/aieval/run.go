@@ -107,15 +107,8 @@ type streamChunk struct {
 			Role      string `json:"role"`
 			Content   string `json:"content"`
 			Reasoning string `json:"reasoning_content"`
-			ToolCalls []struct {
-				Index    int    `json:"index"`
-				ID       string `json:"id"`
-				Type     string `json:"type"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
+			// Only the arrival of a fragment counts. No streamed check calls a tool.
+			ToolCalls []struct{} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *chatReplyUsage `json:"usage"`
@@ -134,15 +127,19 @@ type chatReplyUsage struct {
 }
 
 type executor struct {
-	client       *http.Client
-	url          string
-	key          string
-	timeout      time.Duration
-	plan         Plan
-	keepPrivate  bool
-	started      time.Time
-	totalCtx     context.Context
-	servedModels []string
+	transport   http.RoundTripper
+	url         string
+	key         string
+	timeout     time.Duration
+	plan        Plan
+	keepPrivate bool
+	started     time.Time
+	totalCtx    context.Context
+	// served is what the replies so far agree on. saveServed keeps it in the
+	// journal at once, since a tool case has two replies.
+	served     servedModel
+	saveServed func(servedModel) error
+	saveErr    error
 	// cachedCases names the cases in which a reply reported cached tokens,
 	// also when the stored total is missing.
 	cachedCases map[string]bool
@@ -192,13 +189,16 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 		if key == "" {
 			return fmt.Errorf("key variable %s is not set. Set %s and retry run --send", plan.KeyEnv, plan.KeyEnv)
 		}
+		// The transport trims or refuses other values, and then the value dot
+		// looks for in a reply would not be the value it sent.
+		if strings.ContainsFunc(key, func(r rune) bool { return r < '!' || r > '~' }) {
+			return fmt.Errorf("key variable %s holds a character that is not visible ASCII, such as a space or a line break. Correct %s and retry run --send", plan.KeyEnv, plan.KeyEnv)
+		}
 	}
 	totalCtx, cancel := context.WithTimeout(ctx, time.Duration(*plan.Trial.TotalTimeoutSecs)*time.Second)
 	defer cancel()
 	ex := &executor{
-		client: &http.Client{Timeout: time.Duration(*plan.Trial.RequestTimeoutSecs) * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}},
+		transport:   http.DefaultTransport,
 		url:         plan.URL,
 		key:         key,
 		timeout:     time.Duration(*plan.Trial.RequestTimeoutSecs) * time.Second,
@@ -265,11 +265,17 @@ func Preview(plan Plan, opts RunOptions) error {
 	return nil
 }
 
+// redact replaces the key in reply text that dot keeps or prints.
 func (e *executor) redact(text string) string {
 	if e.key == "" {
 		return text
 	}
 	return strings.ReplaceAll(text, e.key, "[key redacted]")
+}
+
+// hasKey reports whether reply text that dot would send on holds the key.
+func (e *executor) hasKey(text string) bool {
+	return e.key != "" && strings.Contains(text, e.key)
 }
 
 // caseEnd tells the trial how a case ended, apart from its result.
@@ -378,7 +384,7 @@ func jsonEqual(a, b json.RawMessage) bool {
 }
 
 func comparableJSON(raw json.RawMessage) (any, bool) {
-	if !json.Valid(raw) || repeatedKey(raw) {
+	if !json.Valid(raw) || repeatedKey(raw, false) {
 		return nil, false
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))

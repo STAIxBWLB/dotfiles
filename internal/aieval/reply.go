@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -159,8 +158,10 @@ var streamField = regexp.MustCompile(`^(:|(event|id|retry):)`)
 // cut off or not valid.
 func modelNames(headers []string, data []byte) []string {
 	var names []string
+	seen := map[string]bool{"": true} // An empty name is none.
 	add := func(name string) {
-		if name != "" && !slices.Contains(names, name) {
+		if !seen[name] {
+			seen[name] = true
 			names = append(names, name)
 		}
 	}
@@ -245,11 +246,7 @@ func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 	valid := false
 	if success {
 		// Also for a reply that fails below: what it reported is kept.
-		if stream {
-			valid = parseStream(raw, &out)
-		} else {
-			valid = raw.err == nil && parsePlain(raw.data, &out)
-		}
+		valid = parse(raw, stream, &out)
 	}
 	names := modelNames(raw.headers, raw.data)
 	fail := func(failureType string) { out.status, out.failureType = "error", failureType }
@@ -273,10 +270,87 @@ func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 	case !valid:
 		fail("invalid-reply")
 	}
-	if !out.stop && !out.interrupted {
-		e.servedModels = append(e.servedModels, names...)
-	}
+	e.noteServed(out, names)
 	return out
+}
+
+// servedModel is the one name that every reply so far reported.
+type servedModel struct {
+	Name string `json:"name,omitempty"`
+	// Mixed: a reply reported another name, more than one or none. No later
+	// reply undoes this, and neither does a case without a result.
+	Mixed bool `json:"mixed,omitempty"`
+}
+
+// noteServed adds the names of one request and keeps a change in the journal.
+// An interrupted request can only show a disagreement: its reply is not
+// complete, so it confirms no name and lacks none.
+func (e *executor) noteServed(out replyOutcome, names []string) {
+	before := e.served
+	for _, name := range names {
+		name = e.redact(name)
+		if e.served.Name == "" && !out.interrupted {
+			e.served.Name = name
+		}
+		if e.served.Name != "" && e.served.Name != name {
+			e.served.Mixed = true
+		}
+	}
+	if out.stop || len(names) == 0 && !out.interrupted {
+		e.served.Mixed = true
+	}
+	if e.served != before && e.saveServed != nil && e.saveErr == nil {
+		e.saveErr = e.saveServed(e.served)
+	}
+}
+
+// parse fills the outcome from a 2xx reply and reports whether the reply is
+// valid. A reply with more than one meaning is not used at all. What an
+// otherwise broken one reported before the break is kept.
+func parse(raw rawReply, stream bool, out *replyOutcome) bool {
+	events, ended := []streamEvent{{data: raw.data}}, raw.err == nil
+	if stream {
+		events, _ = streamEvents(bytes.TrimPrefix(raw.data, []byte("\ufeff")))
+		marker := slices.IndexFunc(events, func(event streamEvent) bool { return string(event.data) == endMarker })
+		if ended = marker >= 0; ended {
+			events = events[:marker]
+		}
+	}
+	if !oneMeaning(events) {
+		return false
+	}
+	if stream {
+		return parseStream(raw, events, out) && ended
+	}
+	return ended && parsePlain(raw.data, out)
+}
+
+// oneMeaning reports whether no object of the reply repeats a field and the
+// reply holds at most one choice. encoding/json would keep the last of two
+// fields and dot would use the first of two choices, both without a word.
+func oneMeaning(events []streamEvent) bool {
+	var answer *int
+	for _, event := range events {
+		if repeatedKey(event.data, true) {
+			return false
+		}
+		var reply struct {
+			Choices []struct {
+				Index int `json:"index"`
+			} `json:"choices"`
+		}
+		_ = json.Unmarshal(event.data, &reply) // Its parser judges the types.
+		if len(reply.Choices) > 1 {
+			return false
+		}
+		for _, choice := range reply.Choices {
+			if answer != nil && *answer != choice.Index {
+				return false
+			}
+			answer = &choice.Index
+		}
+	}
+	return true
 }
 
 func parsePlain(data []byte, out *replyOutcome) bool {
@@ -295,33 +369,15 @@ func parsePlain(data []byte, out *replyOutcome) bool {
 	return applyUsage(out, reply.Usage)
 }
 
-// parseStream reads the events up to the end marker or the first one that is
-// not valid.
-func parseStream(raw rawReply, out *replyOutcome) bool {
-	tools := map[int]*toolCallOut{}
+// parseStream reads the events up to the first one that is not valid.
+func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 	var content strings.Builder
-	var answer *int // the choice index of the reply
-	events, _ := streamEvents(bytes.TrimPrefix(raw.data, []byte("\ufeff")))
 	for _, event := range events {
-		if string(event.data) == endMarker {
-			out.content = content.String()
-			for _, i := range slices.Sorted(maps.Keys(tools)) {
-				out.toolCalls = append(out.toolCalls, *tools[i])
-			}
-			return out.finishReason != ""
-		}
 		var chunk streamChunk
 		if json.Unmarshal(event.data, &chunk) != nil || !applyUsage(out, chunk.Usage) {
 			return false
 		}
 		for _, choice := range chunk.Choices {
-			// dot asks for one answer. Parts of two must not count as one.
-			if answer == nil {
-				answer = &choice.Index
-			}
-			if choice.Index != *answer {
-				return false
-			}
 			if choice.FinishReason != "" {
 				out.finishReason = choice.FinishReason
 			}
@@ -330,23 +386,10 @@ func parseStream(raw rawReply, out *replyOutcome) bool {
 				out.firstOutput = raw.arrivalOf(event.end)
 			}
 			content.WriteString(d.Content)
-			for _, call := range d.ToolCalls {
-				entry, ok := tools[call.Index]
-				if !ok {
-					entry = &toolCallOut{Type: "function"}
-					tools[call.Index] = entry
-				}
-				if call.ID != "" {
-					entry.ID = call.ID
-				}
-				if call.Function.Name != "" {
-					entry.Function.Name = call.Function.Name
-				}
-				entry.Function.Arguments += call.Function.Arguments
-			}
 		}
 	}
-	return false // The end marker is missing.
+	out.content = content.String()
+	return out.finishReason != ""
 }
 
 // arrivalOf returns when the first size bytes of the reply had arrived.
@@ -396,11 +439,15 @@ func isTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
 }
 
-// request sends one request and returns its outcome.
+// request sends one request and returns its outcome. It is one exchange of the
+// transport: http.Client would read the Location of a redirect and turn a
+// malformed one into an error, without the status and the names of the reply.
 func (e *executor) request(ctx context.Context, req chatRequest, stream bool) replyOutcome {
 	var raw rawReply
 	start := time.Now()
-	resp, err := e.post(ctx, req)
+	reqCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	resp, err := e.post(reqCtx, req)
 	if err != nil {
 		raw.cutOff(ctx, err)
 	} else {
@@ -412,6 +459,9 @@ func (e *executor) request(ctx context.Context, req chatRequest, stream bool) re
 		raw.readRaw(ctx, resp.Body, start, stream)
 	}
 	raw.wallSeconds = decimal(time.Since(start).Seconds())
+	if raw.err != nil && !raw.interrupted && !errors.Is(raw.err, errReplyTooLarge) && reqCtx.Err() != nil {
+		raw.err = reqCtx.Err() // The transport can name another error for it.
+	}
 	return e.decide(raw, stream)
 }
 
@@ -428,5 +478,5 @@ func (e *executor) post(ctx context.Context, req chatRequest) (*http.Response, e
 	if e.key != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+e.key)
 	}
-	return e.client.Do(httpReq)
+	return e.transport.RoundTrip(httpReq)
 }

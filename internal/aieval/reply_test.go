@@ -18,7 +18,10 @@ type scripted struct {
 	body   string
 	end    error
 	cancel context.CancelFunc
-	sent   int
+	// late cancels when the whole body has been delivered, before the read
+	// that reports the end.
+	late bool
+	sent int
 }
 
 func (s *scripted) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -39,9 +42,13 @@ func (b *scriptedBody) Close() error { return nil }
 func (b *scriptedBody) Read(p []byte) (int, error) {
 	n, err := b.Reader.Read(p)
 	if !errors.Is(err, io.EOF) {
+		if b.script.late {
+			b.script.cancel()
+			<-b.ctx.Done()
+		}
 		return n, err
 	}
-	if b.script.cancel != nil {
+	if b.script.cancel != nil && !b.script.late {
 		b.script.cancel()
 		<-b.ctx.Done()
 		return n, b.ctx.Err()
@@ -123,6 +130,25 @@ func TestReplyOutcomes(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// A reply that was complete when the interrupt came keeps its result. A stream
+// is complete at its end marker, so its connection is not read any further.
+func TestCompleteReplyKeepsItsResultAfterAnInterrupt(t *testing.T) {
+	const event = `data: {"model":"served-model","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\n"
+	for name, tc := range map[string]struct {
+		cases, body string
+		end         error
+	}{
+		"plain":       {textCaseJSON, chatReplyJSON("served-model", "ok", "stop", -1, -1), io.EOF},
+		"open stream": {streamCaseJSON, event + "data: [DONE]\n\n", context.Canceled},
+	} {
+		script := &scripted{status: 200, body: tc.body, end: tc.end, cancel: func() {}, late: true}
+		c, err := runScript(t, script, tc.cases, tc.cases[7:9])
+		if c.Status != "pass" || err != nil {
+			t.Errorf("%s: case = %+v, run error = %v", name, c, err)
 		}
 	}
 }

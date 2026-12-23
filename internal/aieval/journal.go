@@ -19,15 +19,15 @@ const journalDir = "journal"
 // outside the accepted and quarantined sets, owner-only, and is
 // written before the first request and after each case.
 type journalState struct {
-	PlanID      string    `json:"plan_id"`
-	Checksum    string    `json:"checksum"`
-	Harness     string    `json:"harness_version"`
-	StartedAt   time.Time `json:"started_at"`
-	Cases       []Case    `json:"cases"`
-	FinishedIDs []string  `json:"finished_ids"`
-	KeepPrivate bool      `json:"keep_private"`
-	Served      []string  `json:"served,omitempty"`
-	Plan        Plan      `json:"plan"`
+	PlanID      string      `json:"plan_id"`
+	Checksum    string      `json:"checksum"`
+	Harness     string      `json:"harness_version"`
+	StartedAt   time.Time   `json:"started_at"`
+	Cases       []Case      `json:"cases"`
+	FinishedIDs []string    `json:"finished_ids"`
+	KeepPrivate bool        `json:"keep_private"`
+	Served      servedModel `json:"served"`
+	Plan        Plan        `json:"plan"`
 	// The plan file that started the run. Plan does not carry them.
 	SourceName   string `json:"source_name,omitempty"`
 	SourceDigest string `json:"source_sha256,omitempty"`
@@ -53,7 +53,7 @@ func (s Store) journalEntries() ([]os.DirEntry, error) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
-		return nil, errors.New("cannot list evaluation journals. Check the evaluation store permissions")
+		return nil, withCause("cannot list evaluation journals. Check the evaluation store permissions", err)
 	}
 	return entries, nil
 }
@@ -179,6 +179,10 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 	if err := s.reserve(state); err != nil {
 		return false, err
 	}
+	ex.saveServed = func(served servedModel) error {
+		state.Served = served
+		return s.writeJournal(state)
+	}
 	cases := make([]Case, 0, len(plan.Trial.Cases))
 	stop := false
 	for _, tc := range plan.Trial.Cases {
@@ -186,11 +190,7 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 			cases = append(cases, missingCase(tc))
 			continue
 		}
-		served := len(ex.servedModels)
 		result, end := ex.executeCase(ctx, tc)
-		if result.Status == "missing" {
-			ex.servedModels = ex.servedModels[:served]
-		}
 		ex.interrupted = ex.interrupted || end.interrupted
 		stop = end.stop
 		cases = append(cases, result)
@@ -198,9 +198,12 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 		if result.Status != "missing" {
 			state.FinishedIDs = append(state.FinishedIDs, tc.ID)
 		}
-		state.Served = append([]string(nil), ex.servedModels...)
-		if err := s.writeJournal(state); err != nil {
-			return false, err
+		err := ex.saveErr
+		if err == nil {
+			err = s.writeJournal(state)
+		}
+		if err != nil {
+			return false, notStored(id, err)
 		}
 	}
 	if err := s.storeRun(plan, buildRun(plan, state, cases)); err != nil {
@@ -226,22 +229,8 @@ func buildRun(plan Plan, state journalState, cases []Case) Run {
 	}
 	if run.Config != nil {
 		run.Config.FirstOutputDefinition = firstOutputDefinition
-		if len(state.Served) > 0 {
-			requests := int64(0)
-			for _, c := range cases {
-				if c.Requests != nil {
-					requests += *c.Requests
-				}
-			}
-			same := true
-			for _, m := range state.Served[1:] {
-				if m != state.Served[0] {
-					same = false
-				}
-			}
-			if same && int64(len(state.Served)) == requests {
-				run.Config.ServedModel = state.Served[0]
-			}
+		if !state.Served.Mixed {
+			run.Config.ServedModel = state.Served.Name
 		}
 	}
 	run.Totals = computeTotals(cases)
@@ -275,27 +264,27 @@ func computeTotals(cases []Case) []Total {
 func (s Store) writeJournal(state journalState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
-		return errors.New("cannot encode the evaluation journal")
+		return withCause("cannot encode the evaluation journal", err)
 	}
 	path := s.journalPath(state.PlanID)
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".journal-*")
 	if err != nil {
-		return errors.New("cannot write the evaluation journal. Check the evaluation store permissions")
+		return withCause("cannot write the evaluation journal. Check the evaluation store permissions", err)
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(append(data, '\n')); err != nil {
 		_ = tmp.Close()
-		return errors.New("cannot write the evaluation journal. Check the evaluation store permissions")
+		return withCause("cannot write the evaluation journal. Check the evaluation store permissions", err)
 	}
 	if err := tmp.Chmod(0600); err != nil {
 		_ = tmp.Close()
-		return errors.New("cannot write the evaluation journal. Check the evaluation store permissions")
+		return withCause("cannot write the evaluation journal. Check the evaluation store permissions", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return errors.New("cannot write the evaluation journal. Check the evaluation store permissions")
+		return withCause("cannot write the evaluation journal. Check the evaluation store permissions", err)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
-		return errors.New("cannot write the evaluation journal. Check the evaluation store permissions")
+		return withCause("cannot write the evaluation journal. Check the evaluation store permissions", err)
 	}
 	return nil
 }
@@ -312,25 +301,19 @@ func (s Store) storeRun(plan Plan, run Run) error {
 	doc := Document{Schema: Schema, Runs: []Run{run}}
 	data, err := CanonicalJSON(doc, true)
 	if err != nil {
-		return errors.New("cannot encode the finished run")
+		return notStored(run.ID, withCause("cannot encode the finished run", err))
 	}
 	// Import by value through a temp file so classification, checksum
 	// and quarantine rules stay single-sourced.
-	tmp, err := os.CreateTemp("", "dot-ai-eval-run-*.json")
+	path, err := stageFile(data)
 	if err != nil {
-		return errors.New("cannot stage the finished run for import")
+		return notStored(run.ID, withCause("cannot write the finished run to a temporary file", err))
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return errors.New("cannot stage the finished run for import")
+	defer os.Remove(path)
+	summary, err := s.importFiles([]string{path}, false, run.ID)
+	if err != nil && !errors.Is(err, ErrFilesRefused) {
+		return notStored(run.ID, err)
 	}
-	if err := tmp.Close(); err != nil {
-		return errors.New("cannot stage the finished run for import")
-	}
-	summary, err := s.importFiles([]string{tmpPath}, false, run.ID)
-	reason := "the store did not accept it"
 	if len(summary.Files) == 1 {
 		file := summary.Files[0]
 		// A quarantined record is not the stored run of this trial.
@@ -338,13 +321,50 @@ func (s Store) storeRun(plan Plan, run Run) error {
 			return nil
 		}
 		if file.Reason != "" {
-			reason = file.Reason
+			return notStored(run.ID, errors.New(file.Reason))
 		}
 	}
-	if err != nil && !errors.Is(err, ErrFilesRefused) {
-		reason = err.Error()
+	return notStored(run.ID, errors.New("the store did not accept it"))
+}
+
+func stageFile(data []byte) (path string, err error) {
+	file, err := os.CreateTemp("", "dot-ai-eval-run-*.json")
+	if err != nil {
+		return "", err
 	}
-	return fmt.Errorf("run %s was not stored: %s. Its journal is kept. Fix the cause and run dot ai eval run PLAN-FILE --close", run.ID, strings.TrimSuffix(reason, "."))
+	_, err = file.Write(data)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+	}
+	return file.Name(), err
+}
+
+// causeError keeps the system error behind a message. Error leaves it out, so
+// the text of import, show and export stays as it is.
+type causeError struct {
+	text  string
+	cause error
+}
+
+func withCause(text string, cause error) error { return &causeError{text, cause} }
+
+func (e *causeError) Error() string { return e.text }
+func (e *causeError) Unwrap() error { return e.cause }
+
+// notStored reports a local failure after the first request. The journal still
+// holds the results, so the way on is always the same.
+func notStored(id string, err error) error {
+	reason := strings.TrimSuffix(err.Error(), ".")
+	var caused *causeError
+	if errors.As(err, &caused) && caused.cause != nil {
+		// The advice of the first message is for its own command.
+		step, _, _ := strings.Cut(caused.text, ". ")
+		reason = step + ": " + strings.TrimSuffix(caused.cause.Error(), ".")
+	}
+	return fmt.Errorf("run %s was not stored: %s. Its journal is kept. Fix the cause and run dot ai eval run PLAN-FILE --close", id, reason)
 }
 
 type StatusEntry struct {

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -258,7 +259,7 @@ func CheckJSON(raw json.RawMessage, schema reflect.Type, noun, schemaName string
 			// json.RawMessage: the field's own validation decides what it
 			// may hold. Repeated keys are refused here, because a checksum
 			// over the decoded value would not show them.
-			if repeatedKey(raw) {
+			if repeatedKey(raw, false) {
 				return errors.New("duplicate " + noun + " JSON field in a free-form value. Give each field one value")
 			}
 			return nil
@@ -277,13 +278,15 @@ func CheckJSON(raw json.RawMessage, schema reflect.Type, noun, schemaName string
 }
 
 // repeatedKey reports whether an object at any depth of a valid JSON value
-// names one key twice.
-func repeatedKey(raw json.RawMessage) bool {
+// names one key twice. ignoreCase also takes names that differ only in letter
+// case as one.
+func repeatedKey(raw json.RawMessage, ignoreCase bool) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	type level struct {
-		keys   map[string]bool // nil for an array
-		wanted bool            // the next token of an object is a key
+		object bool
+		keys   map[string]bool
+		wanted bool // the next token of an object is a key
 	}
 	var open []level
 	for {
@@ -292,16 +295,22 @@ func repeatedKey(raw json.RawMessage) bool {
 			return false // io.EOF: the caller has already checked the syntax.
 		}
 		top := len(open) - 1
-		if key, ok := token.(string); ok && top >= 0 && open[top].keys != nil && open[top].wanted {
+		if key, ok := token.(string); ok && top >= 0 && open[top].object && open[top].wanted {
+			if ignoreCase {
+				key = foldCase(key)
+			}
 			if open[top].keys[key] {
 				return true
+			}
+			if open[top].keys == nil {
+				open[top].keys = map[string]bool{}
 			}
 			open[top].keys[key], open[top].wanted = true, false
 			continue
 		}
 		switch token {
 		case json.Delim('{'):
-			open = append(open, level{map[string]bool{}, true})
+			open = append(open, level{object: true, wanted: true})
 			continue
 		case json.Delim('['):
 			open = append(open, level{})
@@ -313,6 +322,20 @@ func repeatedKey(raw json.RawMessage) bool {
 			open[len(open)-1].wanted = true
 		}
 	}
+}
+
+// foldCase gives names that differ only in letter case one spelling, by the
+// rule encoding/json uses to match a field.
+func foldCase(name string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
 }
 
 func indirectType(t reflect.Type) reflect.Type {

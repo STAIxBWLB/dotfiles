@@ -964,7 +964,12 @@ remaining cases are `missing`. An HTTP error or a cut-off reply without a
 name is an `error` of that case only. A case that an interrupt or the total
 timeout cuts short has no result, and the command exits 1. A key named by `key_env` is read from
 the environment at send time and goes only into the `Authorization` header;
-it is never written to the plan, journal, store, or output. `dot ai eval
+it is never written to the plan, journal, store, or output. Its value may hold
+only visible ASCII characters. A reply that repeats a JSON field or holds more
+than one choice is an `invalid-reply`. `dot` trusts the endpoint to measure: it
+does not detect one that forges its model name, token counts or timing. When a
+finished run cannot be stored, its journal stays and `--close` stores it once
+the cause is fixed. `dot ai eval
 status` lists in-flight and interrupted runs from their journals; an
 interrupted run is finished without sending anything by `run PLAN-FILE
 --close`, with the plan file that started it. Until then `import` refuses

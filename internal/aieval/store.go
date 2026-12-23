@@ -83,7 +83,7 @@ func (s Store) loadSet(quarantined bool) (map[string]StoredRun, error) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, errors.New("cannot list evaluation records. Check the evaluation store permissions")
+		return nil, withCause("cannot list evaluation records. Check the evaluation store permissions", err)
 	}
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
@@ -133,7 +133,7 @@ func (s Store) checkStoreDir(path string) error {
 			return err
 		}
 		if err != nil {
-			return errors.New("cannot inspect the evaluation store directory. Check its parent directories and permissions")
+			return withCause("cannot inspect the evaluation store directory. Check its parent directories and permissions", err)
 		}
 		if !info.IsDir() {
 			return errors.New("evaluation store path contains a symlink or non-directory. Use real directories under the selected home")
@@ -151,7 +151,7 @@ func (s Store) makePrivateDir(path string) error {
 		return err
 	}
 	if err := os.MkdirAll(path, 0700); err != nil {
-		return errors.New("cannot create the evaluation store directory. Check its parent directory and permissions")
+		return withCause("cannot create the evaluation store directory. Check its parent directory and permissions", err)
 	}
 	return s.checkStoreDir(path)
 }
@@ -180,11 +180,11 @@ func (s Store) lock() (func(), error) {
 		if errors.Is(err, fileutil.ErrLockHeld) {
 			return nil, errStoreLocked
 		}
-		return nil, errors.New("cannot lock the evaluation store. Check its permissions and retry")
+		return nil, withCause("cannot lock the evaluation store. Check its permissions and retry", err)
 	}
-	if os.Chmod(lockDir, 0700) != nil || os.Chmod(filepath.Join(lockDir, "lock.pid"), 0600) != nil {
+	if err := errors.Join(os.Chmod(lockDir, 0700), os.Chmod(filepath.Join(lockDir, "lock.pid"), 0600)); err != nil {
 		release()
-		return nil, errors.New("cannot secure the evaluation lock. Check the evaluation store permissions")
+		return nil, withCause("cannot secure the evaluation lock. Check the evaluation store permissions", err)
 	}
 	return release, nil
 }
@@ -201,7 +201,7 @@ func (s Store) save(change pendingRecord) error {
 	runner := dotexec.NewRunner(false, slog.Default())
 	path := filepath.Join(dir, change.record.ID+".json")
 	if err := runner.WriteFileAtomic(path, append(data, '\n'), 0600); err != nil {
-		return fmt.Errorf("cannot save evaluation record %s. Check store permissions and retry the import", change.record.ID)
+		return withCause(fmt.Sprintf("cannot save evaluation record %s. Check store permissions and retry the import", change.record.ID), err)
 	}
 	return nil
 }

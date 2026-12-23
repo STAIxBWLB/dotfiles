@@ -364,9 +364,10 @@ func TestRunFailureTypes(t *testing.T) {
 		}))
 		defer srv.Close()
 		ex := &executor{
-			client:  &http.Client{Timeout: 50 * time.Millisecond},
-			url:     srv.URL + "/v1",
-			started: time.Now().UTC(),
+			transport: srv.Client().Transport,
+			timeout:   50 * time.Millisecond,
+			url:       srv.URL + "/v1",
+			started:   time.Now().UTC(),
 		}
 		out := ex.request(context.Background(), chatRequest{Model: "served-model"}, false)
 		if out.status != "error" || out.failureType != "timeout" {

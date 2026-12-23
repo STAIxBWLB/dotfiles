@@ -89,7 +89,7 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 		return e.caseResult(tc, tc.Prompt, "", first)
 	}
 	call := first.toolCalls[0]
-	if call.ID == "" || e.key != "" && strings.Contains(call.ID, e.key) {
+	if call.ID == "" || e.hasKey(call.ID) {
 		// The follow-up needs the ID, and an echoed key must not go into a
 		// request body.
 		first.status, first.failureType = "error", "invalid-reply"

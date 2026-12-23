@@ -389,7 +389,7 @@ func TestJournalThatCannotBeRemovedIsReported(t *testing.T) {
 	}))
 	defer srv.Close()
 	plan := planFor(t, trialFor(t, srv.URL, "run-keep", textCaseJSON, ""))
-	ex := &executor{client: srv.Client(), url: plan.URL, plan: plan, started: time.Now().UTC(), cachedCases: map[string]bool{}}
+	ex := &executor{transport: srv.Client().Transport, timeout: time.Minute, url: plan.URL, plan: plan, started: time.Now().UTC(), cachedCases: map[string]bool{}}
 	if stored, err := store.runTrial(t.Context(), plan, ex); !stored || err != nil {
 		t.Fatalf("runTrial: %v, %v", stored, err)
 	}
@@ -589,11 +589,11 @@ func TestGatewayHeaderNamesCountOnEveryStatus(t *testing.T) {
 // Closing an interrupted run judges the served model from the journal.
 func TestCloseKeepsDisagreeingServedNames(t *testing.T) {
 	plan := gatewayPlan(t, "http://127.0.0.1:9", "run-served", textCaseJSON, "a", "b")
-	for served, want := range map[string]string{"a": "a", "b,a": ""} {
-		state := journalState{Served: strings.Split(served, ","), StartedAt: time.Now()}
+	for served, want := range map[servedModel]string{{Name: "a"}: "a", {Name: "b", Mixed: true}: ""} {
+		state := journalState{Served: served, StartedAt: time.Now()}
 		run := buildRun(plan, state, []Case{{ID: "x1", Kind: "service", Status: "pass", Requests: ptrInt64(1)}})
 		if run.Config.ServedModel != want {
-			t.Errorf("%s: served model %q, want %q", served, run.Config.ServedModel, want)
+			t.Errorf("%+v: served model %q, want %q", served, run.Config.ServedModel, want)
 		}
 	}
 }
@@ -747,7 +747,7 @@ func TestCloseKeepsTheSourceAndCountsResults(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
-	ex := &executor{client: srv.Client(), url: srv.URL + "/v1", plan: plan, started: time.Now().UTC(), cachedCases: map[string]bool{}}
+	ex := &executor{transport: srv.Client().Transport, timeout: time.Minute, url: srv.URL + "/v1", plan: plan, started: time.Now().UTC(), cachedCases: map[string]bool{}}
 	// The import fails, so the journal stays with the canceled case in it.
 	broken := plan
 	broken.SourceDigest = "not a digest"
