@@ -226,6 +226,41 @@ func TestAIGatewayLifecycleIgnoresAgentGatewayChoice(t *testing.T) {
 	check("Would install gateway other", "install", "--dry-run")
 }
 
+func TestAIGatewayDoctorListedCombos(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	writeCLITestFile(t, filepath.Join(bin, "listed-version"), "")
+	for _, models := range []string{
+		`"models":[],"hiddenMembers":[]`,
+		`"models":[{"id":"a","kind":"model","model":"gpu1/qwen"}],"hiddenMembers":[{"endpoint":"chat","stepId":"a"}]`,
+	} {
+		for _, route := range []string{"", `,"routes":{"images":{"models":["gpu1/image"]}}`} {
+			writeCLITestFile(t, filepath.Join(bin, "guard-combos.json"), `{"combos":[{"id":"c","name":"coding",`+models+route+`}]}`)
+			out, diag, err := runDotForTest("ai", "gateway", "doctor")
+			if route == "" && (ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "rejected by OmniRoute")) {
+				t.Errorf("no chat target must fail: %v %s%s", err, out, diag)
+			}
+			if route != "" && (err != nil || !strings.Contains(out+diag, "undetermined")) {
+				t.Errorf("non-chat route must stay undetermined: %v %s%s", err, out, diag)
+			}
+		}
+	}
+}
+
 func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
@@ -361,6 +396,10 @@ func installFakeGateway(t *testing.T, bin string) string {
 		if r.URL.Path == "/api/monitoring/health" {
 			if _, err := os.Stat(filepath.Join(bin, "unhealthy")); err == nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if _, err := os.Stat(filepath.Join(bin, "listed-version")); err == nil {
+				fmt.Fprint(w, `{"status":"healthy","version":"3.8.55"}`)
 				return
 			}
 			fmt.Fprint(w, `{"status":"healthy"}`)

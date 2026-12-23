@@ -44,9 +44,12 @@ tsx parent pipe without opening a socket. A network call or child process launch
 stops the probe even if the release catches exceptions. The guard covers the Node
 APIs used by this release. Use only a trusted package.
 
-The output records,
-per scenario, the release version, the sha256 of the scenario file, and
-either the first dispatched target (model, step id, provider, connection
+The probe inserts raw combo rows in the temporary database so that
+`getCombos` normalizes them on read. It hides models with `setModelIsHidden`
+and dispatches the stored combo with the result of `getHiddenChatModels`.
+The fixture records the release version and SHA-256 of the scenario file.
+Each scenario includes the rows returned by `withHiddenComboMembers` under
+`listed`, without timestamps, and either the first dispatched target (model, step id, provider, connection
 id and allowed connection ids) or the rejection (HTTP status and error
 code). Output is deterministic: two runs over the same scenario file
 produce identical bytes.

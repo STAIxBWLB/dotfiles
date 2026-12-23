@@ -37,6 +37,7 @@ type comboFixtureDispatch struct {
 }
 
 type comboFixtureResult struct {
+	Listed    []map[string]any      `json:"listed"`
 	Name      string                `json:"name"`
 	Dispatch  *comboFixtureDispatch `json:"dispatch,omitempty"`
 	Rejection *struct {
@@ -85,12 +86,17 @@ func TestComboFixturesMatchDoctor(t *testing.T) {
 			t.Fatalf("scenario %q: fixture has no result", s.Name)
 		}
 		var all []Combo
-		for _, raw := range s.AllCombos {
-			m, _ := raw.(map[string]any)
-			name, _ := m["name"].(string)
-			all = append(all, Combo{Name: name, raw: m})
+		var combo Combo
+		for _, row := range f.Listed {
+			c := comboFrom(row)
+			all = append(all, c)
+			if c.Name == s.Combo["name"] {
+				combo = c
+			}
 		}
-		combo := Combo{Name: s.Combo["name"].(string), raw: s.Combo}
+		if combo.raw == nil || len(all) != 1+len(s.AllCombos) {
+			t.Fatalf("%s: incomplete listed combos", s.Name)
+		}
 		hidden := map[string]int{}
 		for k, v := range s.HiddenModelsByProvider {
 			hidden[k] = len(v)
@@ -109,7 +115,7 @@ func TestComboFixturesMatchDoctor(t *testing.T) {
 				return s.CatalogOwners[model]
 			},
 		}
-		got := resolveComboFirst(combo, append(all, combo), env)
+		got := resolveComboFirst(combo, all, env)
 		switch s.Shape {
 		case "judged":
 			if got.outcome != comboResolved {
@@ -126,6 +132,10 @@ func TestComboFixturesMatchDoctor(t *testing.T) {
 			if got.step.model != f.Dispatch.Model || got.step.id != f.Dispatch.StepID || got.step.provider != f.Dispatch.Provider {
 				t.Errorf("%s: doctor %s (step %s, provider %s), fixture %s (step %s, provider %s)",
 					s.Name, got.step.model, got.step.id, got.step.provider, f.Dispatch.Model, f.Dispatch.StepID, f.Dispatch.Provider)
+			}
+		case "rejected":
+			if got.outcome != comboRejected || f.Rejection == nil || f.Rejection.Status < 400 {
+				t.Errorf("%s: want rejection, got %+v and %s", s.Name, got, describeFixture(f))
 			}
 		case "undetermined":
 			if got.outcome != comboUndetermined {

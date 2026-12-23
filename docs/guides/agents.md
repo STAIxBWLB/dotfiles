@@ -600,10 +600,10 @@ problem. Both commands use stored connection results by default.
   A `banned` status counts as failing.
 - Doctor judges a plain priority combo: strategy priority (or none), no
   combo setting that could choose another first target, and every step a
-  plain provider/model step with no schedule. It takes the combo as one OmniRoute accepts and the gateway's
+  plain provider/model step with no schedule. It takes the gateway's
   model list as naming the chat models it serves, and judges the combo for
   a fresh text chat request with no session, tags or cache history and with
-  the provider healthy. It reads the first step as written, a provider
+  the provider healthy. It reads the first remaining step as written, a provider
   prefix and then a model. OmniRoute can read a model string another way
   that doctor does not check (as one model id from its own catalogs, a
   model alias or a retired provider), and then the provider doctor judges
@@ -621,9 +621,20 @@ problem. Both commands use stored connection results by default.
   `evalRouting`. The settings the OmniRoute dashboard stores by default pass.
   `connectionAwareExpansion` turned on in the gateway settings leaves every
   combo undetermined.
-- Doctor looks at the first step only and never skips a step. It judges
-  that step when the gateway lists its model, the hidden-model list has no
-  entry under any provider id the step could have, and everything doctor
+- On OmniRoute 3.8.55, when the combo lists `hiddenMembers`, doctor uses the
+  listed step IDs and kinds. It checks every step's shape, skips steps marked
+  hidden for chat and judges the first one left. A chat mark without a
+  matching step ID leaves the result undetermined. The hidden-model list
+  must be readable because a read failure can leave all steps unmarked.
+  An empty combo or one with every step hidden fails doctor unless it has
+  a route for another endpoint, in which case the result is undetermined.
+  On other releases or without the marks array, doctor checks only the
+  original first step and requires no hidden entries under any provider
+  that step could name. Empty combos then stay undetermined.
+- Doctor requires the gateway to list the selected model. OmniRoute can
+  skip a search or media model for chat without marking it hidden. Valid
+  schedules stay undetermined because the active step depends on request
+  time. Doctor judges the step only when everything it
   reads names one provider for it: the prefix reads as exactly one node, one
   built-in provider id or one alias of a built-in id, the step's provider
   field (if any) is that prefix or that id, the model list names no other
@@ -633,9 +644,8 @@ problem. Both commands use stored connection results by default.
   and does not change the result: another strategy, a setting doctor does
   not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
   (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
-  model part anywhere in its steps, no
-  step at all, a first step the gateway does not list, has hidden entries
-  under its provider or whose provider does not read as one id, gateway
+  model part anywhere in its steps, a selected step the gateway does not
+  list or whose provider does not read as one id, gateway
   settings that could not be read, or a hidden-model list or model catalog
   that could not be read.
 - Agent base URLs are checked against configured gateways, including
