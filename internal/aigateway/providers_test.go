@@ -1142,6 +1142,22 @@ func TestDoctorProviderFindings(t *testing.T) {
 	}
 }
 
+// An entry whose name has two API-key connections of its own provider is
+// ambiguous, like providerRow refuses it; a same-named connection of another
+// provider keeps the name-conflict message.
+func TestDoctorProviderFindingsAmbiguousName(t *testing.T) {
+	f, _ := providerFixture(t, `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true},{"id":"a2","provider":"anthropic","name":"credits","authType":"apikey","isActive":true}]`)
+	got := f.m.Checks(t.Context(), f.t, DoctorInput{})
+	if !hasFailing(got, "provider", "credits", "more than one connection named") {
+		t.Fatalf("two connections of the entry's provider with its name must fail doctor: %+v", got)
+	}
+	f2, _ := providerFixture(t, `[{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true}]`)
+	got = f2.m.Checks(t.Context(), f2.t, DoctorInput{})
+	if !hasFailing(got, "provider", "credits", "belongs to the provider openai") || len(fails(got, "provider")) != 1 {
+		t.Fatalf("a same-named connection of another provider keeps the conflict message: %+v", got)
+	}
+}
+
 func TestDoctorCreditFindings(t *testing.T) {
 	row := func(provider, active, status, lastError string) string {
 		return `[{"id":"a1","provider":"` + provider + `","name":"credits","authType":"apikey","isActive":` + active + `,"testStatus":"` + status + `","lastError":"` + lastError + `"}]`

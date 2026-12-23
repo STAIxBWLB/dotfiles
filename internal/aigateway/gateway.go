@@ -436,6 +436,9 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 		if err := m.requireServiceFile(); err != nil {
 			return aitooling.ItemResult{}, err
 		}
+		if err := m.checkLogPaths(); err != nil {
+			return aitooling.ItemResult{}, err
+		}
 	}
 	result, err := m.install(ctx, version, &state, state.RunsHere, allowDowngrade)
 	if err != nil || !reconcile {
@@ -459,6 +462,7 @@ func (m *Manager) Install(ctx context.Context, name string, entry config.Gateway
 }
 
 // reapply writes the service file from the saved state and loads it again.
+// Install checks the log paths before any install step runs.
 func (m *Manager) reapply(ctx context.Context, state hostState) error {
 	binary, err := m.tooling.InspectOmniRoute(ctx)
 	if err != nil {
