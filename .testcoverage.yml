@@ -87,6 +87,8 @@ override:
     threshold: 72
   - path: ^internal/aischedule$ # measured 77.631579% (177/228) on Linux
     threshold: 76
+  - path: ^internal/aiserving$ # measured 95.0558% (596/627) on darwin at introduction; no build tags, so the Linux figure is the same
+    threshold: 94
   - path: ^internal/aitooling$ # measured 43.145442% (620/1437) on Linux
     threshold: 42
   - path: ^internal/resourceguard$ # measured 47.201493% (253/536) on Linux

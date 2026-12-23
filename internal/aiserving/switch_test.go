@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -473,7 +474,8 @@ func TestWatchCancelsTheFunction(t *testing.T) {
 		}
 		result, err := f.do(t.Context())
 		// The neighbour is still not healthy, so the restore reports it too.
-		if err == nil || result.Restore == nil || result.State != aiserving.StateRecoveryRequired {
+		var step *aiserving.StepError
+		if !errors.As(err, &step) || step.Step != aiserving.StepWatch || result.Restore == nil || result.State != aiserving.StateRecoveryRequired {
 			t.Errorf("result = %+v, %v", result, err)
 		}
 		f.Edit(onService("embed", func(s *service) { s.Healthy = known(true) }))
@@ -608,6 +610,43 @@ func TestEachChangeWithAnError(t *testing.T) {
 	})
 }
 
+func TestEachReadingFails(t *testing.T) {
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for name, spoil := range map[string]func(*host) error{
+			"error": func(*host) error { return errors.New(servingtest.Secret) },
+			"unknown": func(h *host) error {
+				for name := range h.Services {
+					h.Services[name] = service{}
+				}
+				return nil
+			},
+		} {
+			for at := 1; ; at++ {
+				f := setup(t, mode, keep)
+				hit := false
+				f.OnInspect = func(n int, h *host) error {
+					if n != at {
+						return nil
+					}
+					hit = true
+					return spoil(h)
+				}
+				result, err := f.do(t.Context())
+				if !hit {
+					break
+				}
+				t.Run(fmt.Sprintf("%s/%d", name, at), func(t *testing.T) {
+					if err == nil {
+						t.Errorf("result = %+v", result)
+					}
+					f.settle(t, result, err)
+					f.once(t)
+				})
+			}
+		}
+	})
+}
+
 func TestCancelAtEachPoint(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, mode string, keep bool) {
@@ -651,20 +690,23 @@ func TestCancelledFunctionIsAwaited(t *testing.T) {
 	t.Parallel()
 	f := setup(t, exclusive, true)
 	ctx, cancel := context.WithCancel(t.Context())
-	returned := false
+	var returned atomic.Bool
 	f.change.Run = func(ctx context.Context) error {
 		cancel()
 		<-ctx.Done()
-		returned = true
+		for range 10_000 {
+			runtime.Gosched() // A switch that does not wait would go on now.
+		}
+		returned.Store(true)
 		return ctx.Err()
 	}
 	f.Before = func(_ int, r servingtest.Received) {
-		if r.Target == "started-1" && !returned {
+		if r.Target == "started-1" && !returned.Load() {
 			t.Error("the restore began before the function returned")
 		}
 	}
 	result, err := f.do(ctx)
-	if !errors.Is(err, context.Canceled) || !returned || result.State != aiserving.StateRestored {
+	if !errors.Is(err, context.Canceled) || !returned.Load() || result.State != aiserving.StateRestored {
 		t.Errorf("result = %+v, %v", result, err)
 	}
 	f.asBefore(t)
@@ -821,7 +863,20 @@ func TestForeignInstanceIsNotTouched(t *testing.T) {
 			}
 		}
 	}
+	t.Run("under the second name, not certain", func(t *testing.T) {
+		f := setup(t, side, true)
+		f.After = func(int, servingtest.Received) { panic(errDied) }
+		if !dies(func() { _, _ = f.do(t.Context()) }) {
+			t.Fatal("the switch did not end")
+		}
+		f.Edit(onService("chat-2", func(s *service) { s.Op = aiserving.Value[string]{} }))
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != 1 {
+			t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+	})
 	t.Run("under the second name", func(t *testing.T) {
+		foreign := instance("foreign-1", "new", 9000, 0) // It would pass the probe.
+		foreign.Op = known("somebody")
 		f := setup(t, side, true)
 		f.Before = func(n int, _ servingtest.Received) {
 			if n == 1 {
