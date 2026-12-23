@@ -86,7 +86,7 @@ func creditText(s string) bool {
 func creditsExhausted(status string) bool { return strings.EqualFold(status, "credits_exhausted") }
 
 // terminalStatus reports a failing status other than error, the one a failed
-// key test stores. A banned or expired connection fails for its own reason,
+// key test stores (3.8.55, the /api/providers/[id]/test route). A banned or expired connection fails for its own reason,
 // whatever error text an earlier test left on it.
 func terminalStatus(status string) bool {
 	return failingStatus(status) && !strings.EqualFold(status, "error")

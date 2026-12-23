@@ -554,8 +554,10 @@ func TestProviderKeyWriteExcludesSetup(t *testing.T) {
 				t.Fatalf("the lock must be free after the command: %v", err)
 			}
 			defer release()
+			put(t, filepath.Join(f.dir, "connections.json"), start, 0600)
 			before := f.requests(t)
-			if _, err := change(t.Context(), f.t, "credits", status, false); err == nil || strings.Contains(strings.TrimPrefix(f.requests(t), before), "PATCH ") {
+			if _, err := change(t.Context(), f.t, "credits", status, false); err == nil || !strings.Contains(err.Error(), "Retry when it has finished") ||
+				strings.Contains(strings.TrimPrefix(f.requests(t), before), "PATCH ") || strings.Contains(strings.TrimPrefix(f.requests(t), before), "POST /api/providers\n") {
 				t.Errorf("a key must not be sent during a service change: %v", err)
 			}
 		})
@@ -628,6 +630,8 @@ func TestDoctorCreditFindings(t *testing.T) {
 		{"stored text", row("anthropic", "true", "error", creditError), "", false, true, 0},
 		{"banned, old credit text", row("anthropic", "true", "banned", creditError), "", false, false, 1},
 		{"expired, old credit text", row("anthropic", "true", "expired", creditError), "", false, false, 1},
+		{"invalid, old credit text", row("anthropic", "true", "invalid", creditError), "", false, false, 1},
+		{"failed, old credit text", row("anthropic", "true", "failed", creditError), "", false, false, 1},
 		{"stored other error", row("anthropic", "true", "error", "other-upstream"), "", false, false, 1},
 		{"node with the text", row("gpu1", "true", "error", creditError), "", false, false, 1},
 		{"inactive with text", row("anthropic", "false", "error", creditError), "", false, true, 1},

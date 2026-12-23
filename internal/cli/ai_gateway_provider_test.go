@@ -417,6 +417,10 @@ func TestAIGatewayDoctorCreditExitCode(t *testing.T) {
 		{"exhausted, fresh pass", "credits_exhausted", "", "", true, 0},
 		{"stored other error", "error", "other-upstream", "", false, 1},
 		{"fresh other error", "error", credit, "other-upstream", true, 1},
+		{"banned, old credit text", "banned", credit, "", false, 1},
+		{"expired, old credit text", "expired", credit, "", false, 1},
+		{"invalid, old credit text", "invalid", credit, "", false, 1},
+		{"failed, old credit text", "failed", credit, "", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newProviderGateway(t, t.TempDir(), "          shared: true\n")
@@ -435,6 +439,9 @@ func TestAIGatewayDoctorCreditExitCode(t *testing.T) {
 			out += diag
 			if ErrorExitCode(err) != tc.code || !strings.Contains(out, "first target anthropic/claude-x") || strings.Contains(out, "undetermined") {
 				t.Fatalf("want exit %d with a judged combo, got %v: %s", tc.code, err, out)
+			}
+			if strings.HasSuffix(tc.name, "old credit text") && !strings.Contains(out, "a1 has stored status "+tc.status) {
+				t.Fatalf("the combo's first target must fail too: %s", out)
 			}
 			if strings.Contains(out, credit) || strings.Contains(out, "other-upstream") {
 				t.Fatal("the gateway's error text was printed")
