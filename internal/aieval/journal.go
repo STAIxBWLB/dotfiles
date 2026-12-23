@@ -159,6 +159,9 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
 		return false, err
 	}
+	if err := checkLock(s.runLockDir(id)); err != nil {
+		return false, err
+	}
 	release, err := fileutil.AcquirePIDLock(s.runLockDir(id), fileutil.LockOptions{Label: "another trial with this run id is running"})
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
@@ -359,14 +362,18 @@ func (e *causeError) Unwrap() error { return e.cause }
 // notStored reports a local failure after the first request. The journal still
 // holds the results, so the way on is always the same.
 func notStored(id string, err error) error {
-	reason := strings.TrimSuffix(err.Error(), ".")
+	return fmt.Errorf("run %s was not stored: %s. Its journal is kept. Fix the cause and run dot ai eval run PLAN-FILE --close", id, reasonOf(err))
+}
+
+// reasonOf gives an error with its system cause, to stand inside a message.
+func reasonOf(err error) string {
 	var caused *causeError
 	if errors.As(err, &caused) && caused.cause != nil {
 		// The advice of the first message is for its own command.
 		step, _, _ := strings.Cut(caused.text, ". ")
-		reason = step + ": " + strings.TrimSuffix(caused.cause.Error(), ".")
+		return step + ": " + strings.TrimSuffix(caused.cause.Error(), ".")
 	}
-	return fmt.Errorf("run %s was not stored: %s. Its journal is kept. Fix the cause and run dot ai eval run PLAN-FILE --close", id, reason)
+	return strings.TrimSuffix(err.Error(), ".")
 }
 
 type StatusEntry struct {
@@ -389,7 +396,7 @@ func (s Store) Status(id string) ([]StatusEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []StatusEntry
+	out := []StatusEntry{} // JSON has an empty list, not null.
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasSuffix(name, ".json") || !validID.MatchString(strings.TrimSuffix(name, ".json")) {
@@ -410,6 +417,9 @@ func (s Store) Status(id string) ([]StatusEntry, error) {
 		if json.Unmarshal(data, &state) != nil {
 			return nil, errors.New("cannot read an evaluation journal. Check its contents")
 		}
+		if err := checkLock(s.runLockDir(runID)); err != nil {
+			return nil, err
+		}
 		running := lockHeld(s.runLockDir(runID)) && !fileutil.PIDLockIsStale(s.runLockDir(runID))
 		st := "interrupted"
 		if running {
@@ -424,6 +434,20 @@ func (s Store) Status(id string) ([]StatusEntry, error) {
 		})
 	}
 	return out, nil
+}
+
+// checkLock refuses a lock that is not a directory with a regular file, before
+// anything reads it: a FIFO would never answer.
+func checkLock(dir string) error {
+	pid := filepath.Join(dir, "lock.pid")
+	info, err := os.Lstat(dir)
+	if err == nil && !info.IsDir() {
+		return fmt.Errorf("the evaluation lock %s is not a directory. Move it aside and retry", dir)
+	}
+	if info, err = os.Lstat(pid); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("the evaluation lock file %s is not a regular file. Move %s aside and retry", pid, dir)
+	}
+	return nil
 }
 
 func lockHeld(dir string) bool {
@@ -445,6 +469,9 @@ func (s Store) CloseRun(plan Plan) error {
 		return none
 	}
 	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
+		return err
+	}
+	if err := checkLock(s.runLockDir(id)); err != nil {
 		return err
 	}
 	release, err := fileutil.AcquirePIDLock(s.runLockDir(id), fileutil.LockOptions{Label: "another trial with this run id is running"})

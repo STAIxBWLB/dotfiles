@@ -263,6 +263,14 @@ func TestFirstOutputIsTheArrivalOfItsEvent(t *testing.T) {
 			t.Errorf("%d bytes: %v, want %v", size, got, want)
 		}
 	}
+	for placeholder, want := range map[string]decimal{`null`: 2, `{}`: 2, `{"index":0}`: 1} {
+		first := `data: {"choices":[{"delta":{"tool_calls":[` + placeholder + `]}}]}` + "\n\n"
+		all := first + `data: {"choices":[{"finish_reason":"stop","delta":{"content":"hi"}}]}` + "\n\n"
+		raw := rawReply{status: 200, data: []byte(all), arrived: []arrival{{len(first), 1}, {len(all), 2}}}
+		if out := (&executor{}).decide(raw, true); out.firstOutput == nil || *out.firstOutput != want {
+			t.Errorf("%s: first output %v, want %v", placeholder, out.firstOutput, want)
+		}
+	}
 	var read rawReply
 	read.readRaw(context.Background(), strings.NewReader("data: [DONE]\n"), time.Now(), true)
 	if len(read.arrived) != 1 || read.err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -311,14 +313,90 @@ func TestSwitchingProtocolsDoesNotOutlastTheTimeouts(t *testing.T) {
 // The key in a call ID counts before the function and its arguments.
 func TestKeyInCallIDIsInvalidBeforeTheCheck(t *testing.T) {
 	t.Setenv("EVAL_KEY_ID", "s3cret")
-	call := strings.Replace(toolCallReplyJSON("served-model", "other_tool", `{"q":"wrong"}`), "call-1", "call-s3cret", 1)
+	wrong := toolCallReplyJSON("served-model", "other_tool", `{"q":"wrong"}`)
+	right := toolCallReplyJSON("served-model", "lookup", `{"q":"x"}`)
+	for name, call := range map[string]string{
+		"only call":   strings.Replace(wrong, "call-1", "call-s3cret", 1),
+		"second call": strings.Replace(right, `"tool_calls":[`, `"tool_calls":[{"id":"call-0"},`, 1),
+	} {
+		call = strings.Replace(call, "call-1", "call-s3cret", 1)
+		home := t.TempDir()
+		m, url := replies(t, call)
+		if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-id", toolCaseJSON, `,"key_env":"EVAL_KEY_ID"`)), RunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if c := storedCase(t, home, "run-id", "t1"); c.Status != "error" || c.FailureType != "invalid-reply" || m.count() != 1 {
+			t.Errorf("%s: sent %d, t1 = %+v", name, m.count(), c)
+		}
+	}
+}
+
+func TestJournalFailureStopsBeforeTheFollowUp(t *testing.T) {
 	home := t.TempDir()
-	m, url := replies(t, call)
-	if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-id", toolCaseJSON, `,"key_env":"EVAL_KEY_ID"`)), RunOptions{}); err != nil {
+	journal := NewStore(home).journalPath("run-follow")
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sent.Add(1)
+		_ = os.Remove(journal)
+		_ = os.MkdirAll(filepath.Join(journal, "x"), 0700)
+		_, _ = io.WriteString(w, toolCallReplyJSON("served-model", "lookup", `{"q":"x"}`))
+	}))
+	defer srv.Close()
+	err := runPlan(t, home, planFor(t, trialFor(t, srv.URL, "run-follow", toolCaseJSON, "")), RunOptions{})
+	if err == nil || !strings.Contains(err.Error(), "cannot write the evaluation journal: ") || sent.Load() != 1 {
+		t.Fatalf("sent %d, error = %v", sent.Load(), err)
+	}
+}
+
+func TestUnreadableSummaryNamesCauseAndShow(t *testing.T) {
+	home := t.TempDir()
+	_, url := replies(t, chatReplyJSON("served-model", "ok", "stop", -1, -1))
+	if err := runPlan(t, home, planFor(t, trialFor(t, url, "run-sum", textCaseJSON, "")), RunOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if c := storedCase(t, home, "run-id", "t1"); c.Status != "error" || c.FailureType != "invalid-reply" || m.count() != 1 {
-		t.Fatalf("sent %d, t1 = %+v", m.count(), c)
+	store := NewStore(home)
+	accepted := store.setPath(false)
+	files, err := os.ReadDir(accepted)
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	if err := os.WriteFile(filepath.Join(accepted, files[0].Name()), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, cause := store.Show("run-sum", false)
+	_, err = store.runSummary("run-sum", nil)
+	if cause == nil || err == nil || !strings.Contains(err.Error(), reasonOf(cause)) ||
+		!strings.Contains(err.Error(), "run run-sum is stored") || !strings.Contains(err.Error(), "dot ai eval show run-sum") {
+		t.Fatalf("error = %v, cause = %v", err, cause)
+	}
+}
+
+// A FIFO without a writer never answers a read.
+func TestLockOfAnotherTypeIsRefusedUnread(t *testing.T) {
+	for name, make := range map[string]func(lock string) error{
+		"pid is a FIFO": func(lock string) error {
+			return errors.Join(os.Mkdir(lock, 0700), syscall.Mkfifo(filepath.Join(lock, "lock.pid"), 0600))
+		},
+		"directory is a link": func(lock string) error { return os.Symlink(filepath.Dir(lock), lock) },
+	} {
+		home := t.TempDir()
+		store := NewStore(home)
+		plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-lock", textCaseJSON, ""))
+		if err := store.makePrivateDir(filepath.Dir(store.journalPath("run-lock"))); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.writeJournal(journalState{PlanID: "run-lock", Checksum: plan.Checksum, Total: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := make(store.runLockDir("run-lock")); err != nil {
+			t.Fatal(err)
+		}
+		_, statusErr := store.Status("")
+		for command, err := range map[string]error{"status": statusErr, "--close": store.CloseRun(plan)} {
+			if err == nil || !strings.Contains(err.Error(), store.runLockDir("run-lock")) {
+				t.Errorf("%s, %s: %v", name, command, err)
+			}
+		}
 	}
 }
 

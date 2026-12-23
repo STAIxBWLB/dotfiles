@@ -95,6 +95,10 @@ func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 		first.status, first.failureType = "error", "invalid-reply"
 		return e.caseResult(tc, tc.Prompt, "", first)
 	}
+	if e.saveErr != nil {
+		// The run ends with this error, so a second request would be wasted.
+		return e.caseResult(tc, tc.Prompt, "", first)
+	}
 	// Second request: dot plays the tool host and reports the result.
 	// The ID is the only part taken from the reply; the call itself is the
 	// one the trial expects, which the reply was just found equal to.
@@ -184,11 +188,14 @@ func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, caseEn
 	return e.caseResult(tc, prompt, out.content, out)
 }
 
-// runSummary prints a one-line outcome for a stored run after a run.
+// runSummary counts the results of a run that was just stored.
 func (s Store) runSummary(id string, cachedCases map[string]bool) (RunSummary, error) {
 	runs, err := s.Show(id, false)
-	if err != nil || len(runs) == 0 {
-		return RunSummary{}, errors.New("cannot read the stored run summary")
+	if err == nil && len(runs) == 0 {
+		err = errors.New("the store does not list it")
+	}
+	if err != nil {
+		return RunSummary{}, withCause(fmt.Sprintf("run %s is stored, but its summary cannot be read: %s. Do not send the plan again. Fix the cause and run dot ai eval show %s", id, reasonOf(err), id), err)
 	}
 	r := runs[0].Run
 	counts := map[string]int{}

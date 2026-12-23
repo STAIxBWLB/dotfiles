@@ -260,14 +260,16 @@ func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 		valid = parse(raw, stream, &out) &&
 			!slices.ContainsFunc(out.toolCalls, func(call toolCallOut) bool { return e.hasKey(call.ID) })
 	}
-	accepted := map[string]bool{}
-	for _, name := range e.plan.Trial.AcceptServed {
-		accepted[name] = true
+	if e.accepted == nil {
+		e.accepted = make(map[string]bool, len(e.plan.Trial.AcceptServed))
+		for _, name := range e.plan.Trial.AcceptServed {
+			e.accepted[name] = true
+		}
 	}
 	names := modelNames(raw.headers, raw.data)
 	fail := func(failureType string) { out.status, out.failureType = "error", failureType }
 	switch {
-	case slices.ContainsFunc(names, func(name string) bool { return !accepted[name] }):
+	case slices.ContainsFunc(names, func(name string) bool { return !e.accepted[name] }):
 		fail("served-not-accepted")
 		out.stop = true
 	case raw.interrupted:
@@ -401,7 +403,7 @@ func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 				out.finishReason = choice.FinishReason
 			}
 			d := choice.Delta
-			if out.firstOutput == nil && (d.Content != "" || d.Reasoning != "" || len(d.ToolCalls) > 0) {
+			if out.firstOutput == nil && (d.Content != "" || d.Reasoning != "" || hasFragment(d.ToolCalls)) {
 				out.firstOutput = raw.arrivalOf(event.end)
 			}
 			content.WriteString(d.Content)
@@ -409,6 +411,12 @@ func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 	}
 	out.content = content.String()
 	return out.finishReason != ""
+}
+
+// hasFragment reports whether a delta brings part of a tool call. A null or an
+// empty object is only a placeholder.
+func hasFragment(calls []map[string]json.RawMessage) bool {
+	return slices.ContainsFunc(calls, func(call map[string]json.RawMessage) bool { return len(call) > 0 })
 }
 
 // arrivalOf returns when the first size bytes of the reply had arrived.

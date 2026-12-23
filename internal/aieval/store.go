@@ -175,6 +175,9 @@ func (s Store) lock() (func(), error) {
 		return nil, err
 	}
 	lockDir := filepath.Join(s.dir, ".import.lock")
+	if err := checkLock(lockDir); err != nil {
+		return nil, err
+	}
 	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: "another evaluation import is running"})
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {

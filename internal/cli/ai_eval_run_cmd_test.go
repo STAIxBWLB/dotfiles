@@ -345,6 +345,9 @@ func TestAIEvalPlanTextShowsWhatThePlanBinds(t *testing.T) {
 
 func TestAIEvalStatusRefusesInvalidID(t *testing.T) {
 	home, _ := goldenEvalJournalFixture(t)
+	if out, _, err := runDotForTest("--home", home, "ai", "eval", "status", "no-such-run", "--json"); err != nil || !strings.Contains(out, `"entries":[]`) {
+		t.Errorf("status of another run: %q, %v", out, err)
+	}
 	for _, id := range []string{"", "../x", "Upper"} {
 		if out, _, err := runDotForTest("--home", home, "ai", "eval", "status", id); err == nil || out != "" {
 			t.Errorf("status %q: %q, %v", id, out, err)

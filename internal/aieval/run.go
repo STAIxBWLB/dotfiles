@@ -108,7 +108,7 @@ type streamChunk struct {
 			Content   string `json:"content"`
 			Reasoning string `json:"reasoning_content"`
 			// Only the arrival of a fragment counts. No streamed check calls a tool.
-			ToolCalls []struct{} `json:"tool_calls"`
+			ToolCalls []map[string]json.RawMessage `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *chatReplyUsage `json:"usage"`
@@ -140,6 +140,8 @@ type executor struct {
 	served     servedModel
 	saveServed func(servedModel) error
 	saveErr    error
+	// accepted holds the accept_served names, built with the first reply.
+	accepted map[string]bool
 	// cachedCases names the cases in which a reply reported cached tokens,
 	// also when the stored total is missing.
 	cachedCases map[string]bool
