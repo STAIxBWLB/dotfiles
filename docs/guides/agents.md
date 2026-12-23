@@ -662,8 +662,9 @@ before retrying a test with an unknown outcome. Any failing connection
 decides the combo, whether the failure is from a fresh test or stored. A
 combo whose first target has a connection without a settled result is
 reported as not established. A skipped test ignores that connection's stored
-status, except a stored `banned`, `expired` or `deactivated`: that still fails
-the connection and the combos that try it first.
+status, with two exceptions. A stored `banned`, `expired` or `deactivated`
+still fails the connection and the combos that try it first. An Anthropic or
+OpenAI connection stored as out of credits is still reported for information.
 
 ### Inspect and change routes
 
@@ -1000,7 +1001,7 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 `dot ai eval import` stores dot.ai.eval/v1 JSON or CSV evaluation runs locally. `dot ai eval show` lists accepted runs, and `dot ai eval export` writes deterministic JSON without private prompts, outputs, or patches unless `--include-private` is given. Quarantined records stay separate: they are listed only with `--quarantined`, and `export --quarantined` writes them without private content, refusing only records quarantined solely for a private checksum mismatch.
 
-An ID is unique among accepted runs and, separately, among quarantined ones. A run whose content differs from the one stored under its ID on the same side makes `import` refuse the whole file. The other side does not count: a corrected version of a quarantined run can be accepted under its original ID, and `compare` then uses the accepted run.
+An ID is unique among accepted runs and, separately, among quarantined ones. A run that conflicts with the one stored under its ID on the same side makes `import` refuse the whole file. For an accepted run, that means different public content, or private content that differs from what is stored. Adding private content to an accepted run that has none, and importing the same run again without its private content, both work. The other side does not count: a corrected version of a quarantined run can be accepted under its original ID, and `compare` then uses the accepted run.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 
