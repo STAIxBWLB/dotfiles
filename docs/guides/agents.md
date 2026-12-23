@@ -741,9 +741,11 @@ dot ai gateway provider rotate claude-credits --gateway personal
 - To delete a connection, use the OmniRoute dashboard for now. The key stays
   valid at the provider until you revoke it there.
 - `add` and `rotate` refuse when a connection they would change was edited
-  after dot first read it. Rerun the command. If `add` finds the key on an
-  existing connection, OmniRoute renames that connection and resets its
-  priority and default model. The snapshot holds the earlier values.
+  after dot first read it. Rerun the command.
+- `add` refuses a key that another connection of the provider seems to hold.
+  OmniRoute would rename that connection and reset its settings, custom headers
+  and extra keys included. Give the entry the name of that connection, or rename
+  the connection in OmniRoute, then run `rotate`.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
   loopback. The port and address in `url` must be the enrolled ones, and
   `localhost` counts for a loopback bind. The enrolled service must also be

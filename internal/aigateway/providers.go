@@ -338,6 +338,16 @@ func (m *Manager) holdProviderBind(t Target, p config.GatewayProvider, name stri
 	return release, nil
 }
 
+// holdsKey reports whether a listed connection shows this key. 3.8.55 lists the
+// first eight and the last four characters around four asterisks
+// (dist/.build/next/server/chunks/69749.js, module 689755), or the whole key
+// when ALLOW_API_KEY_REVEAL is on. Two keys can share a mask, which only means
+// a refusal.
+func holdsKey(row map[string]any, key string) bool {
+	shown := str(row, "apiKey", "api_key")
+	return shown != "" && (shown == key || shown == key[:min(8, len(key))]+"****"+key[max(0, len(key)-4):])
+}
+
 // ProviderAdd registers a configured provider. The key goes only into the
 // body of the create request. See checkProviderBind for status.
 func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status func() (Report, error), dryRun bool) (WriteResult, error) {
@@ -395,6 +405,11 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if !sameProviderRows(same, providerRows(now, p.Provider)) {
 		return res, fmt.Errorf("the %s connections changed while dot was preparing the request, so nothing was sent. Rerun the command to use their current state", p.Provider)
 	}
+	for _, row := range now {
+		if str(row, "provider") == p.Provider && holdsKey(row, key) {
+			return res, fmt.Errorf("the connection %s seems to hold this key already, so nothing was sent. Adding the key again would rename that connection and reset its settings, custom headers and extra keys included. Rename the entry to %s, or rename the connection to %s in OmniRoute, then use dot ai gateway provider rotate. For a separate connection, use another key", str(row, "name"), str(row, "name"), name)
+		}
+	}
 	raw, err := m.api(ctx, t, http.MethodPost, "/api/providers", map[string]any{"provider": p.Provider, "name": name, "apiKey": key})
 	if err != nil {
 		return res, mutationError(err, res.Snapshot)
@@ -403,11 +418,11 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	created, _ := reply["connection"].(map[string]any)
 	id := str(created, "id")
 	if validID("connection", id) != nil {
-		return res, &ReadBackError{res.Snapshot, "provider " + name + " (the gateway returned no connection ID)", nil}
+		return res, &providerReadBackError{res.Snapshot, name, errors.New("the gateway returned no connection ID")}
 	}
 	for _, row := range now {
 		if str(row, "id") == id {
-			res.Notes = append(res.Notes, fmt.Sprintf("the gateway reused an existing connection that holds this key. Its earlier name was %s and it is now %s. OmniRoute 3.8.55 also resets its priority and default model; the snapshot holds the earlier values", str(row, "name"), name))
+			res.Notes = append(res.Notes, fmt.Sprintf("the gateway reused an existing connection that holds this key. Its earlier name was %s and it is now %s. OmniRoute 3.8.55 also resets its other settings, custom headers and extra keys included. The snapshot holds the earlier routing values only", str(row, "name"), name))
 		}
 	}
 	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
@@ -502,6 +517,23 @@ func (m *Manager) snapshotProvider(ctx context.Context, t Target, change string,
 	return path, nil
 }
 
+// providerReadBackError reports a key write that dot could not confirm. Unlike
+// ReadBackError it never says restore: the snapshot holds metadata, not a key.
+type providerReadBackError struct {
+	snapshot, name string
+	cause          error
+}
+
+func (e *providerReadBackError) Error() string {
+	what := "does not match the requested change"
+	if e.cause != nil {
+		what = "failed: " + e.cause.Error()
+	}
+	return fmt.Sprintf("read-back of provider %s %s. The key may have been written. Check the connection with dot ai gateway routes first. If its key is wrong, run dot ai gateway provider rotate with a key you know. If the connection should not exist, delete it in OmniRoute. Snapshot %s holds only the earlier metadata, no key", e.name, what, e.snapshot)
+}
+
+func (e *providerReadBackError) Unwrap() error { return e.cause }
+
 // verifyProvider tests a written connection and reads it back afterwards: a
 // new connection is stored inactive, and a passing test activates it. OmniRoute
 // 3.8.55 starts a test of its own on creation (app/api/providers/route.js), and
@@ -513,11 +545,11 @@ func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provid
 	res.Test = outcome
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return &ReadBackError{res.Snapshot, "provider " + name, err}
+		return &providerReadBackError{res.Snapshot, name, err}
 	}
 	i := slices.IndexFunc(conns, func(c connection) bool { return c.ID == id })
 	if i < 0 || conns[i].Name != name || conns[i].Provider != provider || conns[i].AuthType != "apikey" || !conns[i].KeyPresent {
-		return &ReadBackError{res.Snapshot, "provider " + name, nil}
+		return &providerReadBackError{res.Snapshot, name, nil}
 	}
 	c := conns[i].public()
 	res.After = c

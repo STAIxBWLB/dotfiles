@@ -92,8 +92,90 @@ func TestProviderAddRotate(t *testing.T) {
 	}
 }
 
+// OmniRoute 3.8.55 updates a connection that holds the same key in place and
+// replaces its provider-specific settings, so add must not send the request.
+func TestProviderAddRefusesKeyInUse(t *testing.T) {
+	mask := providerSecret[:8] + "****" + providerSecret[len(providerSecret)-4:]
+	for name, tc := range map[string]struct {
+		row     string
+		refused bool
+	}{
+		"masked":         {`"provider":"anthropic","apiKey":"` + mask + `"`, true},
+		"other spelling": {`"provider":"anthropic","api_key":"` + mask + `"`, true},
+		"revealed":       {`"provider":"anthropic","apiKey":"` + providerSecret + `"`, true},
+		"other key":      {`"provider":"anthropic","apiKey":"` + providerSecret[:8] + `****zzzz"`, false},
+		"other provider": {`"provider":"openai","apiKey":"` + mask + `"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, status := providerFixture(t, `[{"id":"old1","name":"earlier","authType":"apikey","isActive":true,"providerSpecificData":{"customHeaders":{"x":"y"},"extraApiKeys":["k2"]},`+tc.row+`}]`)
+			_, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+			if !strings.Contains(load(t, filepath.Join(f.dir, "connections.json")), `"extraApiKeys":["k2"]`) {
+				t.Error("the settings of the earlier connection were lost")
+			}
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("add must go on: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "earlier") || !strings.Contains(err.Error(), "provider rotate") || strings.Contains(f.requests(t), "POST ") {
+				t.Fatalf("want a refusal that names the connection before any write: %v", err)
+			}
+			if strings.Contains(err.Error(), providerSecret) || strings.Contains(err.Error(), mask) {
+				t.Error("the refusal shows the key or its mask")
+			}
+		})
+	}
+}
+
+// The previous key is not in the snapshot, so a failed read-back must not send
+// the reader to it for a restore.
+func TestProviderReadBackFailureNamesUsableSteps(t *testing.T) {
+	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
+	for name, start := range map[string]string{"add": `[]`, "rotate": conns} {
+		for _, failure := range []string{"read fails", "mismatch"} {
+			t.Run(name+"/"+failure, func(t *testing.T) {
+				f, status := providerFixture(t, start)
+				change := f.m.ProviderAdd
+				if name == "rotate" {
+					change = f.m.ProviderRotate
+				}
+				written := false
+				f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if written && r.Method == http.MethodGet && r.URL.Path == "/api/providers" {
+						if failure == "read fails" {
+							return nil, errors.New("connection lost")
+						}
+						put(t, filepath.Join(f.dir, "connections.json"), `[]`, 0600)
+					}
+					written = written || strings.HasSuffix(r.URL.Path, "/test")
+					return http.DefaultTransport.RoundTrip(r)
+				})}
+				_, err := change(t.Context(), f.t, "credits", status, false)
+				if err == nil || strings.Contains(strings.ToLower(err.Error()), "restore") {
+					t.Fatalf("want a failure without a restore step: %v", err)
+				}
+				for _, want := range []string{"dot ai gateway routes first", "provider rotate", "delete it in OmniRoute", "only the earlier metadata, no key"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the message lacks %q: %v", want, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A connection that takes the key between the last read and the request is
+// still reused by the gateway, and add says so.
 func TestProviderAddReportsReusedKey(t *testing.T) {
-	f, status := providerFixture(t, `[{"id":"old1","provider":"anthropic","name":"earlier","authType":"apikey","isActive":true,"apiKey":"`+providerSecret+`","lastError":"upstream text"}]`)
+	const row = `[{"id":"old1","provider":"anthropic","name":"earlier","authType":"apikey","isActive":true,"lastError":"upstream text","apiKey":"`
+	f, status := providerFixture(t, row+`other"}]`)
+	f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/providers" {
+			put(t, filepath.Join(f.dir, "connections.json"), row+providerSecret+`"}]`, 0600)
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
 	res, err := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
 	if err != nil {
 		t.Fatal(err)
