@@ -1560,12 +1560,15 @@ func TestProviderRemoveGeneratedID(t *testing.T) {
 
 func TestProviderRemoveWildcardSnapshot(t *testing.T) {
 	f, _ := providerFixture(t, removeRows)
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"anthropic","modelPattern":"variant-*","connectionId":"a"}]}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"anthropic","modelPattern":"variant-*","connectionId":"a"},{"id":"coding-wildcard-2-https-fake-user-example-invalid-fake-query","kind":"provider-wildcard","providerId":"https:","modelPattern":"/fake-user@example.invalid/*?fake-query","allowedConnectionIds":["a"]}]}]`, 0600)
 	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := load(t, res.Snapshot)
+	if strings.Contains(data+strings.Join(res.Plan, " ")+strings.Join(res.Notes, " "), "fake-user") || strings.Contains(data, "fake-query") {
+		t.Error("exposed URL components from a split wildcard")
+	}
 	for _, value := range []string{"provider-wildcard", "modelPattern", "variant-*"} {
 		if !strings.Contains(data, value) {
 			t.Errorf("missing %s", value)

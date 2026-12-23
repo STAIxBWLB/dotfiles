@@ -524,16 +524,18 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 // removalStep records only routing metadata. Keep the complete step in
 // memory for the second read, never in a snapshot or a diagnostic.
 type removalStep struct {
-	ComboID  string   `json:"combo_id"`
-	Combo    string   `json:"combo"`
-	Endpoint string   `json:"endpoint"`
-	Index    int      `json:"step"`
-	ID       string   `json:"id,omitempty"`
-	Model    string   `json:"model,omitempty"`
-	Provider string   `json:"provider,omitempty"`
-	Pin      string   `json:"connectionId,omitempty"`
-	Allowed  []string `json:"allowedConnectionIds,omitempty"`
-	raw      map[string]any
+	ComboID      string   `json:"combo_id"`
+	Combo        string   `json:"combo"`
+	Endpoint     string   `json:"endpoint"`
+	Index        int      `json:"step"`
+	ID           string   `json:"id,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	ModelPattern string   `json:"modelPattern,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	Pin          string   `json:"connectionId,omitempty"`
+	Allowed      []string `json:"allowedConnectionIds,omitempty"`
+	raw          map[string]any
 }
 
 func (s removalStep) label() string {
@@ -606,7 +608,7 @@ func removalMetadata(steps []removalStep) []map[string]any {
 	out := make([]map[string]any, 0, len(steps))
 	for _, step := range steps {
 		row := map[string]any{"combo_id": step.ComboID, "combo": step.Combo, "endpoint": step.Endpoint, "step": step.Index}
-		for key, value := range map[string]string{"id": step.ID, "model": step.Model, "provider": step.Provider, "connectionId": step.Pin} {
+		for key, value := range map[string]string{"id": step.ID, "kind": step.Kind, "modelPattern": step.ModelPattern, "model": step.Model, "provider": step.Provider, "connectionId": step.Pin} {
 			if value != "" {
 				row[key] = value
 			}
@@ -661,7 +663,22 @@ func (m *Manager) removalSteps(ctx context.Context, t Target, id string) ([]remo
 					}
 				}
 				if pin == id || slices.Contains(allowed, id) {
-					out = append(out, removalStep{ComboID: c.ID, Combo: c.label(), Endpoint: endpoint, Index: index + 1, ID: str(row, "id"), Model: str(row, "model"), Provider: str(row, "providerId", "provider"), Pin: pin, Allowed: allowed, raw: row})
+					step := removalStep{
+						ComboID: c.ID, Combo: c.label(), Endpoint: endpoint, Index: index + 1,
+						ID: str(row, "id"), Kind: str(row, "kind"), Model: str(row, "model"),
+						Provider: str(row, "providerId", "provider"), ModelPattern: str(row, "modelPattern"),
+						Pin: pin, Allowed: allowed, raw: row,
+					}
+					// OmniRoute can derive the ID from a URL, losing the delimiters
+					// needed to redact it. Keep the original only in raw for drift.
+					if strings.Contains(step.Model, "://") || strings.Contains(step.ModelPattern, "://") || strings.Contains(step.ID, "://") {
+						step.ID = ""
+					}
+					// A wildcard URL can be split at its first slash.
+					if strings.HasSuffix(step.Provider, ":") && strings.HasPrefix(step.ModelPattern, "/") {
+						step.ID, step.ModelPattern = "", ""
+					}
+					out = append(out, step)
 				}
 			}
 		}

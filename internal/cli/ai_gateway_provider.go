@@ -75,6 +75,9 @@ func runAIGatewayProvider(cmd *cobra.Command, args []string) error {
 		p.Warn("%s", modelCell(note))
 	}
 	if err != nil {
+		if cmd.Name() == "remove" {
+			return fmt.Errorf("%s", modelCell(err.Error()))
+		}
 		if labeled && result.After != nil {
 			p.Warn("The location label was not set. After the connection works, set it for key %s with dot ai models labels set --location", key)
 		}
