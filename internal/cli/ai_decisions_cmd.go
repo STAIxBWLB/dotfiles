@@ -35,6 +35,8 @@ decisions show prints them.`,
 	group.AddCommand(selectCmd, decisions)
 }
 
+var errDecisionOutput = errors.New("cannot write the decision report. Check the output destination and retry")
+
 func runSelectDecision(cmd *cobra.Command, args []string) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	historical, _ := cmd.Flags().GetBool("historical")
@@ -43,7 +45,7 @@ func runSelectDecision(cmd *cobra.Command, args []string) error {
 	w := cmd.OutOrStdout()
 	if asJSON {
 		if json.NewEncoder(w).Encode(r) != nil {
-			return errors.New("cannot write the selection report")
+			return errDecisionOutput
 		}
 	} else {
 		var b strings.Builder
@@ -59,7 +61,7 @@ func runSelectDecision(cmd *cobra.Command, args []string) error {
 		}
 		printReferences(&b, r.References)
 		if _, writeErr := io.WriteString(w, b.String()); writeErr != nil {
-			return errors.New("cannot write the selection report")
+			return errDecisionOutput
 		}
 	}
 	return err
@@ -85,7 +87,10 @@ func runDecisions(cmd *cobra.Command, args []string) error {
 	}
 	w := cmd.OutOrStdout()
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		return json.NewEncoder(w).Encode(r)
+		if err := json.NewEncoder(w).Encode(r); err != nil {
+			return errDecisionOutput
+		}
+		return nil
 	}
 	var b strings.Builder
 	b.WriteString("Nothing was checked against a running service.\n")
@@ -99,8 +104,10 @@ func runDecisions(cmd *cobra.Command, args []string) error {
 		}
 		printReferences(&b, e.References)
 	}
-	_, err = io.WriteString(w, b.String())
-	return err
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return errDecisionOutput
+	}
+	return nil
 }
 
 func printDecision(w io.Writer, d aidecisions.Decision) {

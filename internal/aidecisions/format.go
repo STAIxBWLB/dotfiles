@@ -184,10 +184,10 @@ func (s Selection) validate() error {
 		return err
 	}
 	if !aiprofiles.ValidID(s.Profile) {
-		return errors.New("invalid selection profile ID")
+		return errors.New("invalid selection profile ID. Choose an ID from dot ai models profiles list")
 	}
 	if s.ProfileChecksum != "" && !aiprofiles.ValidChecksum(s.ProfileChecksum) {
-		return errors.New("invalid profile_checksum")
+		return errors.New("invalid profile_checksum. Use sha256: followed by 64 lowercase hex digits, or omit profile_checksum to let select fill it from the catalog for a new decision")
 	}
 	if s.Variant != nil {
 		if err := s.Variant.Validate(); err != nil {

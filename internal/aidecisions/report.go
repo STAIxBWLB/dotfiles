@@ -150,11 +150,7 @@ func (s Store) report(id string) (Report, error) {
 	if err != nil {
 		return out, err
 	}
-	doc, err := load(dir)
-	if err != nil {
-		return out, err
-	}
-	c, err := doc.index()
+	doc, c, err := load(dir)
 	if err != nil {
 		return out, err
 	}

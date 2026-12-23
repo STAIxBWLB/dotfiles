@@ -84,42 +84,52 @@ func (doc document) index() (chain, error) {
 	return c, nil
 }
 
-func load(dir string) (document, error) {
+func load(dir string) (document, chain, error) {
 	var doc document
 	path := filepath.Join(dir, "decisions.json")
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return doc, nil
+		return doc, chain{}, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
-		return doc, errors.New("decisions.json must be a regular file with mode 0600. Restore its file or permissions")
+		return doc, chain{}, errors.New("decisions.json must be a regular file with mode 0600. Restore its file or permissions")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return doc, errors.New("cannot read decisions.json. Check permissions")
+		return doc, chain{}, errors.New("cannot read decisions.json. Check permissions")
 	}
-	if err := decode(data, &doc); err != nil {
-		return doc, err
+	c, err := doc.decodeStored(data)
+	if err != nil {
+		return doc, chain{}, fmt.Errorf("invalid decisions.json: %w. Restore decisions.json from a backup and retry", err)
+	}
+	return doc, c, nil
+}
+
+// Validate the stored chain before adding input so only existing damage
+// prompts a restore. A conflicting new link needs a correction to the input.
+func (doc *document) decodeStored(data []byte) (chain, error) {
+	if err := decode(data, doc); err != nil {
+		return chain{}, err
 	}
 	if doc.Records == nil {
-		return doc, errors.New("decisions.json has no records array")
+		return chain{}, errors.New("decisions.json has no records array")
 	}
 	for _, r := range doc.Records {
 		if err := r.Decision.validate(); err != nil {
-			return doc, err
+			return chain{}, err
 		}
 		if r.Historical == nil || !utc(r.RecordedAt) || r.Checksum != r.Decision.digest() {
-			return doc, errors.New("invalid decision metadata or checksum. Restore decisions.json")
+			return chain{}, errors.New("invalid decision metadata or checksum")
 		}
 		if !*r.Historical {
 			for _, choice := range r.Decision.Choices {
 				if err := choice.checkStored(); err != nil {
-					return doc, err
+					return chain{}, err
 				}
 			}
 		}
 	}
-	return doc, nil
+	return doc.index()
 }
 
 func readInput(file string) (Decision, error) {
@@ -199,11 +209,7 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 		}
 		defer release()
 	}
-	doc, err := load(dir)
-	if err != nil {
-		return result, err
-	}
-	c, err := doc.index()
+	doc, c, err := load(dir)
 	if err != nil {
 		return result, err
 	}
@@ -231,7 +237,7 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 	r := record{d, &historical, time.Now().UTC().Format(time.RFC3339Nano), d.digest()}
 	doc.Records = append(doc.Records, r)
 	if _, err := doc.index(); err != nil {
-		return result, err
+		return result, fmt.Errorf("%w. Correct supersedes using dot ai eval decisions list and retry", err)
 	}
 	if !dryRun {
 		if err := doc.save(dir); err != nil {
@@ -250,7 +256,7 @@ func (l lookup) fill(c *Choice) error {
 	}
 	for _, r := range c.Rejected {
 		if _, ok := l.profiles[r.Profile]; !ok {
-			return errors.New("rejected profile is missing from the catalog")
+			return errors.New("rejected profile is missing from the catalog. Choose an ID from dot ai models profiles list")
 		}
 	}
 	need := map[exceptionKey]bool{}
@@ -264,7 +270,7 @@ func (l lookup) fill(c *Choice) error {
 			return err
 		}
 		if v.ProfileChecksum != "" && v.ProfileChecksum != digest || v.Model != "" && v.Model != p.Model || v.Variant != nil && !reflect.DeepEqual(v.Variant, p.Variant) {
-			return errors.New("profile_checksum, model or variant differs from the catalog")
+			return errors.New("profile_checksum, model or variant differs from the catalog. Check dot ai models profiles show or omit those fields to use the catalog values")
 		}
 		v.ProfileChecksum, v.Model, v.Variant = digest, p.Model, p.Variant
 		if len(v.Routes) == 0 {
