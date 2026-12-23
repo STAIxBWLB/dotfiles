@@ -707,10 +707,21 @@ can be overwritten. Keep the snapshot for recovery.
 
 List combo names in `ai.gateways.<gateway>.onprem_combos`, for example
 `onprem_combos: [coding, fast]`. Use 1-100 ASCII letters, digits, internal
-spaces or `_ / . - [ ]`. Every step must use a compatible node prefix or ID
-from `dot ai gateway routes` followed by `/<model>`, or refer to a combo
-whose steps meet the same rule. Use `combo:<name>` for a reference when
-the name contains a slash.
+spaces or `_ / . - [ ]`. Use `<node ID>/<model>` for each model step. Copy
+the ID from `dot ai gateway routes`. It must identify exactly one compatible
+node and cannot be another node's prefix. A provider field must give that
+same ID. A step may also refer to a combo whose steps meet the same rule.
+Use `combo:<name>` for a reference when the name contains a slash.
+
+OmniRoute generates IDs starting with `openai-compatible-chat-`,
+`openai-compatible-responses-`, `anthropic-compatible-` or
+`anthropic-compatible-cc-`, followed by one or more ASCII letters, digits,
+underscores, dots or hyphens. The guard requires lowercase beginnings.
+A prefix such as `jina-ai` can select a local node for chat and a cloud
+provider for embeddings. The guard refuses even ordinary node prefixes.
+In OmniRoute 3.8.55, embeddings find custom nodes only by prefix, so a
+node ID can fail there. Leave combos that need prefix-only endpoints
+out of this list and verify their routing separately.
 
 The guard checks `models` and every `routes.<endpoint>.models` list together,
 including unknown endpoints. Only `routes.chat` is ignored because it mirrors
@@ -723,9 +734,9 @@ nested combo, update the nested combo first.
 
 The guard requires trimmed printable ASCII.
 It refuses cloud targets, bare model IDs, aliases, wildcards, cycles,
-ambiguous prefixes and connection pins outside the node. Use the node ID
-if a prefix also occurs in OmniRoute's model catalog. Such a prefix also
-makes the first-target check inconclusive.
+ambiguous IDs and connection pins outside the node. A prefix that also
+begins model IDs in OmniRoute's catalog still makes the separate
+first-target check inconclusive.
 
 `combo set` and replacements that change combo steps check the changed
 combo and protect indirect references before the snapshot and again before

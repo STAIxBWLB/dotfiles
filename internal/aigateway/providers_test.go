@@ -1145,7 +1145,8 @@ func TestDoctorProviderFindings(t *testing.T) {
 			t.Fatalf("%s must fail doctor: %+v", login, got)
 		}
 	}
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["g1/qwen","openai/gpt-x"]}]`, 0600)
+	put(t, filepath.Join(f.dir, "nodes.json"), `[{"id":"openai-compatible-chat-a","prefix":"g1","type":"openai-compatible"}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c1","name":"coding","models":["openai-compatible-chat-a/qwen","openai/gpt-x"]}]`, 0600)
 	if got := checks(DoctorInput{}); len(fails(got, "onprem")) != 0 {
 		t.Fatalf("an unguarded combo is not judged: %+v", got)
 	}
