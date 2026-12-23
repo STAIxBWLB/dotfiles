@@ -27,7 +27,7 @@ dot ai models profiles set lab-a --new-id lab-a-v2 --role task=coding,role=prima
   -h, --help[=true|false]           help for set
       --json[=true|false]           emit a dot.ai.profiles.set/v1 JSON report
       --judgment string             append task=TASK,fit=FIT with --reason
-      --new-id string               new profile ID (required)
+      --new-id string               required ID of 1-64 characters from a-z, 0-9, dot, underscore and hyphen, starting with a letter or digit
       --reason string               reason for the new judgment
       --role stringArray            set task=TASK,role=primary or task=TASK,role=fallback,order=N (repeatable)
       --route stringArray           replace routes with gateway=NAME,model=ID[,fallback=none|local|any][,restricted=true|false] (repeatable)

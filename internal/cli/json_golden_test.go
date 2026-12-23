@@ -115,6 +115,8 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval import", args: []string{"ai", "eval", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenEvalInputFixture},
 		{surface: "ai eval show", args: []string{"ai", "eval", "show", "fixture-run", "--json"}, fixture: goldenEvalStoreFixture},
 		{surface: "ai eval compare", args: []string{"ai", "eval", "compare", "lab-cold", "lab-warm", "--json"}, fixture: goldenEvalCompareFixture},
+		{surface: "ai models recommend", args: []string{"ai", "models", "recommend", "--task", "coding", "--as-of", "2026-01-03", "--json"}, fixture: goldenRecommendFixture},
+		{surface: "ai models recommend", variant: "none", args: []string{"ai", "models", "recommend", "--task", "review", "--as-of", "2026-01-03", "--json"}, wantExit: 1, fixture: goldenRecommendFixture},
 		{surface: "ai models profiles import", args: []string{"ai", "models", "profiles", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenProfilesInputFixture},
 		{surface: "ai models profiles set", args: []string{"ai", "models", "profiles", "set", "lab-a", "--new-id", "lab-c", "--role", "task=coding,role=primary", "--dry-run", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles list", args: []string{"ai", "models", "profiles", "list", "--json"}, fixture: goldenProfilesStoreFixture},

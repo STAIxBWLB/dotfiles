@@ -60,4 +60,5 @@ dot ai models [flags]
 * [dot ai models names](dot_ai_models_names.md)	 - Compare or apply configured display names
 * [dot ai models profiles](dot_ai_models_profiles.md)	 - Import, set, list, show and export host-local model profiles
 * [dot ai models providers](dot_ai_models_providers.md)	 - Inspect and rename configured OpenCode providers
+* [dot ai models recommend](dot_ai_models_recommend.md)	 - Recommend a model from stored profiles for a task
 

@@ -516,7 +516,8 @@ func TestAIModelProfilesSet(t *testing.T) {
 		want string
 	}{
 		{[]string{"unknown", "--new-id", "c"}, "unknown"},
-		{[]string{"lab-a"}, "--new-id"},
+		{[]string{"lab-a"}, "required --new-id"},
+		{[]string{"lab-a", "--new-id", "BAD123456"}, "1-64 characters from a-z, 0-9, dot, underscore and hyphen, starting with a letter or digit"},
 		{[]string{"lab-a", "--new-id", "lab-b"}, "in use"},
 		{[]string{"lab-a", "--new-id", "new"}, "no changes"},
 		{[]string{"lab-a", "--new-id", "new", "--clear-routes"}, "no changes"},
