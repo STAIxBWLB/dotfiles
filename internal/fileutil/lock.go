@@ -1,6 +1,7 @@
 package fileutil
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -67,8 +68,10 @@ type lockHeldError struct {
 func (e *lockHeldError) Error() string { return fmt.Sprintf("%s (lock: %s)", e.label, e.lockDir) }
 func (e *lockHeldError) Unwrap() error { return ErrLockHeld }
 
-// lockStep lets a test stop an acquirer after it judged a lock stale
-// ("judged") and before its process ID is in place ("publish").
+// lockStep lets a test act between two steps of an acquirer: after it judged a
+// lock stale ("judged"), before it confirms the process ID it read ("probed"),
+// after the judgement inside the takeover ("rejudged"), and before its own
+// process ID is in place ("publish").
 var lockStep = func(string) {}
 
 // AcquirePIDLock creates a directory lock with a lock.pid file inside.
@@ -112,11 +115,14 @@ var lockTakeoverWait = 5 * time.Second
 func takeOverPIDLock(lockDir, label string, staleAfter time.Duration) (func(), error) {
 	unlock, err := flockDir(filepath.Dir(lockDir), lockTakeoverWait)
 	if err != nil {
-		return nil, fmt.Errorf("reclaiming stale lock %s: %w", lockDir, err)
+		return nil, fmt.Errorf("reclaiming stale lock %s: %w (run the command again; if it still fails and no other dot process is running, remove that lock directory)", lockDir, err)
 	}
 	defer unlock()
-	if !pidLockIsStale(lockDir, staleAfter) {
-		return nil, &lockHeldError{label: label, lockDir: lockDir}
+	stale := staleLockInPlace(lockDir, staleAfter)
+	lockStep("rejudged")
+	if !stale {
+		// Held again or gone. Mkdir decides which.
+		return createPIDLock(lockDir, label)
 	}
 	// Rename the stale dir aside, so that lockDir is never half removed. The
 	// flock above and the second judgement make this the stale dir.
@@ -126,7 +132,7 @@ func takeOverPIDLock(lockDir, label string, staleAfter time.Duration) (func(), e
 	// it first rather than letting it wedge the reclaim.
 	_ = os.RemoveAll(trash)
 	if err := os.Rename(lockDir, trash); err != nil {
-		// Only a vanished source is benign: its holder released the lock, so
+		// Only a vanished source is benign: somebody removed the stale lock, so
 		// fall through and let Mkdir decide. Anything else — no write
 		// permission on the parent, a read-only mount — is a real failure and
 		// MUST surface. Ignoring it here would make Mkdir report EEXIST, which
@@ -138,14 +144,40 @@ func takeOverPIDLock(lockDir, label string, staleAfter time.Duration) (func(), e
 	} else {
 		_ = os.RemoveAll(trash)
 	}
+	return createPIDLock(lockDir, label)
+}
+
+// createPIDLock takes the place of a reclaimed lock. A first acquisition does
+// not take the flock and may come first; that is the ordinary refusal.
+func createPIDLock(lockDir, label string) (func(), error) {
 	if err := os.Mkdir(lockDir, 0755); err != nil {
 		if os.IsExist(err) {
-			// A first acquisition does not take the flock and may come between.
 			return nil, &lockHeldError{label: label, lockDir: lockDir}
 		}
 		return nil, fmt.Errorf("recreating lock after stale cleanup: %w", err)
 	}
 	return publishPIDLock(lockDir)
+}
+
+// staleLockInPlace reports whether lockDir exists and is stale, in a way that
+// stays true while the caller holds the takeover flock. Releases and first
+// acquisitions do not take that flock, so a lock can go and a new one appear
+// between two reads: an absent lock is not a stale one, and a dead process ID
+// counts only if lock.pid still holds it afterwards. Then the owner was dead
+// already, and a dead owner releases nothing.
+func staleLockInPlace(lockDir string, staleAfter time.Duration) bool {
+	pidFile := filepath.Join(lockDir, "lock.pid")
+	data, err := os.ReadFile(pidFile)
+	if err != nil || len(data) == 0 {
+		info, err := os.Stat(lockDir)
+		return err == nil && olderThan(info, staleAfter)
+	}
+	if !pidTextIsStale(data) {
+		return false
+	}
+	lockStep("probed")
+	again, err := os.ReadFile(pidFile)
+	return err == nil && bytes.Equal(data, again)
 }
 
 // flockDir takes an exclusive flock on dir and waits for it up to wait.
@@ -161,6 +193,9 @@ func flockDir(dir string, wait time.Duration) (func(), error) {
 		}
 		if busy := errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EINTR); !busy || time.Now().After(deadline) {
 			_ = f.Close()
+			if busy {
+				return nil, fmt.Errorf("another process kept %s locked for %s: %w", dir, wait, err)
+			}
 			return nil, fmt.Errorf("locking %s: %w", dir, err)
 		}
 	}
@@ -193,13 +228,16 @@ func PIDLockIsStale(lockDir string) bool {
 // pidLockIsStale is PIDLockIsStale against a caller-supplied pid-less
 // horizon. A zero staleAfter means the package default.
 func pidLockIsStale(lockDir string, staleAfter time.Duration) bool {
-	if staleAfter <= 0 {
-		staleAfter = pidlessStaleAfter
-	}
 	data, err := os.ReadFile(filepath.Join(lockDir, "lock.pid"))
 	if err != nil || len(data) == 0 {
 		return lockDirOlderThan(lockDir, staleAfter)
 	}
+	return pidTextIsStale(data)
+}
+
+// pidTextIsStale reports whether the text of a lock.pid is malformed or names
+// a process that no longer exists.
+func pidTextIsStale(data []byte) bool {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil || pid <= 0 {
 		return true
@@ -235,6 +273,14 @@ func lockDirOlderThan(lockDir string, d time.Duration) bool {
 	info, err := os.Stat(lockDir)
 	if err != nil {
 		return true
+	}
+	return olderThan(info, d)
+}
+
+// olderThan applies the pid-less horizon. Zero means the package default.
+func olderThan(info os.FileInfo, d time.Duration) bool {
+	if d <= 0 {
+		d = pidlessStaleAfter
 	}
 	return time.Since(info.ModTime()) > d
 }

@@ -110,6 +110,68 @@ func TestAcquirePIDLock_StaleTakeoverHasOneHolder(t *testing.T) {
 	}
 }
 
+// TestAcquirePIDLock_TakeoverLeavesALockThatCameBetween: owners release and
+// first acquisitions come without the takeover flock. A lock that appears
+// while the takeover still judges the previous one must stay.
+func TestAcquirePIDLock_TakeoverLeavesALockThatCameBetween(t *testing.T) {
+	for name, steps := range map[string]struct{ gone, acquired string }{
+		"after the previous lock was seen to be gone":  {"judged", "rejudged"},
+		"after the previous owner was seen to be dead": {"probed", "probed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lockDir := deadLock(t)
+			previous := lockStep
+			t.Cleanup(func() { lockStep = previous })
+			var held os.FileInfo
+			lockStep = func(at string) {
+				if at == steps.gone {
+					if err := os.RemoveAll(lockDir); err != nil {
+						t.Error(err)
+					}
+				}
+				if at == steps.acquired {
+					release, err := AcquirePIDLock(lockDir, LockOptions{})
+					if err != nil {
+						t.Errorf("acquisition between: %v", err)
+						return
+					}
+					t.Cleanup(release)
+					if held, err = os.Stat(lockDir); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if _, err := AcquirePIDLock(lockDir, LockOptions{}); !errors.Is(err, ErrLockHeld) {
+				t.Errorf("takeover err = %v, want ErrLockHeld", err)
+			}
+			now, err := os.Stat(lockDir)
+			if err != nil || held == nil || !os.SameFile(held, now) {
+				t.Errorf("the lock that came between was replaced (stat: %v)", err)
+			}
+		})
+	}
+}
+
+// TestAcquirePIDLock_TakeoverOfAReleasedLock: a lock that is gone by the
+// second judgement is free.
+func TestAcquirePIDLock_TakeoverOfAReleasedLock(t *testing.T) {
+	lockDir := deadLock(t)
+	previous := lockStep
+	t.Cleanup(func() { lockStep = previous })
+	lockStep = func(at string) {
+		if at == "judged" {
+			if err := os.RemoveAll(lockDir); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	release, err := AcquirePIDLock(lockDir, LockOptions{})
+	if err != nil {
+		t.Fatalf("lock that was released meanwhile: %v", err)
+	}
+	release()
+}
+
 // TestAcquirePIDLock_HeldBeforeThePIDIsInPlace: a lock whose owner has not
 // recorded its process ID yet is held.
 func TestAcquirePIDLock_HeldBeforeThePIDIsInPlace(t *testing.T) {
@@ -181,7 +243,10 @@ func TestAcquirePIDLock_BusyTakeoverIsNotLockHeld(t *testing.T) {
 
 	_, err = AcquirePIDLock(lockDir, LockOptions{})
 	if err == nil || errors.Is(err, ErrLockHeld) {
-		t.Errorf("err = %v, want a failure that is not ErrLockHeld", err)
+		t.Fatalf("err = %v, want a failure that is not ErrLockHeld", err)
+	}
+	if !strings.Contains(err.Error(), lockDir) || !strings.Contains(err.Error(), "run the command again") {
+		t.Errorf("err = %v, want the lock and the next step", err)
 	}
 	if !PIDLockIsStale(lockDir) {
 		t.Error("the stale lock was changed")
