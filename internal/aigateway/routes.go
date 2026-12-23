@@ -467,6 +467,11 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 	if err != nil {
 		return nil, err
 	}
+	return connectionsFrom(rows), nil
+}
+
+// connectionsFrom keeps the order of rows.
+func connectionsFrom(rows []map[string]any) []connection {
 	out := make([]connection, 0, len(rows))
 	for _, row := range rows {
 		// Only a JSON boolean is an activation state; a string, null or
@@ -481,7 +486,7 @@ func (m *Manager) connections(ctx context.Context, t Target) ([]connection, erro
 			// chunks/85809.js); manual tests set lastTested (chunks/81901.js).
 			Tested: str(row, "lastTested", "lastTestedAt", "last_tested"), Checked: str(row, "lastHealthCheckAt")})
 	}
-	return out, nil
+	return out
 }
 
 type connection struct {

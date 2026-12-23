@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net"
@@ -184,7 +185,7 @@ func TestProviderReportsUnknownActivation(t *testing.T) {
 		tested := false
 		f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if tested && r.Method == http.MethodGet && r.URL.Path == "/api/providers" {
-				put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","apiKey":"x","testStatus":"active"`+active+`}]`, 0600)
+				put(t, filepath.Join(f.dir, "connections.json"), `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","apiKey":"`+providerSecret+`","testStatus":"active"`+active+`}]`, 0600)
 			}
 			tested = tested || strings.HasSuffix(r.URL.Path, "/test")
 			return http.DefaultTransport.RoundTrip(r)
@@ -426,18 +427,120 @@ func TestProviderBindProblem(t *testing.T) {
 		{local, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "stopped"}, "not shown as running (state stopped)"},
 		{local, Report{Listen: "0.0.0.0", BindLoopback: &no, port: "20128", Service: "stopped"}, "not shown as running (state stopped)"},
 		{config.GatewayConfig{URL: "http://[::1]:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
-		{config.GatewayConfig{URL: "http://127.0.0.1:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener than the service enrolled on this machine, which listens on 127.0.0.1:20128"},
+		{config.GatewayConfig{URL: "http://127.0.0.1:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener than the service enrolled on this machine. Set the address and port in url to 127.0.0.1:20128"},
 		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener"},
 		{config.GatewayConfig{URL: "http://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "80", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "https://127.0.0.1/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "443", Service: "running"}, ""},
 		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener"},
-		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
-		{config.GatewayConfig{URL: "http://localhost:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "different listener"},
+		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "name localhost, which can lead to another process than the service enrolled on this machine. Set the address and port in url to 127.0.0.1:20128"},
+		{config.GatewayConfig{URL: "http://LOCALHOST:20128/v1"}, Report{Listen: "127.0.0.2", BindLoopback: &yes, port: "20128", Service: "running"}, "in url to 127.0.0.2:20128"},
+		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "::1", BindLoopback: &yes, port: "20128", Service: "running"}, "in url to [::1]:20128"},
+		{config.GatewayConfig{URL: "http://127.0.0.2:20128/v1"}, Report{Listen: "127.0.0.2", BindLoopback: &yes, port: "20128", Service: "running"}, ""},
+		{config.GatewayConfig{URL: "http://localhost:20138/v1"}, Report{Listen: "127.0.0.1", BindLoopback: &yes, port: "20128", Service: "running"}, "in url to 127.0.0.1:20128"},
 		{config.GatewayConfig{URL: "http://localhost:20128/v1"}, Report{Listen: "0.0.0.0", BindLoopback: &no, port: "20128", Service: "running"}, "bound to 0.0.0.0"},
 	} {
 		if got := providerBindProblem(tc.entry, tc.r); !strings.Contains(got, tc.want) || tc.want == "" && got != "" {
 			t.Errorf("got %q, want %q", got, tc.want)
+		} else if strings.Contains(got, "in url to") && strings.Contains(got, "gateway setup") {
+			t.Errorf("setup does not change url, so it must not be a next step: %q", got)
 		}
+	}
+}
+
+// localhost may lead to another process on the same port, so no key source is
+// read for it. The address the refusal names settles the refusal.
+func TestProviderKeyNeedsEnrolledAddress(t *testing.T) {
+	const conns = `[{"id":"c9","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`
+	for name, start := range map[string]string{"add": `[]`, "rotate": conns} {
+		t.Run(name, func(t *testing.T) {
+			f, status := providerFixture(t, start)
+			change := f.m.ProviderAdd
+			if name == "rotate" {
+				change = f.m.ProviderRotate
+			}
+			literal := f.t.Entry.URL
+			f.t.Entry.URL = strings.Replace(literal, "127.0.0.1", "localhost", 1)
+			f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				r.URL.Host = strings.Replace(r.URL.Host, "localhost", "127.0.0.1", 1)
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+			put(t, filepath.Join(f.dir, "requests.log"), "", 0600)
+			key := filepath.Join(f.home, "key")
+			if err := os.Rename(key, key+".away"); err != nil {
+				t.Fatal(err)
+			}
+			bound, _ := status()
+			want := "in url to 127.0.0.1:" + bound.port
+			if _, err := change(t.Context(), f.t, "credits", status, false); err == nil || !strings.Contains(err.Error(), want) || f.requests(t) != "" {
+				t.Fatalf("localhost must be refused before the key and any request: %v", err)
+			}
+			if got := f.m.Checks(t.Context(), f.t, DoctorInput{Status: &bound}); !hasFailing(got, "provider", "credits", want) {
+				t.Fatalf("doctor must name the same step: %+v", got)
+			}
+			if err := os.Rename(key+".away", key); err != nil {
+				t.Fatal(err)
+			}
+			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key", Shared: true}}
+			if _, err := change(t.Context(), f.t, "credits", status, false); err != nil {
+				t.Fatalf("a shared entry goes on with localhost: %v", err)
+			}
+			f.t.Entry.Providers = map[string]config.GatewayProvider{"credits": {Provider: "anthropic", KeyFile: "~/key"}}
+			f.t.Entry.URL = literal
+			put(t, filepath.Join(f.dir, "connections.json"), start, 0600)
+			if _, err := change(t.Context(), f.t, "credits", status, false); err != nil {
+				t.Fatalf("the enrolled address must settle the refusal: %v", err)
+			}
+		})
+	}
+}
+
+// Another writer can replace the key while it is tested. The listed key then
+// differs from the one that was sent.
+func TestProviderReportsOtherKeyOnReadBack(t *testing.T) {
+	const row = `{"id":"%s","provider":"anthropic","name":"credits","authType":"apikey","isActive":true,"testStatus":"active","apiKey":"%s"}`
+	for name, id := range map[string]string{"add": "new1", "rotate": "c9"} {
+		for shown, fails := range map[string]bool{"sk-other****zzzz": true, "sk-other-in-full": true, providerSecret[:8] + "****" + providerSecret[len(providerSecret)-4:]: false} {
+			f, status := providerFixture(t, `[]`)
+			change := f.m.ProviderAdd
+			if name == "rotate" {
+				change = f.m.ProviderRotate
+				put(t, filepath.Join(f.dir, "connections.json"), `[`+fmt.Sprintf(row, id, "x")+`]`, 0600)
+			}
+			tested := false
+			f.m.mgmtClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if tested && r.Method == http.MethodGet && r.URL.Path == "/api/providers" {
+					put(t, filepath.Join(f.dir, "connections.json"), `[`+fmt.Sprintf(row, id, shown)+`]`, 0600)
+				}
+				tested = tested || strings.HasSuffix(r.URL.Path, "/test")
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+			_, err := change(t.Context(), f.t, "credits", status, false)
+			if (err != nil) != fails {
+				t.Errorf("%s, listed %q: %v", name, shown, err)
+			}
+			if fails && err != nil && (!strings.Contains(err.Error(), "another key than the one that was sent") || !strings.Contains(err.Error(), "no key") || strings.Contains(err.Error(), "sk-")) {
+				t.Errorf("%s: want the uncertain read-back without a key: %v", name, err)
+			}
+		}
+	}
+}
+
+func TestProviderNameOfAnotherProvider(t *testing.T) {
+	f, status := providerFixture(t, `[{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true,"apiKey":"x"}]`)
+	_, add := f.m.ProviderAdd(t.Context(), f.t, "credits", status, false)
+	_, rotate := f.m.ProviderRotate(t.Context(), f.t, "credits", status, false)
+	bound, _ := status()
+	var doctor error
+	for _, x := range fails(f.m.Checks(t.Context(), f.t, DoctorInput{Status: &bound}), "provider") {
+		doctor = errors.Join(doctor, errors.New(x.Detail))
+	}
+	for name, err := range map[string]error{"add": add, "rotate": rotate, "doctor": doctor} {
+		if err == nil || !strings.Contains(err.Error(), "belongs to the provider openai") || !strings.Contains(err.Error(), "Rename the entry") || strings.Contains(err.Error(), "dot ai gateway provider") {
+			t.Errorf("%s must name the conflict and no other command: %v", name, err)
+		}
+	}
+	if log := f.requests(t); strings.Contains(log, "POST ") || strings.Contains(log, "PATCH ") {
+		t.Errorf("a name conflict sent a write: %s", log)
 	}
 }
 

@@ -179,8 +179,12 @@ func creditDetail(id, provider string) string {
 	return "connection " + id + " (" + provider + ") is out of credits. This is not a key failure. Add credits at the provider or wait for the next billing cycle"
 }
 
-// sharedNext names the ways past a bind refusal.
-const sharedNext = "Set shared: true on the entry if every client of that gateway may spend the key's credits, or run the command on the machine where the gateway is enrolled and bound to loopback"
+// sharedNext is the way past every bind refusal. Each refusal names the step
+// that settles its own case.
+const sharedNext = "Or set shared: true on the entry if every client of that gateway may spend the key's credits"
+
+// enrolledNext is the step when the gateway may run on another machine.
+const enrolledNext = "Run the command on the machine where the gateway is enrolled and bound to loopback, with that address in url"
 
 // providerBindProblem says why dot cannot show that only this machine reaches
 // the gateway, or returns "". The cases are checked in the order issue #665
@@ -190,7 +194,7 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 	case remote != "":
 		return remote
 	case r.BindLoopback == nil:
-		return "dot could not read the bind address, because the gateway is not enrolled as a service on this machine"
+		return "dot could not read the bind address, because the gateway is not enrolled as a service on this machine. " + enrolledNext
 	case r.pending:
 		// The saved address is already the new one, but the process may not be.
 		return "the last gateway setup or install did not finish, so the running service may still use an earlier bind address. Rerun dot ai gateway setup"
@@ -200,17 +204,24 @@ func providerBindProblem(entry config.GatewayConfig, r Report) string {
 	case *r.BindLoopback && atListener(entry.URL, r):
 		return ""
 	case *r.BindLoopback:
-		return "the gateway URL points to a different listener than the service enrolled on this machine, which listens on " + net.JoinHostPort(r.Listen, r.port) + ", so its bind address is unproven. Correct url, or enroll the new address with dot ai gateway setup"
+		// Setup would not help here: it never changes url.
+		enrolled := net.JoinHostPort(r.Listen, r.port)
+		if u, err := url.Parse(entry.URL); err == nil && strings.EqualFold(u.Hostname(), "localhost") {
+			return "the gateway URL uses the name localhost, which can lead to another process than the service enrolled on this machine. Set the address and port in url to " + enrolled
+		}
+		return "the gateway URL points to a different listener than the service enrolled on this machine. Set the address and port in url to " + enrolled
 	}
+	const next = ". Enroll it on loopback with dot ai gateway setup --listen 127.0.0.1"
 	if _, err := netip.ParseAddr(r.Listen); err != nil {
-		return "the gateway's bind address is empty or cannot be parsed, which counts as outside loopback"
+		return "the gateway's bind address is empty or cannot be parsed, which counts as outside loopback" + next
 	}
-	return "the gateway is bound to " + r.Listen + ", which is outside loopback"
+	return "the gateway is bound to " + r.Listen + ", which is outside loopback" + next
 }
 
-// atListener reports whether a URL names the enrolled port and address. Another
-// port or address may reach a tunnel instead. The name localhost counts as the
-// address of a loopback bind.
+// atListener reports whether a URL names the enrolled address and port. Another
+// port or address may reach a tunnel instead. The name localhost never counts:
+// it can resolve to another loopback address, where a different process may
+// hold the same port and would receive the key.
 func atListener(raw string, r Report) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -220,21 +231,15 @@ func atListener(raw string, r Report) bool {
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
-	if port == "" || port != r.port {
-		return false
-	}
 	listen, listenErr := netip.ParseAddr(r.Listen)
-	if strings.EqualFold(u.Hostname(), "localhost") {
-		return listenErr == nil && listen.IsLoopback()
-	}
 	host, hostErr := netip.ParseAddr(u.Hostname())
-	return hostErr == nil && listenErr == nil && host == listen
+	return port != "" && port == r.port && hostErr == nil && listenErr == nil && host == listen
 }
 
 // remoteURL is the first bind case, which needs no status report.
 func remoteURL(entry config.GatewayConfig) string {
 	if u, err := url.Parse(entry.URL); err != nil || !isLoopbackHost(u.Hostname()) {
-		return "the gateway URL is not loopback, so other machines may use the gateway"
+		return "the gateway URL is not loopback, so other machines may use the gateway. " + enrolledNext
 	}
 	return ""
 }
@@ -380,10 +385,8 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if err != nil {
 		return res, err
 	}
-	named := func(row map[string]any) bool { return str(row, "name") == name }
-	exists := fmt.Errorf("the gateway already has a connection named %s. Use dot ai gateway provider rotate to replace its key, or pick another entry name", name)
-	if slices.ContainsFunc(before, named) {
-		return res, exists
+	if err := nameTaken(before, name, p.Provider); err != nil {
+		return res, err
 	}
 	res.Plan = []string{
 		"POST /api/providers provider=" + p.Provider + " name=" + name + " (the key is read from its source and sent only in the body)",
@@ -413,8 +416,8 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if err != nil {
 		return res, err
 	}
-	if slices.ContainsFunc(now, named) {
-		return res, exists
+	if err := nameTaken(now, name, p.Provider); err != nil {
+		return res, err
 	}
 	// The gateway updates a connection that holds the same key in place, so
 	// the snapshot must still describe every connection of this provider.
@@ -436,7 +439,7 @@ func (m *Manager) ProviderAdd(ctx context.Context, t Target, name string, status
 	if validID("connection", id) != nil {
 		return res, &providerReadBackError{res.Snapshot, name, errors.New("the gateway returned no connection ID")}
 	}
-	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
+	err = m.verifyProvider(ctx, t, id, name, p.Provider, key, &res)
 	for _, row := range now {
 		if str(row, "id") == id {
 			reused := fmt.Sprintf("the gateway reused the connection that was named %s instead of creating one, and may have reset its settings, custom headers and extra keys included. Check them in OmniRoute. Snapshot %s holds only its earlier metadata", str(row, "name"), res.Snapshot)
@@ -490,8 +493,39 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/providers/"+url.PathEscape(id), map[string]any{"apiKey": key}); err != nil {
 		return res, providerMutationError(err, name, res.Snapshot)
 	}
-	err = m.verifyProvider(ctx, t, id, name, p.Provider, &res)
+	err = m.verifyProvider(ctx, t, id, name, p.Provider, key, &res)
 	return res, err
+}
+
+// otherProvider returns the provider that holds a connection name, when no
+// connection of the wanted provider has it.
+func otherProvider(rows []map[string]any, name, provider string) string {
+	other := ""
+	for _, row := range rows {
+		if str(row, "name") != name {
+			continue
+		}
+		if str(row, "provider") == provider {
+			return ""
+		}
+		other = str(row, "provider")
+	}
+	return other
+}
+
+func nameConflict(name, provider, other string) error {
+	return fmt.Errorf("the gateway's connection named %s belongs to the provider %s, and this entry is for %s. Rename the entry, or rename that connection in OmniRoute", name, other, provider)
+}
+
+// nameTaken refuses a name that a connection already has.
+func nameTaken(rows []map[string]any, name, provider string) error {
+	if other := otherProvider(rows, name, provider); other != "" {
+		return nameConflict(name, provider, other)
+	}
+	if slices.ContainsFunc(rows, func(row map[string]any) bool { return str(row, "name") == name }) {
+		return fmt.Errorf("the gateway already has a connection named %s. Use dot ai gateway provider rotate to replace its key, or pick another entry name", name)
+	}
+	return nil
 }
 
 // providerRow finds the one API-key connection with this name.
@@ -507,6 +541,8 @@ func (m *Manager) providerRow(ctx context.Context, t Target, name, provider stri
 		}
 	}
 	switch {
+	case len(found) == 0 && otherProvider(rows, name, provider) != "":
+		return nil, nameConflict(name, provider, otherProvider(rows, name, provider))
 	case len(found) == 0:
 		return nil, fmt.Errorf("gateway %s has no %s connection named %s. Check the names with dot ai gateway routes, or register it with dot ai gateway provider add", t.Name, provider, name)
 	case len(found) > 1:
@@ -576,18 +612,24 @@ func providerMutationError(err error, name, snapshot string) error {
 // new connection is stored inactive, and a passing test activates it. OmniRoute
 // 3.8.55 starts a test of its own on creation (app/api/providers/route.js), and
 // either result may be stored last.
-func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provider string, res *WriteResult) error {
+func (m *Manager) verifyProvider(ctx context.Context, t Target, id, name, provider, key string, res *WriteResult) error {
 	raw, testErr := m.api(ctx, t, http.MethodPost, "/api/providers/"+url.PathEscape(id)+"/test", map[string]any{})
 	reply, _ := raw.(map[string]any)
 	outcome, noCredit := testOutcome(reply)
 	res.Test = outcome
-	conns, err := m.connections(ctx, t)
+	rows, err := m.connectionRows(ctx, t)
 	if err != nil {
 		return &providerReadBackError{res.Snapshot, name, err}
 	}
+	conns := connectionsFrom(rows)
 	i := slices.IndexFunc(conns, func(c connection) bool { return c.ID == id })
 	if i < 0 || conns[i].Name != name || conns[i].Provider != provider || conns[i].AuthType != "apikey" || !conns[i].KeyPresent {
 		return &providerReadBackError{res.Snapshot, name, nil}
+	}
+	// Someone else may have replaced the key since, so the test says nothing
+	// about the one that was sent.
+	if !holdsKey(rows[i], key) {
+		return &providerReadBackError{res.Snapshot, name, errors.New("the gateway lists another key than the one that was sent")}
 	}
 	c := conns[i].public()
 	res.After = c
@@ -651,7 +693,12 @@ func providerFindings(entry config.GatewayConfig, conns []connection) []Finding 
 	}
 	for _, name := range slices.Sorted(maps.Keys(entry.Providers)) {
 		provider := entry.Providers[name].Provider
+		named := slices.IndexFunc(conns, func(c connection) bool { return c.Name == name })
 		if !slices.ContainsFunc(conns, func(c connection) bool { return c.Name == name && c.Provider == provider }) {
+			if named >= 0 {
+				out = append(out, Finding{"provider", name, nameConflict(name, provider, conns[named].Provider).Error(), true})
+				continue
+			}
 			out = append(out, Finding{"provider", name, "configured " + provider + " provider is missing from the gateway. Register it with dot ai gateway provider add, or remove the entry from ai.gateways", true})
 		}
 	}

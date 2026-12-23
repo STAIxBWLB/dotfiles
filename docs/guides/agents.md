@@ -748,8 +748,10 @@ dot ai gateway provider rotate claude-credits --gateway personal
   and extra keys included. Give the entry the name of that connection and run
   `rotate`. If the keys are in fact different, add the new one in OmniRoute.
 - `add` and `rotate` refuse a gateway that dot cannot show to be bound to
-  loopback. The port and address in `url` must be the enrolled ones, and
-  `localhost` counts for a loopback bind. The enrolled service must also be
+  loopback. The address and port in `url` must be the enrolled ones, such as
+  `http://127.0.0.1:20128/v1`. The name `localhost` is refused, because it can
+  lead to another process on the same port. `dot ai gateway move` changes `url`
+  together with the agent configs that use it. The enrolled service must also be
   running, because another process can answer on the port of a stopped one.
   After a setup or install that did not finish, rerun `dot ai gateway setup`
   first, because the old bind may still be in use. dot checks the bind again

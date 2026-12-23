@@ -132,7 +132,7 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/providers" && r.Method == "GET":
 		emit(map[string]any{"connections": g.conns})
 	case r.URL.Path == "/api/providers" && r.Method == "POST":
-		row := map[string]any{"id": "new1", "provider": body["provider"], "name": body["name"], "authType": "apikey", "isActive": g.skipped != "", "testStatus": g.skipped, "apiKey": "sk-****"}
+		row := map[string]any{"id": "new1", "provider": body["provider"], "name": body["name"], "authType": "apikey", "isActive": g.skipped != "", "testStatus": g.skipped, "apiKey": providerKeyFixture[:8] + "****" + providerKeyFixture[len(providerKeyFixture)-4:]}
 		g.conns = append(g.conns, row)
 		w.WriteHeader(http.StatusCreated)
 		emit(map[string]any{"connection": row})
