@@ -133,6 +133,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai gateway use", args: []string{"ai", "gateway", "use", "local", "--dry-run", "--force", "--json"}, fixture: goldenAIGatewayUseFixture},
 		{surface: "ai gateway endpoint", args: []string{"ai", "gateway", "endpoint", "--json"}, fixture: goldenAIGatewayUseFixture},
 		{surface: "ai gateway routes", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway routes", variant: "providers", args: []string{"ai", "gateway", "routes", "--json"}, fixture: goldenAIGatewayProvidersFixture},
 		{surface: "ai gateway doctor", args: []string{"ai", "gateway", "doctor", "--json"}, wantExit: 1, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
@@ -362,6 +363,16 @@ func goldenAIGatewayRoutesFixture(t *testing.T) (home, root string) {
       token_env: OMNIROUTE_LAB_TOKEN
       version: 3.8.53
 `)
+	return home, root
+}
+
+// goldenAIGatewayProvidersFixture holds one configured provider whose
+// connection carries a masked key and upstream error text.
+func goldenAIGatewayProvidersFixture(t *testing.T) (home, root string) {
+	home, root = goldenAIFixture(t)
+	gateway := newProviderGateway(t, home, "")
+	gateway.conns = []map[string]any{{"id": "c-1", "provider": "openai", "name": "openai-credits", "authType": "apikey", "isActive": true,
+		"testStatus": "error", "lastTested": "2026-12-20T10:00:00Z", "apiKey": "sk-1****9999", "lastError": "upstream text"}}
 	return home, root
 }
 

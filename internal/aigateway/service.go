@@ -3,10 +3,14 @@ package aigateway
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	osExec "os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -241,16 +245,19 @@ func launchServiceNotFound(diagnostic string) bool {
 
 func (m *Manager) activate(ctx context.Context) error {
 	if m.platform == "linux" {
-		running := m.serviceStatus(ctx) == "running"
 		if _, err := m.managerCommand(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 			return errors.New("cannot reload the systemd user manager. Check that the user session is running and rerun setup")
 		}
+		// Read the state after the reload: a unit at rest now can only start
+		// with the new definition. Any other state, activating included, may
+		// belong to a process with the old one.
+		state := m.serviceStatus(ctx)
 		if _, err := m.managerCommand(ctx, "systemctl", "--user", "enable", "--now", unitName); err != nil {
 			return errors.New("cannot enable the OmniRoute user service. Check systemctl --user status and rerun setup")
 		}
 		// enable --now leaves an already-active unit running with its old
 		// environment. Restart it so setup also applies a changed bind or pin.
-		if running {
+		if state != "inactive" && state != "failed" {
 			return m.changeService(ctx, "restart")
 		}
 		return nil
@@ -323,10 +330,31 @@ func (m *Manager) serviceStatus(ctx context.Context) string {
 	if err != nil {
 		return "unavailable"
 	}
-	if strings.Contains(out, "state = running") {
+	switch launchdState(out) {
+	case "running":
 		return "running"
+	case "":
+		return "unavailable"
 	}
 	return "stopped"
+}
+
+// launchdState reads the job's own state from launchctl print, which indents
+// it by one tab. Nested blocks, such as the environment and the sockets, are
+// indented further and can hold the same text. A dump without exactly one such
+// line is ambiguous and gives "".
+func launchdState(out string) string {
+	state, found := "", 0
+	for line := range strings.Lines(out) {
+		if value, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "\tstate = "); ok {
+			state = value
+			found++
+		}
+	}
+	if found != 1 {
+		return ""
+	}
+	return state
 }
 
 func (m *Manager) lingerHint(ctx context.Context) string {
@@ -341,4 +369,112 @@ func (m *Manager) lingerHint(ctx context.Context) string {
 		return "To enable the gateway at boot without login, run sudo loginctl enable-linger " + user
 	}
 	return ""
+}
+
+// readListeners returns the addresses with a listening TCP socket on port. The
+// saved bind address says what dot wrote. A drop-in, an edited unit or plist or
+// an old process can bind elsewhere, and only the sockets show that.
+func (m *Manager) readListeners(ctx context.Context, port string) ([]netip.Addr, error) {
+	if m.platform == "linux" {
+		return procListeners("/proc/net", port)
+	}
+	out, err := m.managerCommand(ctx, "/usr/sbin/lsof", "-nP", "-a", "-iTCP:"+port, "-sTCP:LISTEN", "-Fn")
+	var exit *osExec.ExitError
+	if out == "" && errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil // lsof found no listener
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseLsof(out, port)
+}
+
+var errListeners = errors.New("unexpected listener list")
+
+// parseLsof reads lsof -Fn output: p<pid>, f<fd> and n<address>:<port> lines.
+func parseLsof(out, port string) ([]netip.Addr, error) {
+	// command keeps only this much, so a longer list may have lost its end.
+	if len(out) >= maxOutput || out != "" && !strings.HasSuffix(out, "\n") {
+		return nil, errListeners
+	}
+	var found []netip.Addr
+	for line := range strings.Lines(out) {
+		line = strings.TrimSuffix(line, "\n")
+		name, ok := strings.CutPrefix(line, "n")
+		if !ok {
+			if strings.HasPrefix(line, "p") || strings.HasPrefix(line, "f") {
+				continue
+			}
+			return nil, errListeners
+		}
+		i := strings.LastIndexByte(name, ':')
+		if i < 0 || !validPort(name[i+1:]) {
+			return nil, errListeners
+		}
+		if name[i+1:] != port {
+			continue
+		}
+		host := strings.TrimSuffix(strings.TrimPrefix(name[:i], "["), "]")
+		if host == "*" {
+			host = "0.0.0.0"
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil {
+			return nil, errListeners
+		}
+		found = append(found, addr.Unmap())
+	}
+	return found, nil
+}
+
+// procListeners reads the tcp and tcp6 tables in dir. A kernel without IPv6
+// has no tcp6.
+func procListeners(dir, port string) ([]netip.Addr, error) {
+	var found []netip.Addr
+	for _, name := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if name == "tcp6" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		addrs, err := parseProcNet(string(data), port)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, addrs...)
+	}
+	return found, nil
+}
+
+func parseProcNet(table, port string) ([]netip.Addr, error) {
+	header, rows, ok := strings.Cut(table, "\n")
+	if !ok || !strings.Contains(header, "local_address") || rows != "" && !strings.HasSuffix(rows, "\n") {
+		return nil, errListeners
+	}
+	var found []netip.Addr
+	for line := range strings.Lines(rows) {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			return nil, errListeners
+		}
+		host, hexPort, _ := strings.Cut(fields[1], ":")
+		raw, hostErr := hex.DecodeString(host)
+		number, portErr := strconv.ParseUint(hexPort, 16, 16)
+		if hostErr != nil || portErr != nil || len(raw) != 4 && len(raw) != 16 {
+			return nil, errListeners
+		}
+		const listening = "0A"
+		if fields[3] != listening || strconv.FormatUint(number, 10) != port {
+			continue
+		}
+		// The kernel prints each 32-bit word as a number in host byte order.
+		for i := 0; i < len(raw); i += 4 {
+			binary.NativeEndian.PutUint32(raw[i:], binary.BigEndian.Uint32(raw[i:]))
+		}
+		addr, _ := netip.AddrFromSlice(raw)
+		found = append(found, addr.Unmap())
+	}
+	return found, nil
 }

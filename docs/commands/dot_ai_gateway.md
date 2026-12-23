@@ -42,6 +42,7 @@ dot ai gateway status
 * [dot ai gateway model](dot_ai_gateway_model.md)	 - Change gateway models
 * [dot ai gateway move](dot_ai_gateway_move.md)	 - Move a gateway URL and its client references
 * [dot ai gateway node](dot_ai_gateway_node.md)	 - Change a gateway provider node
+* [dot ai gateway provider](dot_ai_gateway_provider.md)	 - Manage cloud API-key providers on a gateway
 * [dot ai gateway replace-model](dot_ai_gateway_replace-model.md)	 - Replace a model in combos and agent configs
 * [dot ai gateway replace-server](dot_ai_gateway_replace-server.md)	 - Change a node URL or drop its targets from combos
 * [dot ai gateway restart](dot_ai_gateway_restart.md)	 - Restart the enrolled gateway service

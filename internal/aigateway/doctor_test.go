@@ -470,10 +470,12 @@ func TestDoctorListsUnusedLabelsWhenGatewayReadFails(t *testing.T) {
 }
 
 func TestDoctorTreatsNonValidTestReplyAsUnknown(t *testing.T) {
-	if got := testOutcome(map[string]any{"ok": true}); got != "unavailable" {
+	if got, _ := testOutcome(map[string]any{"ok": true}); got != "unavailable" {
 		t.Fatalf("a reply without valid is not a pass: %s", got)
 	}
-	if testOutcome(map[string]any{"valid": true}) != "ok" || testOutcome(map[string]any{"valid": false}) != "failed" {
+	passed, _ := testOutcome(map[string]any{"valid": true})
+	failed, _ := testOutcome(map[string]any{"valid": false})
+	if passed != "ok" || failed != "failed" {
 		t.Fatal("valid decides the outcome")
 	}
 }

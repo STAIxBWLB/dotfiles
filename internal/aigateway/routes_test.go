@@ -235,6 +235,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 			emit(map[string]any{"connections": conns})
+			// "connections-next.json" is another writer's edit after this read.
+			if next, err := os.ReadFile(filepath.Join(dir, "connections-next.json")); err == nil {
+				os.Remove(filepath.Join(dir, "connections-next.json"))
+				os.WriteFile(filepath.Join(dir, "connections.json"), next, 0600)
+			}
 		case r.Method == "POST" && strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/test"):
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "/api/providers/"), "/test")
 			if _, err := os.Stat(filepath.Join(dir, "refuse-"+id)); err == nil {
@@ -260,7 +265,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				emit(map[string]any{"skipped": true})
 				return
 			}
-			if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
+			lastError := any(nil)
+			if text, err := os.ReadFile(filepath.Join(dir, "error-text-"+id)); err == nil {
+				status, lastError = "error", string(text)
+				emit(map[string]any{"valid": false, "error": string(text)})
+			} else if _, err := os.Stat(filepath.Join(dir, "fail-"+id)); err == nil {
 				status = "error"
 				emit(map[string]any{"valid": false, "error": "connection refused"})
 			} else {
@@ -270,9 +279,63 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			for _, c := range conns {
 				if crow := c.(map[string]any); crow["id"] == id {
 					crow["testStatus"], crow["lastTested"] = status, "2026-12-21T00:00:00Z"
+					// "auto-result" is the status of the test 3.8.55 runs on
+					// creation, stored after the requested one.
+					if auto, err := os.ReadFile(filepath.Join(dir, "auto-result")); err == nil {
+						crow["testStatus"] = string(auto)
+					}
+					// A pass activates an API-key connection, as 3.8.55 does.
+					if crow["authType"] == "apikey" {
+						crow["lastError"] = lastError
+						if status == "active" {
+							crow["isActive"] = true
+						}
+					}
 				}
 			}
 			write("connections.json", conns)
+		case (r.Method == "POST" && path == "/api/providers" || r.Method == "PATCH" && strings.HasPrefix(path, "/api/providers/")) && func() bool {
+			_, err := os.Stat(filepath.Join(dir, "echo-status"))
+			return err == nil
+		}():
+			// The request body comes back in the error, as a careless
+			// server would answer.
+			code, _ := os.ReadFile(filepath.Join(dir, "echo-status"))
+			n, _ := strconv.Atoi(string(code))
+			w.WriteHeader(n)
+			emit(map[string]any{"error": body})
+		case r.Method == "POST" && path == "/api/providers":
+			// 3.8.55 updates a connection with the same name or key in place
+			// and replaces its provider-specific settings. It compares the
+			// trimmed keys. storedKey is the key behind a masked apiKey.
+			trim := func(s string) string { return strings.Trim(s, " \t\r\n\ufeff") }
+			conns, _ := read("connections.json").([]any)
+			var row map[string]any
+			for _, c := range conns {
+				crow := c.(map[string]any)
+				if crow["provider"] == body["provider"] && (crow["name"] == body["name"] || trim(str(crow, "storedKey", "apiKey")) == trim(str(body, "apiKey"))) {
+					row = crow
+				}
+			}
+			if row == nil {
+				row = map[string]any{"id": "new1", "provider": body["provider"]}
+				conns = append(conns, row)
+			}
+			row["name"], row["apiKey"], row["authType"], row["isActive"], row["testStatus"] = body["name"], body["apiKey"], "apikey", false, "unknown"
+			row["providerSpecificData"] = map[string]any{}
+			write("connections.json", conns)
+			w.WriteHeader(http.StatusCreated)
+			emit(map[string]any{"connection": map[string]any{"id": row["id"], "name": row["name"]}})
+		case r.Method == "PATCH" && strings.HasPrefix(path, "/api/providers/"):
+			conns, _ := read("connections.json").([]any)
+			for _, c := range conns {
+				crow := c.(map[string]any)
+				if crow["id"] == strings.TrimPrefix(path, "/api/providers/") {
+					crow["apiKey"] = body["apiKey"]
+				}
+			}
+			write("connections.json", conns)
+			emit(map[string]any{"message": "ok"})
 		case r.Method == "GET" && path == "/api/combos":
 			combos := read("combos.json")
 			// 3.8.55 recomputes hiddenMembers on every GET
