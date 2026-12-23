@@ -1,6 +1,8 @@
 package aigateway
 
 import (
+	"context"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,6 +76,26 @@ func TestKeySourceFileKeepsThePathAsWritten(t *testing.T) {
 		if err != nil || got != providerSecret {
 			t.Errorf("%s must read the file behind the link: wrong file %v, error %v", path, got == "another-private-file", err)
 		}
+	}
+}
+
+// security prints a password with a non-printable byte as hex digits, which
+// would otherwise pass as a key.
+func TestKeySourceKeychainRefusesHexOutput(t *testing.T) {
+	m := New(t.TempDir(), "darwin", false)
+	m.serviceHome = func() (string, error) { return m.home, nil }
+	p := config.GatewayProvider{Provider: "openai", KeyKeychain: "svc"}
+	for name, stored := range map[string]string{"line break": providerSecret + "\n", "letter": providerSecret + "\u00e9", "tab": "\t" + providerSecret, "byte": providerSecret + "\xff"} {
+		printed := hex.EncodeToString([]byte(stored))
+		m.run = func(context.Context, []string, string, ...string) (string, error) { return printed + "\n", nil }
+		got, err := m.providerKey(t.Context(), p)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "hex digits") || strings.Contains(err.Error(), printed) || strings.Contains(err.Error(), providerSecret) {
+			t.Errorf("%s: want a refusal without the key: %v", name, err)
+		}
+	}
+	m.run = func(context.Context, []string, string, ...string) (string, error) { return providerSecret + "\n", nil }
+	if got, err := m.providerKey(t.Context(), p); err != nil || got != providerSecret {
+		t.Errorf("a plain key must still be read: %v", err)
 	}
 }
 

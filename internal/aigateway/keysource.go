@@ -1,7 +1,9 @@
 package aigateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -94,6 +96,13 @@ func (m *Manager) keyFromKeychain(ctx context.Context, service string) (string, 
 	out, err := m.run(ctx, env, "security", "find-generic-password", "-w", "-s", service)
 	if err != nil {
 		return "", errors.New("cannot read the Keychain item named by key_keychain. Check that a generic password with that service name exists, unlock the login keychain, approve the prompt and retry")
+	}
+	// security prints a password that holds a non-printable byte as hex digits
+	// (SecurityTool/macOS/keychain_find.c), which would pass as another key.
+	// No Anthropic or OpenAI key is hex only.
+	raw, err := hex.DecodeString(strings.TrimSuffix(out, "\n"))
+	if err == nil && bytes.ContainsFunc(raw, func(r rune) bool { return r < ' ' || r > '~' }) {
+		return "", errors.New("the Keychain item named by key_keychain seems to hold a line break or another character a key cannot have, because security printed it as hex digits. Store only the API key in it and retry")
 	}
 	return out, nil
 }
