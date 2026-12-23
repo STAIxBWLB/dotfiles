@@ -73,8 +73,10 @@ func TestSharedClientFallbackConflict(t *testing.T) {
 	fallback := aidecisions.Selection{Routes: []aidecisions.Route{{Gateway: "g", Model: "b"}}}
 	dec := aidecisions.Decision{ID: "id", Scope: "lab", Choices: []aidecisions.Choice{{Task: "coding", Primary: sel}, {Task: "chat", Primary: sel, Fallbacks: []aidecisions.Selection{fallback}}}}
 	gates := config.GatewaysConfig{Entries: map[string]config.GatewayConfig{"g": {}}}
-	d := deployment{Scope: "lab", Bindings: []binding{{Task: "coding", Gateway: "g", Clients: []string{"pi"}}, {Task: "chat", Gateway: "g", Clients: []string{"pi"}}}}
-	if _, err := d.prepare(dec, gates, false); err == nil || !strings.Contains(err.Error(), "coding and chat") {
-		t.Fatalf("missing fallback conflict: %v", err)
+	for _, tasks := range [][2]string{{"coding", "chat"}, {"chat", "coding"}} {
+		d := deployment{Scope: "lab", Bindings: []binding{{Task: tasks[0], Gateway: "g", Clients: []string{"pi"}}, {Task: tasks[1], Gateway: "g", Clients: []string{"pi"}}}}
+		if _, err := d.prepare(dec, gates, false); err == nil || !strings.Contains(err.Error(), tasks[0]+" and "+tasks[1]) {
+			t.Fatalf("missing fallback conflict: %v", err)
+		}
 	}
 }

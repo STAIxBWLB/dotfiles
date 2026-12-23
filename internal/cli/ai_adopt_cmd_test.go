@@ -127,7 +127,7 @@ func TestAdoptionOutcomes(t *testing.T) {
 
 // The listing rule shared with recommend accepts a combo name even
 // when it has no corresponding model row.
-func TestAdoptionComboRoute(t *testing.T) {
+func TestAdoptionListingAcceptsComboName(t *testing.T) {
 	for _, tc := range []struct{ combos, outcome string }{
 		{`{"combos":[{"id":"x","name":"example/model-a-gpu0","models":[]}]}`, "adopted"},
 		{`{"combos":[]}`, "not-listed"},
@@ -143,18 +143,26 @@ func TestAdoptionComboRoute(t *testing.T) {
 }
 
 func TestAdoptionPrivateReason(t *testing.T) {
-	home, _ := adoptionListing(t, `{"combos":[{"id":"x","name":"fast","strategy":"~/private-marker","models":[{"model":"example/model-a-gpu0"}]}]}`, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`)
-	file := filepath.Join(home, "deployment.json")
-	writeCLITestFile(t, file, `{"schema":"dot.ai.deployment/v1","scope":"example","bindings":[{"task":"coding","gateway":"lab","combo":"fast"}]}`)
-	// The fixture clock is fixed. Store one observation and preview the other.
-	for _, flag := range []string{"--json", "--dry-run"} {
-		out, diag, err := runDotForTest("--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--observe", flag)
-		if err != nil || strings.Contains(out+diag, "private-marker") || !strings.Contains(out, "strategy") || !strings.Contains(out, "undetermined") {
-			t.Errorf("%s: unsafe or missing strategy explanation (%v)", flag, err)
-		}
-	}
-	data, err := os.ReadFile(filepath.Join(home, ".local/share/dotfiles/ai/adoptions.json"))
-	if err != nil || strings.Contains(string(data), "private-marker") {
-		t.Fatal("unsafe or missing receipts", err)
+	for _, strategy := range []string{"/private-marker", "at /private-marker", "'/private-marker'", "key=/private-marker", "~/private-marker", `C:\private-marker`, "oma_private-marker", "round-robin"} {
+		t.Run(strategy, func(t *testing.T) {
+			want := "Check the combo in gateway doctor"
+			if strategy == "round-robin" {
+				want = "its strategy round-robin is not priority"
+			}
+			home, _ := adoptionListing(t, fmt.Sprintf(`{"combos":[{"id":"x","name":"fast","strategy":%q,"models":[{"model":"example/model-a-gpu0"}]}]}`, strategy), `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`)
+			file := filepath.Join(home, "deployment.json")
+			writeCLITestFile(t, file, `{"schema":"dot.ai.deployment/v1","scope":"example","bindings":[{"task":"coding","gateway":"lab","combo":"fast"}]}`)
+			// The fixture clock is fixed. Store one observation and preview the other.
+			for _, flag := range []string{"--json", "--dry-run"} {
+				out, diag, err := runDotForTest("--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--observe", flag)
+				if err != nil || strings.Contains(out+diag, "private-marker") || !strings.Contains(out, want) || !strings.Contains(out, "undetermined") {
+					t.Errorf("%s: unsafe or missing explanation (%v)", flag, err)
+				}
+			}
+			data, err := os.ReadFile(filepath.Join(home, ".local/share/dotfiles/ai/adoptions.json"))
+			if err != nil || strings.Contains(string(data), "private-marker") {
+				t.Fatal("unsafe or missing receipts", err)
+			}
+		})
 	}
 }
