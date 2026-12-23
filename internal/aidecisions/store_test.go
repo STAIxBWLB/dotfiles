@@ -279,3 +279,53 @@ func TestReplayWithoutSources(t *testing.T) {
 	c.Primary.Evidence[0].Checksum = aieval.FileDigest(nil)
 	refused(t, s, d, false, "new ID")
 }
+
+func TestDecisionRecoveryGuidance(t *testing.T) {
+	for name, decisions := range map[string][]Decision{
+		"duplicate decision ID":     {example("a", ""), example("a", "")},
+		"only one successor":        {example("a", "old"), example("b", "old")},
+		"cycle":                     {example("a", "b"), example("b", "a")},
+		"no records array":          nil,
+		"incomplete selection":      {example("new", "")},
+		"missing evidence checksum": {example("trial", "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := seeded(t)
+			var doc document
+			for _, d := range decisions {
+				historical := d.ID != "new" && d.ID != "trial"
+				if d.ID == "trial" {
+					d.Choices[0].Exceptions = nil
+					v := &d.Choices[0].Primary
+					v.Model = "same"
+					v.ProfileChecksum = aieval.FileDigest(nil)
+					v.Evidence = []Evidence{{Run: "run"}}
+				}
+				doc.Records = append(doc.Records, record{d, &historical, d.DecidedAt, d.digest()})
+			}
+			if err := doc.save(filepath.Dir(storePath(s))); err != nil {
+				t.Fatal(err)
+			}
+			_, listErr := s.List()
+			_, showErr := s.Show("a")
+			_, selectErr := s.Select(input(t, example("other", "")), false, false)
+			for _, err := range []error{listErr, showErr, selectErr} {
+				if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "Restore decisions.json from a backup") {
+					t.Errorf("missing recovery advice: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestDecisionInputGuidance(t *testing.T) {
+	s := seeded(t)
+	d := example("one", "")
+	d.Choices[0].Primary.Profile = "BAD"
+	refused(t, s, d, false, "dot ai models profiles list")
+	d = example("one", "")
+	d.Choices[0].Primary.ProfileChecksum = "bad"
+	refused(t, s, d, false, "omit profile_checksum")
+	selectOK(t, s, example("past", "future"), true)
+	refused(t, s, example("future", "past"), true, "Correct supersedes")
+}

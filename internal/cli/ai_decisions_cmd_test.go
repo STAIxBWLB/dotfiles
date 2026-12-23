@@ -110,3 +110,30 @@ func TestDecisionReadOnlyCommands(t *testing.T) {
 		t.Fatal("unexpected write")
 	}
 }
+
+func TestDecisionOutputGuidance(t *testing.T) {
+	home, file := storedDecisionFixture(t)
+	closed, err := os.CreateTemp(t.TempDir(), "closed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"select", file, "--dry-run"}, {"decisions", "list"}, {"decisions", "show", "coding-v1"}} {
+		for _, jsonFlag := range []bool{false, true} {
+			argv := append([]string{"--home", home, "ai", "eval"}, args...)
+			if jsonFlag {
+				argv = append(argv, "--json")
+			}
+			root := NewRootCmd("dev", "test")
+			root.SetArgs(argv)
+			root.SetOut(closed)
+			root.SetErr(&strings.Builder{})
+			err := root.Execute()
+			if err == nil || !strings.Contains(err.Error(), "Check the output destination and retry") || strings.Contains(err.Error(), closed.Name()) {
+				t.Errorf("%v json=%t: %v", args, jsonFlag, err)
+			}
+		}
+	}
+}
