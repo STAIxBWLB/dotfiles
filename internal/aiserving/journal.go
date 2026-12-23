@@ -55,7 +55,7 @@ type Entry struct {
 	Launch     string      `json:"launch"`
 	Restart    string      `json:"restart_policy,omitempty"`
 	Before     Instance    `json:"before"`
-	Others     []Neighbour `json:"others,omitempty"`
+	Others     []Neighbor  `json:"others,omitempty"`
 	Operations []Operation `json:"operations,omitempty"`
 	State      EntryState  `json:"state"`
 	FailedStep Step        `json:"failed_step,omitempty"`
@@ -71,8 +71,8 @@ type Instance struct {
 	Restart    string   `json:"restart_policy,omitempty"`
 }
 
-// Neighbour is another service on the host as it was before the switch.
-type Neighbour struct {
+// Neighbor is another service on the host as it was before the switch.
+type Neighbor struct {
 	Service    string   `json:"service"`
 	State      RunState `json:"state"`
 	Generation string   `json:"generation,omitempty"`

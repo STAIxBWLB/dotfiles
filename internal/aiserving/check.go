@@ -68,7 +68,7 @@ func isRunning(s ServiceState, subject string) (bool, error) {
 
 // checkBefore holds every check of step 2. It returns the service and the
 // services beside it as they were.
-func checkBefore(h HostState, c Change) (Instance, []Neighbour, error) {
+func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 	none := Instance{}
 	s := h.service(c.Service)
 	running, err := isRunning(s, c.Service)
@@ -90,14 +90,14 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbour, error) {
 		}
 		was.Generation, was.Launch, was.Restart = c.Seen, launch, restart
 	}
-	var others []Neighbour
+	var others []Neighbor
 	for _, name := range slices.Sorted(slices.Values(c.Others)) {
 		other := h.service(name)
 		up, err := isRunning(other, name)
 		if err != nil {
 			return none, nil, err
 		}
-		n := Neighbour{Service: name, State: other.State.v}
+		n := Neighbor{Service: name, State: other.State.v}
 		if up {
 			var ok bool
 			if n.Generation, ok = text(other.Generation); !ok {
@@ -151,7 +151,7 @@ func isIdle(s ServiceState, name string) (bool, error) {
 // checkStart holds the checks that steps 2 and 5 share: the names, the launch,
 // its devices, memory and port, and the services beside it. In step 5 of an
 // exclusive switch the old instance is gone and frees nothing more.
-func checkStart(h HostState, c Change, was Instance, others []Neighbour) error {
+func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 	beside := c.beside(was)
 	named := map[string]bool{c.Service: true}
 	if beside {
@@ -266,7 +266,7 @@ func deviceUsable(h HostState, name string) error {
 
 // steady reports whether a service beside the switched one is as it was: the
 // same healthy generation, or still not running.
-func (n Neighbour) steady(h HostState) error {
+func (n Neighbor) steady(h HostState) error {
 	s := h.service(n.Service)
 	running, err := isRunning(s, n.Service)
 	if err != nil {

@@ -263,12 +263,12 @@ func TestRefusalsReceiveNoChange(t *testing.T) {
 		"device not healthy":   {aiserving.ReasonDevice, all, onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) })},
 		"memory":               {aiserving.ReasonMemory, all, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](9) })},
 		"memory not added":     {aiserving.ReasonMemory, []string{side, fresh}, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](10) })},
-		"port of neighbour":    {aiserving.ReasonPort, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(8001) })},
+		"port of neighbor":     {aiserving.ReasonPort, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(8001) })},
 		"port of old":          {aiserving.ReasonPort, []string{side}, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(8000) })},
 		"running requests":     {aiserving.ReasonBusy, []string{exclusive}, onService("chat", func(s *service) { s.Running = known[int64](1) })},
 		"queued requests":      {aiserving.ReasonBusy, []string{exclusive}, onService("chat", func(s *service) { s.Queued = known[int64](1) })},
 		"old not healthy":      {aiserving.ReasonUnhealthy, replaces, onService("chat", func(s *service) { s.Healthy = known(false) })},
-		"neighbour not well":   {aiserving.ReasonUnhealthy, all, onService("embed", func(s *service) { s.Healthy = known(false) })},
+		"neighbor not well":    {aiserving.ReasonUnhealthy, all, onService("embed", func(s *service) { s.Healthy = known(false) })},
 		"state?":               {aiserving.ReasonUnknown, all, onService("chat", func(s *service) { s.State = noState })},
 		"generation?":          {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Generation = noText })},
 		"launch?":              {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Launch = noText })},
@@ -280,10 +280,10 @@ func TestRefusalsReceiveNoChange(t *testing.T) {
 		"held on device?":      {aiserving.ReasonUnknown, []string{exclusive}, onService("chat", func(s *service) { s.Memory["gpu-0"] = noInt })},
 		"old port?":            {aiserving.ReasonUnknown, []string{side}, onService("chat", func(s *service) { s.Port = noPort })},
 		"second state?":        {aiserving.ReasonUnknown, []string{side}, func(h *host) { h.Services["chat-2"] = service{} }},
-		"neighbour state?":     {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.State = noState })},
-		"neighbour gen?":       {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Generation = noText })},
-		"neighbour health?":    {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Healthy = noBool })},
-		"neighbour port?":      {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Port = noPort })},
+		"neighbor state?":      {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.State = noState })},
+		"neighbor gen?":        {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Generation = noText })},
+		"neighbor health?":     {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Healthy = noBool })},
+		"neighbor port?":       {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Port = noPort })},
 		"available?":           {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Available = noBool })},
 		"revision?":            {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Revision = noText })},
 		"launch port?":         {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = noPort })},
@@ -420,18 +420,18 @@ func TestWatchCancelsTheFunction(t *testing.T) {
 		return func(mode string) func(*host) { return onService(newName[mode], edit) }
 	}
 	causes := map[string]cause{
-		"new unhealthy":           {modes, onNew(func(s *service) { s.Healthy = known(false) })},
-		"new health unknown":      {modes, onNew(func(s *service) { s.Healthy = aiserving.Value[bool]{} })},
-		"new stopped":             {modes, onNew(func(s *service) { *s = service{State: known(aiserving.Stopped)} })},
-		"old restarted":           {[]string{side}, same(onService("chat", func(s *service) { s.Healthy = known(false) }))},
-		"neighbour unhealthy":     {modes, same(onService("embed", func(s *service) { s.Healthy = known(false) }))},
-		"neighbour restarted":     {modes, same(onService("embed", func(s *service) { s.Generation = known("embed-2") }))},
-		"neighbour state unknown": {modes, same(onService("embed", func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} }))},
-		"device gone":             {modes, same(func(h *host) { delete(h.Devices, "gpu-0") })},
-		"device not allowed":      {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Allowed = known(false) }))},
-		"device unhealthy":        {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) }))},
-		"device health unknown":   {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Healthy = aiserving.Value[bool]{} }))},
-		"failed reading":          {modes, nil},
+		"new unhealthy":          {modes, onNew(func(s *service) { s.Healthy = known(false) })},
+		"new health unknown":     {modes, onNew(func(s *service) { s.Healthy = aiserving.Value[bool]{} })},
+		"new stopped":            {modes, onNew(func(s *service) { *s = service{State: known(aiserving.Stopped)} })},
+		"old restarted":          {[]string{side}, same(onService("chat", func(s *service) { s.Healthy = known(false) }))},
+		"neighbor unhealthy":     {modes, same(onService("embed", func(s *service) { s.Healthy = known(false) }))},
+		"neighbor restarted":     {modes, same(onService("embed", func(s *service) { s.Generation = known("embed-2") }))},
+		"neighbor state unknown": {modes, same(onService("embed", func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} }))},
+		"device gone":            {modes, same(func(h *host) { delete(h.Devices, "gpu-0") })},
+		"device not allowed":     {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Allowed = known(false) }))},
+		"device unhealthy":       {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) }))},
+		"device health unknown":  {modes, same(onDevice(func(d *aiserving.DeviceState) { d.Healthy = aiserving.Value[bool]{} }))},
+		"failed reading":         {modes, nil},
 	}
 	for name, tc := range causes {
 		for _, mode := range tc.modes {
@@ -473,7 +473,7 @@ func TestWatchCancelsTheFunction(t *testing.T) {
 			return nil
 		}
 		result, err := f.do(t.Context())
-		// The neighbour is still not healthy, so the restore reports it too.
+		// The neighbor is still not healthy, so the restore reports it too.
 		var step *aiserving.StepError
 		if !errors.As(err, &step) || step.Step != aiserving.StepWatch || result.Restore == nil || result.State != aiserving.StateRecoveryRequired {
 			t.Errorf("result = %+v, %v", result, err)
@@ -686,7 +686,7 @@ func TestCancelAtEachPoint(t *testing.T) {
 	})
 }
 
-func TestCancelledFunctionIsAwaited(t *testing.T) {
+func TestCanceledFunctionIsAwaited(t *testing.T) {
 	t.Parallel()
 	f := setup(t, exclusive, true)
 	ctx, cancel := context.WithCancel(t.Context())

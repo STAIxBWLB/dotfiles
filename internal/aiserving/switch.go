@@ -391,7 +391,7 @@ func (s *session) save() error {
 	return nil
 }
 
-// ended tells how a context ended: the caller cancelled, or a limit passed.
+// ended tells how a context ended: the caller canceled, or a limit passed.
 func ended(ctx, limited context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
