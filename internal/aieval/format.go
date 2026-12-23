@@ -348,6 +348,9 @@ func indirectType(t reflect.Type) reflect.Type {
 func jsonField(t reflect.Type, key string) reflect.Type {
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Tag.Get("json") == "-" {
+			continue // Never read from JSON, so no field of the format.
+		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if name == key {
 			return f.Type

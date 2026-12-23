@@ -201,15 +201,18 @@ func (s Store) WritePlan(path string, plan Plan) error {
 // not hide the store.
 func (s Store) contains(path string) bool {
 	parent, _ := filepath.Split(path)
-	if parent == "" {
-		parent = "."
+	if !filepath.IsAbs(parent) {
+		// The working directory can be named by a link, whose own parents are not
+		// those of the directory. Join would drop a ".." together with a link.
+		dir, err := os.Getwd()
+		if err != nil {
+			return true
+		}
+		parent = dir + string(filepath.Separator) + parent
 	}
 	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
 		return false // Then the file cannot be created either.
-	}
-	if parent, err = filepath.Abs(parent); err != nil {
-		return true
 	}
 	store, err := os.Stat(s.dir)
 	if err != nil {

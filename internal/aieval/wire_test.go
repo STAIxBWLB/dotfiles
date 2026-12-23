@@ -224,10 +224,13 @@ func TestPlanIsNotWrittenIntoTheStore(t *testing.T) {
 	if other := strings.ToUpper(accepted); dirExists(other) {
 		paths = append(paths, filepath.Join(other, "a.json"))
 	}
-	t.Chdir(accepted)
-	for _, path := range paths {
-		if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "inside the evaluation store") {
-			t.Errorf("%s: %v", path, err)
+	// Chdir sets PWD too, as a shell does that enters the store by a link.
+	for _, dir := range []string{accepted, link} {
+		t.Chdir(dir)
+		for _, path := range paths {
+			if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "inside the evaluation store") {
+				t.Errorf("%s from %s: %v", path, dir, err)
+			}
 		}
 	}
 	if after := content(); after != before {
@@ -246,7 +249,7 @@ func dirExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func TestPlanWithAnUnusedEmptyFieldIsRefused(t *testing.T) {
+func TestPlanWithAFieldOutsideTheChecksumIsRefused(t *testing.T) {
 	structured := `{"id":"j1","kind":"service","check":"structured","category":"structured","prompt":"p","expect_json":{"a":1}}`
 	data, err := json.Marshal(planFor(t, trialFor(t, "http://127.0.0.1:9", "run-field", textCaseJSON+","+structured, "")))
 	if err != nil {
@@ -254,6 +257,10 @@ func TestPlanWithAnUnusedEmptyFieldIsRefused(t *testing.T) {
 	}
 	if _, err := DecodePlan(data); err != nil {
 		t.Fatal(err)
+	}
+	unknown := strings.Replace(string(data), "{", `{"-":"x",`, 1)
+	if _, err := DecodePlan([]byte(unknown)); err == nil || !strings.Contains(err.Error(), "unknown plan JSON field") {
+		t.Errorf("a field that is never read: %v", err)
 	}
 	for _, tc := range []struct {
 		check, field string
