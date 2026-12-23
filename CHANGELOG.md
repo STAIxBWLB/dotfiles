@@ -2,6 +2,31 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.102.0
+
+`dot ai gateway doctor` finds gateway problems and names the next step, `dot ai gateway provider` adds cloud API keys to a gateway, and `dot ai eval` and `dot ai models profiles` keep your model test results and notes.
+
+### New
+
+- `dot ai gateway doctor` checks the bind address, health, modality bridges, stored connection results, your agents' gateway URLs and models, and the model location map. It judges a plain priority combo by its first step and reports other combos as undetermined. It exits 1 when something needs action. Add `--test` to run fresh connection tests. (#694, #718, #740)
+- `dot ai gateway provider add` and `rotate` register Anthropic and OpenAI API keys on a gateway and replace them. You define them under `ai.gateways.<name>.providers`. An entry names a key file or a macOS keychain item, never the key. Both commands refuse a gateway that `dot` cannot show to be running and reachable only from this machine, unless the entry sets `shared: true`. The gateway `url` must then name the saved address, such as `http://127.0.0.1:20128/v1`, not `localhost`. `add` also refuses a key that another connection already seems to hold. They also test the connection, which can bill an Anthropic key for two one-token messages. To delete a connection, use the OmniRoute dashboard for now. `dot ai gateway routes --json` lists the registered providers. (#727)
+- `dot ai eval import`, `show` and `export` keep model evaluation results on your machine, from `dot.ai.eval/v1` JSON or case-row CSV. Results that break a rule are kept apart as quarantined, and an export leaves private case content out unless you ask for it. `dot ai eval compare BASELINE CANDIDATE` pairs the cases of two stored runs and shows what changed. (#710, #729, #731)
+- `dot ai models profiles import`, `list`, `show` and `export` keep notes on what each model is good for on your machine: declared capabilities, judgments, test observations and limits, from `dot.ai.profiles/v1` JSON. They work offline and say nothing about whether a model is up now. Import refuses text that looks like a credential. (#732)
+- `remote.ssh_reuse: true` lets `dot remote` open one SSH connection per host and reuse it for ssh, rsync and Git push. It is off by default, and a host whose own SSH config already shares connections is left alone. (#695, #728)
+
+### Improved
+
+- `dot ai gateway routes` shows the status and time of a node's most recent connection test, and a node change reports each connection it could not retest. (#717)
+- `dot remote run --plan` and `dot remote verify --plan` print the plan for the best busy host when every pool host is busy, with a `busy` field that gives the reason, instead of exiting 75. A host that meets all resource limits is preferred. (#720, #726)
+
+### Fixed
+
+- When a host pool refuses or defers a launch, `dot remote run` and `dot remote verify` say why for each host, and with `--expect-plan` they name only the planned host. (#716, #720)
+- `dot remote run --plan` with a command but no `--` now explains the missing `--`. (#720)
+- `dot apps install --defaults` failed because Homebrew disabled the `arc` cask. Arc is no longer offered; `dot apps backup arc` still works. (#712)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.101.0...v2.102.0
+
 ## v2.101.0
 
 `dot ai gateway` now installs, runs and reconfigures an OmniRoute gateway on your machine, `dot remote` can pick a host from a pool and hold a launch to a plan you saw first, and `dot ai models` manages model labels, display names and OpenCode provider renames.
