@@ -1165,6 +1165,10 @@ func TestDoctorProviderFindingsAmbiguousName(t *testing.T) {
 	if !hasFailing(got, "provider", "credits", "more than one connection named") {
 		t.Fatalf("two connections of the entry's provider with its name must fail doctor: %+v", got)
 	}
+	mixed, _ := providerFixture(t, `[{"id":"a1","provider":"anthropic","name":"credits","authType":"apikey","isActive":true},{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true}]`)
+	if got := mixed.m.Checks(t.Context(), mixed.t, DoctorInput{}); len(fails(got, "provider")) != 0 {
+		t.Fatalf("one connection of the entry's provider is no conflict, whatever else has its name: %+v", got)
+	}
 	f2, _ := providerFixture(t, `[{"id":"o1","provider":"openai","name":"credits","authType":"apikey","isActive":true}]`)
 	got = f2.m.Checks(t.Context(), f2.t, DoctorInput{})
 	if !hasFailing(got, "provider", "credits", "belongs to the provider openai") || len(fails(got, "provider")) != 1 {

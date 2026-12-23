@@ -662,7 +662,8 @@ before retrying a test with an unknown outcome. Any failing connection
 decides the combo, whether the failure is from a fresh test or stored. A
 combo whose first target has a connection without a settled result is
 reported as not established. A skipped test ignores that connection's stored
-status.
+status, except a stored `banned`, `expired` or `deactivated`: that still fails
+the connection and the combos that try it first.
 
 ### Inspect and change routes
 
