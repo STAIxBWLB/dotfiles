@@ -948,4 +948,18 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 Model profiles record what was known about a model on a variant: declared capabilities, task judgments, observations, and limitations. They say nothing about current health, and the profile commands are offline and read no agent configuration. `dot ai models profiles import` stores a `dot.ai.profiles/v1` JSON file in the host-local catalog at `~/.local/share/dotfiles/ai/model-profiles.json`. A file is judged whole and applied whole: one refused profile refuses the file and writes nothing. Reimporting equal content reports the profile as already imported and leaves the catalog untouched; changed content under a known ID is refused, and the changed profile goes in under a new ID with `supersedes`. `--dry-run` reports the same outcomes without writing anything. `list` and `show` report profiles in ID order with their current or superseded status; with `--json` each run evidence entry also carries a status against the accepted evaluation runs (`available`, `changed`, `missing`, or `unreadable`), and an unreadable evaluation store never fails the command. `export` writes deterministic `dot.ai.profiles/v1` JSON to stdout, or to a new file with `--output`, refusing an existing file. A synthetic example ships in `docs/examples/model-profiles/`.
 
+Use `dot ai models profiles set` to copy a current profile under a new ID. The copy supersedes the old profile and takes over its aliases. The original, its observations and its evidence remain available by ID. The copy records the command and UTC time as its source. Preview the change with `--dry-run`, then remove that flag to store it. Add `--json` for a `dot.ai.profiles.set/v1` report.
+
+```sh
+dot ai models profiles set example-model-a-gpu0 --new-id example-model-a-v2 \
+  --route gateway=lab,model=example/model-a,fallback=local \
+  --role task=coding,role=primary \
+  --judgment task=coding,fit=preferred --reason "Passed the latest coding trial" --dry-run
+```
+
+- Each `--route` gives a gateway name and the model ID to request there. Together they replace all routes. Use `fallback=none` for no fallback, `local` for local hardware only or `any` for unrestricted fallback. Omission means unknown. Add `restricted=true` for work that explicitly requests this route. Import accepts gateway names from other hosts. For model IDs containing commas, use export and import.
+- Each `--role` changes one task. Use `role=primary` or `role=fallback,order=1` with a positive order. Tasks are `coding`, `bug-fix`, `review`, `long-context` and `general`. Different profiles can hold the same role.
+- Use `--clear-routes` or `--clear-roles` alone for that field to remove it. A judgment requires a reason and appends today's UTC date. Choose `preferred`, `suitable`, `limited` or `unsuitable` for the fit.
+- Older versions refuse profiles containing `routes` or `roles`. Profiles without these fields retain their export format.
+
 Import refuses text that looks like a credential (a private key header, a Bearer value, or a token starting with `sk-`, `ghp_`, `github_pat_`, `xoxb-`, or `AKIA`) and URLs carrying user information or a query. The refusal names the profile and field and never repeats the value. This catches common mistakes; it is not a proof that a file is free of secrets.

@@ -264,7 +264,8 @@ Dot-owned state trees:
   `--output` file when supplied and omits private case content by default.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only
-  `dot ai models profiles import` writes the catalog. Dry runs, list, show
+  `dot ai models profiles import` and `dot ai models profiles set` write
+  the catalog under the same lock. Dry runs, list, show
   and export leave it untouched. Export writes only its explicit `--output`
   file when supplied, and only to a new file.
 - `~/Library/LaunchAgents/io.dotfiles.omniroute.plist` and

@@ -31,10 +31,25 @@ type Profile struct {
 	Supersedes   string        `json:"supersedes,omitempty"`
 	Variant      *Variant      `json:"variant,omitempty"`
 	Declared     *Declared     `json:"declared,omitempty"`
+	Routes       []Route       `json:"routes,omitempty"`
+	Roles        []Role        `json:"roles,omitempty"`
 	Judgments    []Judgment    `json:"judgments,omitempty"`
 	Observations []Observation `json:"observations,omitempty"`
 	Limitations  []Limitation  `json:"limitations,omitempty"`
 	Provenance   *Provenance   `json:"provenance,omitempty"`
+}
+
+type Route struct {
+	Gateway    string `json:"gateway"`
+	Model      string `json:"model"`
+	Fallback   string `json:"fallback,omitempty"`
+	Restricted bool   `json:"restricted,omitempty"`
+}
+
+type Role struct {
+	Task  string `json:"task"`
+	Role  string `json:"role"`
+	Order *int64 `json:"order,omitempty"`
 }
 
 type Variant struct {
@@ -185,14 +200,61 @@ func (p Profile) validate() error {
 		return err
 	}
 	if p.Variant != nil {
-		if err := nonnegativePointers(*p.Variant); err != nil {
-			return fmt.Errorf("profile %s variant: %w", p.ID, err)
-		}
-		if err := scanText(p.ID, "variant", variantTexts(*p.Variant)...); err != nil {
+		if err := p.Variant.validate(p.ID); err != nil {
 			return err
 		}
-		if err := scanText(p.ID, "variant devices", p.Variant.Devices...); err != nil {
+	}
+	seenRoutes := map[[2]string]bool{}
+	for _, r := range p.Routes {
+		if err := scanText(p.ID, "routes.gateway", r.Gateway); err != nil {
 			return err
+		}
+		if err := scanText(p.ID, "routes.model", r.Model); err != nil {
+			return err
+		}
+		if err := scanText(p.ID, "routes.fallback", r.Fallback); err != nil {
+			return err
+		}
+		if strings.TrimSpace(r.Gateway) == "" || strings.TrimSpace(r.Model) == "" {
+			return errors.New("each route needs a gateway and model")
+		}
+		switch r.Fallback {
+		case "", "none", "local", "any":
+		default:
+			return errors.New("invalid route fallback. Use none, local or any")
+		}
+		key := [2]string{r.Gateway, r.Model}
+		if seenRoutes[key] {
+			return errors.New("duplicate route. List each gateway and model pair once")
+		}
+		seenRoutes[key] = true
+	}
+	seenTasks := map[string]bool{}
+	for _, r := range p.Roles {
+		if err := scanText(p.ID, "roles.task", r.Task); err != nil {
+			return err
+		}
+		if err := scanText(p.ID, "roles.role", r.Role); err != nil {
+			return err
+		}
+		if !slices.Contains(tasks, r.Task) {
+			return errors.New("invalid role task. Use coding, bug-fix, review, long-context or general")
+		}
+		if seenTasks[r.Task] {
+			return errors.New("duplicate role task. Give each task only one role")
+		}
+		seenTasks[r.Task] = true
+		switch r.Role {
+		case "primary":
+			if r.Order != nil {
+				return errors.New("omit order for a primary role")
+			}
+		case "fallback":
+			if r.Order == nil || *r.Order <= 0 {
+				return errors.New("a fallback role requires a positive order")
+			}
+		default:
+			return errors.New("invalid role. Use primary or fallback")
 		}
 	}
 	if p.Declared != nil {
@@ -316,8 +378,26 @@ func (p Profile) validate() error {
 	return nil
 }
 
-func variantTexts(v Variant) []string {
-	return []string{v.Revision, v.RuntimeDigest, v.Quantization, v.CacheDtype, v.Placement, v.DraftModel, v.Reasoning}
+func (v Variant) validate(id string) error {
+	for _, f := range []struct {
+		name  string
+		value *int64
+	}{
+		{"tensor_parallel", v.TensorParallel}, {"context_tokens", v.ContextTokens},
+	} {
+		if f.value != nil && *f.value < 0 {
+			return fmt.Errorf("profile %s has a negative variant.%s. Use a non-negative value or omit the field", id, f.name)
+		}
+	}
+	for _, f := range []struct{ name, value string }{
+		{"revision", v.Revision}, {"runtime_digest", v.RuntimeDigest}, {"quantization", v.Quantization},
+		{"cache_dtype", v.CacheDtype}, {"placement", v.Placement}, {"draft_model", v.DraftModel}, {"reasoning", v.Reasoning},
+	} {
+		if err := scanText(id, "variant."+f.name, f.value); err != nil {
+			return err
+		}
+	}
+	return scanText(id, "variant.devices", v.Devices...)
 }
 
 func firstDuplicate(list []string) string {
@@ -346,15 +426,6 @@ func utcTime(value string) bool {
 	t, err := time.Parse(time.RFC3339, value)
 	_, offset := t.Zone()
 	return err == nil && offset == 0
-}
-
-func nonnegativePointers(v Variant) error {
-	for _, f := range []*int64{v.TensorParallel, v.ContextTokens} {
-		if f != nil && *f < 0 {
-			return errors.New("negative variant value. Use a non-negative value or omit the field")
-		}
-	}
-	return nil
 }
 
 func scanEvidence(id string, list []Evidence) error {
