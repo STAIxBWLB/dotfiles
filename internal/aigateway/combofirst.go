@@ -632,27 +632,7 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 		}
 		return
 	}
-	// The release the server reports, not the configured pin: a remote or
-	// mismatched installation may run another one.
-	release, _ := m.runningVersion(ctx, t)
-	hidden, hiddenReason := m.hiddenModels(ctx, t)
-	served := map[string]bool{}
-	for _, id := range routes.Models {
-		served[id] = true
-	}
-	env := comboEnv{
-		hidden:       hidden,
-		hiddenReason: hiddenReason,
-		listed:       func(model string) bool { return served[model] },
-		release:      release,
-		nodes:        routes.Nodes,
-		stripKnown:   settings != nil,
-		// The model list is a veto only (spec #699).
-		catalogProviders: func(model string) []string { return routes.owners[model] },
-	}
-	env.stripPrefix, _ = settings["stripModelPrefix"].(bool)
-	env.comboDefaultsReason = settingsReason(settings["comboDefaults"], "comboDefaults in the gateway settings", true)
-	env.expansion, _ = settings["connectionAwareExpansion"].(bool)
+	env, _ := m.comboEnvironment(ctx, t, routes, settings)
 	// A repeated test can change routing, so no combo suggests one while any
 	// outcome of this run is unknown or missing, whatever its provider.
 	next := "Fix the connection, then run dot ai gateway doctor --test with the same --gateway, --config and --home as this command"
