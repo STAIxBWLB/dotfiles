@@ -51,6 +51,15 @@ type providerHeader struct {
 	broken bool   // a form discovery cannot resolve, such as a mixed substitution
 }
 
+// DiscoveryError identifies the agent without exposing any extra config text.
+type DiscoveryError struct {
+	Agent string
+	Err   error
+}
+
+func (e *DiscoveryError) Error() string { return e.Err.Error() }
+func (e *DiscoveryError) Unwrap() error { return e.Err }
+
 // Discover reads each agent's config under home, honoring the home override
 // each agent itself honors (QWEN_HOME, PI_CODING_AGENT_DIR, JCODE_HOME,
 // OPENCODE_CONFIG_DIR) and XDG_CONFIG_HOME. A missing config yields no target;
@@ -62,37 +71,41 @@ func Discover(home string, getenv func(string) string) ([]Target, []error) {
 	}
 	var targets []Target
 	var errs []error
-	add := func(found []Target, err error) {
+	add := func(agent string, found []Target, err error) {
 		targets = append(targets, found...)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, &DiscoveryError{agent, err})
 		}
 	}
 	agents := []struct {
+		name     string
 		variable string
 		fallback string
 		read     func(string) ([]Target, error)
 	}{
-		{"QWEN_HOME", filepath.Join(home, ".qwen"), discoverQwen},
-		{"PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"), discoverPi},
+		{"qwen", "QWEN_HOME", filepath.Join(home, ".qwen"), discoverQwen},
+		{"pi", "PI_CODING_AGENT_DIR", filepath.Join(home, ".pi", "agent"), discoverPi},
 	}
 	for _, agent := range agents {
 		dir, err := agentHome(getenv(agent.variable), agent.variable, home, agent.fallback)
 		if err != nil {
-			errs = append(errs, err)
+			add(agent.name, nil, err)
 			continue
 		}
-		add(agent.read(dir))
+		found, err := agent.read(dir)
+		add(agent.name, found, err)
 	}
 	// Even an explicit JCODE_HOME of ~/.jcode changes the env file root.
 	override := getenv("JCODE_HOME")
 	dir, err := agentHome(override, "JCODE_HOME", home, filepath.Join(home, ".jcode"))
 	if err != nil {
-		errs = append(errs, err)
+		add("jcode", nil, err)
 	} else {
-		add(discoverJcode(dir, jcodeEnvDir(home, override, getenv("XDG_CONFIG_HOME"), runtime.GOOS)))
+		found, err := discoverJcode(dir, jcodeEnvDir(home, override, getenv("XDG_CONFIG_HOME"), runtime.GOOS))
+		add("jcode", found, err)
 	}
-	add(discoverOpencode(home, getenv))
+	found, err := discoverOpencode(home, getenv)
+	add("opencode", found, err)
 	return targets, errs
 }
 

@@ -269,6 +269,12 @@ Dot-owned state trees:
   The transient lock is `.decisions.lock` in that directory. Dry runs and
   `decisions list` and `decisions show` create nothing. These commands never
   change a profile, service, gateway or client.
+- `dot ai eval adopt` appends dated receipts by atomically replacing
+  `~/.local/share/dotfiles/ai/adoptions.json` (0600) under the transient
+  `.adoptions.lock` in that directory, outside backup and sync. It reads
+  gateway management data with GET and discovers agent settings without
+  executing key commands. It changes no configuration or decision.
+  `--dry-run` writes nothing. `adoptions` reads only local receipts.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only
   `dot ai models profiles import` and `dot ai models profiles set` write

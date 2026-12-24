@@ -47,6 +47,7 @@ func newAIEvalCmd() *cobra.Command {
 	group.AddCommand(importCmd, show, export, compare)
 	addAIEvalTrialCmds(group)
 	addDecisionCommands(group)
+	addAdoptionCommands(group)
 	return group
 }
 

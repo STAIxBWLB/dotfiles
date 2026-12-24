@@ -23,6 +23,8 @@ Manage local AI evaluation records
 ### SEE ALSO
 
 * [dot ai](dot_ai.md)	 - AI CLI/config helpers and settings backup/restore
+* [dot ai eval adopt](dot_ai_eval_adopt.md)	 - Compare a decision with the configured gateways and clients
+* [dot ai eval adoptions](dot_ai_eval_adoptions.md)	 - List dated adoption and observation receipts offline
 * [dot ai eval compare](dot_ai_eval_compare.md)	 - Compare two accepted evaluation runs
 * [dot ai eval decisions](dot_ai_eval_decisions.md)	 - Inspect offline model selections
 * [dot ai eval export](dot_ai_eval_export.md)	 - Export deterministic dot.ai.eval/v1 JSON

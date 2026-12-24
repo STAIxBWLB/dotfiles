@@ -116,6 +116,8 @@ func goldenCases() []goldenCase {
 		{surface: "ai memory audit", args: []string{"ai", "memory", "audit", "--json"}, wantExit: 1, fixture: goldenMemoryFixture},
 		{surface: "ai eval import", args: []string{"ai", "eval", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenEvalInputFixture},
 		{surface: "ai eval show", args: []string{"ai", "eval", "show", "fixture-run", "--json"}, fixture: goldenEvalStoreFixture},
+		{surface: "ai eval adopt", args: []string{"ai", "eval", "adopt", "coding-v1", "--deployment", "@ROOT@", "--dry-run", "--json"}, fixture: adoptionFixture},
+		{surface: "ai eval adoptions", args: []string{"ai", "eval", "adoptions", "--json"}, fixture: receiptFixture},
 		{surface: "ai eval select", args: []string{"ai", "eval", "select", "@ROOT@", "--dry-run", "--json"}, fixture: decisionFixture},
 		{surface: "ai eval decisions list", args: []string{"ai", "eval", "decisions", "list", "--json"}, fixture: storedDecisionFixture},
 		{surface: "ai eval decisions show", args: []string{"ai", "eval", "decisions", "show", "coding-v1", "--json"}, fixture: storedDecisionFixture},
