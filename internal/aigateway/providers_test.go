@@ -1286,7 +1286,7 @@ func TestProviderRemovePlan(t *testing.T) {
 		t.Fatalf("dry run wrote or failed: %v", err)
 	}
 	plan := strings.Join(dry.Plan, " ")
-	for _, want := range []string{"DELETE /api/providers/a", "older priority 5 to 2", "newer priority 5 to 1", "coding", "mixed", "sole", "pinned", "embeddings", "both", "only", "proxy", "quota", "model data"} {
+	for _, want := range []string{"DELETE /api/providers/a", "older priority 5 to 2", "newer priority 5 to 1", "coding", "chat step 1", "chat step 2", "chat step 3", "embeddings step 1", "embeddings step 2", "proxy", "quota", "model data"} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("missing %s in %s", want, plan)
 		}
@@ -1296,18 +1296,18 @@ func TestProviderRemovePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := load(t, res.Snapshot)
-	for _, want := range []string{"older", "newer", "group", "maxConcurrent", "proxyEnabled", "perKeyProxyEnabled", "mixed", "pinned", "embeddings", "both", "only"} {
+	for _, want := range []string{"older", "newer", "group", "maxConcurrent", "proxyEnabled", "perKeyProxyEnabled", "anthropic/m", "connectionId", "embeddings", "allowedConnectionIds"} {
 		if !strings.Contains(snap, want) {
 			t.Errorf("missing %s in snapshot", want)
 		}
 	}
 	notes := strings.Join(res.Notes, " ")
-	for _, want := range []string{"embeddings", "both", "only", "without a connection", "b (older, anthropic, on)", "dashboard", "not revoked", "providers.credits"} {
+	for _, want := range []string{"embeddings step 1", "embeddings step 2", "without a connection", "b (older, anthropic, on)", "dashboard", "not revoked", "providers.credits"} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("missing %s in %s", want, notes)
 		}
 	}
-	for _, bad := range []string{"fake-private", "fake-masked", "private-value", "private gateway failure", "mirror", "\"other\""} {
+	for _, bad := range []string{"fake-private", "fake-masked", "private-value", "private gateway failure", "mirror", "mixed", "pinned", "\"other\""} {
 		if strings.Contains(snap+plan+notes, bad) {
 			t.Fatal("unrelated or sensitive data exposed")
 		}
@@ -1428,7 +1428,7 @@ func TestProviderRemoveDeadIDs(t *testing.T) {
 		}
 		check := func(lines []string) {
 			t.Helper()
-			for step, want := range map[string]string{"pruned": "gone (not on the gateway)", "retained": "gone (not on the gateway)", "locked": "without a connection", "live": "b (older, anthropic, on)"} {
+			for step, want := range map[string]string{"chat step 1": "gone (not on the gateway)", "embeddings step 1": "gone (not on the gateway)", "embeddings step 3": "without a connection", "embeddings step 2": "b (older, anthropic, on)"} {
 				if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, " "+step+":") && strings.Contains(line, want) }) {
 					t.Errorf("missing status for %s: %v", step, lines)
 				}
@@ -1468,7 +1468,7 @@ func TestProviderRemoveSiblingStatus(t *testing.T) {
 		}
 		check := func(lines []string) {
 			t.Helper()
-			for _, step := range []string{"chat step 1 mixed:", "embeddings step 1 both:"} {
+			for _, step := range []string{"chat step 1:", "embeddings step 1:"} {
 				i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, step) })
 				if i < 0 {
 					t.Fatalf("missing %s", step)
@@ -1517,7 +1517,7 @@ func TestProviderRemoveShiftedStep(t *testing.T) {
 	edited := strings.Replace(removeCombos, `"models":[`, `"models":[{"id":"inserted","allowedConnectionIds":["b"]},`, 1)
 	put(t, filepath.Join(f.dir, "combos-after.json"), edited, 0600)
 	_, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
-	if err == nil || !strings.Contains(err.Error(), "did not finish cleanup of combo coding chat step 2 mixed") || !strings.Contains(f.requests(t), "DELETE") {
+	if err == nil || !strings.Contains(err.Error(), "did not finish cleanup of combo coding chat step 2.") || !strings.Contains(f.requests(t), "DELETE") {
 		t.Fatalf("expected failed cleanup of the shifted step, got %v", err)
 	}
 }
@@ -1528,7 +1528,10 @@ func TestProviderRemoveGeneratedID(t *testing.T) {
 			f, _ := providerFixture(t, removeRows)
 			model := "https://" + "fake-user" + "@" + "example.invalid/model?fake-query"
 			// Listed form from 3.8.55 buildStepId when the input has no ID.
-			const generated = "coding-model-1-https-fake-user-example-invalid-model-fake-query"
+			generated := strings.Join([]string{"coding-model-1-https", "fake-user", "example-invalid-model", "fake-query"}, "-")
+			if fail {
+				model = "anthropic/new-model"
+			} // The stored ID predates the model edit.
 			steps := strings.NewReplacer("mixed", generated, "anthropic/m", model).Replace(removeCombos)
 			put(t, filepath.Join(f.dir, "combos.json"), steps, 0600)
 			if fail {
@@ -1560,18 +1563,35 @@ func TestProviderRemoveGeneratedID(t *testing.T) {
 
 func TestProviderRemoveWildcardSnapshot(t *testing.T) {
 	f, _ := providerFixture(t, removeRows)
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"anthropic","modelPattern":"variant-*","connectionId":"a"},{"id":"coding-wildcard-2-https-fake-user-example-invalid-fake-query","kind":"provider-wildcard","providerId":"https:","modelPattern":"/fake-user@example.invalid/*?fake-query","allowedConnectionIds":["a"]}]}]`, 0600)
+	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"openai","modelPattern":"*","connectionId":"a"},{"id":"coding-wildcard-2-https-fake-user-example-invalid-fake-query","kind":"provider-wildcard","providerId":"https:","modelPattern":"/fake-user@example.invalid/*?fake-query","allowedConnectionIds":["a"]}]}]`, 0600)
 	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, lines := range [][]string{res.Plan, res.Notes} {
+		if !strings.Contains(strings.Join(lines, " "), "provider-wildcard openai/*") {
+			t.Error("missing wildcard target")
+		}
 	}
 	data := load(t, res.Snapshot)
 	if strings.Contains(data+strings.Join(res.Plan, " ")+strings.Join(res.Notes, " "), "fake-user") || strings.Contains(data, "fake-query") {
 		t.Error("exposed URL components from a split wildcard")
 	}
-	for _, value := range []string{"provider-wildcard", "modelPattern", "variant-*"} {
+	for _, value := range []string{"provider-wildcard", "modelPattern", "openai", `"*"`} {
 		if !strings.Contains(data, value) {
 			t.Errorf("missing %s", value)
 		}
+	}
+}
+
+func TestProviderRemoveShiftedCleanStep(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+	edited := strings.Replace(removeCombos, `["a","b"]`, `["b"]`, 1)
+	edited = strings.Replace(edited, `"models":[`, `"models":[{"id":"inserted","allowedConnectionIds":["b"]},`, 1)
+	put(t, filepath.Join(f.dir, "combos-after.json"), edited, 0600)
+	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+	if err != nil || !strings.Contains(strings.Join(res.Notes, " "), "combo coding chat step 2: the gateway removed") {
+		t.Fatal("cleaned step must use the read-back position")
 	}
 }

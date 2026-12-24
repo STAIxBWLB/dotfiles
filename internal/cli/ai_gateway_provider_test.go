@@ -489,7 +489,7 @@ func TestAIGatewayProviderRemoveCleanup(t *testing.T) {
 	if ErrorExitCode(err) != 1 {
 		t.Fatalf("%v %s", err, out)
 	}
-	for _, want := range []string{"coding", "first", "gone", "dashboard", "backups"} {
+	for _, want := range []string{"coding", "chat step 1", "gone", "dashboard", "backups"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s: %s", want, out)
 		}
@@ -513,7 +513,7 @@ func TestAIGatewayProviderRemoveRoute(t *testing.T) {
 		if err != nil || strings.Contains(out, "mirror") || strings.Contains(out, "private-error") {
 			t.Fatalf("%s %v", out, err)
 		}
-		for _, want := range []string{"embeddings step 1 both", "embeddings step 2 only", "b (peer name, openai, on, testStatus stored status)", "without a connection", "dashboard"} {
+		for _, want := range []string{"embeddings step 1", "embeddings step 2", "b (peer name, openai, on, testStatus stored status)", "without a connection", "dashboard"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("missing %s: %s", want, out)
 			}
@@ -559,9 +559,9 @@ func TestAIGatewayProviderRemoveControlID(t *testing.T) {
 	g := newProviderGateway(t, t.TempDir(), "")
 	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}}
 	id := "first\nline" + string(rune(27)) + "[31m"
-	g.combos = []any{map[string]any{"id": "x", "name": "coding", "models": []any{map[string]any{"id": id, "allowedConnectionIds": []string{"a", "b"}}}}}
+	g.combos = []any{map[string]any{"id": "x", "name": "coding\ncombo", "models": []any{map[string]any{"id": id, "allowedConnectionIds": []string{"a", "b"}}}}}
 	out, err := providerRun("remove", "openai-credits")
-	if ErrorExitCode(err) != 1 || strings.Contains(out, id) || !strings.Contains(err.Error(), "first line [31m") {
+	if ErrorExitCode(err) != 1 || strings.Contains(out, "first") || strings.Contains(out, "coding\ncombo") || !strings.Contains(err.Error(), "coding combo chat step 1") {
 		t.Fatal("expected sanitized cleanup error")
 	}
 }
