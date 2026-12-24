@@ -22,6 +22,7 @@ The files `dot` may write are listed in [BOUNDARIES.md](../BOUNDARIES.md), and a
 | `internal/aihandoff` | Small development notes shared between local agents |
 | `internal/aimemory` | Audit of the agents' native memory stores, and the reversible archive |
 | `internal/aidecisions` | Records immutable model selections by scope and checks their local profile and evaluation references |
+| `internal/aideploy` | Compares deployment bindings with gateway listings and agent settings, and stores dated configuration receipts. |
 | `internal/aieval` | Imports, stores, compares and exports host-local AI evaluation records |
 | `internal/aiprofiles` | Imports, stores and exports host-local model profiles |
 | `internal/aimodels` | Reports the endpoint and model each agent is configured to use |

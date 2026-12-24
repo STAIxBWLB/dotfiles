@@ -1036,6 +1036,40 @@ A new ID with `supersedes` naming the current decision replaces the entire scope
 
 All three commands accept `--json`. List omits reasons. Show includes the reusable input under `decisions[0].decision`. Save that object to select it in another home with matching profiles, runs and predecessor history. Review missing, superseded, changed, unverified or unreadable references before relying on the record. A refusal or storage failure exits 1.
 
+### Compare deployed settings with a decision
+
+Use [deployment.json](../examples/ai-decisions/deployment.json) with the example decision above.
+Adapt the gateway and client names to your host.
+
+```bash
+dot ai eval adopt coding-v1 --deployment deployment.json --dry-run
+dot ai eval adopt coding-v1 --deployment deployment.json
+dot ai eval adoptions coding-v1 --json
+```
+
+The deployment file is a strict `dot.ai.deployment/v1` JSON object up to 1 MiB.
+Use the decision's scope. Each binding names a task and gateway once per pair,
+plus a combo, clients, or both. For a combo, list the primary routes on that
+gateway first, then each fallback's routes in decision order. Clients must
+request that combo. Without a combo they must request the first primary
+route and cannot express a fallback order. Shared bindings must agree.
+
+Dot reads the management endpoints with each gateway's scoped token and
+checks local agent settings using the same discovery as `dot ai models`.
+Even a dry run makes those GET requests. Dot never tests a connection or
+runs an agent key command. A listing cannot establish which model would
+answer. Reads happen over an interval and may see changes during it.
+
+A current decision with current profiles and matching checks records an
+adoption and exits 0. A difference or an unknown check exits 1 and stores
+nothing. Review the reported codes, correct the configuration and retry.
+Unbound tasks and unmanaged clients or combos are informational.
+Use `--observe` to record any comparison, including a historical decision,
+as an observation. It exits 0 even for differences. Invalid inputs and
+storage failures exit 1. Add `--dry-run` to either mode to skip storage.
+Both commands support `--json`. The offline list shows newest receipts
+first. Each describes only what dot saw between its two timestamps.
+
 ## AI model profiles
 
 Model profiles record what was known about a model on a variant: declared capabilities, task judgments, observations, and limitations. They say nothing about current health, and the profile commands are offline and read no agent configuration. `dot ai models profiles import` stores a `dot.ai.profiles/v1` JSON file in the host-local catalog at `~/.local/share/dotfiles/ai/model-profiles.json`. A file is judged whole and applied whole: one refused profile refuses the file and writes nothing. Reimporting equal content reports the profile as already imported and leaves the catalog untouched; changed content under a known ID is refused, and the changed profile goes in under a new ID with `supersedes`. `--dry-run` reports the same outcomes without writing anything. `list` and `show` report profiles in ID order with their current or superseded status; with `--json` each run evidence entry also carries a status against the accepted evaluation runs (`available`, `changed`, `missing`, or `unreadable`), and an unreadable evaluation store never fails the command. `export` writes deterministic `dot.ai.profiles/v1` JSON to stdout, or to a new file with `--output`, refusing an existing file. A synthetic example ships in `docs/examples/model-profiles/`.

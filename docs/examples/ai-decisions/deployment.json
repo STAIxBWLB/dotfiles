@@ -1,0 +1,7 @@
+{
+  "schema": "dot.ai.deployment/v1",
+  "scope": "example",
+  "bindings": [
+    {"task": "coding", "gateway": "lab", "clients": ["pi"]}
+  ]
+}

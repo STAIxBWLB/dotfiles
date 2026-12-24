@@ -1,0 +1,8 @@
+Dry run. No receipt was written.
+adopted
+adoption sha256:4b1b8d8cc734ba4b7128020c186167343fc31db79557207b41b6c7619e7c3643 coding-v1 (scope example) match
+2026-01-05T00:00:00Z to 2026-01-05T00:00:00Z UTC. Configuration only. Requests: not-sent
+ lab gateway match
+ coding lab route example/model-a-gpu0 match
+ coding lab client pi match
+Each receipt describes its observation interval. It says nothing about the current state.
