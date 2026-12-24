@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-const convertChecksum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
 func convertCatalog(t *testing.T, profiles ...Profile) Catalog {
 	t.Helper()
 	home := t.TempDir()
