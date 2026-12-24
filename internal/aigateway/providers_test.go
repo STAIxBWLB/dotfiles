@@ -1296,6 +1296,17 @@ func TestProviderRemovePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := load(t, res.Snapshot)
+	var backup struct {
+		Objects struct{ Steps []map[string]any }
+	}
+	if err := json.Unmarshal([]byte(snap), &backup); err != nil || len(backup.Objects.Steps) != 5 {
+		t.Fatal("missing affected steps", err)
+	}
+	for _, step := range backup.Objects.Steps {
+		if _, ok := step["id"]; ok || step["step"] == nil || step["endpoint"] == nil {
+			t.Error("snapshot must identify steps only by position within a combo and endpoint")
+		}
+	}
 	for _, want := range []string{"older", "newer", "group", "maxConcurrent", "proxyEnabled", "perKeyProxyEnabled", "anthropic/m", "connectionId", "embeddings", "allowedConnectionIds"} {
 		if !strings.Contains(snap, want) {
 			t.Errorf("missing %s in snapshot", want)
@@ -1563,7 +1574,16 @@ func TestProviderRemoveGeneratedID(t *testing.T) {
 
 func TestProviderRemoveWildcardSnapshot(t *testing.T) {
 	f, _ := providerFixture(t, removeRows)
-	put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"openai","modelPattern":"*","connectionId":"a"},{"id":"coding-wildcard-2-https-fake-user-example-invalid-fake-query","kind":"provider-wildcard","providerId":"https:","modelPattern":"/fake-user@example.invalid/*?fake-query","allowedConnectionIds":["a"]}]}]`, 0600)
+	const wildcard = `[{"id":"x","name":"coding","models":[{"kind":"provider-wildcard","providerId":"openai","modelPattern":"*","connectionId":"a"},{"id":"coding-wildcard-2-https-fake-user-example-invalid-fake-query","kind":"provider-wildcard","providerId":"https:","modelPattern":"/fake-user@example.invalid/*?fake-query","allowedConnectionIds":["a"]}]}]`
+	put(t, filepath.Join(f.dir, "combos.json"), wildcard, 0600)
+	t.Run("drift", func(t *testing.T) {
+		other, _ := providerFixture(t, removeRows)
+		put(t, filepath.Join(other.dir, "combos.json"), wildcard, 0600)
+		put(t, filepath.Join(other.dir, "combos-next.json"), strings.Replace(wildcard, `"modelPattern":"*"`, `"modelPattern":"variant-*"`, 1), 0600)
+		if _, err := other.m.ProviderRemove(t.Context(), other.t, "credits", false, nil); err == nil || !strings.Contains(err.Error(), "Rerun") || strings.Contains(other.requests(t), "DELETE") {
+			t.Fatal("pattern change must stop DELETE")
+		}
+	})
 	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
 	if err != nil {
 		t.Fatal(err)

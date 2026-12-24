@@ -528,7 +528,6 @@ type removalStep struct {
 	Combo        string   `json:"combo"`
 	Endpoint     string   `json:"endpoint"`
 	Index        int      `json:"step"`
-	ID           string   `json:"id,omitempty"`
 	Kind         string   `json:"kind,omitempty"`
 	ModelPattern string   `json:"modelPattern,omitempty"`
 	Model        string   `json:"model,omitempty"`
@@ -539,11 +538,22 @@ type removalStep struct {
 }
 
 func (s removalStep) label() string {
-	return strings.TrimSpace(fmt.Sprintf("combo %s %s step %d %s", s.Combo, s.Endpoint, s.Index, s.ID))
+	label := fmt.Sprintf("combo %s %s step %d", redact(s.Combo), redact(s.Endpoint), s.Index)
+	if s.ModelPattern != "" {
+		label += fmt.Sprintf(" (%s %s/%s)", redact(s.Kind), redact(s.Provider), redact(s.ModelPattern))
+	}
+	return label
 }
 
 func (s removalStep) mixed(id string) bool {
 	return slices.Contains(s.Allowed, id) && slices.ContainsFunc(s.Allowed, func(v string) bool { return v != id })
+}
+
+func removalText(value string) string {
+	if strings.Contains(value, "://") {
+		return redactURL(value)
+	}
+	return value
 }
 
 // The inventory describes stored facts only. Routing eligibility depends on
@@ -559,11 +569,11 @@ func removalInventory(rows []map[string]any) map[string]string {
 				state = "on"
 			}
 		}
-		fields := []string{firstNonEmpty(str(row, "name"), "-"), firstNonEmpty(str(row, "provider"), "-"), state}
+		fields := []string{firstNonEmpty(removalText(str(row, "name")), "-"), firstNonEmpty(removalText(str(row, "provider")), "-"), state}
 		if test := str(row, "testStatus"); test != "" {
-			fields = append(fields, "testStatus "+test)
+			fields = append(fields, "testStatus "+removalText(test))
 		}
-		out[id] = id + " (" + strings.Join(fields, ", ") + ")"
+		out[id] = removalText(id) + " (" + strings.Join(fields, ", ") + ")"
 	}
 	return out
 }
@@ -573,7 +583,7 @@ func (s removalStep) facts(deleted string, inventory map[string]string) string {
 		if text, ok := inventory[id]; ok {
 			return text
 		}
-		return id + " (not on the gateway)"
+		return removalText(id) + " (not on the gateway)"
 	}
 	var facts, others []string
 	for _, id := range s.Allowed {
@@ -608,7 +618,7 @@ func removalMetadata(steps []removalStep) []map[string]any {
 	out := make([]map[string]any, 0, len(steps))
 	for _, step := range steps {
 		row := map[string]any{"combo_id": step.ComboID, "combo": step.Combo, "endpoint": step.Endpoint, "step": step.Index}
-		for key, value := range map[string]string{"id": step.ID, "kind": step.Kind, "modelPattern": step.ModelPattern, "model": step.Model, "provider": step.Provider, "connectionId": step.Pin} {
+		for key, value := range map[string]string{"kind": step.Kind, "modelPattern": step.ModelPattern, "model": step.Model, "provider": step.Provider, "connectionId": step.Pin} {
 			if value != "" {
 				row[key] = value
 			}
@@ -627,18 +637,26 @@ func removalMetadata(steps []removalStep) []map[string]any {
 
 // removalSteps includes every route except the chat mirror. Keep the order
 // of steps within a route, independent of the gateway's combo list order.
-func (m *Manager) removalSteps(ctx context.Context, t Target, id string) ([]removalStep, error) {
+func (m *Manager) removalSteps(ctx context.Context, t Target, id string, planned []removalStep) ([]removalStep, error) {
 	combos, err := m.combos(ctx, t)
 	if err != nil {
 		return nil, err
 	}
 	slices.SortFunc(combos, func(a, b Combo) int { return strings.Compare(a.ID, b.ID) })
+	// A step ID can encode a previous URL. Use it only to find the
+	// read-back position of a cleaned step, never as a display name.
+	cleaned := map[[2]string]bool{}
+	for _, step := range planned {
+		if key := str(step.raw, "id"); key != "" && step.Endpoint == "chat" && step.mixed(id) {
+			cleaned[[2]string{step.ComboID, key}] = true
+		}
+	}
 	out := []removalStep{}
 	for _, c := range combos {
 		models, ok := c.raw["models"].([]any)
 		routes, valid := c.raw["routes"].(map[string]any)
 		if !ok || (!valid && c.raw["routes"] != nil) {
-			return nil, fmt.Errorf("cannot read steps of combo %s. Check the OmniRoute dashboard and retry", c.label())
+			return nil, fmt.Errorf("cannot read steps of combo %s. Check the OmniRoute dashboard and retry", redact(c.label()))
 		}
 		lists := map[string][]any{"chat": models}
 		for endpoint, route := range routes {
@@ -648,7 +666,7 @@ func (m *Manager) removalSteps(ctx context.Context, t Target, id string) ([]remo
 			row, _ := route.(map[string]any)
 			steps, ok := row["models"].([]any)
 			if !ok || endpoint == "" {
-				return nil, fmt.Errorf("cannot read a route of combo %s. Check the OmniRoute dashboard and retry", c.label())
+				return nil, fmt.Errorf("cannot read a route of combo %s. Check the OmniRoute dashboard and retry", redact(c.label()))
 			}
 			lists[endpoint] = steps
 		}
@@ -662,21 +680,16 @@ func (m *Manager) removalSteps(ctx context.Context, t Target, id string) ([]remo
 						allowed = append(allowed, key)
 					}
 				}
-				if pin == id || slices.Contains(allowed, id) {
+				if pin == id || slices.Contains(allowed, id) || (endpoint == "chat" && cleaned[[2]string{c.ID, str(row, "id")}]) {
 					step := removalStep{
 						ComboID: c.ID, Combo: c.label(), Endpoint: endpoint, Index: index + 1,
-						ID: str(row, "id"), Kind: str(row, "kind"), Model: str(row, "model"),
+						Kind: str(row, "kind"), Model: str(row, "model"),
 						Provider: str(row, "providerId", "provider"), ModelPattern: str(row, "modelPattern"),
 						Pin: pin, Allowed: allowed, raw: row,
 					}
-					// OmniRoute can derive the ID from a URL, losing the delimiters
-					// needed to redact it. Keep the original only in raw for drift.
-					if strings.Contains(step.Model, "://") || strings.Contains(step.ModelPattern, "://") || strings.Contains(step.ID, "://") {
-						step.ID = ""
-					}
 					// A wildcard URL can be split at its first slash.
 					if strings.HasSuffix(step.Provider, ":") && strings.HasPrefix(step.ModelPattern, "/") {
-						step.ID, step.ModelPattern = "", ""
+						step.ModelPattern = ""
 					}
 					out = append(out, step)
 				}
@@ -710,7 +723,7 @@ func removalPriorities(rows []map[string]any, id string) (map[string]float64, []
 		key := str(row, "id")
 		expected[key] = float64(i + 1)
 		if row["priority"] != expected[key] {
-			plan = append(plan, fmt.Sprintf("%s priority %v to %d", firstNonEmpty(str(row, "name"), key), row["priority"], i+1))
+			plan = append(plan, fmt.Sprintf("%s priority %v to %d", redact(firstNonEmpty(str(row, "name"), key)), redact(row["priority"]), i+1))
 		}
 	}
 	return expected, plan
@@ -741,7 +754,7 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	}
 	id, provider := str(row, "id"), str(row, "provider")
 	before := providerRows(rows, provider)
-	steps, err := m.removalSteps(ctx, t, id)
+	steps, err := m.removalSteps(ctx, t, id, nil)
 	if err != nil {
 		return res, err
 	}
@@ -776,7 +789,7 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	if err != nil {
 		return res, err
 	}
-	latest, err := m.removalSteps(ctx, t, id)
+	latest, err := m.removalSteps(ctx, t, id, nil)
 	if err != nil {
 		return res, err
 	}
@@ -804,16 +817,20 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	for _, peer := range peers {
 		key := str(peer, "id")
 		if expected, ok := priorities[key]; !ok || peer["priority"] != expected {
-			res.Notes = append(res.Notes, fmt.Sprintf("%s has unexpected priority %v. Check the order in the OmniRoute dashboard", firstNonEmpty(str(peer, "name"), key), peer["priority"]))
+			res.Notes = append(res.Notes, fmt.Sprintf("%s has unexpected priority %v. Check the order in the OmniRoute dashboard", redact(firstNonEmpty(str(peer, "name"), key)), redact(peer["priority"])))
 		}
 	}
-	remaining, err := m.removalSteps(ctx, t, id)
+	remaining, err := m.removalSteps(ctx, t, id, steps)
 	if err != nil {
 		return res, fmt.Errorf("the connection is gone but dot could not read combos: %w. Check the OmniRoute dashboard. Snapshot %s", err, res.Snapshot)
 	}
 	inventory = removalInventory(after)
 	var failed []string
 	for _, step := range remaining {
+		if step.Pin != id && !slices.Contains(step.Allowed, id) {
+			res.Notes = append(res.Notes, step.label()+": the gateway removed the ID from allowedConnectionIds. "+step.facts(id, inventory))
+			continue
+		}
 		if step.Endpoint == "chat" && step.mixed(id) {
 			failed = append(failed, step.label())
 			res.Notes = append(res.Notes, step.label()+": "+step.facts(id, inventory))
@@ -823,11 +840,6 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	}
 	if len(failed) > 0 {
 		return res, fmt.Errorf("the connection is gone but the gateway did not finish cleanup of %s. Edit the affected steps in the OmniRoute dashboard. Snapshot %s", strings.Join(failed, ", "), res.Snapshot)
-	}
-	for _, step := range steps {
-		if step.Endpoint == "chat" && step.mixed(id) && step.Pin != id {
-			res.Notes = append(res.Notes, step.label()+": the gateway removed the ID from allowedConnectionIds. "+step.facts(id, inventory))
-		}
 	}
 	return res, nil
 }
