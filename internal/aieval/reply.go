@@ -445,6 +445,7 @@ func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 				out.firstOutput = raw.arrivalOf(event.end)
 			}
 			content.WriteString(d.Content)
+			out.toolCalls = append(out.toolCalls, callIDs(d.ToolCalls)...)
 		}
 	}
 	out.content = content.String()
@@ -455,6 +456,22 @@ func parseStream(raw rawReply, events []streamEvent, out *replyOutcome) bool {
 // empty object is only a placeholder.
 func hasFragment(calls []map[string]json.RawMessage) bool {
 	return slices.ContainsFunc(calls, func(call map[string]json.RawMessage) bool { return len(call) > 0 })
+}
+
+// callIDs returns the IDs in a delta as calls without a function, for the check
+// that no ID holds the key.
+func callIDs(calls []map[string]json.RawMessage) []toolCallOut {
+	var ids []toolCallOut
+	for _, call := range calls {
+		for field, value := range call {
+			var id string
+			// encoding/json ignores the case of a field name in a plain reply.
+			if strings.EqualFold(field, "id") && json.Unmarshal(value, &id) == nil {
+				ids = append(ids, toolCallOut{ID: id})
+			}
+		}
+	}
+	return ids
 }
 
 // arrivalOf returns when the first size bytes of the reply had arrived.

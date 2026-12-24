@@ -281,3 +281,99 @@ func TestPlanWithAFieldOutsideTheChecksumIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A file where the store or a directory above it belongs would block the store.
+func TestPlanDoesNotTakeThePlaceOfTheStore(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-out", textCaseJSON, ""))
+	refused := func(path string) {
+		t.Helper()
+		if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "takes the place") {
+			t.Errorf("%s: %v", path, err)
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s was made: %v", path, err)
+		}
+	}
+	refused(filepath.Join(home, ".local"))
+	data := filepath.Dir(store.dir)
+	if err := os.MkdirAll(filepath.Dir(data), 0700); err != nil {
+		t.Fatal(err)
+	}
+	refused(data)
+	// Its parent is missing, so there is no place for the file.
+	if err := store.WritePlan(store.dir, plan); err == nil {
+		t.Error("a plan was written without a parent directory")
+	}
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(data, link); err != nil {
+		t.Fatal(err)
+	}
+	refused(store.dir)
+	refused(filepath.Join(link, "eval"))
+	refused(filepath.Join(data, "EVAL"))
+	t.Chdir(link)
+	refused("eval")
+	for _, path := range []string{filepath.Join(data, "eval-plan.json"), filepath.Join(home, "eval")} {
+		if err := store.WritePlan(path, plan); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if _, err := store.Import([]string{runFile(t, "run-first")}, false); err != nil {
+		t.Fatalf("the store cannot be used: %v", err)
+	}
+}
+
+func TestIncompletePlanIsRemoved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plan.json")
+	unwritable := func() *os.File {
+		file, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	if err := finishPlan(unwritable(), []byte("{}")); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("the incomplete plan stayed: %v", err)
+	}
+	file := unwritable()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishPlan(file, []byte("{}")); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("a failed removal must name the file: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-out", textCaseJSON, ""))
+	if err := NewStore(t.TempDir()).WritePlan(path, plan); err == nil {
+		t.Fatal("an existing file was overwritten")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "mine" {
+		t.Fatalf("the existing file changed: %q, %v", data, err)
+	}
+}
+
+func TestStreamedToolCallIDWithTheKeyIsInvalid(t *testing.T) {
+	t.Setenv("EVAL_KEY_RUN", "s3cret-value")
+	for id, want := range map[string]string{`"id":"call-1"`: "", `"id":"x-s3cret-value"`: "invalid-reply", `"ID":"s3cret-value"`: "invalid-reply"} {
+		_, url := replies(t, streamReply(`{"model":"served-model","choices":[{"delta":{"content":"hi","tool_calls":[{"index":0,`+id+`}]},"finish_reason":"stop"}]}`))
+		home := t.TempDir()
+		plan := planFor(t, trialFor(t, url, "run-id", streamCaseJSON, `, "key_env": "EVAL_KEY_RUN"`))
+		if err := runPlan(t, home, plan, RunOptions{Out: io.Discard}); err != nil {
+			t.Fatal(err)
+		}
+		if c := storedCase(t, home, "run-id", "s1"); c.FailureType != want || (want == "") != (c.Status == "pass") {
+			t.Errorf("%s: %+v", id, c)
+		}
+	}
+}

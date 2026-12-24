@@ -176,7 +176,7 @@ func (s Store) WritePlan(path string, plan Plan) error {
 		return errors.New("plan output path is missing. Pass --output with a file path")
 	}
 	if s.contains(path) {
-		return fmt.Errorf("plan output %s is inside the evaluation store, which holds only its own records. Pass --output with a path outside %s", path, s.dir)
+		return fmt.Errorf("plan output %s is inside the evaluation store %s or takes the place of its directory. Pass --output with another path", path, s.dir)
 	}
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
@@ -186,21 +186,27 @@ func (s Store) WritePlan(path string, plan Plan) error {
 	if err != nil {
 		return fmt.Errorf("cannot write plan %s exclusively. Choose a new --output path", path)
 	}
-	if _, writeErr := file.Write(append(data, '\n')); writeErr != nil {
-		_ = file.Close()
-		return errors.New("cannot write the plan file. Check the output directory and retry")
-	}
-	if err := file.Close(); err != nil {
-		return errors.New("cannot finish writing the plan file. Check the output directory and retry")
-	}
-	return nil
+	return finishPlan(file, append(data, '\n'))
 }
 
-// contains reports whether a new file at path would lie in the store. It
-// compares directories by identity, so links, ".." and another letter case do
-// not hide the store.
+// finishPlan writes the file that this call has created. A part of a plan must
+// not stay: it would also stand in the way of the next try.
+func finishPlan(file *os.File, data []byte) error {
+	_, err := file.Write(data)
+	if err = errors.Join(err, file.Close()); err == nil {
+		return nil
+	}
+	if os.Remove(file.Name()) != nil {
+		return fmt.Errorf("cannot write the plan file, and the incomplete file %s could not be removed. Check the output directory, remove the file and retry", file.Name())
+	}
+	return errors.New("cannot write the plan file. Check the output directory and retry")
+}
+
+// contains reports whether a new file at path would lie in the store or take
+// the place of a directory that leads to it. It compares directories by
+// identity, so links, ".." and another letter case do not hide the store.
 func (s Store) contains(path string) bool {
-	parent, _ := filepath.Split(path)
+	parent, name := filepath.Split(path)
 	if !filepath.IsAbs(parent) {
 		// The working directory can be named by a link, whose own parents are not
 		// those of the directory. Join would drop a ".." together with a link.
@@ -214,18 +220,28 @@ func (s Store) contains(path string) bool {
 	if err != nil {
 		return false // Then the file cannot be created either.
 	}
-	store, err := os.Stat(s.dir)
-	if err != nil {
-		return false // There is no store yet.
+	for dir := s.dir; dir != s.home && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if strings.EqualFold(name, filepath.Base(dir)) && sameDir(parent, filepath.Dir(dir)) {
+			return true
+		}
 	}
 	for ; ; parent = filepath.Dir(parent) {
-		if info, err := os.Stat(parent); err == nil && os.SameFile(info, store) {
+		if sameDir(parent, s.dir) {
 			return true
 		}
 		if parent == filepath.Dir(parent) {
 			return false
 		}
 	}
+}
+
+func sameDir(a, b string) bool {
+	left, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
 }
 
 // ReadPlan loads a plan file.

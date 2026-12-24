@@ -354,3 +354,22 @@ func TestAIEvalStatusRefusesInvalidID(t *testing.T) {
 		}
 	}
 }
+
+func TestAIEvalPlanLeavesNoFileInPlaceOfTheStore(t *testing.T) {
+	home, trial := goldenEvalTrialFixture(t)
+	data := filepath.Join(home, ".local/share/dotfiles/ai")
+	if err := os.MkdirAll(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(data, "eval")
+	_, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trial, "--output", output)
+	if err == nil || !strings.Contains(err.Error(), output) || !strings.Contains(err.Error(), "Pass --output with another path") {
+		t.Fatalf("err = %v", err)
+	}
+	if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
+		t.Fatalf("a refused plan left %v, %v", entries, err)
+	}
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trial, "--output", output+"-plan.json"); err != nil {
+		t.Fatalf("a neighbor of the store: %v", err)
+	}
+}

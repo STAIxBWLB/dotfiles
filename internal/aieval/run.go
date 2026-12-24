@@ -107,7 +107,8 @@ type streamChunk struct {
 			Role      string `json:"role"`
 			Content   string `json:"content"`
 			Reasoning string `json:"reasoning_content"`
-			// Only the arrival of a fragment counts. No streamed check calls a tool.
+			// Only the arrival of a fragment and its ID count. No streamed check
+			// calls a tool.
 			ToolCalls []map[string]json.RawMessage `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
