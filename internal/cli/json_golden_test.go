@@ -117,6 +117,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval compare", args: []string{"ai", "eval", "compare", "lab-cold", "lab-warm", "--json"}, fixture: goldenEvalCompareFixture},
 		{surface: "ai models profiles import", args: []string{"ai", "models", "profiles", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenProfilesInputFixture},
 		{surface: "ai models profiles set", args: []string{"ai", "models", "profiles", "set", "lab-a", "--new-id", "lab-c", "--role", "task=coding,role=primary", "--dry-run", "--json"}, fixture: goldenProfilesStoreFixture},
+		{surface: "ai models profiles convert", args: []string{"ai", "models", "profiles", "convert", "@ROOT@", "--id-suffix", "-converted", "--json"}, fixture: goldenProfilesConvertFixture},
 		{surface: "ai models profiles list", args: []string{"ai", "models", "profiles", "list", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models profiles show", args: []string{"ai", "models", "profiles", "show", "lab-a", "--json"}, fixture: goldenProfilesStoreFixture},
 		{surface: "ai models recommend", args: []string{"ai", "models", "recommend", "--task", "coding", "--as-of", "2026-01-03", "--json"}, fixture: goldenRecommendFixture},

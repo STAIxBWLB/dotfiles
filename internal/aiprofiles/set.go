@@ -101,6 +101,7 @@ func (c Catalog) set(id string, opts SetOptions) error {
 	}
 	now := time.Now().UTC()
 	next := old
+	next.Judgments = slices.Clone(old.Judgments)
 	if err := opts.apply(&next, now); err != nil {
 		return err
 	}

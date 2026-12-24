@@ -71,6 +71,14 @@ func goldenProfilesStoreFixture(t *testing.T) (home, root string) {
 	return home, root
 }
 
+func goldenProfilesConvertFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, _ = goldenProfilesStoreFixture(t)
+	root = filepath.Join(t.TempDir(), "judgments.csv")
+	writeCLITestFile(t, root, "name,task,fit,reason,date,reference\nlab-a,review,suitable,reviewed well,2026-01-03,lab notes\nlab-a,coding,suitable,works on lab tasks,2026-01-02,\n")
+	return home, root
+}
+
 func TestAIModelProfilesImportListShowExport(t *testing.T) {
 	home, input := profilesFixtureInput(t)
 	run := func(extra ...string) (string, string, error) {
@@ -562,6 +570,44 @@ func TestAIModelProfilesSet(t *testing.T) {
 		if err != nil || !strings.Contains(out, `"routes":[`) || !strings.Contains(out, `"roles":[`) {
 			t.Fatalf("%v json: %s %v", cmd, out, err)
 		}
+	}
+}
+
+func TestAIModelProfilesConvert(t *testing.T) {
+	home, _ := profilesStoredFixture(t)
+	run := func(args ...string) (string, string, error) {
+		return runDotForTest(append([]string{"--home", home, "ai", "models", "profiles"}, args...)...)
+	}
+	before := snapshotTree(t, home)
+	csv := filepath.Join(t.TempDir(), "judgments.csv")
+	writeCLITestFile(t, csv, "name,task,fit,reason,date,reference\nlab-a,review,suitable,reviewed well,2026-01-03,lab notes\nlab-a-alias,review,limited,alias row,2026-01-04,\n")
+	out, _, err := run("convert", csv, "--id-suffix", "-converted", "--json")
+	if err != nil || !strings.Contains(out, `"schema":"dot.ai.profiles.convert/v1"`) || !strings.Contains(out, `"converted":2`) || !strings.Contains(out, `"id":"lab-a-converted"`) {
+		t.Fatalf("convert json: %s %v", out, err)
+	}
+	if snapshotTree(t, home) != before {
+		t.Fatal("convert touched the home")
+	}
+	output := filepath.Join(t.TempDir(), "converted.json")
+	if out, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output); err != nil || !strings.Contains(out, "2 converted") {
+		t.Fatalf("convert output: %s %v", out, err)
+	}
+	if info, err := os.Stat(output); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("output mode %v %v", info.Mode(), err)
+	}
+	if _, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output); err == nil || ErrorExitCode(err) != 1 {
+		t.Fatalf("convert to existing output: %v", err)
+	}
+	if _, _, err := run("convert", csv, "--id-suffix", "-converted"); err != nil {
+		t.Fatalf("convert again (report only): %v", err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.csv")
+	writeCLITestFile(t, bad, "name,task,fit,reason,date\nmissing,review,suitable,ok,2026-01-03\n")
+	if _, _, err := run("convert", bad, "--id-suffix", "-converted"); err == nil || ErrorExitCode(err) != 1 {
+		t.Fatalf("unresolved convert exit: %v", err)
+	}
+	if _, _, err := run("convert", csv); err == nil || ErrorExitCode(err) != 1 {
+		t.Fatalf("missing suffix: %v", err)
 	}
 }
 
