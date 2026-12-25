@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/STAIxBWLB/dotfiles/internal/admission"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
+	"github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
 // evidenceFixture is a run or verify fixture whose host resolves an image, so
@@ -447,6 +449,56 @@ func TestPassedEvidenceNeedsAStartedCommandThatExitedZero(t *testing.T) {
 	}
 }
 
+// A source that holds the evidence directory, or lies inside it, would send the
+// records to the host. It is refused before the host is contacted, whether or
+// not this launch keeps a record.
+func TestSourceWithEvidenceIsRefused(t *testing.T) {
+	for _, operation := range []string{"run", "verify"} {
+		for _, correlate := range []string{"", "ci:42"} {
+			for _, source := range []string{"equal", "above", "inside", "evidence behind a link"} {
+				t.Run(operation+" "+correlate+" "+source, func(t *testing.T) {
+					e := newEvidenceFixture(t, operation)
+					state := filepath.Join(e.root, "state")
+					e.d.Store = admission.NewStore(filepath.Join(state, "admission"), exec.NewProbeRunner())
+					evidence := filepath.Join(state, "remote-evidence")
+					switch source {
+					case "equal":
+						e.checkout = newRepo(t, state, "remote-evidence")
+					case "above":
+						// The evidence directory does not exist yet.
+						e.checkout = newRepo(t, e.root, "state")
+					case "inside":
+						e.checkout = newRepo(t, evidence, "nested")
+					case "evidence behind a link":
+						e.checkout = newRepo(t, e.root, "linked")
+						if err := errors.Join(os.MkdirAll(state, 0o755), os.Symlink(e.checkout, evidence)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					e.exec.calls = nil
+					wantExit(t, e.launch(LaunchOptions{Correlate: correlate}, "check"), 1, e.checkout, evidence, "pass a checkout outside it")
+					if len(e.exec.calls) != 0 {
+						t.Errorf("a refused source reached the host: %v", e.exec.calls)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestEvidenceGuardAllowsOtherSources(t *testing.T) {
+	f := newRunFixture(t)
+	d := f.deps()
+	if err := d.refuseEvidenceSource(newRepo(t, f.root, "remote-evidence-old")); err != nil {
+		t.Errorf("a sibling with a longer name was refused: %v", err)
+	}
+	// Without a state directory there are no records to protect.
+	d.Store, d.StoreErr = nil, errors.New("no home directory")
+	if err := d.refuseEvidenceSource(f.root); err != nil {
+		t.Errorf("a source was refused without a state directory: %v", err)
+	}
+}
+
 func TestOldEvidenceIsDeletedByTheNextRecord(t *testing.T) {
 	f := newRunFixture(t)
 	d := f.deps()
@@ -466,14 +518,28 @@ func TestOldEvidenceIsDeletedByTheNextRecord(t *testing.T) {
 	}
 	stamp := time.Now().Add(-evidenceMaxAge - time.Hour)
 	other, leftover := filepath.Join(f.root, "remote-evidence", "notes.json"), filepath.Join(f.root, "remote-evidence", ".dot-write-1")
-	lookalike := filepath.Join(f.root, "remote-evidence", ".dot-write-notes")
-	for _, name := range []string{other, lookalike, leftover} {
-		if err := errors.Join(os.WriteFile(name, nil, 0o600), os.Chtimes(name, stamp, stamp)); err != nil {
+	// Each of these only looks like a file dot wrote: by its name, or by its
+	// name and a record that belongs to another name.
+	kept := []string{other}
+	for _, name := range []string{".dot-write-notes", ".dot-write-0001", strings.Repeat("a", 32) + ".json", strings.Repeat("b", 32) + ".json", strings.Repeat("c", 32) + ".json"} {
+		kept = append(kept, filepath.Join(f.root, "remote-evidence", name))
+	}
+	record, err := os.ReadFile(filepath.Join(f.root, "remote-evidence", old+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := map[string][]byte{
+		kept[3]: []byte(`{"note":"mine"}`),
+		kept[4]: record,
+		kept[5]: bytes.Repeat([]byte(" "), maxEvidenceSize+1),
+	}
+	for _, name := range append([]string{leftover}, kept...) {
+		if err := errors.Join(os.WriteFile(name, contents[name], 0o600), os.Chtimes(name, stamp, stamp)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write()
-	for _, name := range []string{other, lookalike} {
+	for _, name := range kept {
 		if _, err := os.Stat(name); err != nil {
 			t.Errorf("a file dot did not write was deleted: %v", err)
 		}

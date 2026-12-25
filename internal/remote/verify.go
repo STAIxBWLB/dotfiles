@@ -510,6 +510,9 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	if err := cfg.RefuseRoots(checkout, resolveExisting(opts.Home)); err != nil {
 		return err
 	}
+	if err := d.refuseEvidenceSource(checkout); err != nil {
+		return err
+	}
 	rel, err := cfg.Rel(checkout)
 	if err != nil {
 		return err

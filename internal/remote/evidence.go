@@ -39,8 +39,9 @@ const (
 var (
 	correlationPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	handlePattern      = regexp.MustCompile(`^[a-f0-9]{32}$`)
-	// evidenceTemp is the name WriteFileAtomic gives its temporary file.
-	evidenceTemp = regexp.MustCompile(`^\.dot-write-[0-9]+$`)
+	// evidenceTemp is the name WriteFileAtomic gives its temporary file: the
+	// number is a decimal without a leading zero.
+	evidenceTemp = regexp.MustCompile(`^\.dot-write-(0|[1-9][0-9]*)$`)
 )
 
 // ValidCorrelation reports whether id may be passed to --correlate.
@@ -95,7 +96,47 @@ func commandIdentity(operation string, command []string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-// evidenceRoot sits beside the admission state root, like sentRoot. Records are
+// evidencePath sits beside the admission state root, like sentRoot. It is empty
+// when there is no state directory, and then there are no records either.
+func (d Deps) evidencePath() string {
+	if d.StoreErr != nil || d.Store == nil || d.Store.Root == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(d.Store.Root), "remote-evidence")
+}
+
+// refuseEvidenceSource refuses a source that would send the evidence records
+// to the host. source is already resolved. Ancestors are compared as files, so
+// a link or another spelling of the same directory does not hide it.
+func (d Deps) refuseEvidenceSource(source string) error {
+	root := d.evidencePath()
+	if root == "" {
+		return nil
+	}
+	resolved := resolveNearest(root)
+	if !hasAncestor(resolved, source) && !hasAncestor(source, resolved) {
+		return nil
+	}
+	return fmt.Errorf("refusing to send %s: it contains or lies inside %s, whose records stay on this machine; pass a checkout outside it", source, root)
+}
+
+// hasAncestor reports whether ancestor is path or a directory above it.
+func hasAncestor(path, ancestor string) bool {
+	want, err := os.Stat(ancestor)
+	if err != nil {
+		return false
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, want) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
+// evidenceRoot is the directory for reading and writing records. Records are
 // written and deleted in it, so a link to another directory is refused.
 func (d Deps) evidenceRoot() (string, error) {
 	if d.StoreErr != nil {
@@ -104,7 +145,7 @@ func (d Deps) evidenceRoot() (string, error) {
 	if d.Store == nil || d.Store.Root == "" {
 		return "", errors.New("no state directory to keep it in")
 	}
-	root := filepath.Join(filepath.Dir(d.Store.Root), "remote-evidence")
+	root := d.evidencePath()
 	if info, err := os.Lstat(root); err == nil && !info.IsDir() {
 		return "", fmt.Errorf("%s is a link or a file, not a directory: move it away", root)
 	}
@@ -162,8 +203,8 @@ func (d Deps) readEvidence(handle string) (evidenceRecord, error) {
 	if err != nil {
 		return evidenceRecord{}, unreadable(err)
 	}
-	var record evidenceRecord
-	if json.Unmarshal(data, &record) != nil || record.Schema != evidenceSchema || record.Handle != handle {
+	record, ok := decodeEvidence(data, handle)
+	if !ok {
 		return evidenceRecord{}, invalid
 	}
 	// The receipt says passed only for a started command that exited 0.
@@ -173,8 +214,16 @@ func (d Deps) readEvidence(handle string) (evidenceRecord, error) {
 	return record, nil
 }
 
+// decodeEvidence reports whether data is the record that handle names.
+func decodeEvidence(data []byte, handle string) (evidenceRecord, bool) {
+	var record evidenceRecord
+	err := json.Unmarshal(data, &record)
+	return record, err == nil && record.Schema == evidenceSchema && record.Handle == handle
+}
+
 // pruneEvidence deletes records older than evidenceMaxAge, and the temporary
-// files WriteFileAtomic left behind when it was interrupted.
+// files WriteFileAtomic left behind when it was interrupted. A file that only
+// has the name of a record is not dot's to delete.
 func (d Deps) pruneEvidence() error {
 	root, err := d.evidenceRoot()
 	if err != nil {
@@ -194,7 +243,20 @@ func (d Deps) pruneEvidence() error {
 		if err != nil || !info.Mode().IsRegular() || d.now().Sub(info.ModTime()) <= evidenceMaxAge {
 			continue
 		}
-		if err := os.Remove(filepath.Join(root, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+		name := filepath.Join(root, entry.Name())
+		if isRecord {
+			if info.Size() > maxEvidenceSize {
+				continue
+			}
+			data, err := os.ReadFile(name)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				failed = errors.Join(failed, err)
+			}
+			if _, ok := decodeEvidence(data, handle); !ok {
+				continue
+			}
+		}
+		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			failed = errors.Join(failed, err)
 		}
 	}
