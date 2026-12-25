@@ -565,13 +565,20 @@ func (p *GatewayEditPlan) gatewayURL(request GatewayEditRequest) error {
 type EditedFile struct {
 	File   string
 	Before []byte
+	After  []byte
+}
+
+// ReadBack uses the same size and file type checks as the planner.
+func (f EditedFile) ReadBack() ([]byte, bool) {
+	data, present, err := readAgentFile(f.File)
+	return data, present && err == nil
 }
 
 // EditedFiles lists the files a plan would edit, in plan order.
 func (p GatewayEditPlan) EditedFiles() []EditedFile {
 	out := make([]EditedFile, 0, len(p.files))
 	for _, f := range p.files {
-		out = append(out, EditedFile{File: f.path, Before: f.before})
+		out = append(out, EditedFile{File: f.path, Before: f.before, After: f.after})
 	}
 	return out
 }
