@@ -71,6 +71,20 @@ func (e *Entry) settleStarts(h HostState) {
 	}
 }
 
+// retired checks that nothing runs under the name of the service any more.
+func (e *Entry) retired(h HostState) error {
+	switch whose, _ := e.owner(h, e.Service); whose {
+	case ownerNone:
+		return nil
+	case ownerUnknown:
+		return &Refusal{ReasonUnknown, e.Service, "state, generation or operation"}
+	case ownerForeign:
+		return errForeign
+	default:
+		return &Refusal{ReasonChanged, e.Service, "state"}
+	}
+}
+
 // started reports whether an instance carries an operation of this switch,
 // whatever its generation.
 func (e *Entry) started(s ServiceState) bool {

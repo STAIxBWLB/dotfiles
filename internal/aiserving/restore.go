@@ -61,6 +61,8 @@ func (s *session) putBack(ctx context.Context) error {
 	if err != nil {
 		return &StepError{StepRead, err}
 	}
+	// Before any refusal, so that its journal write keeps what this reading shows.
+	e.settleStarts(h)
 	// Nothing is changed while it is not clear what runs here.
 	whose, running := e.owner(h, e.Service)
 	names := []string{e.Service}
@@ -75,7 +77,6 @@ func (s *session) putBack(ctx context.Context) error {
 	if whose == ownerForeign {
 		return &StepError{StepRead, errForeign}
 	}
-	e.settleStarts(h) // Written with the next change, before it is sent.
 	for _, name := range names {
 		if owned, instance := e.owner(h, name); owned == ownerNew {
 			op := Operation{Kind: KindStop, Service: name, Generation: instance.Generation.v}

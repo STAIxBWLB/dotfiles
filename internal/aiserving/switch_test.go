@@ -981,6 +981,85 @@ func TestRestartedInstanceIsNotTouched(t *testing.T) {
 		}
 		untouched(t, f, "chat-2")
 	})
+	// The first recovery changes nothing, because the reading does not show what
+	// runs as chat. It still shows the generation of the start.
+	t.Run("after a refused recovery", func(t *testing.T) {
+		f := setup(t, side, false)
+		f.After = func(int, servingtest.Received) { panic(errDied) }
+		if !dies(func() { _, _ = f.do(t.Context()) }) {
+			t.Fatal("the switch did not end")
+		}
+		f.After = nil
+		f.OnInspect = func(_ int, h *host) error {
+			onService("chat", func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} })(h)
+			return nil
+		}
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != 1 {
+			t.Fatalf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		f.OnInspect = nil
+		f.Edit(restart("chat-2"))
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired {
+			t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		if got := f.changes(); !slices.Equal(got, []string{"start chat-2 new"}) {
+			t.Errorf("changes = %q", got)
+		}
+		untouched(t, f, "chat-2")
+	})
+}
+
+// The name of the old instance is taken again while the new one gets its
+// restart policy, the last change of a side-by-side switch.
+func TestOldNameTakenAgainIsNotKept(t *testing.T) {
+	t.Parallel()
+	taken := func(t *testing.T, s service) (*fixture, aiserving.Result, error) {
+		t.Helper()
+		f := setup(t, side, true)
+		f.After = func(_ int, r servingtest.Received) {
+			if r.Kind == aiserving.KindRestart && r.Service == "chat-2" {
+				f.Edit(func(h *host) {
+					h.Services["chat"] = s
+					onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known(get(d.FreeBytes) - get(s.Memory["gpu-0"])) })(h)
+				})
+			}
+		}
+		result, err := f.do(t.Context())
+		if step, ok := errors.AsType[*aiserving.StepError](err); !ok || step.Step != aiserving.StepKeep {
+			t.Errorf("result = %+v, %v", result, err)
+		}
+		return f, result, err
+	}
+	t.Run("by a foreign instance", func(t *testing.T) {
+		foreign := instance("foreign-1", "old", 9000, 0)
+		foreign.Op = known("somebody")
+		f, result, err := taken(t, foreign)
+		if result.State != aiserving.StateRecoveryRequired || !strings.Contains(fmt.Sprint(err), "not part of this switch") {
+			t.Errorf("result = %+v, %v", result, err)
+		}
+		if s := f.Host().Services["chat"]; !reflect.DeepEqual(s, foreign) {
+			t.Errorf("chat = %+v", s)
+		}
+		if got := f.changes(); len(got) != 4 {
+			t.Errorf("changes = %q", got)
+		}
+	})
+	// Started again by the runtime: the same launch, but another generation.
+	t.Run("by the old launch", func(t *testing.T) {
+		again := instance("old-2", "old", 8000, 60)
+		f, result, err := taken(t, again)
+		if result.State != aiserving.StateRecoveryRequired || len(f.changes()) != 4 || !reflect.DeepEqual(f.Host().Services["chat"], again) {
+			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+		}
+	})
+	t.Run("by one that is not certain", func(t *testing.T) {
+		unknown := instance("foreign-1", "old", 9000, 0)
+		unknown.Op = aiserving.Value[string]{}
+		f, result, err := taken(t, unknown)
+		if result.State != aiserving.StateRecoveryRequired || len(f.changes()) != 4 {
+			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+		}
+	})
 }
 
 // Canceled while the intent is written: the change is not sent.

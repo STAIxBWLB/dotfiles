@@ -297,6 +297,9 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	if h, err = s.inspect(ctx); err == nil {
 		err = steady(h, false)
 	}
+	if err == nil && beside {
+		err = s.entry.retired(h)
+	}
 	if err != nil {
 		return &StepError{StepKeep, err}
 	}
