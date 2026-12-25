@@ -1605,6 +1605,28 @@ func TestFakeContinuesFromAnotherHost(t *testing.T) {
 	}
 }
 
+// An instance without a memory map may hold any device, so its end leaves the
+// free memory of every device unknown. An empty map holds none.
+func TestFakeStopWithoutMemoryMap(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		memory map[string]aiserving.Value[int64]
+		known  bool
+	}{"unknown": {nil, false}, "empty": {map[string]aiserving.Value[int64]{}, true}} {
+		f := setup(t, side, true, onService("chat", func(s *service) { s.Memory = c.memory }), func(h *host) {
+			h.Devices["gpu-1"] = h.Devices["gpu-0"]
+		})
+		if err := f.Stop(t.Context(), "chat", "old-1", "op"); err != nil {
+			t.Fatal(err)
+		}
+		for device, d := range f.Host().Devices {
+			if free, ok := d.FreeBytes.Get(); ok != c.known || ok && free != 100 {
+				t.Errorf("%s map: %s has %d free, known %v", name, device, free, ok)
+			}
+		}
+	}
+}
+
 func TestTwoSwitchesAtOnce(t *testing.T) {
 	t.Parallel()
 	f := setup(t, side, true)

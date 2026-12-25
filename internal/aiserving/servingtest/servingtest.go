@@ -292,7 +292,16 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 	})
 }
 
+// reserve takes the memory of an instance from the devices, or gives it back.
+// Without a map nobody knows which devices the instance uses, so the free
+// memory of each becomes unknown. An empty map means that it uses none.
 func (r *Runtime) reserve(memory map[string]aiserving.Value[int64], sign int64) {
+	if memory == nil {
+		for name, device := range r.host.Devices {
+			device.FreeBytes = aiserving.Value[int64]{}
+			r.host.Devices[name] = device
+		}
+	}
 	for name, v := range memory {
 		device, ok := r.host.Devices[name]
 		if !ok {

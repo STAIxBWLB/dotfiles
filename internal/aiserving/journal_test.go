@@ -348,6 +348,111 @@ func TestJournalThatCannotBeWritten(t *testing.T) {
 	}
 }
 
+// The journal is checked again before each write. When its mode or owner changes
+// during a switch or a recovery, no further change is sent, nothing repairs the
+// mode, and a recovery works once the operator has set it back. The runtime here
+// has no read-back of the tests, which would notice the change by itself.
+func TestJournalPermissionsAreCheckedAtEachWrite(t *testing.T) {
+	mode := func(name string, drifted, good os.FileMode) func(t *testing.T, dir string) (func(), func()) {
+		return func(t *testing.T, dir string) (func(), func()) {
+			path := filepath.Join(dir, name)
+			set := func(mode os.FileMode) {
+				if err := os.Chmod(path, mode); err != nil {
+					t.Error(err)
+				}
+			}
+			undo := func() {
+				if info, err := os.Lstat(path); err != nil || info.Mode().Perm() != drifted {
+					t.Errorf("the mode was repaired: %v, %v", info, err)
+				}
+				set(good)
+			}
+			return func() { set(drifted) }, undo
+		}
+	}
+	for name, prepare := range map[string]func(t *testing.T, dir string) (drift, undo func()){
+		"file":      mode("serving.json", 0644, 0600),
+		"directory": mode("", 0755, 0700),
+		"owner": func(t *testing.T, _ string) (func(), func()) {
+			reset := func() {}
+			t.Cleanup(func() { reset() })
+			return func() { reset = aiserving.SetJournalOwner(os.Geteuid() + 1) }, func() { reset(); reset = func() {} }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, mode string, keep bool) {
+				// At 0 the function makes the change, else the call with that number.
+				for at := 0; ; at++ {
+					f := setup(t, mode, keep)
+					f.rt = aiserving.Runtime{Adapter: f.Runtime, Dir: f.rt.Dir, Clock: f.Clock}
+					drift, undo := prepare(t, f.rt.Dir)
+					sent, text := -1, ""
+					now := func() {
+						sent, text = len(f.Received()), f.journal(t)
+						drift()
+					}
+					if at == 0 {
+						f.change.Run = func(context.Context) error { now(); return nil }
+					}
+					f.After = func(n int, _ servingtest.Received) {
+						if n == at {
+							now()
+						}
+					}
+					result, err := f.do(t.Context())
+					if sent < 0 { // The switch has fewer changes.
+						if at < 3 {
+							t.Errorf("only %d changes", at-1)
+						}
+						return
+					}
+					if !errors.Is(err, aiserving.ErrJournal) || result.State != aiserving.StateRecoveryRequired {
+						t.Errorf("at %d: result = %+v, %v", at, result, err)
+					}
+					if _, err := f.recover(); !errors.Is(err, aiserving.ErrJournal) {
+						t.Errorf("at %d: recover = %v", at, err)
+					}
+					if len(f.Received()) != sent || f.journal(t) != text {
+						t.Errorf("at %d: %d changes before, then %q, journal %s", at, sent, f.changes(), f.journal(t))
+					}
+					undo()
+					f.After = nil
+					if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+						t.Errorf("at %d: last recover = %+v, %v", at, result, err)
+					}
+					f.asBefore(t)
+				}
+			})
+			// During the first reading of a recovery.
+			f := setup(t, side, false)
+			f.rt = aiserving.Runtime{Adapter: f.Runtime, Dir: f.rt.Dir, Clock: f.Clock}
+			f.After = func(int, servingtest.Received) { panic(errDied) }
+			if !dies(func() { _, _ = f.do(t.Context()) }) {
+				t.Fatal("the switch did not end")
+			}
+			f.After = nil
+			drift, undo := prepare(t, f.rt.Dir)
+			sent, text, drifted := len(f.Received()), f.journal(t), false
+			f.OnInspect = func(int, *host) error {
+				if !drifted {
+					drifted = true
+					drift()
+				}
+				return nil
+			}
+			result, err := f.recover()
+			if !errors.Is(err, aiserving.ErrJournal) || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent || f.journal(t) != text {
+				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+			}
+			undo()
+			if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+				t.Errorf("last recover = %+v, %v", result, err)
+			}
+			f.asBefore(t)
+		})
+	}
+}
+
 // The packages of the module, tests left out: none uses the switch, and the
 // switch uses none that could reach a runtime or the dot config.
 func TestImports(t *testing.T) {

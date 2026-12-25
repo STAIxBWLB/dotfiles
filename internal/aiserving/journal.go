@@ -122,9 +122,8 @@ func openJournal(dir string) (*journal, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return nil, ErrJournal
 	}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 || !owned(info) {
-		return nil, ErrJournal
+	if err := checkJournalDir(dir); err != nil {
+		return nil, err
 	}
 	// The lock helper reads the process ID. A FIFO there would never answer.
 	pid, err := os.Lstat(filepath.Join(dir, lockDir, "lock.pid"))
@@ -154,14 +153,30 @@ func owned(info os.FileInfo) bool {
 	return ok && int(stat.Uid) == journalOwner()
 }
 
-func readJournal(path string) (journalDocument, error) {
-	empty := journalDocument{Schema: journalSchema}
+func checkJournalDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 || !owned(info) {
+		return ErrJournal
+	}
+	return nil
+}
+
+// checkJournalFile accepts a file that is not there yet.
+func checkJournalFile(path string) (exists bool, err error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return empty, nil
+		return false, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !owned(info) {
-		return empty, ErrJournal
+		return false, ErrJournal
+	}
+	return true, nil
+}
+
+func readJournal(path string) (journalDocument, error) {
+	empty := journalDocument{Schema: journalSchema}
+	if exists, err := checkJournalFile(path); err != nil || !exists {
+		return empty, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -344,7 +359,10 @@ func (j *journal) find(host string) (Entry, bool) {
 }
 
 // save puts the entry in the place of the one of its host. The file holds the
-// old or the new journal whole.
+// old or the new journal whole. This is the only write of the journal, and it
+// repeats the checks of the directory and the file: the writer keeps the mode
+// of the file it replaces, so a mode that changed meanwhile would stay and the
+// next recovery would refuse the journal.
 func (j *journal) save(e Entry) error {
 	next := journalDocument{Schema: journalSchema, Entries: slices.Clone(j.document.Entries)}
 	e.Operations = slices.Clone(e.Operations)
@@ -357,8 +375,15 @@ func (j *journal) save(e Entry) error {
 	if err != nil {
 		return ErrJournal
 	}
+	path := filepath.Join(j.dir, journalFile)
+	if err := checkJournalDir(j.dir); err != nil {
+		return err
+	}
+	if _, err := checkJournalFile(path); err != nil {
+		return err
+	}
 	runner := dotexec.NewRunner(false, slog.New(slog.DiscardHandler))
-	if err := runner.WriteFileAtomic(filepath.Join(j.dir, journalFile), data, 0o600); err != nil {
+	if err := runner.WriteFileAtomic(path, data, 0o600); err != nil {
 		return ErrJournal
 	}
 	j.document = next
