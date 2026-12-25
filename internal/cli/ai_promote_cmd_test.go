@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,13 @@ func TestPromoteText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("promote: %v\n%s", err, out)
 	}
+	// The fingerprint binds the exact config-file bytes, which embed
+	// the ephemeral httptest port, so its value cannot be a golden; its
+	// format stays asserted, the rest of the text is golden-protected.
+	if !regexp.MustCompile(`(?m)^Fingerprint sha256:[a-f0-9]{64}$`).MatchString(out) {
+		t.Fatalf("fingerprint format:\n%s", out)
+	}
+	out = regexp.MustCompile(`(?m)^Fingerprint sha256:[a-f0-9]{64}$`).ReplaceAllString(out, "Fingerprint @FINGERPRINT@")
 	textPath := filepath.Join(goldenDir, "ai-gateway-promote.txt")
 	if *goldenUpdate {
 		if err := os.WriteFile(textPath, []byte(out), 0600); err != nil {
@@ -104,6 +112,9 @@ func TestPromoteJSON(t *testing.T) {
 	}
 	if plan.Schema != "dot.ai.gateway.promote/v1" || plan.Result != "ready" || plan.Fingerprint == "" || len(plan.Operations) != 2 || plan.Operations[0].Kind != "model-add" || plan.Operations[1].Kind != "client-model" {
 		t.Fatalf("%+v", plan)
+	}
+	if !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(plan.Fingerprint) {
+		t.Fatalf("fingerprint format: %q", plan.Fingerprint)
 	}
 	for _, bad := range []string{"oma_synthetic_only", "http://", "https://", home} {
 		if strings.Contains(out, bad) {

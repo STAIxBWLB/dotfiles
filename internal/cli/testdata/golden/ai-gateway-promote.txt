@@ -1,7 +1,7 @@
 Dry run. Nothing was written.
 ready coding-v1
-Fingerprint sha256:18ead347d10eebbdf64c2c601b265cfaff4cd7f04aeb090dba60a98eb8faf5e6
+Fingerprint @FINGERPRINT@
 model-add lab example/model-a-gpu0 [-] -> [example/model-a-gpu0] context 32768
-client-model lab pi [example/old] -> [example/model-a-gpu0] .pi/agent/models.json .pi/agent/settings.json
+client-model lab pi [example/old] -> [example/model-a-gpu0] .pi/agent/models.json .pi/agent/settings.json field .pi/agent/models.json /providers/lab/models/0/id field .pi/agent/settings.json /defaultModel
 Serving not-declared
 Serving checks not done: no serving field in the deployment file.

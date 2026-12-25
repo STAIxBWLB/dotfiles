@@ -355,20 +355,51 @@ func TestNodeFor(t *testing.T) {
 
 func TestPromoteOtherFirst(t *testing.T) {
 	s, id, file, fakes := promoteFixture(t, true)
-	// west's combo lists the right model but as a second step, so the
-	// targets match and only the first step differs.
+	// west's combo lists an extra first step, so the targets differ:
+	// the combo-set replacement removes the old first step, so this is
+	// a ready plan, not an other-first blocker.
 	fakes["west"].comboSteps = []any{
 		map[string]any{"kind": "model", "id": "s", "model": "west/extra"},
 		map[string]any{"kind": "model", "id": "s2", "model": "west/model"},
 	}
 	fakes["west"].models = []string{"west/model", "west/extra"}
+	westURL := s.Gateways.Entries["west"].URL
 	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"fast"},"modelProviders":{"openai":[{"id":"fast","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	writeAgentConfig(t, s.Home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"gateway":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, westURL))
+	writeAgentConfig(t, s.Home, ".pi/agent/settings.json", `{"defaultProvider":"gateway","defaultModel":"fast"}`)
 	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "other-first" && b.Gateway == "west" }) {
+	if p.Result != "ready" || len(p.Operations) != 1 || p.Operations[0].Kind != "combo-set" {
+		t.Fatalf("plan: %+v", p)
+	}
+	if slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "other-first" }) {
 		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteOtherFirstMatchingTargets(t *testing.T) {
+	// The fixture's single-route west binding cannot yield a reordered
+	// multi-route actual list, so exercise the check directly: a combo
+	// with exactly the bound targets in a different order gives
+	// other-order (not other-first) at the check level, and only a
+	// first step that differs while the set matches reaches the
+	// blocker. A two-route binding with the same set, first step
+	// swapped, is the other-first case.
+	b := binding{Task: "coding", Gateway: "west", Combo: "fast", Clients: []string{"pi"}, routes: []string{"west/model", "west/extra"}}
+	g := gatewayRead{Observation: aigateway.Observation{
+		Listed: map[string]bool{"west/model": true, "west/extra": true},
+		Combos: map[string]aigateway.ObservedCombo{"fast": {Targets: []string{"west/extra", "west/model"}, First: "west/extra"}},
+	}}
+	entry := config.GatewayConfig{URL: "https://west.invalid"}
+	r := Report{Receipt: &Receipt{}}
+	b.check(&r, g, map[string]client{"pi": {model: "west/model", url: entry.URL}}, entry)
+	if !slices.ContainsFunc(r.Receipt.Checks, func(c Check) bool { return c.Type == "combo-targets" && c.Code == "other-order" }) {
+		t.Fatalf("checks: %+v", r.Receipt.Checks)
+	}
+	if !slices.ContainsFunc(r.Receipt.Checks, func(c Check) bool { return c.Type == "combo-first" && c.Code == "other-first" }) {
+		t.Fatalf("checks: %+v", r.Receipt.Checks)
 	}
 }
 
@@ -429,14 +460,14 @@ func TestPromoteConfigUnreadable(t *testing.T) {
 	}
 }
 
-func TestRelativeToHome(t *testing.T) {
-	if got := relativeToHome("/home/x", "/home/x/.pi/agent/models.json"); got != ".pi/agent/models.json" {
+func TestFileLabel(t *testing.T) {
+	if got := fileLabel("/home/x", "/home/x/.pi/agent/models.json"); got != ".pi/agent/models.json" {
 		t.Fatalf("relative: %q", got)
 	}
-	if got := relativeToHome("", "/home/x/.pi/agent/models.json"); got != "/home/x/.pi/agent/models.json" {
+	if got := fileLabel("", "/home/x/.pi/agent/models.json"); got != "models.json" {
 		t.Fatalf("empty home: %q", got)
 	}
-	if got := relativeToHome("/home/x", "/elsewhere/models.json"); got != "/elsewhere/models.json" {
+	if got := fileLabel("/home/x", "/elsewhere/models.json"); got != "models.json" {
 		t.Fatalf("outside home: %q", got)
 	}
 }
@@ -503,5 +534,42 @@ func TestPromoteNothingToDo(t *testing.T) {
 	}
 	if p.Result != "nothing-to-do" || len(p.Operations) != 0 || len(p.Blockers) != 0 || p.Fingerprint != "" {
 		t.Fatalf("plan: %+v", p)
+	}
+}
+
+func TestPromoteWriterRoundTrip(t *testing.T) {
+	// A client-model plan applied through the real writer makes the
+	// next promote report nothing-to-do, with no blockers.
+	s, id, file, _ := promoteFixture(t, false)
+	home := s.Home
+	eastURL := s.Gateways.Entries["east"].URL
+	westURL := s.Gateways.Entries["west"].URL
+	writeAgentConfig(t, home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"east/old"},"modelProviders":{"openai":[{"id":"east/old","baseUrl":%q}]}}`, eastURL))
+	writeAgentConfig(t, home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"gateway":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, westURL))
+	writeAgentConfig(t, home, ".pi/agent/settings.json", `{"defaultProvider":"gateway","defaultModel":"fast"}`)
+	opts := planOpts(home, id, file)
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Result != "ready" || len(p.Operations) != 1 || p.Operations[0].Kind != "client-model" {
+		t.Fatalf("plan: %+v", p)
+	}
+	plan, err := aimodels.PlanGatewayEdits(t.Context(), opts.Models, opts.Getenv, aimodels.GatewayEditRequest{
+		Action: "replace-model", Old: "east/old", New: "east/model", Gateway: "east",
+		GatewayURL: eastURL, Agent: "qwen",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aimodels.ApplyGatewayEdits(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s.PlanPromotion(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Result != "nothing-to-do" || len(p2.Operations) != 0 || len(p2.Blockers) != 0 {
+		t.Fatalf("after write: %+v", p2)
 	}
 }

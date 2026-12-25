@@ -3,6 +3,7 @@ package aideploy
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -31,6 +32,7 @@ type PromotionOperation struct {
 	Removed []string `json:"removed,omitempty"`
 	Context int      `json:"context_tokens,omitempty"`
 	Files   []string `json:"files,omitempty"`
+	Fields  []string `json:"fields,omitempty"`
 	Skipped []string `json:"skipped,omitempty"`
 	Detail  string   `json:"detail,omitempty"`
 	digests []string
@@ -67,7 +69,12 @@ type planState struct {
 	dep      deployment
 	clients  map[string]client
 	reads    map[string]gatewayRead
-	plan     *PromotionPlan
+	// boundCombos holds the stored-form digest of each distinct bound
+	// combo, read only for the fingerprint, so a stored-field change
+	// that leaves targets and first route intact still changes it.
+	boundCombos []string
+	boundDigests []string
+	plan         *PromotionPlan
 	// firstCheck remembers the first check of each kind per object, so a
 	// later check for the same object does not plan a second operation.
 	seen map[[2]string]bool
@@ -107,6 +114,10 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 		}
 	}
 	out.Unmanaged = d.unmanaged(decision.Decision.Choices, st.reads, st.clients, s.Gateways.Entries)
+	// Part 4 applies model additions, then combo changes, then client
+	// edits, regardless of binding order.
+	rank := map[string]int{"model-add": 0, "combo-set": 1, "client-model": 2}
+	slices.SortStableFunc(out.Operations, func(a, b PromotionOperation) int { return rank[a.Kind] - rank[b.Kind] })
 	switch {
 	case len(out.Blockers) > 0:
 		out.Result = "blocked"
@@ -146,12 +157,6 @@ func (st *planState) blocker(code, gateway, object, message string) {
 
 func (st *planState) binding(b binding) error {
 	g := st.gatewayRead(b.Gateway)
-	if g.code != "" {
-		// A gateway that cannot be read makes every check of its
-		// bindings unknown, hence a blocker.
-		st.blocker("not-read", b.Gateway, b.Combo, "gateway "+b.Gateway+" could not be read. Check the gateway, then rerun promote")
-		return nil
-	}
 	entry := st.s.Gateways.Entries[b.Gateway]
 	var report Report
 	report.Receipt = &Receipt{}
@@ -176,13 +181,25 @@ func (st *planState) binding(b binding) error {
 				if err := st.comboSet(b, c); err != nil {
 					return err
 				}
+			case "":
+				if err := st.boundComboDigest(b); err != nil {
+					return err
+				}
 			case "not-read":
 				// The gateway read failed; already blocked above.
 			}
 		case "combo-first":
 			switch c.Code {
 			case "other-first":
-				st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. Check the combo in gateway doctor")
+				// Only block when the target set already matches: when
+				// the combo-set operation replaces the list, the old
+				// first step is exactly what the replacement removes.
+				actual, want := slices.Clone(c.Actual), slices.Clone(b.routes)
+				slices.Sort(actual)
+				slices.Sort(want)
+				if slices.Equal(actual, want) {
+					st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. Check the combo in gateway doctor")
+				}
 			case "undetermined":
 				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+": "+firstReason(firstDetail(report, b.Combo)))
 			case "not-read":
@@ -251,6 +268,21 @@ func (st *planState) modelAdd(b binding, model string) error {
 	return nil
 }
 
+func (st *planState) boundComboDigest(b binding) error {
+	key := b.Gateway + "\x00" + b.Combo
+	if slices.Contains(st.boundCombos, key) {
+		return nil
+	}
+	raw, err := st.s.Manager.ComboRaw(st.ctx, st.target(b.Gateway), b.Combo)
+	if err != nil {
+		st.blocker("refused", b.Gateway, b.Combo, "gateway "+b.Gateway+" could not be read for planning. Check the gateway, then rerun promote")
+		return nil
+	}
+	st.boundCombos = append(st.boundCombos, key)
+	st.boundDigests = append(st.boundDigests, digest(raw))
+	return nil
+}
+
 func (st *planState) comboSet(b binding, c Check) error {
 	key := [2]string{"combo-set", b.Gateway + "\x00" + b.Combo}
 	if st.seen[key] {
@@ -293,36 +325,46 @@ func (st *planState) clientModel(b binding, c Check) error {
 		GatewayURL: st.s.Gateways.Entries[b.Gateway].URL, Agent: c.Name,
 	})
 	if err != nil {
-		st.blocker("refused", b.Gateway, c.Name, err.Error())
+		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" cannot be planned. Check its config with dot ai models")
 		return nil
 	}
 	files := plan.EditedFiles()
 	if len(files) == 0 {
-		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+cl.model+" but no config file is planned. Check its config with dot ai models")
+		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+publicName(cl.model)+" but no config file is planned. Check its config with dot ai models")
 		return nil
 	}
-	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{cl.model}, After: []string{want}}
+	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{publicName(cl.model)}, After: []string{want}}
 	for _, f := range files {
-		op.Files = append(op.Files, relativeToHome(st.opts.Models.Home, f.File))
-		// Fingerprint the file with the gateway URL normalized away: the
-		// URL is an environment detail, not part of the plan, so a fixture
-		// on any port fingerprints the same.
-		op.digests = append(op.digests, digest(strings.ReplaceAll(string(f.Before), st.s.Gateways.Entries[b.Gateway].URL, "<gateway>")))
+		op.Files = append(op.Files, fileLabel(st.opts.Models.Home, f.File))
+		op.digests = append(op.digests, digest(f.Before))
+	}
+	for _, field := range plan.Fields {
+		op.Fields = append(op.Fields, fileLabel(st.opts.Models.Home, field.File)+" "+field.Field)
 	}
 	for _, skipped := range plan.Skipped {
-		op.Skipped = append(op.Skipped, relativeToHome(st.opts.Models.Home, skipped.File)+" "+skipped.Field)
+		op.Skipped = append(op.Skipped, fileLabel(st.opts.Models.Home, skipped.File)+" "+skipped.Field)
 	}
 	st.plan.Operations = append(st.plan.Operations, op)
 	return nil
 }
 
-// relativeToHome names a config file the way a reader sees it: relative
-// to the agent home when it lives there, else the name as planned.
-func relativeToHome(home, file string) string {
+// publicName shows a discovered model only when it is a public name;
+// a local path or URL stays out of the report.
+func publicName(s string) string {
+	if safeName(s) {
+		return s
+	}
+	return "(omitted)"
+}
+
+// fileLabel names a config file the way a reader sees it: relative to
+// the agent home when it lives there, else its base name. Absolute
+// paths never reach the report.
+func fileLabel(home, file string) string {
 	if home != "" && strings.HasPrefix(file, home+"/") {
 		return strings.TrimPrefix(file, home+"/")
 	}
-	return file
+	return filepath.Base(file)
 }
 
 func (st *planState) getenv() func(string) string {
@@ -359,13 +401,14 @@ func (st *planState) fingerprint() string {
 		ops = append(ops, map[string]any{
 			"kind": op.Kind, "gateway": op.Gateway, "object": op.Object,
 			"before": op.Before, "after": op.After, "removed": op.Removed,
-			"context_tokens": op.Context, "files": op.Files, "skipped": op.Skipped,
+			"context_tokens": op.Context, "files": op.Files, "fields": op.Fields, "skipped": op.Skipped,
 			"digests": op.digests,
 		})
 	}
 	return digest(map[string]any{
 		"decision_checksum":   st.plan.DecisionChecksum,
 		"deployment_checksum": st.plan.DeploymentChecksum,
+		"bound_combos":        st.boundDigests,
 		"operations":          ops,
 	})
 }

@@ -641,6 +641,14 @@ func normalizeGolden(raw, home, root string) string {
 	if strings.Contains(raw, `"dot.ai.eval.plan.summary/v1"`) || strings.Contains(raw, `"dot.ai.eval.preview/v1"`) {
 		raw = regexp.MustCompile(`"checksum":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"checksum":"@CHECKSUM@"`)
 	}
+	// The promote fingerprint binds the exact bytes of each client config
+	// file, which embed the httptest server's ephemeral port; it has no
+	// seed seam, so its value is not deterministic. Only promote
+	// documents carry a fingerprint, and the sha256: format stays
+	// protected by the regexp.
+	if strings.Contains(raw, `"dot.ai.gateway.promote/v1"`) {
+		raw = regexp.MustCompile(`"fingerprint":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"fingerprint":"@FINGERPRINT@"`)
+	}
 	return normalizeMachineNames(raw)
 }
 

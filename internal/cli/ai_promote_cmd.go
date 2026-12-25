@@ -37,9 +37,20 @@ plan on equal state; it grants nothing.`,
 }
 
 func runAIPromote(cmd *cobra.Command, _ []string) error {
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	if !dry {
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("--dry-run must be true. Run promote with --dry-run")}
+	}
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
 	if err != nil {
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+			plan := aideploy.PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Result: "refused", Reason: err.Error(), Operations: []aideploy.PromotionOperation{}, Blockers: []aideploy.PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
+			if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
+				return errors.New("cannot write promotion report. Check the output destination")
+			}
+			return &ExitCodeError{Code: 1, Err: err}
+		}
 		return err
 	}
 	store := aideploy.Store{Home: opts.Home, Getenv: getenv, Gateways: settings,
@@ -68,6 +79,9 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		}
 		for _, file := range op.Files {
 			fmt.Fprintf(&text, " %s", modelCell(file))
+		}
+		for _, field := range op.Fields {
+			fmt.Fprintf(&text, " field %s", modelCell(field))
 		}
 		for _, skipped := range op.Skipped {
 			fmt.Fprintf(&text, " skipped %s", modelCell(skipped))

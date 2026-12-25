@@ -270,8 +270,12 @@ func piModelURL(model map[string]any, providerURL string) string {
 	return providerURL
 }
 
+func normalEndpoint(endpoint string) string {
+	return strings.TrimRight(strings.TrimSpace(endpoint), "/")
+}
+
 func (r *gatewayConfigReader) usesGateway(endpoint string, path []string, field string) bool {
-	if endpoint != "" && endpoint == r.request.GatewayURL {
+	if endpoint != "" && normalEndpoint(endpoint) == normalEndpoint(r.request.GatewayURL) {
 		return true
 	}
 	r.skipped = append(r.skipped, GatewaySkippedField{r.agent, r.path, configPointer(append(slices.Clone(path), field))})
