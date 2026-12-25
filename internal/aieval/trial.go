@@ -311,7 +311,7 @@ func (c TrialCase) validate() error {
 		return c.Repository.validate(c.Check)
 	}
 	if c.Kind != "service" {
-		return errors.New("invalid case kind. Use service for service checks, load for load trials or repository for repository cases")
+		return errors.New("invalid case kind. Use service for service checks or load for load trials, and repository for repository cases")
 	}
 	if c.Check != c.Category {
 		return errors.New("case check must equal category. Set category to the check name")
