@@ -110,7 +110,7 @@ for (const scenario of scenarios) {
       process.exitCode = 1;
       break;
     }
-    const line = child.stdout.trim().split("\n").filter(Boolean).pop();
+    const line = child.stdout.split("\n").find(line => line.startsWith('{"listed":'));
     const outcome = JSON.parse(line);
     results.push({ name: scenario.name, ...outcome });
   } finally {

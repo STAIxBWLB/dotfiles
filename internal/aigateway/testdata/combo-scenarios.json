@@ -355,7 +355,7 @@
   },
   {
     "name": "pin-connection-id",
-    "shape": "undetermined",
+    "shape": "judged",
     "combo": {
       "name": "pin",
       "strategy": "priority",
@@ -390,7 +390,7 @@
   },
   {
     "name": "pin-allowed-connections",
-    "shape": "undetermined",
+    "shape": "judged",
     "combo": {
       "name": "pin-allow",
       "strategy": "priority",
@@ -1057,5 +1057,371 @@
     },
     "nodes": [],
     "scheduleTime": 1767225600000
+  },
+  {
+    "name": "credential-healthy",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "connectionId": "a"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "active"
+      },
+      {
+        "id": "b",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "banned"
+      }
+    ]
+  },
+  {
+    "name": "credential-missing",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "connectionId": "missing"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "active"
+      }
+    ]
+  },
+  {
+    "name": "credential-inactive",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "connectionId": "a"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": false,
+        "testStatus": "active"
+      }
+    ]
+  },
+  {
+    "name": "credential-error",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "connectionId": "a"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "error"
+      }
+    ]
+  },
+  {
+    "name": "credential-banned",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "connectionId": "a"
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "banned"
+      }
+    ]
+  },
+  {
+    "name": "credential-list",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "allowedConnectionIds": [
+            "a"
+          ]
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "active"
+      }
+    ]
+  },
+  {
+    "name": "credential-empty",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "allowedConnectionIds": []
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": []
+  },
+  {
+    "name": "credential-both",
+    "shape": "undetermined",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "connectionId": "a",
+          "allowedConnectionIds": [
+            "a"
+          ]
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "active"
+      }
+    ]
+  },
+  {
+    "name": "credential-missing-list",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "allowedConnectionIds": [
+            "missing",
+            "absent"
+          ]
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "active"
+      }
+    ]
+  },
+  {
+    "name": "credential-mixed",
+    "shape": "judged",
+    "combo": {
+      "name": "choice",
+      "strategy": "priority",
+      "models": [
+        {
+          "model": "openai/gpt-4o",
+          "allowedConnectionIds": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "openai/gpt-4o"
+    ],
+    "catalogOwners": {
+      "openai/gpt-4o": [
+        "openai"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000,
+    "connections": [
+      {
+        "id": "a",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "banned"
+      },
+      {
+        "id": "b",
+        "provider": "openai",
+        "isActive": true,
+        "testStatus": "active"
+      }
+    ]
   }
 ]
