@@ -256,23 +256,36 @@ func TestLocalFailureNamesCauseAndClose(t *testing.T) {
 	})
 }
 
+// Eight times the names take about 8 times as long when the work is linear and
+// about 64 times when it is quadratic, however fast the machine is.
 func TestManyModelNamesTakeLinearTime(t *testing.T) {
-	const count = 300_000
-	var body strings.Builder
-	for i := range count {
-		fmt.Fprintf(&body, `{"model":"%06x"}`, i)
+	const count, factor, limit = 10_000, 8, 24
+	// The fastest of three runs leaves out most pauses of a busy machine.
+	fastest := func(count int) time.Duration {
+		var body strings.Builder
+		trial := Trial{}
+		for i := range count {
+			fmt.Fprintf(&body, `{"model":"%06x"}`, i)
+			trial.AcceptServed = append(trial.AcceptServed, fmt.Sprintf("%06x", i))
+		}
+		ex := &executor{plan: Plan{Trial: trial}}
+		var best time.Duration
+		for i := range 3 {
+			start := time.Now()
+			if out := ex.decide(rawReply{status: 200, data: []byte(body.String())}, false); out.stop || out.failureType != "invalid-reply" {
+				t.Fatalf("outcome = %+v", out)
+			}
+			if took := time.Since(start); i == 0 || took < best {
+				best = took
+			}
+		}
+		return best
 	}
-	trial := Trial{}
-	for i := range count {
-		trial.AcceptServed = append(trial.AcceptServed, fmt.Sprintf("%06x", i))
-	}
-	ex := &executor{plan: Plan{Trial: trial}}
-	start := time.Now()
-	if out := ex.decide(rawReply{status: 200, data: []byte(body.String())}, false); out.stop || out.failureType != "invalid-reply" {
-		t.Fatalf("outcome = %+v", out)
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Fatalf("took %s", took)
+	small, large := fastest(count), fastest(factor*count)
+	ratio := float64(large) / float64(small)
+	t.Logf("%s for %d names, %s for %d: ratio %.1f", small, count, large, factor*count, ratio)
+	if ratio > limit {
+		t.Errorf("ratio %.1f is above %d", ratio, limit)
 	}
 }
 
