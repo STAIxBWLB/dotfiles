@@ -163,6 +163,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai gateway doctor", args: []string{"ai", "gateway", "doctor", "--json"}, wantExit: 1, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway promote", args: []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", "@ROOT@", "--dry-run", "--json"}, fixture: promoteFixtureCLI},
 		{surface: "ai gateway model add", args: []string{"ai", "gateway", "model", "add", "gpu1", "qwen", "--context", "4096", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
@@ -648,6 +649,14 @@ func normalizeGolden(raw, home, root string) string {
 	// computed at import stay fully protected.
 	if strings.Contains(raw, `"dot.ai.eval.plan.summary/v1"`) || strings.Contains(raw, `"dot.ai.eval.preview/v1"`) {
 		raw = regexp.MustCompile(`"checksum":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"checksum":"@CHECKSUM@"`)
+	}
+	// The promote fingerprint binds the exact bytes of each client config
+	// file, which embed the httptest server's ephemeral port; it has no
+	// seed seam, so its value is not deterministic. Only promote
+	// documents carry a fingerprint, and the sha256: format stays
+	// protected by the regexp.
+	if strings.Contains(raw, `"dot.ai.gateway.promote/v1"`) {
+		raw = regexp.MustCompile(`"fingerprint":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"fingerprint":"@FINGERPRINT@"`)
 	}
 	return normalizeMachineNames(raw)
 }

@@ -32,6 +32,9 @@ type WriteResult struct {
 	After    any      `json:"after,omitempty"`
 	Test     string   `json:"test,omitempty"`
 	Plan     []string `json:"plan,omitempty"`
+	// ModelID is the exact upstream ID ModelAdd sends after removing
+	// pasted prefixes. Planners need it without parsing the display text.
+	ModelID string `json:"-"`
 	// Connections lists the connections a node write also changes.
 	Connections []string `json:"connections,omitempty"`
 	// Notes reports accepted limits and side effects of an applied write.
@@ -931,6 +934,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	if !utf8.ValidString(model) || len(utf16.Encode([]rune(model))) > 240 || strings.ContainsFunc(model, unicode.IsControl) {
 		return res, errors.New("invalid model ID. Pass an upstream model ID of at most 240 UTF-16 code units without control characters")
 	}
+	res.ModelID = model
 	res.Change = "model-add-" + node + "-" + model
 	before, err := m.manualModels(ctx, t, node)
 	if err != nil {
@@ -993,6 +997,33 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	}
 	res.After = model
 	return res, nil
+}
+
+// ComboRaw returns the stored form of one combo, read with GET only.
+func (m *Manager) ComboRaw(ctx context.Context, t Target, key string) (map[string]any, error) {
+	combos, err := m.combos(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	combo, ok, ambiguous := selectCombo(combos, key)
+	if ambiguous || !ok {
+		return nil, fmt.Errorf("gateway has no unambiguous combo %s. Check the name with dot ai gateway routes", key)
+	}
+	return combo.raw, nil
+}
+
+// NodeState returns the stored node row and its manual models, read with
+// GET only.
+func (m *Manager) NodeState(ctx context.Context, t Target, node string) (map[string]any, []map[string]any, error) {
+	row, err := m.nodeRaw(ctx, t, node)
+	if err != nil {
+		return nil, nil, err
+	}
+	models, err := m.manualModels(ctx, t, node)
+	if err != nil {
+		return nil, nil, err
+	}
+	return row, models, nil
 }
 
 func (m *Manager) manualModels(ctx context.Context, t Target, node string) ([]map[string]any, error) {
