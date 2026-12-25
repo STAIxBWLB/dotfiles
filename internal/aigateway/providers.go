@@ -756,19 +756,17 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	if !validName(name) {
 		return res, errors.New("invalid provider name. Use a name shown by dot ai gateway routes")
 	}
-	providers := config.CloudProviders
 	entry, configured := t.Entry.Providers[name]
 	if configured {
 		if !isCloudProvider(entry.Provider) {
 			return res, errors.New("unsupported provider. Manage this connection in the OmniRoute dashboard")
 		}
-		providers = []string{entry.Provider}
 	}
 	rows, err := m.connectionRows(ctx, t)
 	if err != nil {
 		return res, err
 	}
-	row, err := removalTarget(rows, name, providers)
+	row, err := removalTarget(rows, name, entry.Provider)
 	if err != nil {
 		return res, err
 	}
@@ -864,7 +862,13 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 	return res, nil
 }
 
-func removalTarget(rows []map[string]any, name string, providers []string) (map[string]any, error) {
+// removalTarget finds the one API-key connection to delete. A config entry
+// limits the search to its provider; without an entry, provider is empty.
+func removalTarget(rows []map[string]any, name, provider string) (map[string]any, error) {
+	providers := config.CloudProviders
+	if provider != "" {
+		providers = []string{provider}
+	}
 	var found map[string]any
 	for _, row := range rows {
 		if str(row, "name") != name || !slices.Contains(providers, str(row, "provider")) || str(row, "authType", "auth_type") != "apikey" {
@@ -874,6 +878,12 @@ func removalTarget(rows []map[string]any, name string, providers []string) (map[
 			return nil, fmt.Errorf("more than one API-key connection named %s. Rename one in the OmniRoute dashboard and retry", name)
 		}
 		found = row
+	}
+	if found == nil && provider != "" {
+		if other := otherProvider(rows, name, provider); other != "" {
+			return nil, fmt.Errorf("the config entry providers.%s limits the search to the provider %s, and the gateway's connection of that name belongs to the provider %s. If you mean that connection, correct the provider of the entry and retry", name, provider, other)
+		}
+		return nil, fmt.Errorf("no API-key connection of the provider %s matches %s, and the config entry providers.%s limits the search to that provider. Check the provider and name with dot ai gateway routes", provider, name, name)
 	}
 	if found == nil {
 		return nil, fmt.Errorf("no Anthropic or OpenAI API-key connection matches %s. Check the provider and name with dot ai gateway routes", name)
