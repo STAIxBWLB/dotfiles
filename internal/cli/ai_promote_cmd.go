@@ -99,6 +99,21 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(&text, "Serving %s\n", evalCell(plan.Serving))
 	if plan.Serving == "not-declared" {
 		fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+	} else if plan.ServingReport != nil {
+		fmt.Fprintf(&text, "Serving transition %s (declared, not verified)\n", evalCell(plan.ServingReport.Transition))
+		for _, check := range plan.ServingReport.Checks {
+			fmt.Fprintf(&text, "Serving check %s %s", evalCell(check.Name), evalCell(check.Status))
+			if len(check.Services) > 0 {
+				fmt.Fprintf(&text, " [%s]", modelCell(strings.Join(check.Services, ", ")))
+			}
+			if check.Reason != "" {
+				fmt.Fprintf(&text, " %s", evalCell(check.Reason))
+			}
+			text.WriteByte('\n')
+		}
+		for _, change := range plan.ServingReport.Changes {
+			fmt.Fprintf(&text, "Serving change %s [%s] (declared, not verified)\n", evalCell(change.Service), modelCell(strings.Join(change.Fields, ", ")))
+		}
 	}
 	for _, task := range plan.Unbound {
 		fmt.Fprintf(&text, "Unbound %s\n", evalCell(task))

@@ -142,6 +142,58 @@ func TestPromoteJSON(t *testing.T) {
 	}
 }
 
+// TestPromoteServingGolden runs the example deployment file that carries
+// a serving field, in text and JSON, and protects both outputs.
+func TestPromoteServingGolden(t *testing.T) {
+	home, _ := promoteFixtureCLI(t)
+	file := "../../docs/examples/ai-decisions/deployment-serving.json"
+	text, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run")
+	if err != nil {
+		t.Fatalf("promote: %v\n%s", err, text)
+	}
+	out := regexp.MustCompile(`(?m)^Fingerprint sha256:[a-f0-9]{64}$`).ReplaceAllString(text, "Fingerprint @FINGERPRINT@")
+	textPath := filepath.Join(goldenDir, "ai-gateway-promote-serving.txt")
+	if *goldenUpdate {
+		if err := os.WriteFile(textPath, []byte(out), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(textPath)
+	if err != nil || string(data) != out {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("promote json: %v\n%s", err, out)
+	}
+	var plan struct {
+		Result        string `json:"result"`
+		Serving       string `json:"serving"`
+		ServingReport *struct {
+			Declared   bool   `json:"declared"`
+			Transition string `json:"transition"`
+			Checks     []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"checks"`
+		} `json:"serving_report"`
+	}
+	if err := json.Unmarshal([]byte(out), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Serving != "declared" || plan.ServingReport == nil || !plan.ServingReport.Declared || plan.ServingReport.Transition != "side-by-side" {
+		t.Fatalf("serving report: %+v", plan)
+	}
+	for _, c := range plan.ServingReport.Checks {
+		if c.Status != "ok" {
+			t.Errorf("check %s = %s", c.Name, c.Status)
+		}
+	}
+	if !strings.Contains(text, "declared, not verified") {
+		t.Errorf("text missing declared wording:\n%s", text)
+	}
+}
+
 func TestPromoteEarlyRefusals(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, "unreadable.yaml")

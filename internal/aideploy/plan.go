@@ -12,6 +12,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
 // PlanOptions carries the inputs a promotion plan is built from. Only
@@ -58,7 +59,8 @@ type PromotionPlan struct {
 	Operations           []PromotionOperation `json:"operations"`
 	Blockers             []PromotionBlocker   `json:"blockers"`
 	Serving              string               `json:"serving"`
-	ServingChecksNotDone []string             `json:"serving_checks_not_done"`
+	ServingChecksNotDone []string             `json:"serving_checks_not_done,omitempty"`
+	ServingReport        *ServingReport       `json:"serving_report,omitempty"`
 	FingerprintNote      string               `json:"fingerprint_note,omitempty"`
 	Unbound              []string             `json:"unbound"`
 	Unmanaged            []string             `json:"unmanaged"`
@@ -129,6 +131,23 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 		st.binding(b)
 	}
 	out.Unmanaged = d.promotionUnmanaged(st.reads, st.clients)
+	if d.Serving != nil {
+		var profiles []aiprofiles.Profile
+		if list, err := aiprofiles.NewCatalog(s.Home).List(); err == nil {
+			profiles = list
+		}
+		report := CheckServing(*d.Serving, d.Bindings, *decision.Decision, profiles)
+		out.Serving = "declared"
+		out.ServingReport = &report
+		for _, check := range report.Checks {
+			switch check.Status {
+			case "blocked":
+				st.blocker("serving-"+check.Name, "", "", "Serving check "+check.Name+" is blocked (declared, not verified): "+check.Reason)
+			case "unknown":
+				st.blocker("serving-"+check.Name+"-unknown", "", "", "Serving check "+check.Name+" is unknown (declared, not verified): "+check.Reason)
+			}
+		}
+	}
 	// Part 4 applies model additions, then combo changes, then client
 	// edits, regardless of binding order.
 	rank := map[string]int{"model-add": 0, "combo-set": 1, "client-model": 2}
@@ -136,6 +155,8 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	switch {
 	case len(out.Blockers) > 0:
 		out.Result = "blocked"
+	case out.ServingReport != nil && len(out.ServingReport.Changes) > 0:
+		out.Result = "serving-change"
 	case len(out.Operations) > 0:
 		out.Result = "ready"
 	default:
