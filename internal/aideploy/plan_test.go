@@ -39,6 +39,7 @@ type promoteFake struct {
 	writes     atomic.Int32
 	failure    atomic.Value // string
 	afterWrite func()
+	onCommit   func()
 }
 
 func (f *promoteFake) start(t *testing.T) string {
@@ -52,6 +53,9 @@ func (f *promoteFake) start(t *testing.T) string {
 				f.afterWrite()
 			}
 			switch f.failure.Load() {
+			case "forbidden":
+				http.Error(w, "oma_private", http.StatusForbidden)
+				return
 			case "refused":
 				w.WriteHeader(400)
 				return
@@ -83,6 +87,9 @@ func (f *promoteFake) start(t *testing.T) string {
 					t.Error(err)
 				}
 				f.comboSteps = req.Models
+				if f.onCommit != nil {
+					f.onCommit()
+				}
 				fmt.Fprint(w, `{}`)
 				return
 			}

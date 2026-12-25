@@ -3,8 +3,12 @@ package aideploy
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
@@ -57,6 +61,7 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 	out.Outcome = out.Promotion.State
 	if err != nil {
 		out.Outcome = "degraded"
+		out.Promotion.State = out.Outcome
 		reason = err.Error()
 	}
 	if out.Outcome == "degraded" {
@@ -78,10 +83,9 @@ func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan Pro
 		if err := doc.save(s); err != nil {
 			return "", err
 		}
-		ok := j.write(ctx, s, op)
-		if !ok {
+		if cause := j.write(ctx, s, op); cause != "" {
 			j.observe(ctx, s, opts)
-			reason = j.Kind + " failed on " + j.Gateway + " (" + j.Object + ")"
+			reason = j.Kind + " failed on " + j.Gateway + " (" + j.Object + "). " + cause
 			if j.Note != "" {
 				reason += ". " + j.Note
 			}
@@ -114,27 +118,41 @@ func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan Pro
 	return reason, doc.save(s)
 }
 
-func (j *JournalOperation) write(ctx context.Context, s Store, op PromotionOperation) bool {
+// Return only fixed guidance. Writer errors can contain paths, gateway
+// responses and token variable names that must never reach the report.
+func (j *JournalOperation) write(ctx context.Context, s Store, op PromotionOperation) string {
 	if ctx.Err() != nil {
-		return false
+		return "Promotion canceled. Check the recorded state before retrying"
 	}
 	if j.Kind == "client-model" {
 		changes, err := aimodels.ApplyGatewayEdits(ctx, op.edits)
 		for i, c := range changes {
 			j.Files[i].Backup = publicName(filepath.Base(c.Backup))
 		}
-		return err == nil && j.configState(filepath.Dir(op.edits.EditedFiles()[0].File)) == "after"
+		if err != nil {
+			if strings.Contains(err.Error(), "changed since discovery") {
+				return "Config changed since planning or is unreadable. Review the agent settings with dot ai models"
+			}
+			return "Cannot back up or write the config. Check file permissions, locks and disk space"
+		}
+		if j.configState(filepath.Dir(op.edits.EditedFiles()[0].File)) != "after" {
+			return "Config read-back failed or differs. Check the agent settings with dot ai models"
+		}
+		return ""
 	}
 	t, err := s.Manager.ResolveGateway(s.Gateways, j.Gateway)
 	if err != nil {
-		return false
+		return "Cannot resolve the gateway. Check the gateway name in ai.gateways"
 	}
 	var res aigateway.WriteResult
 	switch j.Kind {
 	case "model-add":
 		row, models, e := s.Manager.NodeState(ctx, t, j.Node)
-		if e != nil || nodeDigest(row, models) != j.Before {
-			return false
+		if e != nil {
+			return gatewayFailure(e)
+		}
+		if nodeDigest(row, models) != j.Before {
+			return "Node or manual models changed since planning. Check dot ai gateway routes"
 		}
 		res, err = s.Manager.ModelAdd(ctx, t, j.Node, j.Model, j.Context, false)
 	case "combo-set":
@@ -147,10 +165,32 @@ func (j *JournalOperation) write(ctx context.Context, s Store, op PromotionOpera
 		j.Note = res.Notes[0]
 	}
 	if err != nil {
-		return false
+		return gatewayFailure(err)
 	}
 	j.After = digest(res.ReadModels)
-	return true
+	return ""
+}
+
+func gatewayFailure(err error) string {
+	var read *aigateway.ReadBackError
+	var httpErr *aigateway.HTTPError
+	switch {
+	case errors.As(err, &read):
+		return "Gateway read-back failed or differs. Compare dot ai gateway routes with the snapshot"
+	case errors.As(err, &httpErr) && httpErr.Status >= 400 && httpErr.Status < 500:
+		if httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden {
+			return fmt.Sprintf("Gateway refused the request (HTTP %d). Check the management token and its write scope", httpErr.Status)
+		}
+		return fmt.Sprintf("Gateway refused the request (HTTP %d). Check the target with dot ai gateway routes", httpErr.Status)
+	case strings.HasPrefix(err.Error(), "gateway write result is uncertain"), errors.As(err, &httpErr) && httpErr.Method != http.MethodGet:
+		return "Gateway write result is uncertain. Compare dot ai gateway routes with the snapshot before retrying"
+	case strings.Contains(err.Error(), "changed after planning"), strings.Contains(err.Error(), "changed while dot was preparing"):
+		return "Gateway state changed since planning. Check dot ai gateway routes"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "Gateway request canceled or timed out. Check dot ai gateway routes"
+	default:
+		return "Gateway preflight or snapshot failed. Check dot ai gateway routes, management access and local backup permissions"
+	}
 }
 
 // A single agent may need several files. Partial replacement is drift.
@@ -182,7 +222,11 @@ func (j JournalOperation) configState(dir string) string {
 }
 
 func (j *JournalOperation) observe(ctx context.Context, s Store, opts PlanOptions) {
-	j.Seen = j.read(ctx, s, opts)
+	// A canceled mutation can already have taken effect. Bound only the
+	// follow-up read independently, never another write.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	j.Seen = j.read(readCtx, s, opts)
 	if j.Seen == "after" {
 		j.Status, j.Note = "done", "confirmed-by-read"
 	}

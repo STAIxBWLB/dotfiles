@@ -1,6 +1,7 @@
 package aideploy
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -106,7 +107,7 @@ func TestPromotionRefused(t *testing.T) {
 
 func TestPromotionWriterFailure(t *testing.T) {
 	for i, name := range []string{"east", "west"} {
-		for _, mode := range []string{"refused", "uncertain", "differs", "applied"} {
+		for _, mode := range []string{"forbidden", "refused", "uncertain", "differs", "applied"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				s, o, g := applyFixture(t)
 				g[name].failure.Store(mode)
@@ -116,6 +117,10 @@ func TestPromotionWriterFailure(t *testing.T) {
 				out, err := s.ApplyPromotion(t.Context(), o, ready(t, s, o).Fingerprint)
 				if err == nil || out.Outcome != "degraded" || !strings.Contains(out.Reason, "rollback") || !strings.Contains(out.Reason, "--dry-run") {
 					t.Fatal(out, err)
+				}
+				want := map[string]string{"forbidden": "HTTP 403", "refused": "HTTP 400", "uncertain": "uncertain", "applied": "uncertain", "differs": "read-back"}[mode]
+				if !strings.Contains(out.Reason, want) || strings.Contains(out.Reason, s.Home) || strings.Contains(out.Reason, "oma_") || strings.Contains(out.Reason, "LAB_TOKEN") || mode == "forbidden" && !strings.Contains(out.Reason, "scope") {
+					t.Error(out.Reason)
 				}
 				rows, e := s.Promotions("")
 				if e != nil || len(rows) != 1 || rows[0].State != "degraded" || rows[0].Operations[i+1].Status != "waiting" {
@@ -179,6 +184,9 @@ func TestApplyInterveningChanges(t *testing.T) {
 			if err == nil || out.Outcome != "degraded" || out.Promotion.Receipt != "" {
 				t.Fatal(out, err)
 			}
+			if (mode == "combo" || mode == "config") && !strings.Contains(out.Reason, "changed since planning") {
+				t.Error(out.Reason)
+			}
 			ops := out.Promotion.Operations
 			switch mode {
 			case "combo":
@@ -208,7 +216,7 @@ func TestJournalObserveDrift(t *testing.T) {
 	p := pending(plan, s.timestamp())
 	j := &p.Operations[0]
 	g["east"].nodeLabel = "changed"
-	if j.write(t.Context(), s, plan.Operations[0]) || j.read(t.Context(), s, o) != "other" {
+	if !strings.Contains(j.write(t.Context(), s, plan.Operations[0]), "changed since planning") || j.read(t.Context(), s, o) != "other" {
 		t.Fatal("ignored node drift")
 	}
 	g["west"].noCombos = true
@@ -230,5 +238,27 @@ func TestJournalObserveDrift(t *testing.T) {
 	}
 	if pi.configState(dir) != "other" {
 		t.Fatal("mixed file state")
+	}
+}
+
+func TestPromotionCancelledDuringWrite(t *testing.T) {
+	s, o, g := applyFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g["west"].onCommit = cancel
+	for _, f := range g {
+		f.applying.Store(true)
+	}
+	out, err := s.ApplyPromotion(ctx, o, ready(t, s, o).Fingerprint)
+	if err == nil || out.Outcome != "degraded" {
+		t.Fatal(out, err)
+	}
+	rows, e := s.Promotions("")
+	if e != nil || len(rows) != 1 {
+		t.Fatal(e)
+	}
+	op := rows[0].Operations[1]
+	if op.Status != "done" || op.Seen != "after" || op.Note != "confirmed-by-read" || rows[0].Operations[2].Status != "waiting" || g["west"].writes.Load() != 1 {
+		t.Fatal(op)
 	}
 }

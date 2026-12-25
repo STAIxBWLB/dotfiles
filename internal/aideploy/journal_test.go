@@ -2,6 +2,7 @@ package aideploy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -93,7 +94,7 @@ func TestPromotionInterruptions(t *testing.T) {
 					if k == i && point == "before" {
 						break
 					}
-					if !j.write(t.Context(), s, plan.Operations[k]) {
+					if j.write(t.Context(), s, plan.Operations[k]) != "" {
 						t.Fatal("failed write", j.Kind)
 					}
 					if k == i && point == "after" {
@@ -115,7 +116,9 @@ func TestPromotionInterruptions(t *testing.T) {
 					t.Fatal("read changed journal", e, err)
 				}
 				// An unconfirmed call must settle the old entry, never replay it.
-				if _, err = s.ApplyPromotion(t.Context(), o, "wrong"); err == nil {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				if _, err = s.ApplyPromotion(ctx, o, "wrong"); err == nil {
 					t.Fatal("confirmed wrong fingerprint")
 				}
 				rows, e = s.Promotions(p.ID)
@@ -154,7 +157,7 @@ func TestJournalStopsWrites(t *testing.T) {
 	}
 	g["east"].applying.Store(true)
 	out, err := s.ApplyPromotion(t.Context(), o, ready(t, s, o).Fingerprint)
-	if err == nil || !strings.Contains(out.Reason, "journal") || g["east"].writes.Load() != 1 || out.Promotion.Operations[1].Status != "waiting" {
+	if err == nil || out.Outcome != "degraded" || out.Promotion.State != out.Outcome || !strings.Contains(out.Reason, "journal") || g["east"].writes.Load() != 1 || out.Promotion.Operations[1].Status != "waiting" {
 		t.Fatal(out, err)
 	}
 }
