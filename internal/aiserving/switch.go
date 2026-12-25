@@ -234,7 +234,7 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	}
 	// 4. An exclusive switch stops the old instance first.
 	if was.State == Running && !beside {
-		if err := s.retire(ctx, func(HostState) error { return nil }); err != nil {
+		if err := s.retire(ctx, func(h HostState) error { return checkReplace(h, c, was, s.entry.Others) }); err != nil {
 			return err
 		}
 	}
@@ -269,10 +269,8 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 				return err
 			}
 		}
-		for _, n := range s.entry.Others {
-			if err := n.steady(h); err != nil {
-				return err
-			}
+		if err := s.entry.othersSteady(h); err != nil {
+			return err
 		}
 		for _, device := range slices.Sorted(maps.Keys(launch.Memory)) {
 			if err := deviceUsable(h, device); err != nil {
@@ -287,17 +285,17 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	}
 	// 7. The new instance stays.
 	if beside {
-		if err := s.retire(ctx, func(h HostState) error { return steady(h, true) }); err != nil {
+		if err := s.retire(ctx, func(h HostState) error {
+			if err := replaceable(h, c.Service, was.Launch); err != nil {
+				return err
+			}
+			return steady(h, true)
+		}); err != nil {
 			return err
 		}
 	}
-	// The reading before the first change of this step must be steady too. With
-	// an old instance, that change was in retire.
-	var check func(HostState) error
-	if !beside {
-		check = func(h HostState) error { return steady(h, false) }
-	}
-	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, check); err != nil {
+	// The reading before each change of this step must be steady too.
+	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, func(h HostState) error { return steady(h, false) }); err != nil {
 		return err
 	}
 	if h, err = s.inspect(ctx); err == nil {
@@ -320,30 +318,32 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	return nil
 }
 
-// retire takes the old instance down: restart policy "no", idle, stop. For the
-// readings that allow the change of the policy and the stop, a restore must be
-// able to bring the instance back, and also must hold.
-func (s *session) retire(ctx context.Context, also func(HostState) error) error {
+// retire takes the old instance down: restart policy "no", idle, stop. check
+// must hold for the reading before the change of the policy and for every one of
+// the idle wait, the last of which allows the stop. The requests must be known
+// in all of them too: nobody waits for an end that cannot be seen.
+func (s *session) retire(ctx context.Context, check func(HostState) error) error {
 	was, name := s.entry.Before, s.entry.Service
-	check := func(h HostState) error {
-		if err := replaceable(h, name, was.Launch); err != nil {
-			return err
+	idle := func(h HostState) (bool, error) {
+		if err := check(h); err != nil {
+			return false, err
 		}
-		return also(h)
+		return isIdle(h.Services[name], name)
+	}
+	known := func(h HostState) error {
+		_, err := idle(h)
+		return err
 	}
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Idle)
 	defer cancel()
-	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo, check); err != nil {
+	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo, known); err != nil {
 		return err
 	}
 	err := s.poll(ctx, limited, StepIdle, func(h HostState) (bool, error) {
 		if err := same(h, name, was.Generation); err != nil {
 			return false, err
 		}
-		if err := check(h); err != nil {
-			return false, err
-		}
-		return isIdle(h.Services[name], name)
+		return idle(h)
 	})
 	if err != nil {
 		return err
@@ -355,7 +355,7 @@ func (s *session) retire(ctx context.Context, also func(HostState) error) error 
 // watch runs the function and reads the host at the interval meanwhile, and
 // once more when the function has returned.
 func (s *session) watch(ctx context.Context, c Change, result *Result, steady func(HostState) error) error {
-	if err := ctx.Err(); err != nil {
+	if err := callerEnded(ctx); err != nil {
 		return &StepError{StepFunction, err}
 	}
 	look := func() error {
@@ -367,8 +367,8 @@ func (s *session) watch(ctx context.Context, c Change, result *Result, steady fu
 	}
 	// The start may have harmed something else, so look before the first call.
 	if err := look(); err != nil {
-		if ctx.Err() != nil {
-			return &StepError{StepFunction, ctx.Err()}
+		if over := callerEnded(ctx); over != nil {
+			return &StepError{StepFunction, over}
 		}
 		return &StepError{StepWatch, err}
 	}
@@ -389,7 +389,7 @@ func (s *session) watch(ctx context.Context, c Change, result *Result, steady fu
 		stop()
 	}
 	<-waiting.Done()
-	if err := ctx.Err(); err != nil {
+	if err := callerEnded(ctx); err != nil {
 		return &StepError{StepFunction, err}
 	}
 	if broken == nil {
@@ -417,9 +417,24 @@ func (s *session) save() error {
 	return nil
 }
 
+// contextError is the end of the caller's context, with a next step.
+type contextError struct{ cause error }
+
+func (e *contextError) Error() string {
+	return e.cause.Error() + ". Look at the returned state. If it is not settled, recover the host with a new context, then retry"
+}
+func (e *contextError) Unwrap() error { return e.cause }
+
+func callerEnded(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return &contextError{err}
+	}
+	return nil
+}
+
 // ended tells how a context ended: the caller canceled, or a limit passed.
 func ended(ctx, limited context.Context) error {
-	if err := ctx.Err(); err != nil {
+	if err := callerEnded(ctx); err != nil {
 		return err
 	}
 	if limited.Err() != nil {
@@ -429,7 +444,7 @@ func ended(ctx, limited context.Context) error {
 }
 
 func (s *session) inspect(ctx context.Context) (HostState, error) {
-	if err := ctx.Err(); err != nil {
+	if err := callerEnded(ctx); err != nil {
 		return HostState{}, err
 	}
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)

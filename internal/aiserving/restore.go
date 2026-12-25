@@ -21,7 +21,7 @@ func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (Resul
 	if !ok || last.State.Settled() {
 		return Result{State: last.State}, nil
 	}
-	if err := ctx.Err(); err != nil {
+	if err := callerEnded(ctx); err != nil {
 		return Result{State: last.State}, err
 	}
 	s := &session{Runtime: rt, timing: timing, journal: j, entry: last}
@@ -172,10 +172,8 @@ func (s *session) asBefore(h HostState, generation string) error {
 			return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Second, "state"}}
 		}
 	}
-	for _, n := range e.Others {
-		if err := n.steady(h); err != nil {
-			return &StepError{StepOthers, err}
-		}
+	if err := e.othersSteady(h); err != nil {
+		return &StepError{StepOthers, err}
 	}
 	return nil
 }

@@ -131,29 +131,50 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 		}
 		others = append(others, n)
 	}
-	if running {
-		if err := replaceable(h, c.Service, was.Launch); err != nil {
-			return none, nil, err
-		}
+	if !running {
+		return was, others, checkStart(h, c, was, others)
 	}
-	if err := checkStart(h, c, was, others); err != nil {
+	if err := checkReplace(h, c, was, others); err != nil {
 		return none, nil, err
 	}
-	if running {
-		if c.Transition == Exclusive {
-			idle, err := isIdle(s, c.Service)
-			if err != nil {
-				return none, nil, err
-			}
-			if !idle {
-				return none, nil, &Refusal{ReasonBusy, c.Service, "requests"}
-			}
-		}
-		if err := must(s.Healthy, true, ReasonUnhealthy, c.Service, "health"); err != nil {
+	if c.Transition == Exclusive {
+		idle, err := isIdle(s, c.Service)
+		if err != nil {
 			return none, nil, err
+		}
+		if !idle {
+			return none, nil, &Refusal{ReasonBusy, c.Service, "requests"}
 		}
 	}
 	return was, others, nil
+}
+
+// checkReplace holds the checks of step 2 for an instance that runs, except the
+// one for its requests. An exclusive switch repeats all of them in each reading
+// that lets it take the instance down: the new launch could be started, and a
+// restore could bring the healthy old one back.
+func checkReplace(h HostState, c Change, was Instance, others []Neighbor) error {
+	if err := replaceable(h, c.Service, was.Launch); err != nil {
+		return err
+	}
+	if err := checkStart(h, c, was, others); err != nil {
+		return err
+	}
+	return must(h.Services[c.Service].Healthy, true, ReasonUnhealthy, c.Service, "health")
+}
+
+// onlyPlanned refuses a service on the host that the call does not name. second
+// is empty when there is none. Every reading that lets a switch go on, or that
+// settles its entry, must pass it.
+func onlyPlanned(h HostState, service, second string, others []Neighbor) error {
+	for _, name := range slices.Sorted(maps.Keys(h.Services)) {
+		planned := name == service || second != "" && name == second ||
+			slices.ContainsFunc(others, func(n Neighbor) bool { return n.Service == name })
+		if !planned && !is(h.Services[name].State, Absent) {
+			return &Refusal{ReasonChanged, name, "presence"}
+		}
+	}
+	return nil
 }
 
 // startable reports whether a launch can be started and its revision is known,
@@ -200,17 +221,12 @@ func isIdle(s ServiceState, name string) (bool, error) {
 // exclusive switch the old instance is gone and frees nothing more.
 func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 	beside := c.beside(was)
-	named := map[string]bool{c.Service: true}
+	second := ""
 	if beside {
-		named[c.Second] = true
+		second = c.Second
 	}
-	for _, n := range others {
-		named[n.Service] = true
-	}
-	for _, name := range slices.Sorted(maps.Keys(h.Services)) {
-		if !named[name] && !is(h.Services[name].State, Absent) {
-			return &Refusal{ReasonChanged, name, "presence"}
-		}
+	if err := onlyPlanned(h, c.Service, second, others); err != nil {
+		return err
 	}
 	old := h.service(c.Service)
 	oldRuns, err := isRunning(old, c.Service)

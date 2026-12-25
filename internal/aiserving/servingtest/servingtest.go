@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"maps"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,18 +127,21 @@ type Runtime struct {
 	received    []Received
 	inspections int
 	calls       int
-	generations int
-	used        map[string]bool // the generations of the first host
+	generations int // the highest number given so far
 }
 
-// New returns a runtime with a host.
+// New returns a runtime with a host. It counts on from the generations there,
+// also when the host comes from another runtime.
 func New(host aiserving.HostState) *Runtime {
-	used := map[string]bool{}
+	last := 0
 	for _, s := range host.Services {
 		generation, _ := s.Generation.Get()
-		used[generation] = true
+		if number, ok := strings.CutPrefix(generation, "started-"); ok {
+			n, _ := strconv.Atoi(number)
+			last = max(last, n)
+		}
 	}
-	return &Runtime{Clock: NewClock(), host: clone(host), used: used}
+	return &Runtime{Clock: NewClock(), host: clone(host), generations: last}
 }
 
 func clone(h aiserving.HostState) aiserving.HostState {
@@ -255,7 +260,8 @@ func (r *Runtime) Stop(ctx context.Context, service, generation, op string) erro
 		s, err := r.running(service, generation)
 		if err == nil {
 			r.reserve(s.Memory, -1)
-			r.host.Services[service] = aiserving.ServiceState{State: aiserving.Known(aiserving.Stopped)}
+			// The generation stays, so that New never gives it again.
+			r.host.Services[service] = aiserving.ServiceState{State: aiserving.Known(aiserving.Stopped), Generation: s.Generation}
 		}
 		return err
 	})
@@ -269,10 +275,7 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 		if state, _ := r.host.Services[service].State.Get(); !ok || !available || state == aiserving.Running {
 			return errors.New("cannot start")
 		}
-		for used := true; used; { // A seeded host may hold any generation.
-			r.generations++
-			_, used = r.used[fmt.Sprintf("started-%d", r.generations)]
-		}
+		r.generations++
 		s := aiserving.ServiceState{
 			State:      aiserving.Known(aiserving.Running),
 			Generation: aiserving.Known(fmt.Sprintf("started-%d", r.generations)),

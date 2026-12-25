@@ -41,7 +41,7 @@ func (e journalError) Is(target error) bool { return target == ErrJournal }
 const (
 	// Neither has the cause in it, which could name a path.
 	errWrite journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
-	errLock  journalError = "something that is not a lock has the name serving.lock in the journal directory, and it was left as it is. Move it away or name another directory, then retry"
+	errLock  journalError = "something that is not a lock has the name serving.lock in the journal directory, or is in the lock directory of that name, and it was left as it is. Move it away or name another directory, then retry"
 )
 
 // EntryState is the state of the last switch on a host.
@@ -145,10 +145,17 @@ func openJournal(dir string) (*journal, error) {
 	} else if err != nil && !os.IsNotExist(err) {
 		return nil, ErrJournal
 	}
-	// The helper reads the process ID. A FIFO there would never answer.
-	pid, err := os.Lstat(filepath.Join(dir, lockDir, "lock.pid"))
-	if err == nil && !pid.Mode().IsRegular() {
+	// It also removes an abandoned lock with all that is in it, and reads the
+	// process ID, where a FIFO would never answer. So only its own files may be
+	// there.
+	entries, err := os.ReadDir(filepath.Join(dir, lockDir))
+	if err != nil && !os.IsNotExist(err) {
 		return nil, ErrJournal
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); name != "lock.pid" && name != "lock.pid.tmp" || !entry.Type().IsRegular() {
+			return nil, errLock
+		}
 	}
 	release, err := fileutil.AcquirePIDLock(filepath.Join(dir, lockDir), fileutil.LockOptions{Label: "another serving switch is running"})
 	if errors.Is(err, fileutil.ErrLockHeld) {

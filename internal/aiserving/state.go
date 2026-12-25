@@ -60,6 +60,10 @@ func (e *Entry) owner(h HostState, name string) (owner, ServiceState) {
 // settleStarts records the generation that a reading shows for a start without
 // one. From then on only that instance is ours. The state does not matter here:
 // it may be unknown in the only reading that shows this generation.
+//
+// The limit: when no journal write succeeds after that reading, a recovery in a
+// later run does not know the generation. It takes the first one it reads with
+// the operation, also when somebody else has restarted the instance since.
 func (e *Entry) settleStarts(h HostState) {
 	for i := range e.Operations {
 		op := &e.Operations[i]
@@ -71,6 +75,17 @@ func (e *Entry) settleStarts(h HostState) {
 			op.Generation = generation
 		}
 	}
+}
+
+// othersSteady checks the rest of the host: every other service is as it was,
+// and no service is there that the call does not name.
+func (e *Entry) othersSteady(h HostState) error {
+	for _, n := range e.Others {
+		if err := n.steady(h); err != nil {
+			return err
+		}
+	}
+	return onlyPlanned(h, e.Service, e.Second, e.Others)
 }
 
 // retired checks that nothing runs under the name of the service any more.
