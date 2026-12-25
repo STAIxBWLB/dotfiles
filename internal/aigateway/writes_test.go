@@ -12,10 +12,10 @@ import (
 func TestModelAddValidatesBareProviderModelID(t *testing.T) {
 	const vendor = "vendor/model+"
 	bare := vendor + strings.Repeat("m", 240-len(vendor))
-	for _, arg := range []string{bare, "g1/" + bare} {
+	for _, arg := range []string{bare, "g1/" + bare, "g1/g1/" + bare} {
 		f := newRouteFixture(t, "linux")
 		preview, err := f.m.ModelAdd(t.Context(), f.t, "gpu1", arg, 0, true)
-		if err != nil || len(preview.Plan) != 1 || !strings.Contains(preview.Plan[0], "model="+bare+" ") {
+		if err != nil || preview.ModelID != bare || len(preview.Plan) != 1 || !strings.Contains(preview.Plan[0], "model="+bare+" ") {
 			t.Fatalf("preview did not use the bare ID: %v", err)
 		}
 		if _, err := f.m.ModelAdd(t.Context(), f.t, "gpu1", arg, 0, false); err != nil {

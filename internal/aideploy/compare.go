@@ -211,6 +211,48 @@ func (b binding) check(r *Report, g gatewayRead, clients map[string]client, entr
 	}
 }
 
+// Promotion reports the entire unbound inventory. Adoption reports only
+// consumers of selected routes and bound combos.
+func (d deployment) promotionUnmanaged(gateways map[string]gatewayRead, clients map[string]client) []string {
+	bound := map[string]bool{}
+	for _, b := range d.Bindings {
+		for _, model := range b.routes {
+			bound["model "+b.Gateway+" "+model] = true
+		}
+		bound["combo "+b.Gateway+" "+b.Combo] = true
+		for _, agent := range b.Clients {
+			bound["client "+agent] = true
+		}
+	}
+	items := []string{}
+	add := func(name string) {
+		if !bound[name] {
+			items = append(items, name)
+		}
+	}
+	for gateway, g := range gateways {
+		for model, listed := range g.Listed {
+			// Listed includes combo names and node-prefixed aliases.
+			// A URL used as a model can yield an alias like prefix//host.
+			if _, combo := g.Combos[model]; listed && !combo && publicName(model) == model {
+				add("model " + gateway + " " + model)
+			}
+		}
+		for name := range g.Combos {
+			if publicName(name) == name {
+				add("combo " + gateway + " " + name)
+			}
+		}
+	}
+	for agent := range clients {
+		if safeName(agent) {
+			add("client " + agent)
+		}
+	}
+	slices.Sort(items)
+	return items
+}
+
 func (d deployment) unmanaged(choices []aidecisions.Choice, gateways map[string]gatewayRead, clients map[string]client, entries map[string]config.GatewayConfig) []string {
 	bound := map[string]bool{}
 	combos := map[[2]string]bool{}
@@ -252,19 +294,26 @@ func (d deployment) unmanaged(choices []aidecisions.Choice, gateways map[string]
 	return append([]string{}, slices.Sorted(maps.Keys(names))...)
 }
 
+// Adoption can observe an ineligible binding. Promotion needs a repair.
+type eligibilityError struct {
+	cause, adopt, promote string
+}
+
+func (e *eligibilityError) Error() string { return e.cause + ". " + e.adopt }
+
 // Only selected profiles affect eligibility. Evidence and rejected
 // alternatives may be unavailable without invalidating the decision.
 func (s Store) decision(id string, observe bool) (aidecisions.Entry, error) {
 	report, err := (aidecisions.Store{Home: s.Home}).Show(id)
 	if err != nil {
-		return aidecisions.Entry{}, errors.New("cannot read decision. Check decisions list and the store permissions")
+		return aidecisions.Entry{}, &eligibilityError{"cannot read decision", "Check decisions list and the store permissions", "Check store permissions and choose an ID from dot ai eval decisions list for --decision, then rerun promote"}
 	}
 	e := report.Decisions[0]
 	if observe {
 		return e, nil
 	}
 	if e.Historical || !e.Current {
-		return aidecisions.Entry{}, errors.New("decision is not current. Choose the current decision or use --observe")
+		return aidecisions.Entry{}, &eligibilityError{"decision is not current", "Choose the current decision or use --observe", "Choose the current decision from dot ai eval decisions list and rerun promote with its ID"}
 	}
 	selected := map[string]bool{}
 	for _, c := range e.Decision.Choices {
@@ -275,7 +324,7 @@ func (s Store) decision(id string, observe bool) (aidecisions.Entry, error) {
 	}
 	for _, ref := range e.References {
 		if ref.Type == "profile" && selected[ref.ID] && ref.Status != "current" {
-			return aidecisions.Entry{}, errors.New("selected profile is not current. Review decisions show or use --observe")
+			return aidecisions.Entry{}, &eligibilityError{"selected profile is not current", "Review decisions show or use --observe", "Check the references with dot ai eval decisions show, restore the selected profile and rerun promote"}
 		}
 	}
 	return e, nil
