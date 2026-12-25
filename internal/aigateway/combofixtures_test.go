@@ -156,6 +156,9 @@ func TestComboFixturesMatchDoctor(t *testing.T) {
 				t.Errorf("%s: doctor %s (step %s, provider %s), fixture %s (step %s, provider %s)",
 					s.Name, got.step.model, got.step.id, got.step.provider, f.Dispatch.Model, f.Dispatch.StepID, f.Dispatch.Provider)
 			}
+			if s.Name == "nested-pin" && (!slices.Equal(got.step.pins, f.Dispatch.AllowedConnectionIDs) || !slices.Equal(got.step.pins, []string{"a"})) {
+				t.Errorf("nested pin: doctor %v, release %v", got.step.pins, f.Dispatch.AllowedConnectionIDs)
+			}
 			if f.Credential != nil {
 				detail, fail := judgeFirst(got, inventory, nil, "retry")
 				selected := f.Credential.ConnectionID
