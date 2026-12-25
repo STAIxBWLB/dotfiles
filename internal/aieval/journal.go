@@ -218,7 +218,7 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 }
 
 func missingCase(tc TrialCase) Case {
-	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"}
+	return Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category, Status: "missing"}
 }
 
 func buildRun(plan Plan, state journalState, cases []Case) Run {
@@ -246,7 +246,7 @@ func computeTotals(cases []Case) []Total {
 	groups := map[string]*int64{}
 	passed := map[string]*int64{}
 	for _, c := range cases {
-		key := "service\x00" + c.Category
+		key := c.Kind + "\x00" + c.Category
 		if groups[key] == nil {
 			var n int64
 			groups[key] = &n
@@ -260,8 +260,8 @@ func computeTotals(cases []Case) []Total {
 	}
 	var totals []Total
 	for key := range groups {
-		_, category, _ := strings.Cut(key, "\x00")
-		totals = append(totals, Total{Kind: "service", Category: category, Cases: groups[key], Passed: passed[key]})
+		kind, category, _ := strings.Cut(key, "\x00")
+		totals = append(totals, Total{Kind: kind, Category: category, Cases: groups[key], Passed: passed[key]})
 	}
 	return totals
 }

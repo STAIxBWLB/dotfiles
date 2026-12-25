@@ -1105,8 +1105,17 @@ another run under its ID; one whose totals disagree with its cases is
 quarantined as always, which does not take the ID. The `config` values of a trial are what the
 operator declares about the deployment: `dot` records them and does not
 verify them. Requests carry no temperature, so the server's default applies
-and results can differ between servers for that reason alone. Warm cache trials and load cases are not supported yet. A
-synthetic trial ships in `docs/examples/ai-eval/trial-cold.json`.
+and results can differ between servers for that reason alone. A warm trial
+(`cache_state: warm`) sends one warm-up request with each case's own text
+before its measured requests; the warm-up counts in the plan's request and
+token budget but its reply is not stored, and a failed warm-up gives the
+case that failure without sending the measured requests. A `load` case sends
+`requests` streamed requests bounded by `concurrency` and stores one row:
+`pass` only when every request completes, with median first-output and
+latency over successful requests and throughput from all reported output
+tokens over the case's wall time. Synthetic trials ship in
+`docs/examples/ai-eval/trial-cold.json`, `trial-warm.json`, and
+`trial-load.json`.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 

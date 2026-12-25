@@ -263,7 +263,11 @@ Dot-owned state trees:
   run --send` (and its `--close` recovery) write the store. Dry runs,
   plan, status, show, compare and export leave it untouched. Export writes
   only its explicit `--output` file when supplied and omits private case
-  content by default.
+  content by default. Trial plans are written only to the explicit
+  `--output` file (mode 0600, never inside the store); `plan` sends nothing
+  and `run` without `--send` previews only. Warm-up requests and load
+  requests go to the same `<base>/chat/completions` endpoint and are
+  bounded by the plan's request count and token budget.
 - `dot ai eval select` locks and atomically replaces
   `~/.local/share/dotfiles/ai/decisions.json` (0600), outside backup and sync.
   The transient lock is `.decisions.lock` in that directory. Dry runs and

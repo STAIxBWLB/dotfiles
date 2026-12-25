@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -170,6 +171,355 @@ func storedCase(t *testing.T, home, id, caseID string) Case {
 	}
 	t.Fatalf("case %s absent from stored run %+v", caseID, runs[0].Cases)
 	return Case{}
+}
+
+func loadTrial(t *testing.T, baseURL, id string, cache string, casesJSON string) Trial {
+	t.Helper()
+	data := `{
+  "schema": "dot.ai.eval.trial/v1",
+  "id": "` + id + `",
+  "cache_state": "` + cache + `",
+  "endpoint": {"url": "` + baseURL + `/v1"},
+  "model": "served-model",
+  "accept_served": ["served-model"],
+  "max_output_tokens": 64,
+  "request_timeout_seconds": 5,
+  "total_timeout_seconds": 30,
+  "cases": [` + casesJSON + `]
+}`
+	return mustTrial(t, data)
+}
+
+func TestRunLoadBoundedPass(t *testing.T) {
+	home := t.TempDir()
+	var mu sync.Mutex
+	active, peak := 0, 0
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		mu.Lock()
+		active++
+		if active > peak {
+			peak = active
+		}
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":6,"concurrency":2}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-load", "l1")
+	if c.Status != "pass" || c.Kind != "load" || c.Requests == nil || *c.Requests != 6 || c.FailedRequests == nil || *c.FailedRequests != 0 ||
+		c.Concurrency == nil || *c.Concurrency != 2 || c.FirstOutputSeconds == nil || c.LatencySeconds == nil || c.OutputTokensPerSecond == nil {
+		t.Fatalf("l1 = %+v", c)
+	}
+	if peak > 2 {
+		t.Fatalf("server saw %d concurrent requests, concurrency 2", peak)
+	}
+	if m.count() != 6 {
+		t.Fatalf("server saw %d requests, want 6", m.count())
+	}
+}
+
+func TestRunLoadPartialFailure(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(&mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		if n == 2 {
+			return 503, nil, `{"model":"served-model","error":"busy"}`
+		}
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}})
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":3,"concurrency":3}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-partial", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-load-partial", "l1")
+	if c.Status != "fail" || c.FailedRequests == nil || *c.FailedRequests != 1 || c.LatencySeconds == nil {
+		t.Fatalf("l1 = %+v", c)
+	}
+}
+
+func TestRunLoadColdPrefixesUnique(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(int, recordedRequest) (int, http.Header, string) {
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":4,"concurrency":2}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-cold", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, req := range m.requests {
+		if seen[req.FirstLine] {
+			t.Fatalf("two cold load requests share first line %q", req.FirstLine)
+		}
+		seen[req.FirstLine] = true
+	}
+	if len(seen) != 4 {
+		t.Fatalf("want 4 distinct first lines, got %v", seen)
+	}
+}
+
+func TestRunLoadIdentityStopHalts(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		if n == 1 {
+			return 200, nil, streamReply(`{"model":"other-model","choices":[{"delta":{"content":"hi"}}]}`)
+		}
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":4,"concurrency":1}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-stop", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("the last case has an identity error result, no case is missing: %v", err)
+	}
+	if m.count() != 1 {
+		t.Fatalf("server saw %d requests, want 1: the stop must halt the case", m.count())
+	}
+	c := storedCase(t, home, "run-load-stop", "l1")
+	if c.Status != "error" || c.FailureType != "served-not-accepted" {
+		t.Fatalf("l1 = %+v", c)
+	}
+}
+
+func TestRunLoadServedUnknown(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) {
+		return 200, nil, streamReply(
+			`{"choices":[{"delta":{"content":"hi"}}]}`,
+			`{"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}})
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":2,"concurrency":1}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-unknown", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("the last case has an identity error result, no case is missing: %v", err)
+	}
+	c := storedCase(t, home, "run-load-unknown", "l1")
+	if c.Status != "error" || c.FailureType != "served-unknown" {
+		t.Fatalf("l1 = %+v", c)
+	}
+}
+
+func TestRunLoadInterruptKeepsStop(t *testing.T) {
+	home := t.TempDir()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if n.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"model\":\"other-model\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	trial := loadTrial(t, srv.URL, "run-load-interrupt", "cold",
+		`{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":2,"concurrency":2}`)
+	trial.TotalTimeoutSecs = ptrInt64(1)
+	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err == nil {
+		t.Fatal("interrupted load must fail the run")
+	}
+	c := storedCase(t, home, "run-load-interrupt", "l1")
+	if c.Status != "error" || c.FailureType != "served-not-accepted" {
+		t.Fatalf("interrupt must not hide the identity stop: l1 = %+v", c)
+	}
+}
+
+func TestRunLoadInterruptedMissing(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	trial := loadTrial(t, srv.URL, "run-load-interrupted", "cold",
+		`{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":2,"concurrency":2}`)
+	trial.TotalTimeoutSecs = ptrInt64(1)
+	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err == nil {
+		t.Fatal("interrupted load must fail the run")
+	}
+	if c := storedCase(t, home, "run-load-interrupted", "l1"); c.Status != "missing" || c.Kind != "load" {
+		t.Fatalf("l1 = %+v", c)
+	}
+}
+
+func TestRunLoadMissingTotalsKind(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(&mock{respond: func(int, recordedRequest) (int, http.Header, string) {
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}})
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":2,"concurrency":2}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-totals", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	runs, err := NewStore(home).Show("run-load-totals", false)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("Show: %v runs=%d", err, len(runs))
+	}
+	if len(runs[0].Totals) != 1 || runs[0].Totals[0].Kind != "load" || *runs[0].Totals[0].Cases != 1 {
+		t.Fatalf("totals = %+v", runs[0].Totals)
+	}
+}
+
+func TestRunWarmupMatchesMeasuredRequest(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		return 200, nil, chatReplyJSON("served-model", "the needle is here", "stop", -1, -1)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"r1","kind":"service","check":"retrieval","category":"retrieval","question":"what is the needle?","needle":"NEEDLE-1","filler_words":20,"depth_percent":50,"expect_contains":["needle"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm-retr", "warm", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	if m.count() != 2 {
+		t.Fatalf("server saw %d requests, want 2", m.count())
+	}
+	var warm, measured struct {
+		Messages []struct{ Content string } `json:"messages"`
+	}
+	_ = json.Unmarshal(m.requests[0].Body, &warm)
+	_ = json.Unmarshal(m.requests[1].Body, &measured)
+	if warm.Messages[0].Content != measured.Messages[0].Content {
+		t.Fatalf("warm-up text differs from measured:\nwarm: %q\nmeasured: %q", warm.Messages[0].Content, measured.Messages[0].Content)
+	}
+	if !strings.Contains(warm.Messages[0].Content, "NEEDLE-1") {
+		t.Fatalf("warm-up sent an empty retrieval prompt: %q", warm.Messages[0].Content)
+	}
+}
+
+func TestRunWarmupToolBodyMatches(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		if n <= 2 {
+			return 200, nil, toolCallReplyJSON("served-model", "lookup", `{"q":"x"}`)
+		}
+		return 200, nil, chatReplyJSON("served-model", "the answer is 42", "stop", 4, 2)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"t1","kind": "service", "check": "tool", "category":"tool","prompt":"p",` +
+		`"tool":{"name":"lookup","description":"d","parameters":{"type":"object","properties":{"q":{"type":"string"}}}},` +
+		`"expect_arguments":{"q":"x"},"tool_result":"42","expect_contains":["42"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm-tool", "warm", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	if m.count() != 3 {
+		t.Fatalf("server saw %d requests, want 3 (warm-up, first, follow-up)", m.count())
+	}
+	if !m.requests[0].HasTools || !m.requests[1].HasTools {
+		t.Fatalf("warm-up must carry the tool spec: %+v", m.requests)
+	}
+	if string(m.requests[0].Body) != string(m.requests[1].Body) {
+		t.Fatalf("warm-up body differs from the first request")
+	}
+}
+
+func TestRunWarmupInterruptedMissing(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	trial := loadTrial(t, srv.URL, "run-warm-interrupt", "warm",
+		`{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`)
+	trial.TotalTimeoutSecs = ptrInt64(1)
+	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err == nil {
+		t.Fatal("interrupted warm-up must fail the run")
+	}
+	if c := storedCase(t, home, "run-warm-interrupt", "w1"); c.Status != "missing" {
+		t.Fatalf("w1 = %+v", c)
+	}
+}
+
+func TestRunWarmService(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		return 200, nil, chatReplyJSON("served-model", "hello there", "stop", 10, 3)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm", "warm", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-warm", "w1")
+	if c.Status != "pass" || c.Requests == nil || *c.Requests != 1 {
+		t.Fatalf("warm-up must not enter the row: %+v", c)
+	}
+	if m.count() != 2 {
+		t.Fatalf("server saw %d requests, want 2 (warm-up plus measured)", m.count())
+	}
+}
+
+func TestRunWarmFailureStopsCase(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		if n == 1 {
+			return 503, nil, `{"model":"served-model","error":"busy"}`
+		}
+		return 200, nil, chatReplyJSON("served-model", "hello there", "stop", 10, 3)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm-fail", "warm", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-warm-fail", "w1")
+	if c.Status != "error" || c.FailureType != "http-503" {
+		t.Fatalf("w1 = %+v", c)
+	}
+	if m.count() != 1 {
+		t.Fatalf("measured request must not be sent: %d requests", m.count())
+	}
+}
+
+func TestRunWarmIdentityStop(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(&mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		return 200, nil, chatReplyJSON("other-model", "hello", "stop", 10, 3)
+	}})
+	defer srv.Close()
+	cases := `{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]},` +
+		`{"id":"w2","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm-stop", "warm", cases)), RunOptions{}); err == nil {
+		t.Fatal("identity stop must fail the run")
+	}
+	c := storedCase(t, home, "run-warm-stop", "w1")
+	if c.Status != "error" || c.FailureType != "served-not-accepted" {
+		t.Fatalf("w1 = %+v", c)
+	}
+	if c := storedCase(t, home, "run-warm-stop", "w2"); c.Status != "missing" {
+		t.Fatalf("w2 = %+v", c)
+	}
 }
 
 func TestRunTextPassAndFail(t *testing.T) {

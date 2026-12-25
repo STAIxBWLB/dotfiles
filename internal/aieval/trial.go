@@ -79,6 +79,8 @@ type TrialCase struct {
 	Needle         string          `json:"needle,omitempty"`
 	FillerWords    *int64          `json:"filler_words,omitempty"`
 	DepthPercent   *int64          `json:"depth_percent,omitempty"`
+	Requests       *int64          `json:"requests,omitempty"`
+	Concurrency    *int64          `json:"concurrency,omitempty"`
 }
 
 type TrialTool struct {
@@ -148,9 +150,6 @@ func (t Trial) validate() error {
 	if t.CacheState != "cold" && t.CacheState != "warm" {
 		return errors.New("invalid cache_state. Use cold or warm")
 	}
-	if t.CacheState == "warm" {
-		return errors.New("warm cache trials are not supported yet. Use cache_state cold")
-	}
 	if t.Model == "" {
 		return errors.New("trial model is required. Name the requested model")
 	}
@@ -183,9 +182,6 @@ func (t Trial) validate() error {
 	if len(t.Cases) == 0 {
 		return errors.New("trial cases must contain at least one case")
 	}
-	if *t.MaxOutputTokens > int64(math.MaxInt64)/int64(t.Requests()) {
-		return errors.New("trial max_output_tokens is too large for the request count. Reduce max_output_tokens or the number of cases")
-	}
 	seen := make(map[string]bool, len(t.Cases))
 	for _, c := range t.Cases {
 		if !validID.MatchString(c.ID) {
@@ -198,6 +194,13 @@ func (t Trial) validate() error {
 		if err := c.validate(); err != nil {
 			return fmt.Errorf("case %s: %w", c.ID, err)
 		}
+	}
+	requests := t.Requests()
+	if requests == 0 {
+		return errors.New("trial request count overflows. Reduce requests or the number of cases")
+	}
+	if *t.MaxOutputTokens > math.MaxInt64/int64(requests) {
+		return errors.New("trial max_output_tokens is too large for the request count. Reduce max_output_tokens or the number of cases")
 	}
 	return nil
 }
@@ -230,10 +233,16 @@ func (c *TrialConfig) validate() error {
 
 func (c TrialCase) validate() error {
 	if c.Kind == "load" {
-		return errors.New("load cases are not supported yet. Use service cases")
+		if c.Prompt == "" || c.Requests == nil || *c.Requests < 1 || c.Concurrency == nil || *c.Concurrency < 1 || *c.Concurrency > *c.Requests {
+			return errors.New("load cases need prompt, a positive requests count and a concurrency between 1 and requests")
+		}
+		if c.Check != c.Category {
+			return errors.New("case check must equal category. Set category to the check name")
+		}
+		return nil
 	}
 	if c.Kind != "service" {
-		return errors.New("invalid case kind. Service cases use kind service with a check name")
+		return errors.New("invalid case kind. Service cases use kind service or load with prompt, requests and concurrency")
 	}
 	if c.Check != c.Category {
 		return errors.New("case check must equal category. Set category to the check name")
@@ -294,7 +303,7 @@ var caseFields = []struct {
 	name   string
 	checks []string
 }{
-	{"prompt", []string{"text", "stream", "structured", "tool"}},
+	{"prompt", []string{"text", "stream", "structured", "tool", "load"}},
 	{"expect_contains", []string{"text", "stream", "tool", "retrieval"}},
 	{"expect_json", []string{"structured"}},
 	{"tool", []string{"tool"}},
@@ -304,6 +313,8 @@ var caseFields = []struct {
 	{"needle", []string{"retrieval"}},
 	{"filler_words", []string{"retrieval"}},
 	{"depth_percent", []string{"retrieval"}},
+	{"requests", []string{"load"}},
+	{"concurrency", []string{"load"}},
 }
 
 // unusedField refuses a field that the case's check ignores, also an empty one.
@@ -368,26 +379,43 @@ func URLFromConfig(configured string) string {
 	return strings.TrimSuffix(strings.TrimRight(configured, "/"), "/v1") + "/v1"
 }
 
-// Requests returns the number of HTTP requests the trial makes.
+// Requests returns the number of HTTP requests the trial makes,
+// including the warm-up request of every case in a warm trial.
+// An unrepresentable total returns zero and fails validation.
 func (t Trial) Requests() int {
-	n := 0
+	var n int64
 	for _, c := range t.Cases {
-		if c.Check == "tool" {
-			n += 2
-		} else {
+		count := int64(1)
+		if c.Kind == "load" {
+			if c.Requests == nil || *c.Requests < 1 {
+				return 0
+			}
+			count = *c.Requests
+		} else if c.Check == "tool" {
+			count++
+		}
+		if count > math.MaxInt-n {
+			return 0
+		}
+		n += count
+		if t.CacheState == "warm" {
+			if n == math.MaxInt {
+				return 0
+			}
 			n++
 		}
 	}
-	return n
+	return int(n)
 }
 
 // TokenBudget is the largest number of output tokens the trial's requests
 // may produce in total.
 func (t Trial) TokenBudget() int64 {
-	if t.MaxOutputTokens == nil || *t.MaxOutputTokens > int64(math.MaxInt64)/int64(t.Requests()) {
+	requests := int64(t.Requests())
+	if requests == 0 || t.MaxOutputTokens == nil || *t.MaxOutputTokens > math.MaxInt64/requests {
 		return 0
 	}
-	return int64(t.Requests()) * *t.MaxOutputTokens
+	return requests * *t.MaxOutputTokens
 }
 
 // ConfigForRun projects the trial's declared context into the stored
