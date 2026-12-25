@@ -36,7 +36,7 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 		Args: cobra.ExactArgs(1), RunE: runAIEvalRun,
 	}
 	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
-	run.Flags().Bool("keep-private", false, "store prompts and outputs with the run")
+	run.Flags().Bool("keep-private", false, "store prompts and service outputs privately, excluding load and warm-up replies")
 	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending")
 	run.Flags().Bool("json", false, "emit a JSON report")
 

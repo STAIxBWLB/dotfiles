@@ -16,7 +16,11 @@ func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, caseEnd
 	if e.plan.Trial.CacheState == "warm" {
 		// One warm-up with the same text as the measured request. Its
 		// reply is judged for served identity only and never stored.
-		if warm := e.warmUp(ctx, tc); warm != nil {
+		warm := e.warmUp(ctx, tc)
+		if e.saveErr != nil {
+			return missingCase(tc), caseEnd{}
+		}
+		if warm != nil {
 			return e.warmUpFailure(tc, warm)
 		}
 	}
