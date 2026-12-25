@@ -630,6 +630,8 @@ func TestComboListedMarks(t *testing.T) {
 		fails                       bool
 	}{
 		{"skip", steps + mark, providerAliasRelease, "g2/qwen", true},
+		{"pin on another release", strings.Replace(steps, `"id":"a"`, `"id":"a","connectionId":"conn1"`, 1) + mark, "3.9.0", "undetermined", false},
+		{"pin without marks", strings.Replace(steps, `"id":"a"`, `"id":"a","connectionId":"conn1"`, 1), providerAliasRelease, "undetermined", false},
 		{"other release", steps + mark, "3.9.0", "g1/qwen", false},
 		{"legacy", steps, providerAliasRelease, "g1/qwen", false},
 		{"exact id", steps + strings.Replace(mark, `"a"`, `" a"`, 1), providerAliasRelease, "undetermined", false},
@@ -637,7 +639,7 @@ func TestComboListedMarks(t *testing.T) {
 		{"no match", steps + strings.Replace(mark, `"a"`, `"z"`, 1), providerAliasRelease, "undetermined", false},
 		{"missing id", steps + `,"hiddenMembers":[{"endpoint":"chat"}]`, providerAliasRelease, "undetermined", false},
 		{"other endpoint", steps + strings.Replace(mark, "chat", "images", 1), providerAliasRelease, "g1/qwen", false},
-		{"unsupported hidden step", strings.Replace(steps, `"id":"a"`, `"id":"a","connectionId":"pin"`, 1) + mark, providerAliasRelease, "undetermined", false},
+		{"malformed hidden pin", strings.Replace(steps, `"id":"a"`, `"id":"a","connectionId":123`, 1) + mark, providerAliasRelease, "undetermined", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := comboCase(t, `[{"id":"c","name":"x",`+tc.fields+`}]`, secondFails, func(dir string) { put(t, filepath.Join(dir, "running-version"), tc.version, 0600) })
@@ -661,5 +663,63 @@ func TestComboListedSearchPrefix(t *testing.T) {
 		catalogProviders: func(string) []string { return nil }}
 	if got := resolveComboFirst(c, nil, env); got.outcome != comboUndetermined {
 		t.Fatalf("search prefix: %+v", got)
+	}
+}
+
+func TestListedConnectionPins(t *testing.T) {
+	const pool = `[{"id":"good","provider":"gpu1","isActive":true},{"id":"bad","provider":"gpu1","isActive":false},{"id":"other","provider":"gpu2","isActive":true}]`
+	for _, tc := range []struct {
+		fields, want string
+		fail         bool
+	}{
+		{`"connectionId":"absent-secret"`, "not in the gateway inventory", true},
+		{`"connectionId":"good"`, "no failing", false},
+		{`"connectionId":"bad"`, "bad is inactive", true},
+		{`"allowedConnectionIds":["bad","absent-secret","good"]`, "Another connection", false},
+		{`"allowedConnectionIds":[]`, "bad is inactive", true},
+		{`"allowedConnectionIds":["other"]`, "undetermined", false},
+		{`"connectionId":"noauth"`, "undetermined", false},
+		{`"connectionId":"env:test"`, "undetermined", false},
+		{`"connectionId":"a|fp|b"`, "undetermined", false},
+		{`"connectionId":""`, "undetermined", false},
+		{`"connectionId":2`, "undetermined", false},
+		{`"allowedConnectionIds":"good"`, "undetermined", false},
+		{`"allowedConnectionIds":[""]`, "undetermined", false},
+		{`"allowedConnectionIds":[1]`, "undetermined", false},
+		{`"connectionId":"good","allowedConnectionIds":["good"]`, "undetermined", false},
+		{`"connectionId":"good","allowedConnectionIds":[]`, "no failing", false},
+	} {
+		stepID := "step"
+		if strings.Contains(tc.fields, "absent-secret") {
+			stepID += "-absent-secret"
+		}
+		row := `[{"id":"c","name":"x","hiddenMembers":[],"models":[{"kind":"model","id":"` + stepID + `","model":"g1/qwen",` + tc.fields + `}]}]`
+		x := comboCase(t, row, pool, nil)
+		if x.Fails != tc.fail || !strings.Contains(x.Detail, tc.want) || strings.Contains(x.Detail, "absent-secret") {
+			t.Errorf("%s: %+v", tc.fields, x)
+		}
+	}
+}
+
+func TestListedPinHealth(t *testing.T) {
+	r := comboFirst{provider: "openai", step: comboStep{model: "openai/m", pins: []string{"down", "check"}}}
+	conns := []connection{{ID: "down", Provider: "openai"}, {ID: "check", Provider: "openai", Active: true}, {ID: "outside", Provider: "openai"}}
+	for _, tc := range []struct {
+		status, fresh, want string
+		fail                bool
+	}{
+		{"active", "error", "did not establish", false},
+		{"credits_exhausted", "", "out of credits", false},
+		{"active", "failed", "failed its fresh test", true},
+	} {
+		conns[1].Test = tc.status
+		var fresh map[string]string
+		if tc.fresh != "" {
+			fresh = map[string]string{"check": tc.fresh}
+		}
+		detail, fail := judgeFirst(r, conns, fresh, "retry")
+		if fail != tc.fail || !strings.Contains(detail, tc.want) || !strings.Contains(detail, "down is inactive") || strings.Contains(detail, "outside") {
+			t.Errorf("%s: %s", tc.want, detail)
+		}
 	}
 }

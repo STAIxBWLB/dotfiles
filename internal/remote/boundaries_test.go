@@ -45,6 +45,7 @@ func TestRemoteWritesAreInBoundaries(t *testing.T) {
 	}
 	for _, want := range []string{
 		"`<prefix>:latest`",
+		"`~/.local/state/dot/remote-evidence/<handle>.json`",
 		"`image.ref`",
 		"`<prefix>-<cache>`",
 		"`<prefix>-<mirror key>`",

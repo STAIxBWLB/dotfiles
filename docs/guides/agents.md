@@ -645,12 +645,22 @@ problem. Both commands use stored connection results by default.
   that provider's connection is failing or inactive, or when it has no
   connection. Any other combo is reported as undetermined, with the reason,
   and does not change the result: another strategy, a setting doctor does
-  not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
-  (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
+  not know, composite tiers, a nested combo, a provider wildcard, a schedule
+  or a step lacking a provider or
   model part anywhere in its steps, a selected step the gateway does not
   list or whose provider does not read as one id, gateway
   settings that could not be read, or a hidden-model list or model catalog
   that could not be read.
+- On 3.8.55 with a `hiddenMembers` array, doctor checks a first step with
+  `connectionId` or `allowedConnectionIds` against only those connections
+  under its provider. An empty list imposes no restriction. The combo fails
+  if none exist or all fail. One non-failing member suffices for a restricted
+  pool. Individual connection failures still appear in the gateway report.
+  Doctor fails a stored `error` or inactive pin even though the gateway can
+  select the former and retry a recoverable inactive connection once a minute.
+  Two nonempty restrictions, malformed values, synthetic IDs and first-step IDs
+  belonging to another provider leave the verdict undetermined. On other
+  versions or without the array, any non-null restriction does so.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
@@ -795,6 +805,7 @@ ai:
 dot ai gateway provider add claude-credits --gateway personal --dry-run
 dot ai gateway provider add claude-credits --gateway personal
 dot ai gateway provider rotate claude-credits --gateway personal
+dot ai gateway provider remove claude-credits --gateway personal --dry-run
 ```
 
 - Each entry names one key source, never the key. The source holds only the
@@ -813,8 +824,34 @@ dot ai gateway provider rotate claude-credits --gateway personal
   `rotate` to test again. When OmniRoute skips the test, the key stays
   unverified. If an older failure is stored as well, `add` sets no `location`
   label.
-- To delete a connection, use the OmniRoute dashboard for now. The key stays
-  valid at the provider until you revoke it there.
+- Preview `provider remove <name>` with `--dry-run`. Omit that flag to
+  delete the named API-key connection. The configured provider narrows the
+  match. Without an entry, the name must identify one API-key connection
+  across Anthropic and OpenAI. Removal sends no key and needs no bind check.
+- OmniRoute renumbers the provider's remaining connections in priority
+  order, most recently updated first for ties. It deletes the connection's
+  proxy assignments and quota history and tries to delete stored model data.
+  Dot cannot verify that last cleanup.
+- In combo `models`, OmniRoute tries to prune the ID from
+  `allowedConnectionIds` when another ID remains. If that cleanup fails,
+  the connection is already gone and the command exits 1. A pin to the
+  deleted ID or a list containing only that ID leaves the step without a
+  connection.
+  Other endpoint routes keep even mixed lists. Dot ignores the `routes.chat`
+  mirror. Review retained IDs in the dashboard and edit those routes there.
+- For other IDs and pins, the plan and report show the name, provider,
+  on/off state (or unknown) and any stored test status across all providers.
+  They flag IDs missing from the gateway. Dot does not check whether these
+  connections can serve the step.
+- Dot snapshots the provider's connection metadata and affected steps,
+  then checks both again. Rerun if they changed. The gateway has no
+  conditional DELETE, so an edit after that check can still race deletion.
+  The snapshot contains no key. To restore a connection, register the key
+  again with `provider add` and check priorities and combo steps manually.
+- The key stays valid until you revoke it at the provider. Delete the entry
+  under `ai.gateways.<gateway>.providers` so doctor stops expecting it.
+  The shared location label stays in place. After removing the last
+  connection, check it with `dot ai models labels`.
 - `add` and `rotate` refuse when a connection they would change was edited
   after dot first read it. Rerun the command.
 - `add` refuses a key that another connection of the provider seems to hold.

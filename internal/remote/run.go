@@ -113,6 +113,12 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	if err != nil {
 		return err
 	}
+	// Resolving a plan below already asks the host, so the record comes first.
+	if !opts.DryRun {
+		if err := attempt.correlate(d, opts.Launch.Correlate, opts.Command); err != nil {
+			return err
+		}
+	}
 	var candidate poolCandidate
 	if len(pool) > 0 && expect.id == "" && (opts.DryRun || opts.Launch.Plan) {
 		candidate, err = d.previewPool(ctx, cfg, pool, path, rel, false, opts.Launch.Plan, timing)

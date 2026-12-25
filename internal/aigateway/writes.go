@@ -36,6 +36,8 @@ type WriteResult struct {
 	Connections []string `json:"connections,omitempty"`
 	// Notes reports accepted limits and side effects of an applied write.
 	Notes []string `json:"notes,omitempty"`
+	// LastProvider names the provider whose last connection was removed.
+	LastProvider string `json:"-"`
 	// Unsettled marks a provider key whose test was skipped while an older
 	// failing or exhausted status is stored.
 	Unsettled bool `json:"-"`
