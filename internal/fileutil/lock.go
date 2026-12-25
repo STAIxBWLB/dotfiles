@@ -118,7 +118,10 @@ func takeOverPIDLock(lockDir, label string, staleAfter time.Duration) (func(), e
 		return nil, fmt.Errorf("reclaiming stale lock %s: %w (run the command again; if it still fails and no other dot process is running, remove that lock directory)", lockDir, err)
 	}
 	defer unlock()
-	stale := staleLockInPlace(lockDir, staleAfter)
+	stale, err := judgeLockInPlace(lockDir, staleAfter)
+	if err != nil {
+		return nil, fmt.Errorf("reclaiming stale lock %s: %w (run the command again; if it still fails and no other dot process is running, remove that lock directory)", lockDir, err)
+	}
 	lockStep("rejudged")
 	if !stale {
 		// Held again or gone. Mkdir decides which.
@@ -157,12 +160,19 @@ func createPIDLock(lockDir, label string) (func(), error) {
 		if os.IsExist(err) {
 			return nil, &lockHeldError{label: label, lockDir: lockDir}
 		}
-		return nil, fmt.Errorf("creating lock %s in place of a stale one: %w", lockDir, err)
+		return nil, fmt.Errorf("creating lock %s in place of a stale one: %w (check free space and write access on %s, then run the command again)", lockDir, err, filepath.Dir(lockDir))
 	}
 	return publishPIDLock(lockDir)
 }
 
-// staleLockInPlace reports whether lockDir exists and is stale, in a way that
+// staleLockInPlace is judgeLockInPlace for a caller that needs no reason: a
+// lock without a judgement is not a stale one.
+func staleLockInPlace(lockDir string, staleAfter time.Duration) bool {
+	stale, err := judgeLockInPlace(lockDir, staleAfter)
+	return err == nil && stale
+}
+
+// judgeLockInPlace reports whether lockDir exists and is stale, in a way that
 // stays true while the caller holds the takeover flock. Releases and first
 // acquisitions do not take that flock, so a lock can go and a new one appear
 // between any two reads. An absent lock is therefore not a stale one, and each
@@ -172,27 +182,42 @@ func createPIDLock(lockDir, label string) (func(), error) {
 //   - A missing one counts if the directory was old before the read and is
 //     unchanged after it. Its time changes with every entry, so nobody
 //     recorded a process ID in it, and a lock created meanwhile is younger.
-func staleLockInPlace(lockDir string, staleAfter time.Duration) bool {
+//
+// A read that fails for a reason that is not the lock's, such as no free file
+// descriptor, is an error: it tells nothing about the owner.
+func judgeLockInPlace(lockDir string, staleAfter time.Duration) (bool, error) {
 	before := lookAtLock(lockDir)
 	if before.entry == nil {
-		return false
+		return false, nil
 	}
-	pidFile := filepath.Join(lockDir, "lock.pid")
-	data, err := os.ReadFile(pidFile)
-	if err != nil || len(data) == 0 {
+	data, err := readLockPID(lockDir)
+	if err != nil {
+		return false, err
+	}
+	if len(data) == 0 {
 		if before.target != nil && !olderThan(before.target, staleAfter) {
-			return false
+			return false, nil
 		}
 		lockStep("probed")
 		after := lookAtLock(lockDir)
-		return unchanged(before.entry, after.entry) && unchanged(before.target, after.target)
+		return unchanged(before.entry, after.entry) && unchanged(before.target, after.target), nil
 	}
 	if !pidTextIsStale(data) {
-		return false
+		return false, nil
 	}
 	lockStep("probed")
-	again, err := os.ReadFile(pidFile)
-	return err == nil && bytes.Equal(data, again)
+	again, err := readLockPID(lockDir)
+	return err == nil && bytes.Equal(data, again), err
+}
+
+// readLockPID returns the text of lock.pid, and none when the lock has no
+// lock.pid that this user can read.
+func readLockPID(lockDir string) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(lockDir, "lock.pid"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	return data, err
 }
 
 // lockLook is what is at the path of a lock at one moment. The two differ only

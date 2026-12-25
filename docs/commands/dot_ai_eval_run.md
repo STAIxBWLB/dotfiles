@@ -1,0 +1,42 @@
+## dot ai eval run
+
+Run a reviewed plan; without --send it only checks the plan
+
+```
+dot ai eval run <plan-file> [flags]
+```
+
+### Examples
+
+```
+dot ai eval run trial.plan.json
+dot ai eval run trial.plan.json --send
+dot ai eval run trial.plan.json --close
+```
+
+### Options
+
+```
+      --close[=true|false]          close an interrupted run from its journal without sending
+  -h, --help[=true|false]           help for run
+      --json[=true|false]           emit a JSON report
+      --keep-private[=true|false]   store prompts and outputs with the run
+      --send[=true|false]           send the plan's requests to the endpoint
+```
+
+### Options inherited from parent commands
+
+```
+      --ascii[=true|false]     use ASCII markers regardless of locale
+      --color string           color output: auto, always or never (default "auto")
+      --config string          path to custom config YAML
+      --dry-run[=true|false]   show what would be done without executing
+      --home string            override home directory (for admin setup of other users)
+      --verbose[=true|false]   show library and debug logs on stderr
+      --yes[=true|false]       unattended mode (skip all prompts)
+```
+
+### SEE ALSO
+
+* [dot ai eval](dot_ai_eval.md)	 - Manage local AI evaluation records
+

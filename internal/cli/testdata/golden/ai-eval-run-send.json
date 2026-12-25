@@ -1,0 +1,1 @@
+{"schema":"dot.ai.eval.run/v1","id":"golden-run","counts":{"fail":1,"pass":1},"cases":2,"cached_cases":["echo","other"]}

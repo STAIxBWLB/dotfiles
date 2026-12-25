@@ -1,0 +1,1 @@
+{"schema":"dot.ai.profiles.convert/v1","file":"judgments.csv","outcome":"converted","rows":2,"converted":2,"already_recorded":0,"unresolved":0,"profiles":[{"id":"lab-a-converted","supersedes":"lab-a","judgments":2}],"details":[]}
