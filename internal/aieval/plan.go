@@ -272,6 +272,22 @@ func (p Plan) checkTrial() error {
 			return fmt.Errorf("plan field %s does not match its trial. Run dot ai eval plan again", field.name)
 		}
 	}
+	// Images must hold exactly one resolved image per repository
+	// case, and no others.
+	repoIDs := map[string]bool{}
+	for _, tc := range p.Trial.Cases {
+		if tc.Kind == "repository" {
+			repoIDs[tc.ID] = true
+		}
+	}
+	if len(p.Images) != len(repoIDs) {
+		return errors.New("plan images do not match its repository cases. Run dot ai eval plan again")
+	}
+	for id := range p.Images {
+		if !repoIDs[id] {
+			return errors.New("plan images do not match its repository cases. Run dot ai eval plan again")
+		}
+	}
 	return nil
 }
 
@@ -373,7 +389,9 @@ func ReadPlan(path string) (Plan, error) {
 }
 
 // PlanSummary is the human and JSON view of a plan. It names the key
-// variable but never its value.
+// variable but never its value. Repository cases add their label,
+// commits, resolved image, commands and context file sizes, and
+// say the context files are sent to the endpoint.
 type PlanSummary struct {
 	Schema      string `json:"schema"`
 	ID          string `json:"id"`
@@ -387,10 +405,25 @@ type PlanSummary struct {
 	Checksum    string `json:"checksum"`
 	KeyEnv      string `json:"key_env,omitempty"`
 	KeySet      bool   `json:"key_set"`
+	Repositories []PlanSummaryRepository `json:"repositories,omitempty"`
+}
+
+type PlanSummaryRepository struct {
+	ID           string `json:"id"`
+	Source       string `json:"source"`
+	Base         string `json:"base"`
+	Reference    string `json:"reference"`
+	Image        string `json:"image"`
+	ImageID      string `json:"image_id"`
+	Platform     string `json:"platform,omitempty"`
+	Command      []string `json:"command"`
+	BuildCommand []string `json:"build_command,omitempty"`
+	Context      []PlanContextFile `json:"context,omitempty"`
+	ContextSent  bool   `json:"context_sent_to_endpoint"`
 }
 
 func (p Plan) Summary(keySet bool) PlanSummary {
-	return PlanSummary{
+	summary := PlanSummary{
 		Schema:      "dot.ai.eval.plan.summary/v1",
 		ID:          p.Trial.ID,
 		Route:       p.Route,
@@ -404,4 +437,32 @@ func (p Plan) Summary(keySet bool) PlanSummary {
 		KeyEnv:      p.KeyEnv,
 		KeySet:      keySet,
 	}
+	infos := p.Repositories
+	if len(infos) == 0 {
+		// A plan read from disk has no plan-time infos; rebuild
+		// the repository details from the trial and Images.
+		for _, tc := range p.Trial.Cases {
+			if tc.Kind != "repository" {
+				continue
+			}
+			rc := tc.Repository
+			infos = append(infos, PlanRepositoryInfo{
+				ID: tc.ID, Source: rc.Source, Base: rc.Base, Reference: rc.Reference,
+				Image: rc.Image, Command: rc.Command, BuildCommand: rc.BuildCommand,
+			})
+		}
+	}
+	for _, info := range infos {
+		entry := PlanSummaryRepository{
+			ID: info.ID, Source: info.Source, Base: info.Base, Reference: info.Reference,
+			Image: info.Image, Command: info.Command, BuildCommand: info.BuildCommand,
+			Context: info.Context, ContextSent: true,
+		}
+		if resolved, ok := p.Images[info.ID]; ok {
+			entry.ImageID = resolved.ID
+			entry.Platform = resolved.Platform
+		}
+		summary.Repositories = append(summary.Repositories, entry)
+	}
+	return summary
 }

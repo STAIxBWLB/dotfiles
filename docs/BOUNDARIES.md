@@ -260,7 +260,10 @@ Dot-owned state trees:
 - `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records,
   run journals, and quarantine data outside the backup and sync sets, with
   owner-only files and directories. `dot ai eval import` and `dot ai eval
-  run --send` (and its `--close` recovery) write the store. Dry runs,
+  run --send` (and its `--close` recovery) write the store. `dot ai eval
+  run --controls` and `run --close` on a repository plan take the run-ID
+  lock and remove containers by plan label; `--controls` starts disposable
+  containers and writes no journal. Dry runs,
   plan, status, show, compare and export leave it untouched. Export writes
   only its explicit `--output` file when supplied and omits private case
   content by default. Trial plans are written only to the explicit

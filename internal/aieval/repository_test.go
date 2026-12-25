@@ -190,7 +190,7 @@ func TestBuildArchiveOverridesFromReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive, err := buildArchive(context.Background(), rc, gitDir, base, map[string]treeEntry{"src/main.go": e})
+	archive, err := buildArchive(context.Background(), rc, gitDir, base, map[string]treeEntry{"src/main.go": e}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

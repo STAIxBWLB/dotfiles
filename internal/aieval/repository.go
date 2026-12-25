@@ -67,7 +67,7 @@ func (r *RepositoryCase) validate(check string) error {
 		return errors.New("repository build_command is only used by build cases. Remove it")
 	}
 	if r.TimeoutSecs == nil || *r.TimeoutSecs <= 0 || *r.TimeoutSecs > maxTimeoutSecs {
-		return errors.New("repository timeout_seconds must be a positive integer")
+		return fmt.Errorf("repository timeout_seconds must be a positive integer no larger than %d seconds. Reduce timeout_seconds", maxTimeoutSecs)
 	}
 	if len(r.EditPaths) == 0 {
 		return errors.New("repository edit_paths must name at least one file")
@@ -88,16 +88,24 @@ func (r *RepositoryCase) validate(check string) error {
 			}
 		}
 	}
-	seen := map[string]string{}
+	// Only check_paths must be disjoint: a context file may be the
+	// same file as an edit target, but a check file may never be
+	// sent as context or edited.
+	seen := map[string]bool{}
+	for _, p := range r.CheckPaths {
+		if seen[p] {
+			return fmt.Errorf("repository check_paths repeats %s. Name each check file once", p)
+		}
+		seen[p] = true
+	}
 	for _, group := range []struct {
 		name  string
 		paths []string
-	}{{"context_paths", r.ContextPaths}, {"edit_paths", r.EditPaths}, {"check_paths", r.CheckPaths}} {
+	}{{"context_paths", r.ContextPaths}, {"edit_paths", r.EditPaths}} {
 		for _, p := range group.paths {
-			if other, ok := seen[p]; ok {
-				return fmt.Errorf("repository path %s is in both %s and %s. Give each path one role", p, other, group.name)
+			if seen[p] {
+				return fmt.Errorf("repository path %s is in check_paths and %s. Check files are taken from the reference only", p, group.name)
 			}
-			seen[p] = group.name
 		}
 	}
 	all := append(append(append([]string{}, r.ContextPaths...), r.EditPaths...), r.CheckPaths...)
@@ -174,6 +182,8 @@ func git(ctx context.Context, repo, gitDir string, args ...string) ([]byte, erro
 		"GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_PROMISOR=0",
 		"GIT_CEILING_DIRECTORIES=" + filepath.Dir(repo),
 		"GIT_PAGER=cat",
 		"PATH=" + os.Getenv("PATH"),
@@ -221,11 +231,22 @@ func checkRepository(ctx context.Context, rc *RepositoryCase, gitDir string) err
 		}
 	}
 	for _, p := range rc.EditPaths {
+		// An edit may create a file, so absence in base is allowed,
+		// but a link, submodule or non-file leaf is refused. The
+		// file must exist in reference, where the control reads it.
 		if err := checkFilePath(baseTree, p, "base"); err != nil && !isMissing(err) {
+			return err
+		}
+		if err := checkFilePath(refTree, p, "reference"); err != nil {
 			return err
 		}
 	}
 	for _, p := range rc.CheckPaths {
+		// A check file may be new in reference, but in base it must
+		// not be a link, submodule or non-file.
+		if err := checkFilePath(baseTree, p, "base"); err != nil && !isMissing(err) {
+			return err
+		}
 		if err := checkFilePath(refTree, p, "reference"); err != nil {
 			return err
 		}
@@ -304,13 +325,18 @@ func repoTrees(ctx context.Context, rc *RepositoryCase, gitDir string) (map[stri
 }
 
 // treeBytes reads the full content of one commit's files as a path to
-// content map, with modes, from Git objects only.
-func treeBytes(ctx context.Context, rc *RepositoryCase, gitDir, commit string) (map[string]treeEntry, error) {
+// content map, with modes, from Git objects only. Gitlinks are kept
+// as empty entries without reading the submodule commit, and
+// symlinks keep their stored target. limit, when positive, refuses
+// the tree once its regular files exceed it, before reading more
+// blobs than the limit allows.
+func treeBytes(ctx context.Context, rc *RepositoryCase, gitDir, commit string, limit int64) (map[string]treeEntry, error) {
 	raw, err := git(ctx, rc.Repository, gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the tree of repository commit %s", commit)
 	}
 	out := map[string]treeEntry{}
+	var total int64
 	for _, rec := range bytes.Split(raw, []byte{0}) {
 		if len(rec) == 0 {
 			continue
@@ -323,9 +349,19 @@ func treeBytes(ctx context.Context, rc *RepositoryCase, gitDir, commit string) (
 		if len(parts) != 3 {
 			continue
 		}
+		if parts[0] == "160000" {
+			out[p] = treeEntry{mode: parts[0]}
+			continue
+		}
 		data, err := git(ctx, rc.Repository, gitDir, "cat-file", "-p", parts[2])
 		if err != nil {
 			return nil, fmt.Errorf("cannot read repository commit %s", commit)
+		}
+		if parts[0] == "100644" || parts[0] == "100755" {
+			total += int64(len(data))
+			if limit > 0 && total > limit {
+				return nil, fmt.Errorf("repository commit %s holds more than %d bytes of files", commit, limit)
+			}
 		}
 		out[p] = treeEntry{mode: parts[0], data: data}
 	}
@@ -338,16 +374,35 @@ type treeEntry struct {
 }
 
 // commitTreeSize returns the total size of a commit's regular files.
-func commitTreeSize(ctx context.Context, rc *RepositoryCase, gitDir, commit string) (int64, error) {
-	tree, err := treeBytes(ctx, rc, gitDir, commit)
+// When limit is positive it refuses as soon as the running total
+// exceeds it, without buffering the whole tree first.
+func commitTreeSize(ctx context.Context, rc *RepositoryCase, gitDir, commit string, limit int64) (int64, error) {
+	raw, err := git(ctx, rc.Repository, gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("cannot read the tree of repository commit %s", commit)
 	}
 	var total int64
-	for _, e := range tree {
-		if e.mode == "100644" || e.mode == "100755" {
-			total += int64(len(e.data))
+	for _, rec := range bytes.Split(raw, []byte{0}) {
+		if len(rec) == 0 {
+			continue
 		}
+		meta, p, ok := strings.Cut(string(rec), "\t")
+		if !ok {
+			continue
+		}
+		parts := strings.Fields(meta)
+		if len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") {
+			continue
+		}
+		data, err := git(ctx, rc.Repository, gitDir, "cat-file", "-p", parts[2])
+		if err != nil {
+			return 0, fmt.Errorf("cannot read repository commit %s", commit)
+		}
+		total += int64(len(data))
+		if limit > 0 && total > limit {
+			return 0, fmt.Errorf("repository commit %s holds more than %d bytes of files", commit, limit)
+		}
+		_ = p
 	}
 	return total, nil
 }
@@ -356,10 +411,13 @@ func commitTreeSize(ctx context.Context, rc *RepositoryCase, gitDir, commit stri
 // with overrides applied: files from another commit replace the base
 // entries. Links and submodules become empty directories; nothing
 // else in the tree is touched. No .git, no hook or filter runs.
-func buildArchive(ctx context.Context, rc *RepositoryCase, gitDir, base string, overrides map[string]treeEntry) ([]byte, error) {
-	tree, err := treeBytes(ctx, rc, gitDir, base)
+func buildArchive(ctx context.Context, rc *RepositoryCase, gitDir, base string, overrides map[string]treeEntry, workLimit int64) ([]byte, error) {
+	tree, err := treeBytes(ctx, rc, gitDir, base, workLimit)
 	if err != nil {
 		return nil, err
+	}
+	for p, e := range overrides {
+		tree[p] = e
 	}
 	paths := make([]string, 0, len(tree))
 	for p := range tree {
@@ -369,12 +427,68 @@ func buildArchive(ctx context.Context, rc *RepositoryCase, gitDir, base string, 
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, p := range paths {
-		if e, ok := overrides[p]; ok {
-			tree[p] = e
-		}
 		e := tree[p]
-		if e.mode == "120000" || e.mode == "160000" {
+		if e.mode == "160000" {
+			// A submodule is an empty directory, never a link.
 			if err := tw.WriteHeader(&tar.Header{Name: p + "/", Typeflag: tar.TypeDir, Mode: 0755, ModTime: epochTime}); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if e.mode == "120000" {
+			// A symlink is preserved as Git stores it; the tar
+			// writer carries the stored target in Linkname.
+			if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeSymlink, Linkname: string(e.data), Mode: 0777, ModTime: epochTime}); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if e.mode != "100644" && e.mode != "100755" {
+			continue
+		}
+		mode := int64(0644)
+		if e.mode == "100755" {
+			mode = 0755
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeReg, Mode: mode, Size: int64(len(e.data)), ModTime: epochTime}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(e.data); err != nil {
+			return nil, err
+		}
+		if buf.Len() > maxArchiveBytes {
+			return nil, errors.New("repository archive exceeds the size limit")
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+var epochTime = time.Unix(0, 0).UTC()
+
+// writeEntriesArchive writes a tar of the given entries, sorted by
+// path, as Git stores them. It is the restore archive of a build
+// control: only the check files, from the reference commit.
+func writeEntriesArchive(entries map[string]treeEntry) ([]byte, error) {
+	paths := make([]string, 0, len(entries))
+	for p := range entries {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, p := range paths {
+		e := entries[p]
+		if e.mode == "160000" {
+			if err := tw.WriteHeader(&tar.Header{Name: p + "/", Typeflag: tar.TypeDir, Mode: 0755, ModTime: epochTime}); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if e.mode == "120000" {
+			if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeSymlink, Linkname: string(e.data), Mode: 0777, ModTime: epochTime}); err != nil {
 				return nil, err
 			}
 			continue
@@ -396,13 +510,8 @@ func buildArchive(ctx context.Context, rc *RepositoryCase, gitDir, base string, 
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
-	if buf.Len() > maxArchiveBytes {
-		return nil, errors.New("repository archive exceeds the size limit")
-	}
 	return buf.Bytes(), nil
 }
-
-var epochTime = time.Unix(0, 0).UTC()
 
 // fileAt reads one file from a commit.
 func fileAt(ctx context.Context, rc *RepositoryCase, gitDir, commit, p string) (treeEntry, error) {
@@ -443,12 +552,12 @@ func planRepositoryChecks(ctx context.Context, trial Trial) ([]PlanRepositoryInf
 		if err := checkRepository(ctx, rc, gitDir); err != nil {
 			return nil, fmt.Errorf("case %s: %w", c.ID, err)
 		}
-		size, err := commitTreeSize(ctx, rc, gitDir, rc.Base)
-		if err != nil {
-			return nil, fmt.Errorf("case %s: %w", c.ID, err)
+		var limit int64
+		if trial.Sandbox != nil {
+			limit = *trial.Sandbox.WorkBytes
 		}
-		if trial.Sandbox != nil && size > *trial.Sandbox.WorkBytes {
-			return nil, fmt.Errorf("case %s: the files of base are %d bytes, larger than the sandbox work_bytes limit", c.ID, size)
+		if _, err := commitTreeSize(ctx, rc, gitDir, rc.Base, limit); err != nil {
+			return nil, fmt.Errorf("case %s: %w", c.ID, err)
 		}
 		info := PlanRepositoryInfo{ID: c.ID, Source: rc.Source, Base: rc.Base, Reference: rc.Reference, Image: rc.Image, Command: rc.Command, BuildCommand: rc.BuildCommand}
 		for _, p := range rc.ContextPaths {

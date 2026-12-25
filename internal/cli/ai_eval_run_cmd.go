@@ -164,6 +164,9 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 		if err := aieval.CheckPlanEligible(home, plan, runOptions(cmd)); err != nil {
 			return err
 		}
+		if err := aieval.ReverifyRepositories(cmd.Context(), plan); err != nil {
+			return err
+		}
 		return aieval.Preview(plan, runOptions(cmd))
 	}
 	return aieval.RunPlan(cmd.Context(), home, plan, runOptions(cmd))

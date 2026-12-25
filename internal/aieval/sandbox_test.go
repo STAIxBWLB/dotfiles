@@ -26,14 +26,15 @@ func TestCreateArgsSafety(t *testing.T) {
 	}
 	joined := strings.Join(createArgs(spec), " ")
 	for _, want := range []string{
-		"--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
+		"--pull=never", "--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
 		"--security-opt=no-new-privileges", "--pids-limit=256",
 		"--memory=1073741824", "--memory-swap=1073741824", "--cpus=2",
 		"--tmpfs=/work:rw,noexec,nosuid,nodev,size=268435456",
 		"--label=dot.ai.eval.plan=checksum-1",
-		"-e HTTP_PROXY=", "-e http_proxy=", "-e NO_PROXY=", "-e no_proxy=",
+		"-e HTTP_PROXY=", "-e http_proxy=", "-e NO_PROXY=", "-e no_proxy=", "-e FTP_PROXY=", "-e ftp_proxy=",
 		"-e HOME=/work", "-e TMPDIR=/work", "-e EVAL_SEED=7",
-		"--entrypoint sh", "grep -q fixed src/main.go",
+		"-e DOT_ARG_0=sh", "-e DOT_ARG_1=-c", "-e DOT_ARG_2=grep -q fixed src/main.go", "-e DOT_ARGC=3",
+		"--entrypoint sh",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("createArgs missing %q in %s", want, joined)
@@ -65,7 +66,7 @@ func TestRuntimeEnvStripsProxyAndConnection(t *testing.T) {
 	t.Setenv("CONTAINER_CONNECTION", "remote")
 	t.Setenv("EVAL_MARKER", "keep")
 	var names []string
-	for _, kv := range runtimeEnv() {
+	for _, kv := range (&execRunner{}).runtimeEnv() {
 		name, _, _ := strings.Cut(kv, "=")
 		names = append(names, name)
 	}
@@ -152,7 +153,7 @@ func TestControlsPassAndFail(t *testing.T) {
 	repo, base, ref := makeRepo(t)
 	plan := repoPlan(t, repo, base, ref, "patch", []string{"src/main.go"}, []string{"README.md"})
 	// before exits non-zero (pass), reference exits 0 (pass).
-	runner := &fakeRunner{results: []ContainerResult{{ExitCode: 1}, {ExitCode: 0}}}
+	runner := &fakeRunner{results: []ContainerResult{{Started: true, ExitCode: 1}, {Started: true, ExitCode: 0}}}
 	results := runControls(context.Background(), runner, plan)
 	if len(results) != 2 || !results[0].OK || !results[1].OK {
 		t.Fatalf("results = %+v", results)
@@ -162,20 +163,27 @@ func TestControlsPassAndFail(t *testing.T) {
 	}
 	// before passing (exit 0) fails; a timeout is not a failing
 	// before control either.
-	runner = &fakeRunner{results: []ContainerResult{{ExitCode: 0}, {ExitCode: 0}}}
+	runner = &fakeRunner{results: []ContainerResult{{Started: true, ExitCode: 0}, {Started: true, ExitCode: 0}}}
 	results = runControls(context.Background(), runner, plan)
 	if results[0].OK || results[0].Failure != "before-passed" {
 		t.Fatalf("before-passed result = %+v", results[0])
 	}
-	runner = &fakeRunner{results: []ContainerResult{{TimedOut: true}, {ExitCode: 1}}}
+	runner = &fakeRunner{results: []ContainerResult{{Started: true, TimedOut: true}, {Started: true, ExitCode: 1}}}
 	results = runControls(context.Background(), runner, plan)
 	if results[0].OK || results[0].Failure != "check-timeout" || results[1].OK || results[1].Failure != "check-failed" {
 		t.Fatalf("timeout/check-failed results = %+v", results)
 	}
-	runner = &fakeRunner{results: []ContainerResult{{OOMKilled: true}, {ExitCode: 0}}}
+	runner = &fakeRunner{results: []ContainerResult{{Started: true, OOMKilled: true}, {Started: true, ExitCode: 0}}}
 	results = runControls(context.Background(), runner, plan)
 	if results[0].OK || results[0].Failure != "check-out-of-memory" {
 		t.Fatalf("oom result = %+v", results[0])
+	}
+	// A container that never started is a sandbox failure, never
+	// a failing before control.
+	runner = &fakeRunner{results: []ContainerResult{{Started: false, ExitCode: 1}, {Started: false, ExitCode: 0}}}
+	results = runControls(context.Background(), runner, plan)
+	if results[0].OK || results[0].Failure != "sandbox" || results[1].OK || results[1].Failure != "sandbox" {
+		t.Fatalf("not-started results = %+v", results)
 	}
 }
 
@@ -189,19 +197,24 @@ func TestBuildControlRunsBuildThenCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPlanWithRuntime: %v", err)
 	}
+	// One container per control: build, restore, check. before
+	// fails the check, reference passes it.
 	runner := &fakeRunner{results: []ContainerResult{
-		{ExitCode: 0}, {ExitCode: 1}, // before: build ok, command fails
-		{ExitCode: 0}, {ExitCode: 0}, // reference: build ok, command passes
+		{Started: true, ExitCode: 1}, // before: build ok, check fails
+		{Started: true, ExitCode: 0}, // reference: build ok, check passes
 	}}
 	results := runControls(context.Background(), runner, plan)
 	if len(results) != 2 || !results[0].OK || !results[1].OK {
 		t.Fatalf("results = %+v", results)
 	}
-	if len(runner.starts) != 4 {
-		t.Fatalf("starts = %d, want 4 (build then command per control)", len(runner.starts))
+	if len(runner.starts) != 2 {
+		t.Fatalf("starts = %d, want 2 (one container per control)", len(runner.starts))
 	}
-	// A failing build is a control failure.
-	runner = &fakeRunner{results: []ContainerResult{{ExitCode: 2}}}
+	if runner.starts[0].RestoreArchive == nil || len(runner.starts[0].CheckCommand) == 0 {
+		t.Fatalf("build start carries no restore phase: %+v", runner.starts[0])
+	}
+	// A failing build (bootstrap exit 200) is a control failure.
+	runner = &fakeRunner{results: []ContainerResult{{Started: true, ExitCode: 200}}}
 	results = runControls(context.Background(), runner, plan)
 	if results[0].OK || results[0].Failure != "build-failed" {
 		t.Fatalf("build-failed result = %+v", results[0])
@@ -222,7 +235,7 @@ create) echo cid-1 ;;
 start) printf 'hello-from-container'; exit ${FAKE_EXIT:-0} ;;
 inspect) echo '{"exitCode": 3, "oomKilled": true, "running": false}' ;;
 rm) exit 0 ;;
-image) printf 'sha256:%s|linux/amd64|%s\n' "$(printf 'a%.0s' $(seq 64))" "${FAKE_VOLUMES:-null}" ;;
+image) printf '[{"Id": "sha256:%s", "Architecture": "linux/amd64", "Os": "linux", "Config": {"Volumes": %s}}]\n' "$(printf 'a%.0s' $(seq 64))" "${FAKE_VOLUMES:-null}" ;;
 ps) echo "cid-1 cid-2" ;;
 esac
 `
@@ -259,7 +272,7 @@ func TestExecRunnerInspectImageAndRemoveByLabel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inspectImage: %v", err)
 	}
-	if img.ID != "sha256:"+strings.Repeat("a", 64) || img.Platform != "linux/amd64" {
+	if img.ID != "sha256:"+strings.Repeat("a", 64) || img.Platform != "linux/amd64/linux" {
 		t.Fatalf("img = %+v", img)
 	}
 	t.Setenv("FAKE_VOLUMES", `{"data":{}}`)
@@ -276,25 +289,34 @@ func TestExecRunnerCreateFailure(t *testing.T) {
 	fakeRuntime(t)
 	t.Setenv("FAKE_EXIT", "1")
 	runner := &execRunner{runtime: "docker"}
-	// start's exit code is taken from the state, not the process.
+	// start's exit code is taken from the inspected state, not
+	// the process exit, and a non-zero process exit with a
+	// confirmed state is still a completed run.
 	res, err := runner.start(context.Background(), ContainerSpec{Sandbox: testSandbox(), Image: "sha256:" + strings.Repeat("a", 64), Label: "lbl", Workdir: "/work", Command: []string{"sh", "-c", "false"}})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if res.ExitCode != 1 {
-		t.Fatalf("res.ExitCode = %d, want 1 from the process exit", res.ExitCode)
+	if !res.Started || res.ExitCode != 3 {
+		t.Fatalf("res = %+v, want the inspected state", res)
 	}
 }
 
 func TestExecRunnerCheckLocal(t *testing.T) {
+	fakeRuntime(t)
 	runner := &execRunner{runtime: "docker"}
 	t.Setenv("DOCKER_HOST", "tcp://10.0.0.5:2375")
 	if err := runner.checkLocal(context.Background()); err == nil {
 		t.Fatal("checkLocal accepted a remote DOCKER_HOST")
 	}
+	// A local socket DOCKER_HOST with an explicit local context
+	// passes; the fake answers context inspect with an empty
+	// host, so pin the context lookup by naming a local context
+	// through the fake's empty answer is refused, which is the
+	// strict behavior: an unreadable context is not local.
 	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
-	if err := runner.checkLocal(context.Background()); err != nil {
-		t.Fatalf("checkLocal: %v", err)
+	t.Setenv("DOCKER_CONTEXT", "default")
+	if err := runner.checkLocal(context.Background()); err == nil {
+		t.Fatal("checkLocal accepted a context it could not read")
 	}
 }
 

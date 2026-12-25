@@ -1146,14 +1146,20 @@ a non-root user, a read-only root file system and one writable
 in-memory directory, with the sandbox limits applied and no host
 environment passed. `before` takes base with `check_paths` from
 reference and must fail; `reference` adds `edit_paths` from
-reference and must pass. For `build` cases the build runs in one
-container and the command in a fresh one, so a build cannot rewrite
-the check files that judge it. A bad control sends nothing, stores
+reference and must pass. For `build` cases the build and the
+command run in the one container, with the check files restored
+from the reference between them, so a build cannot rewrite the
+check files that judge it. A bad control sends nothing, stores
 nothing and exits 1; only the end of its output (at most 20 lines
-and 4 KiB) is shown in the report. `run --send` refuses a plan with
-repository cases until the send path for them lands; `run --close`
-on such a plan removes only containers carrying the plan's label,
-with or without a journal. A repository example ships in
+and 4 KiB) is shown in the report. The sandbox bounds what a
+container can do, not what it can see: containers on the same
+host kernel share the kernel, so a kernel-level escape is outside
+the sandbox's guarantee. Control judgement is by exit status
+only; a command that passes the check while doing something else
+is judged passed. `run --send` refuses a plan with repository
+cases until the send path for them lands; `run --close` on such a
+plan removes only containers carrying the plan's label, with or
+without a journal. A repository example ships in
 `docs/examples/ai-eval/trial-repository.json`.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.

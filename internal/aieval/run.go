@@ -271,6 +271,11 @@ func Preview(plan Plan, opts RunOptions) error {
 	if _, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan."); err != nil {
 		return err
 	}
+	if hasRepositoryCases(plan.Trial) {
+		if _, err := fmt.Fprintln(w, "repository cases: run --controls first to check the controls in disposable containers."); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

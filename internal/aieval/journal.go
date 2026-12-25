@@ -502,12 +502,16 @@ func (s Store) CloseRun(plan Plan) error {
 			return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
 		}
 		defer release()
-		failed, err := newRuntimeRunner(plan.Trial.Sandbox.Runtime).removeByLabel(context.Background(), plan.Checksum)
+		runner := newRuntimeRunner(plan.Trial.Sandbox.Runtime)
+		if err := runner.checkLocal(context.Background()); err != nil {
+			return err
+		}
+		failed, err := runner.removeByLabel(context.Background(), plan.Checksum)
 		if err != nil {
 			return err
 		}
 		if failed {
-			return fmt.Errorf("cannot remove containers with label %s=%s. Run dot ai eval run %s --close again", labelKey, plan.Checksum, plan.ProvenanceName)
+			return cleanupError(plan.Checksum, plan.ProvenanceName)
 		}
 		return nil
 	}
