@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // evidenceFixture is a run or verify fixture whose host resolves an image, so
@@ -22,6 +24,7 @@ type evidenceFixture struct {
 	d         Deps
 	operation string
 	checkout  string
+	hostName  string
 }
 
 func newEvidenceFixture(t *testing.T, operation string) *evidenceFixture {
@@ -38,6 +41,7 @@ func newEvidenceFixture(t *testing.T, operation string) *evidenceFixture {
 	}
 	e.host.SSH = "fixture@internal.invalid"
 	e.cfg.Hosts[e.host.Name] = e.host
+	e.hostName = e.host.Name
 	execute := e.d.Exec
 	e.d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
 		if strings.Contains(argv[len(argv)-1], "image inspect --format") {
@@ -52,9 +56,9 @@ func newEvidenceFixture(t *testing.T, operation string) *evidenceFixture {
 func (e *evidenceFixture) launch(options LaunchOptions, command ...string) error {
 	options.Receipt, options.Version = true, "dev (none)"
 	if e.operation == "verify" {
-		return e.d.Verify(e.t.Context(), e.cfg, VerifyOptions{Path: e.checkout, HostName: e.host.Name, Command: command, Launch: options})
+		return e.d.Verify(e.t.Context(), e.cfg, VerifyOptions{Path: e.checkout, HostName: e.hostName, Command: command, Launch: options})
 	}
-	return e.d.Run(e.t.Context(), e.cfg, RunOptions{Path: e.checkout, HostName: e.host.Name, Command: command, Launch: options})
+	return e.d.Run(e.t.Context(), e.cfg, RunOptions{Path: e.checkout, HostName: e.hostName, Command: command, Launch: options})
 }
 
 func (e *evidenceFixture) evidenceDir() string { return filepath.Join(e.root, "remote-evidence") }
@@ -203,6 +207,21 @@ func TestEvidenceBindsOneReceiptToOneCommand(t *testing.T) {
 	}
 }
 
+func TestAPlanMismatchKeepsItsExitAndLeavesFailedEvidence(t *testing.T) {
+	for _, operation := range []string{"run", "verify"} {
+		t.Run(operation, func(t *testing.T) {
+			e := newEvidenceFixture(t, operation)
+			err := e.launch(LaunchOptions{Correlate: "id", Expect: strings.Repeat("0", 64)}, "check")
+			wantExit(t, err, planMismatchExit)
+			receipt, line := e.lastLines()
+			if receipt.State != "failed" || receipt.Started != nil || line.State != "failed" {
+				t.Fatalf("receipt = %+v, line = %+v", receipt, line)
+			}
+			wantExit(t, e.d.CheckEvidence(line.Handle, operation, *line.PlanID, []string{"check"}), 1, `"failed"`)
+		})
+	}
+}
+
 func TestVerifyEvidenceCoversTheProjectCommand(t *testing.T) {
 	e := newEvidenceFixture(t, "verify")
 	if err := e.launch(LaunchOptions{Correlate: "default"}); err != nil {
@@ -280,17 +299,68 @@ func TestOnlyAPassedReceiptIsPassingEvidence(t *testing.T) {
 }
 
 func TestEvidenceWriteFailures(t *testing.T) {
-	t.Run("the first write refuses the launch", func(t *testing.T) {
+	for _, operation := range []string{"run", "verify"} {
+		for _, pool := range []bool{false, true} {
+			for _, expected := range []bool{false, true} {
+				t.Run(fmt.Sprintf("the first write refuses the launch/%s pool=%v expected=%v", operation, pool, expected), func(t *testing.T) {
+					e := newEvidenceFixture(t, operation)
+					options := LaunchOptions{Correlate: "id"}
+					if expected {
+						if err := e.launch(options, "check"); err != nil {
+							t.Fatalf("launch: %v\n%s", err, e.errOut.String())
+						}
+						_, line := e.lastLines()
+						options.Expect = *line.PlanID
+						if err := os.RemoveAll(e.evidenceDir()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					// Count every remote call, the fixture's own image answer included.
+					calls := 0
+					execute := e.d.Exec
+					e.d.Exec = func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, syscall.Signal, error) {
+						calls++
+						return execute(ctx, argv, stdin, stdout, stderr)
+					}
+					if pool {
+						e.cfg.Default, e.hostName = "", ""
+						e.cfg.Pool = &config.UserRemotePool{Hosts: []string{e.host.Name}}
+						if len(e.cfg.PoolHosts(e.hostName, e.checkout)) != 1 {
+							t.Fatal("the launch does not use the pool")
+						}
+					}
+					e.errOut.Reset()
+					if err := os.WriteFile(e.evidenceDir(), []byte("in the way"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					wantExit(t, e.launch(options, "check"), 1, "nothing was launched", "--correlate")
+					if calls != 0 {
+						t.Fatalf("a launch without evidence made %d remote calls", calls)
+					}
+					if strings.Contains(e.errOut.String(), correlationSchema) {
+						t.Fatalf("a refused launch printed a correlation line: %s", e.errOut.String())
+					}
+				})
+			}
+		}
+	}
+	t.Run("a linked directory is refused and left alone", func(t *testing.T) {
 		e := newEvidenceFixture(t, "run")
-		if err := os.WriteFile(e.evidenceDir(), []byte("in the way"), 0o600); err != nil {
+		elsewhere := t.TempDir()
+		kept := filepath.Join(elsewhere, strings.Repeat("a", 32)+".json")
+		old := time.Now().Add(-2 * evidenceMaxAge)
+		if err := errors.Join(os.WriteFile(kept, nil, 0o600), os.Chtimes(kept, old, old),
+			os.Chmod(elsewhere, 0o755), os.Symlink(elsewhere, e.evidenceDir())); err != nil {
 			t.Fatal(err)
 		}
-		wantExit(t, e.launch(LaunchOptions{Correlate: "id"}, "check"), 1, "nothing was launched", "--correlate")
-		if len(e.exec.calls) != 0 {
-			t.Fatalf("a launch without evidence reached the host: %v", e.exec.calls)
+		wantExit(t, e.launch(LaunchOptions{Correlate: "id"}, "check"), 1, "nothing was launched", "move it away")
+		wantExit(t, e.d.CheckEvidence(strings.Repeat("a", 32), "run", strings.Repeat("a", 64), nil), 1, "move it away")
+		info, err := os.Stat(elsewhere)
+		if err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("the link's target changed: %v, %v", info, err)
 		}
-		if strings.Contains(e.errOut.String(), correlationSchema) {
-			t.Fatalf("a refused launch printed a correlation line: %s", e.errOut.String())
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("a file behind the link was deleted: %v", err)
 		}
 	})
 	t.Run("a failed update stays unknown and keeps the exit", func(t *testing.T) {
@@ -346,6 +416,37 @@ func TestInvalidEvidenceRecordIsRefused(t *testing.T) {
 	wantExit(t, d.CheckEvidence(handle, "run", strings.Repeat("a", 64), nil), 1, "is not valid")
 }
 
+func TestPassedEvidenceNeedsAStartedCommandThatExitedZero(t *testing.T) {
+	d := newRunFixture(t).deps()
+	handle, plan := strings.Repeat("a", 32), strings.Repeat("a", 64)
+	now, zero, seven := time.Now(), 0, 7
+	for _, tc := range []struct {
+		name    string
+		exit    *int
+		started *time.Time
+		ok      bool
+	}{
+		{"clean", &zero, &now, true},
+		{"failed command", &seven, &now, false},
+		{"no exit", nil, &now, false},
+		{"never started", &zero, nil, false},
+	} {
+		record := evidenceRecord{Schema: evidenceSchema, Handle: handle, Operation: "run", PlanID: &plan,
+			Command: commandIdentity("run", []string{"check"}), State: "passed", Exit: tc.exit, Started: tc.started}
+		if err := d.writeEvidence(record); err != nil {
+			t.Fatal(err)
+		}
+		err := d.CheckEvidence(handle, "run", plan, []string{"check"})
+		if tc.ok {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		wantExit(t, err, 1, "is not valid")
+	}
+}
+
 func TestOldEvidenceIsDeletedByTheNextRecord(t *testing.T) {
 	f := newRunFixture(t)
 	d := f.deps()
@@ -363,7 +464,20 @@ func TestOldEvidenceIsDeletedByTheNextRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	stamp := time.Now().Add(-evidenceMaxAge - time.Hour)
+	other, leftover := filepath.Join(f.root, "remote-evidence", "notes.json"), filepath.Join(f.root, "remote-evidence", ".dot-write-1")
+	for _, name := range []string{other, leftover} {
+		if err := errors.Join(os.WriteFile(name, nil, 0o600), os.Chtimes(name, stamp, stamp)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	write()
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("a file dot did not write was deleted: %v", err)
+	}
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an old temporary file was kept: %v", err)
+	}
 	if _, err := d.readEvidence(old); err == nil {
 		t.Error("a record older than the limit was kept")
 	}

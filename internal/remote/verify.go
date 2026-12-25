@@ -519,6 +519,16 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 	if err != nil {
 		return err
 	}
+	command := opts.Command
+	if len(command) == 0 && project.Verify != "" {
+		command = []string{project.Verify}
+	}
+	// Resolving a plan below already asks the host, so the record comes first.
+	if !opts.DryRun {
+		if err := attempt.correlate(d, opts.Launch.Correlate, command); err != nil {
+			return err
+		}
+	}
 	var candidate poolCandidate
 	var bare string
 	var base baseRef
@@ -564,12 +574,8 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 			return err
 		}
 	}
-	command := opts.Command
 	if len(command) == 0 {
-		if project.Verify == "" {
-			return fmt.Errorf("no verify command for %s: pass -- COMMAND, or set remote.projects.<path>.verify", checkout)
-		}
-		command = []string{project.Verify}
+		return fmt.Errorf("no verify command for %s: pass -- COMMAND, or set remote.projects.<path>.verify", checkout)
 	}
 	// A dry run previews without taking any leases. A plain execution
 	// still takes its leases before resolving the Git base.
@@ -607,10 +613,6 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 		_, _ = fmt.Fprintf(d.out(), "  %s\n", strings.Join(SSHArgv(h.SSH, VerifyCommand(h, container, bare, ref, base, command)), " "))
 		return nil
 	}
-	if err := attempt.correlate(d, opts.Launch.Correlate, command); err != nil {
-		return err
-	}
-
 	admissionOptions := admitOptions{
 		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc, IgnoreFrom: opts.IgnoreFrom,
 		Busy: func(holder *admission.Lease) string { return pathBusyReason(checkout, holder) }, Timing: timing,

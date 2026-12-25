@@ -93,7 +93,8 @@ func commandIdentity(operation string, command []string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-// evidenceRoot sits beside the admission state root, like sentRoot.
+// evidenceRoot sits beside the admission state root, like sentRoot. Records are
+// written and deleted in it, so a link to another directory is refused.
 func (d Deps) evidenceRoot() (string, error) {
 	if d.StoreErr != nil {
 		return "", d.StoreErr
@@ -101,7 +102,11 @@ func (d Deps) evidenceRoot() (string, error) {
 	if d.Store == nil || d.Store.Root == "" {
 		return "", errors.New("no state directory to keep it in")
 	}
-	return filepath.Join(filepath.Dir(d.Store.Root), "remote-evidence"), nil
+	root := filepath.Join(filepath.Dir(d.Store.Root), "remote-evidence")
+	if info, err := os.Lstat(root); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("%s is a link or a file, not a directory: move it away", root)
+	}
+	return root, nil
 }
 
 func (d Deps) writeEvidence(record evidenceRecord) error {
@@ -137,12 +142,15 @@ func (d Deps) readEvidence(handle string) (evidenceRecord, error) {
 		return evidenceRecord{}, fmt.Errorf("reading remote evidence: %w", err)
 	}
 	name := filepath.Join(root, handle+".json")
+	unreadable := func(err error) error {
+		return fmt.Errorf("reading remote evidence: %w; check that you own %s and can read the files in it", err, root)
+	}
 	info, err := os.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return evidenceRecord{}, unknown
 	}
 	if err != nil {
-		return evidenceRecord{}, fmt.Errorf("reading remote evidence: %w", err)
+		return evidenceRecord{}, unreadable(err)
 	}
 	invalid := fmt.Errorf("the remote evidence record %s is not valid: run the command again with --correlate", name)
 	if !info.Mode().IsRegular() || info.Size() > maxEvidenceSize {
@@ -150,17 +158,21 @@ func (d Deps) readEvidence(handle string) (evidenceRecord, error) {
 	}
 	data, err := os.ReadFile(name)
 	if err != nil {
-		return evidenceRecord{}, fmt.Errorf("reading remote evidence: %w", err)
+		return evidenceRecord{}, unreadable(err)
 	}
 	var record evidenceRecord
 	if json.Unmarshal(data, &record) != nil || record.Schema != evidenceSchema || record.Handle != handle {
 		return evidenceRecord{}, invalid
 	}
+	// The receipt says passed only for a started command that exited 0.
+	if record.State == "passed" && (record.Started == nil || record.Exit == nil || *record.Exit != 0) {
+		return evidenceRecord{}, invalid
+	}
 	return record, nil
 }
 
-// pruneEvidence deletes records older than evidenceMaxAge. The directory holds
-// nothing but records and the temporary files of interrupted writes.
+// pruneEvidence deletes records older than evidenceMaxAge, and the temporary
+// files WriteFileAtomic left behind when it was interrupted.
 func (d Deps) pruneEvidence() error {
 	root, err := d.evidenceRoot()
 	if err != nil {
@@ -172,6 +184,10 @@ func (d Deps) pruneEvidence() error {
 	}
 	var failed error
 	for _, entry := range entries {
+		handle, isRecord := strings.CutSuffix(entry.Name(), ".json")
+		if !(isRecord && handlePattern.MatchString(handle)) && !strings.HasPrefix(entry.Name(), ".dot-write-") {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() || d.now().Sub(info.ModTime()) <= evidenceMaxAge {
 			continue
@@ -183,8 +199,8 @@ func (d Deps) pruneEvidence() error {
 	return failed
 }
 
-// correlate writes the pending record. It runs before admission, so a launch
-// that could not keep its evidence never reaches the host.
+// correlate writes the pending record. It runs before anything asks the host,
+// so a launch that could not keep its evidence never reaches it.
 func (a *launchAttempt) correlate(d Deps, id string, command []string) error {
 	if a == nil || id == "" {
 		return nil
@@ -203,7 +219,7 @@ func (a *launchAttempt) correlate(d Deps, id string, command []string) error {
 		return fmt.Errorf("could not write the remote evidence record, so nothing was launched: %w; fix the state directory or drop --correlate", err)
 	}
 	if err := d.pruneEvidence(); err != nil {
-		ui.WriteWarning(d.errOut(), fmt.Sprintf("remote: could not delete old evidence records: %v", err))
+		ui.WriteWarning(d.errOut(), fmt.Sprintf("remote: could not delete old evidence records: %v; check that you own the directory and can write to it", err))
 	}
 	a.evidence = record
 	return nil
