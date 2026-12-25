@@ -239,9 +239,12 @@ func TestServedCodes(t *testing.T) {
 		"cached, zero":       {text(reply("served-a", `,"usage":{"prompt_tokens_details":{"cached_tokens":0}}`)), false, "match ", "match"},
 		"cached, from other": {text(reply("other", `,"usage":{"prompt_tokens_details":{"cached_tokens":3}}`)), false, "differs served-not-accepted", "differs"},
 		"invalid":            {text(`{"model":"served-a"}`), false, "unknown invalid-reply", "unknown"},
-		"status":             {func(w http.ResponseWriter) { http.Error(w, sendKey, 503) }, false, "unknown http-503", "unknown"},
-		"redirect":           {func(w http.ResponseWriter) { w.Header().Set("Location", "/v1/other"); w.WriteHeader(307) }, false, "unknown http-307", "unknown"},
-		"connection":         {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, false, "unknown connection", "unknown"},
+		"status":             {func(w http.ResponseWriter) { http.Error(w, sendKey, http.StatusServiceUnavailable) }, false, "unknown http-503", "unknown"},
+		"redirect": {func(w http.ResponseWriter) {
+			w.Header().Set("Location", "/v1/other")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}, false, "unknown http-307", "unknown"},
+		"connection": {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, false, "unknown connection", "unknown"},
 		"header of fallback": {func(w http.ResponseWriter) {
 			w.Header().Set("X-Omniroute-Model", "served-b")
 			text(reply("served-a", ""))(w)
