@@ -6,9 +6,10 @@ Recommend a model from stored profiles for a task
 
 Filter current profiles by task, capabilities and configured routes.
 Rank by task role, fit, judgment specificity, date and profile ID.
-Without --refresh this reads local records only and does not check current health.
-With --refresh it then asks the gateways of the listed candidates for their health
-and listed models. That adds notes and never changes the recommendation or order.
+Without --refresh this reads local records only and does not check health.
+With --refresh it then asks the gateways of the listed candidates for their
+health and listed models. That adds notes and never changes the recommendation
+or order.
 A listed model may still not answer. Use dot ai models --probe to test that.
 Exit 1 if no profile qualifies or the request is refused.
 
