@@ -210,8 +210,9 @@ func (e TrialEndpoint) validate() error {
 		return errors.New("invalid trial endpoint gateway. Use a configured ai.gateways name")
 	}
 	if e.URL != "" {
-		if err := config.ValidateGatewayEndpointURL(e.URL); err != nil {
-			return err
+		// The shared check names ai.gateways, which a direct URL does not use.
+		if config.ValidateGatewayEndpointURL(e.URL) != nil {
+			return errors.New("invalid endpoint.url in the trial file. Set it to an absolute HTTP(S) URL that ends in /v1, with a valid port and without credentials, query, or fragment")
 		}
 	}
 	if e.KeyEnv != "" && !validEnvName.MatchString(e.KeyEnv) {

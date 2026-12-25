@@ -220,9 +220,13 @@ func (s Store) contains(path string) bool {
 	if err != nil {
 		return false // Then the file cannot be created either.
 	}
-	for dir := s.dir; dir != s.home && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+	// The home itself counts: it may not exist yet.
+	for dir := s.dir; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		if strings.EqualFold(name, filepath.Base(dir)) && sameDir(parent, filepath.Dir(dir)) {
 			return true
+		}
+		if dir == s.home {
+			break
 		}
 	}
 	for ; ; parent = filepath.Dir(parent) {
