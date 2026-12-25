@@ -32,6 +32,18 @@ var (
 	ErrJournal = errors.New("the serving journal is not usable. It must be a valid file (mode 0600) in an existing directory (mode 0700), both must belong to you, neither may be a link, and nothing else may change the file during a switch. Name the directory by its absolute path, without \"..\" or a slash at the end")
 )
 
+// journalError is a failure with its own next step that counts as ErrJournal.
+type journalError string
+
+func (e journalError) Error() string        { return string(e) }
+func (e journalError) Is(target error) bool { return target == ErrJournal }
+
+const (
+	// Neither has the cause in it, which could name a path.
+	errWrite journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
+	errLock  journalError = "something that is not a lock has the name serving.lock in the journal directory, and it was left as it is. Move it away or name another directory, then retry"
+)
+
 // EntryState is the state of the last switch on a host.
 type EntryState string
 
@@ -127,7 +139,13 @@ func openJournal(dir string) (*journal, error) {
 	if err := checkJournalDir(dir); err != nil {
 		return nil, err
 	}
-	// The lock helper reads the process ID. A FIFO there would never answer.
+	// The lock helper would remove an old file as an abandoned lock.
+	if lock, err := os.Lstat(filepath.Join(dir, lockDir)); err == nil && !lock.IsDir() {
+		return nil, errLock
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, ErrJournal
+	}
+	// The helper reads the process ID. A FIFO there would never answer.
 	pid, err := os.Lstat(filepath.Join(dir, lockDir, "lock.pid"))
 	if err == nil && !pid.Mode().IsRegular() {
 		return nil, ErrJournal
@@ -137,7 +155,7 @@ func openJournal(dir string) (*journal, error) {
 		return nil, ErrLocked
 	}
 	if err != nil {
-		return nil, ErrJournal
+		return nil, errWrite
 	}
 	document, file, err := readJournal(filepath.Join(dir, journalFile))
 	if err != nil {
@@ -145,6 +163,11 @@ func openJournal(dir string) (*journal, error) {
 		return nil, err
 	}
 	return &journal{dir: dir, document: document, file: file, release: release}, nil
+}
+
+// writeJournal puts the journal in place in one step. Tests replace it.
+var writeJournal = func(path string, data []byte) error {
+	return dotexec.NewRunner(false, slog.New(slog.DiscardHandler)).WriteFileAtomic(path, data, 0o600)
 }
 
 // journalOwner is who must own the directory and the file. Tests replace it.
@@ -395,9 +418,8 @@ func (j *journal) save(e Entry) error {
 			return ErrJournal
 		}
 	}
-	runner := dotexec.NewRunner(false, slog.New(slog.DiscardHandler))
-	if err := runner.WriteFileAtomic(path, data, 0o600); err != nil {
-		return ErrJournal
+	if err := writeJournal(path, data); err != nil {
+		return errWrite
 	}
 	j.document, j.file = next, data
 	return nil

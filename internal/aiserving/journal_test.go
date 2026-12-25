@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aiserving"
 	"github.com/STAIxBWLB/dotfiles/internal/aiserving/servingtest"
@@ -316,6 +317,77 @@ func (f *fixture) refusesJournal(t *testing.T) {
 	if !errors.Is(err, aiserving.ErrJournal) || !errors.Is(recoverErr, aiserving.ErrJournal) || len(f.Received()) != 0 {
 		t.Errorf("switch: %v, recover: %v, changes %q", err, recoverErr, f.changes())
 	}
+}
+
+// What is not a lock stays, however old it is.
+func TestUnrelatedFileInThePlaceOfTheLock(t *testing.T) {
+	t.Parallel()
+	for name, put := range map[string]func(dir, path string) error{
+		"file": func(_, path string) error { return os.WriteFile(path, []byte("mine"), 0600) },
+		"link": func(dir, path string) error {
+			other := filepath.Join(filepath.Dir(dir), "other")
+			return errors.Join(os.Mkdir(other, 0700), os.WriteFile(filepath.Join(other, "note"), []byte("mine"), 0600), os.Symlink(other, path))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, side, true)
+			path := filepath.Join(f.rt.Dir, "serving.lock")
+			if err := put(f.rt.Dir, path); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-48 * time.Hour)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.refusesJournal(t)
+			if _, err := f.recover(); err == nil || !strings.Contains(err.Error(), "serving.lock") || strings.Contains(err.Error(), f.rt.Dir) {
+				t.Errorf("error = %v", err)
+			}
+			if after, err := os.Lstat(path); err != nil || !os.SameFile(before, after) {
+				t.Errorf("the entry was replaced: %v", err)
+			}
+			if name == "link" {
+				path = filepath.Join(path, "note")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "mine" {
+				t.Errorf("content = %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// A write that fails for want of space says so, without the path. The hook is
+// shared, so this test does not run beside others.
+func TestFailedJournalWriteNamesItsNextStep(t *testing.T) {
+	f := setup(t, side, true)
+	cause := &fs.PathError{Op: "write", Path: f.rt.Dir, Err: syscall.ENOSPC}
+	check := func(err error) {
+		t.Helper()
+		if !errors.Is(err, aiserving.ErrJournal) || !strings.Contains(err.Error(), "free space") || strings.Contains(err.Error(), f.rt.Dir) || strings.Contains(err.Error(), "mode 0600") {
+			t.Errorf("error = %v", err)
+		}
+	}
+	reset := aiserving.FailJournalWrites(cause)
+	defer func() { reset() }()
+	_, err := f.do(t.Context())
+	if check(err); len(f.Received()) != 0 || f.journal(t) != "" {
+		t.Errorf("changes = %q", f.changes())
+	}
+	reset()
+	f.change.Run = func(context.Context) error { reset = aiserving.FailJournalWrites(cause); return nil }
+	result, err := f.do(t.Context())
+	if check(err); result.State != aiserving.StateRecoveryRequired {
+		t.Errorf("result = %+v", result)
+	}
+	reset()
+	if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+		t.Errorf("recover = %+v, %v", result, err)
+	}
+	f.asBefore(t)
 }
 
 func TestJournalThatCannotBeWritten(t *testing.T) {

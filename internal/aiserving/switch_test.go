@@ -294,6 +294,8 @@ func TestRefusalsReceiveNoChange(t *testing.T) {
 		"launch memory?":       {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Memory = nil })},
 		"memory on device?":    {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Memory["gpu-0"] = noInt })},
 		"old available?":       {aiserving.ReasonUnknown, replaces, onLaunch("old", func(l *aiserving.LaunchState) { l.Available = noBool })},
+		"other live revision":  {aiserving.ReasonLaunch, replaces, onService("chat", func(s *service) { s.Revision = known("rev-other") })},
+		"live revision?":       {aiserving.ReasonUnknown, replaces, onService("chat", func(s *service) { s.Revision = noText })},
 		"old revision?":        {aiserving.ReasonUnknown, replaces, onLaunch("old", func(l *aiserving.LaunchState) { l.Revision = noText })},
 		"free memory?":         {aiserving.ReasonUnknown, all, onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = noInt })},
 		"device allowed?":      {aiserving.ReasonUnknown, all, onDevice(func(d *aiserving.DeviceState) { d.Allowed = noBool })},
@@ -653,6 +655,17 @@ func TestEachReadingFails(t *testing.T) {
 	})
 }
 
+// watchedClock reports each time limit that is made.
+type watchedClock struct {
+	aiserving.Clock
+	limit func(time.Duration)
+}
+
+func (c watchedClock) Limit(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.limit(d)
+	return c.Clock.Limit(ctx, d)
+}
+
 func TestCancelAtEachPoint(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, mode string, keep bool) {
@@ -660,37 +673,23 @@ func TestCancelAtEachPoint(t *testing.T) {
 			for at := 1; ; at++ {
 				f := setup(t, mode, keep)
 				ctx, cancel := context.WithCancel(t.Context())
-				var returned atomic.Bool
-				run := f.change.Run
-				f.change.Run = func(ctx context.Context) error {
-					defer returned.Store(true)
-					return run(ctx)
-				}
+				// The restore has a time limit of its own, which nothing else has.
+				restoring := false
+				f.rt.Clock = watchedClock{f.rt.Clock, func(d time.Duration) { restoring = restoring || d == timing.Restore }}
 				// late: the cancellation comes after the last journal write of a
 				// kept switch, or while the state from before is restored anyway.
-				// Only then may the switch end without an error.
-				count, readings, hit, late := 0, 0, false, false
+				// Only then the switch ends without an error.
+				count, hit, late := 0, false, false
 				point := func() {
 					if count++; count == at {
 						hit = true
-						if keep {
-							late = strings.Contains(f.journal(t), `"state": "kept"`)
-						} else {
-							// One reading after the function still belongs to the watch.
-							late = returned.Load() && (where != "reading" || readings > 1)
-						}
+						late = restoring || strings.Contains(f.journal(t), `"state": "kept"`)
 						cancel()
 					}
 				}
 				switch where {
 				case "reading":
-					f.OnInspect = func(int, *host) error {
-						if returned.Load() {
-							readings++
-						}
-						point()
-						return nil
-					}
+					f.OnInspect = func(int, *host) error { point(); return nil }
 				case "journal":
 					f.rt = aiserving.OnSave(f.rt, point)
 				case "change":
@@ -706,8 +705,8 @@ func TestCancelAtEachPoint(t *testing.T) {
 					if result.State == aiserving.StateRecoveryRequired || err != nil && !errors.Is(err, context.Canceled) {
 						t.Errorf("result = %+v, %v", result, err)
 					}
-					if !late && (!errors.Is(err, context.Canceled) || result.State == aiserving.StateKept) {
-						t.Errorf("the cancellation was ignored: %+v, %v", result, err)
+					if late != (err == nil) || !late && result.State == aiserving.StateKept {
+						t.Errorf("late = %v, but %+v, %v", late, result, err)
 					}
 					f.settle(t, result, err)
 				})
@@ -1634,6 +1633,109 @@ func TestHarmOfTheStartKeepsTheFunctionFromRunning(t *testing.T) {
 	}
 }
 
+// spoilOld are the readings after which a restore could not bring the old
+// instance back.
+var spoilOld = map[string]func(*host){
+	"no launch":           func(h *host) { delete(h.Launches, "old") },
+	"not available":       onLaunch("old", func(l *aiserving.LaunchState) { l.Available = known(false) }),
+	"available?":          onLaunch("old", func(l *aiserving.LaunchState) { l.Available = aiserving.Value[bool]{} }),
+	"revision?":           onLaunch("old", func(l *aiserving.LaunchState) { l.Revision = aiserving.Value[string]{} }),
+	"live revision?":      onService("chat", func(s *service) { s.Revision = aiserving.Value[string]{} }),
+	"other live revision": onService("chat", func(s *service) { s.Revision = known("rev-other") }),
+}
+
+// One bad reading at any point: the change that follows it is never one that
+// takes the old instance down or starts the old launch.
+func TestNoReadingWithoutTheOldLaunchAllowsAChange(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range spoilOld {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, mode string, keep bool) {
+				if mode == fresh {
+					return
+				}
+				for at := 1; ; at++ {
+					f := setup(t, mode, keep)
+					readings, bad, hit := 0, false, false
+					f.OnInspect = func(_ int, h *host) error {
+						readings++
+						if bad = readings == at; bad {
+							hit = true
+							spoil(h)
+						}
+						return nil
+					}
+					f.Before = func(_ int, r servingtest.Received) {
+						retires := r.Target == "old-1" && (r.Kind == aiserving.KindStop || r.Policy == aiserving.RestartNo)
+						starts := r.Target == "old" && !strings.Contains(name, "live")
+						if bad && (retires || starts) {
+							t.Errorf("reading %d allowed %s", at, r)
+						}
+					}
+					result, err := f.do(t.Context())
+					if !hit {
+						break
+					}
+					f.Before, f.OnInspect = nil, nil
+					if result.State == "" { // Refused in step 2.
+						if err == nil || len(f.Received()) != 0 {
+							t.Errorf("reading %d: %v, changes %q", at, err, f.changes())
+						}
+						continue
+					}
+					if !result.State.Settled() {
+						if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+							t.Errorf("reading %d: recover = %+v, %v", at, result, err)
+						}
+					}
+					if result.State == aiserving.StateKept {
+						f.kept(t)
+					} else {
+						f.asBefore(t)
+					}
+				}
+			})
+		})
+	}
+}
+
+// The process ended after the stop of the old instance, and the runtime cannot
+// say whether the old launch can be started.
+func TestRecoverStartsOnlyAnAvailableLaunch(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range spoilOld {
+		if strings.Contains(name, "live") {
+			continue // Nothing runs any more.
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, exclusive, true)
+			f.After = func(_ int, r servingtest.Received) {
+				if r.Kind == aiserving.KindStop {
+					panic(errDied)
+				}
+			}
+			if !dies(func() { _, _ = f.do(t.Context()) }) {
+				t.Fatal("the switch did not end")
+			}
+			f.After = nil
+			f.OnInspect = func(_ int, h *host) error { spoil(h); return nil }
+			sent := f.changes()
+			for range 2 {
+				result, err := f.recover()
+				step, ok := errors.AsType[*aiserving.StepError](err)
+				if !ok || step.Step != aiserving.StepStartOld || result.State != aiserving.StateRecoveryRequired || !slices.Equal(f.changes(), sent) {
+					t.Errorf("recover = %+v, %v, changes %q", result, err, f.changes())
+				}
+			}
+			f.OnInspect = nil
+			if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+				t.Errorf("recover = %+v, %v", result, err)
+			}
+			f.asBefore(t)
+		})
+	}
+}
+
 func TestOldLaunchThatIsGoneIsNotRestored(t *testing.T) {
 	f := setup(t, exclusive, false)
 	available := func(v bool) func(*host) {
@@ -1763,9 +1865,10 @@ func TestAddressesAndCredentialsAreNoNames(t *testing.T) {
 
 func TestRefusalNamesFieldAndNextStep(t *testing.T) {
 	for want, edit := range map[string]func(*host){
-		"unknown: queued requests of chat. ":  onService("chat", func(s *service) { s.Queued = aiserving.Value[int64]{} }),
-		"unknown: restart policy of chat. ":   onService("chat", func(s *service) { s.Restart = aiserving.Value[string]{} }),
-		"memory: free memory of gpu-0. Free ": onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](1) }),
+		"unknown: queued requests of chat. ":                           onService("chat", func(s *service) { s.Queued = aiserving.Value[int64]{} }),
+		"unknown: restart policy of chat. ":                            onService("chat", func(s *service) { s.Restart = aiserving.Value[string]{} }),
+		"launch: revision of chat. The service runs another revision ": onService("chat", func(s *service) { s.Revision = known("x") }),
+		"memory: free memory of gpu-0. Free ":                          onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](1) }),
 	} {
 		_, err := setup(t, exclusive, true, edit).do(t.Context())
 		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), " retry") && !strings.Contains(err.Error(), "choose") {

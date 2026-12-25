@@ -24,3 +24,11 @@ func SetJournalOwner(uid int) func() {
 	journalOwner = func() int { return uid }
 	return func() { journalOwner = old }
 }
+
+// FailJournalWrites makes each write of the journal fail with err, until the
+// returned function is called.
+func FailJournalWrites(err error) func() {
+	old := writeJournal
+	writeJournal = func(string, []byte) error { return err }
+	return func() { writeJournal = old }
+}

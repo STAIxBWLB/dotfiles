@@ -101,6 +101,10 @@ func (s *session) putBack(ctx context.Context) error {
 	generation := running.Generation.v
 	if e.Before.State == Running {
 		if whose != ownerOld {
+			// The last reading, also when nothing had to be stopped.
+			if err := startable(h, e.Before.Launch); err != nil {
+				return &StepError{StepStartOld, err}
+			}
 			op, err := s.changeWithin(ctx, s.timing.Healthy, StepStartOld, Operation{Kind: KindStart, Service: e.Service, Launch: e.Before.Launch})
 			if err != nil {
 				return err

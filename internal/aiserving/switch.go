@@ -234,7 +234,7 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	}
 	// 4. An exclusive switch stops the old instance first.
 	if was.State == Running && !beside {
-		if err := s.retire(ctx, nil); err != nil {
+		if err := s.retire(ctx, func(HostState) error { return nil }); err != nil {
 			return err
 		}
 	}
@@ -320,23 +320,27 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	return nil
 }
 
-// retire takes the old instance down: restart policy "no", idle, stop. check
-// must hold for the readings that allow the change of the policy and the stop.
-// It may be nil.
-func (s *session) retire(ctx context.Context, check func(HostState) error) error {
+// retire takes the old instance down: restart policy "no", idle, stop. For the
+// readings that allow the change of the policy and the stop, a restore must be
+// able to bring the instance back, and also must hold.
+func (s *session) retire(ctx context.Context, also func(HostState) error) error {
 	was, name := s.entry.Before, s.entry.Service
+	check := func(h HostState) error {
+		if err := replaceable(h, name, was.Launch); err != nil {
+			return err
+		}
+		return also(h)
+	}
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Idle)
 	defer cancel()
 	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo, check); err != nil {
 		return err
 	}
 	err := s.poll(ctx, limited, StepIdle, func(h HostState) (bool, error) {
-		if check != nil {
-			if err := check(h); err != nil {
-				return false, err
-			}
-		}
 		if err := same(h, name, was.Generation); err != nil {
+			return false, err
+		}
+		if err := check(h); err != nil {
 			return false, err
 		}
 		return isIdle(h.Services[name], name)

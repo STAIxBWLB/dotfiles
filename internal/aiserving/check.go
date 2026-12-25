@@ -27,6 +27,8 @@ type Refusal struct {
 	Subject, Field string
 }
 
+const fieldRevision = "revision"
+
 var nextStep = map[Reason]string{
 	ReasonChanged:   "Inspect the host and start again from its current state",
 	ReasonLaunch:    "Make the launch available on the host and retry",
@@ -39,7 +41,11 @@ var nextStep = map[Reason]string{
 }
 
 func (r *Refusal) Error() string {
-	return fmt.Sprintf("%s: %s of %s. %s", r.Reason, r.Field, r.Subject, nextStep[r.Reason])
+	next := nextStep[r.Reason]
+	if r.Reason == ReasonLaunch && r.Field == fieldRevision {
+		next = "The service runs another revision than its launch starts. Give it a launch of the revision that runs and retry"
+	}
+	return fmt.Sprintf("%s: %s of %s. %s", r.Reason, r.Field, r.Subject, next)
 }
 
 // must compares a value with the wanted one. A value that was not read is a
@@ -126,16 +132,8 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 		others = append(others, n)
 	}
 	if running {
-		// The restore needs the old launch and the revision to probe for.
-		old, ok := h.Launches[was.Launch]
-		if !ok {
-			return none, nil, &Refusal{ReasonLaunch, was.Launch, "availability"}
-		}
-		if err := must(old.Available, true, ReasonLaunch, was.Launch, "availability"); err != nil {
+		if err := replaceable(h, c.Service, was.Launch); err != nil {
 			return none, nil, err
-		}
-		if _, ok := text(old.Revision); !ok {
-			return none, nil, &Refusal{ReasonUnknown, was.Launch, "revision"}
 		}
 	}
 	if err := checkStart(h, c, was, others); err != nil {
@@ -156,6 +154,33 @@ func checkBefore(h HostState, c Change) (Instance, []Neighbor, error) {
 		}
 	}
 	return was, others, nil
+}
+
+// startable reports whether a launch can be started and its revision is known,
+// which the probe afterwards needs. Every start goes by the last reading before
+// it.
+func startable(h HostState, launch string) error {
+	l, ok := h.Launches[launch]
+	if !ok {
+		return &Refusal{ReasonLaunch, launch, "availability"}
+	}
+	if err := must(l.Available, true, ReasonLaunch, launch, "availability"); err != nil {
+		return err
+	}
+	if _, ok := text(l.Revision); !ok {
+		return &Refusal{ReasonUnknown, launch, fieldRevision}
+	}
+	return nil
+}
+
+// replaceable reports whether a restore could bring back what a service runs:
+// its launch can be started and has the revision that runs. The old instance is
+// taken down only by a reading for which this holds.
+func replaceable(h HostState, service, launch string) error {
+	if err := startable(h, launch); err != nil {
+		return err
+	}
+	return must(h.Services[service].Revision, h.Launches[launch].Revision.v, ReasonLaunch, service, fieldRevision)
 }
 
 func isIdle(s ServiceState, name string) (bool, error) {
@@ -212,16 +237,10 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 			return &Refusal{ReasonChanged, c.Second, "state"}
 		}
 	}
-	launch, ok := h.Launches[c.Launch]
-	if !ok {
-		return &Refusal{ReasonLaunch, c.Launch, "availability"}
-	}
-	if err := must(launch.Available, true, ReasonLaunch, c.Launch, "availability"); err != nil {
+	if err := startable(h, c.Launch); err != nil {
 		return err
 	}
-	if _, ok := text(launch.Revision); !ok {
-		return &Refusal{ReasonUnknown, c.Launch, "revision"}
-	}
+	launch := h.Launches[c.Launch]
 	if _, ok := port(launch.Port); !ok {
 		return &Refusal{ReasonUnknown, c.Launch, "port"}
 	}
@@ -246,6 +265,7 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 				return &Refusal{ReasonUnknown, c.Service, "memory"}
 			}
 			if v, holds := old.Memory[name]; holds {
+				var ok bool
 				if held, ok = amount(v); !ok {
 					return &Refusal{ReasonUnknown, name, "memory of the service"}
 				}
