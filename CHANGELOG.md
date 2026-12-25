@@ -19,6 +19,7 @@ You can now run small test trials against a model endpoint with `dot ai eval run
 
 - With OmniRoute 3.8.55, `dot ai gateway doctor` skips combo steps that are hidden for chat and checks the first one that is left. It exits 1 when a combo has no steps, or only hidden ones, and no route for another kind of request. (#752)
 - With OmniRoute 3.8.55, `dot ai gateway doctor` checks a combo step that is limited to certain connections against those connections only. It reports a problem when none of them exists or works, even if another connection of the same provider is healthy. (#768)
+- With OmniRoute 3.8.55, `dot ai gateway doctor` follows the fallback order of a combo with composite tiers and checks the step that runs first. It does this only when the tiers cover every step exactly once; other tier setups are still reported as undetermined. (#772)
 
 ### Fixed
 

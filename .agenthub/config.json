@@ -30,6 +30,7 @@
   "local": { "deny": [], "bash_network": false, "max_steps": 30, "read_allow": [] },
   "approvals": { "timeout_s": 120 },
   "tasks": { "release_after_min": 30 },
+  "release": { "version": "release-notes", "notesPath": "docs/releases/v{version}.md", "docs": "none" },
   "checks": { "timeout_s": 600 },
   "snapshots": { "enabled": true, "keep": 20 },
   "review": { "adaptive": false, "min_reviews": 5 },
