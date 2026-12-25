@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
@@ -30,7 +31,8 @@ type sendFixture struct {
 	Store
 	t        *testing.T
 	file     deployment
-	requests []string // gateway and requested model of each POST
+	mu       sync.Mutex
+	requests []string // gateway and requested model of each POST, under mu
 	// answer gives the reply to one POST. The default is the asked model, and
 	// the primary for the combo.
 	answer func(w http.ResponseWriter, gateway, model string)
@@ -161,8 +163,18 @@ func (f *sendFixture) post(w http.ResponseWriter, r *http.Request, gateway strin
 	if got := r.Header.Get("Authorization"); got != "Bearer "+sendKey {
 		f.t.Errorf("authorization = %q", got)
 	}
+	f.mu.Lock()
 	f.requests = append(f.requests, gateway+" "+body.Model)
+	f.mu.Unlock()
 	f.answer(w, gateway, body.Model)
+}
+
+// sent returns the requests so far. A handler that drops its connection gives
+// the client no order to rely on.
+func (f *sendFixture) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
 }
 
 func (f *sendFixture) adopt(opts Options) (Report, error) {
@@ -199,14 +211,14 @@ func TestSendAdoptsWhenThePrimaryAnswers(t *testing.T) {
 	f := newSendFixture(t)
 	var announced []string
 	r, err := f.adopt(Options{Send: true, Announce: func(names []string) {
-		if len(f.requests) != 0 {
+		if len(f.sent()) != 0 {
 			t.Error("a request was sent before the announcement")
 		}
 		announced = names
 	}})
 	want := []string{"east fast", "west fast", "east east/a", "east east/b", "west west/a", "west west/b"}
-	if err != nil || r.Outcome != "adopted" || r.Receipt.Requests != "sent" || !slices.Equal(f.requests, want) || !slices.Equal(announced, want) {
-		t.Fatalf("report = %+v, %v, sent %q, announced %q", r, err, f.requests, announced)
+	if err != nil || r.Outcome != "adopted" || r.Receipt.Requests != "sent" || !slices.Equal(f.sent(), want) || !slices.Equal(announced, want) {
+		t.Fatalf("report = %+v, %v, sent %q, announced %q", r, err, f.sent(), announced)
 	}
 	for name, got := range served(r) {
 		if got != "match " {
@@ -277,12 +289,11 @@ func TestServedCodes(t *testing.T) {
 					t.Errorf("%s = %s", name, code)
 				}
 			}
-			if len(f.requests) != 6 {
-				t.Errorf("sent %q", f.requests)
+			if len(f.sent()) != 6 {
+				t.Errorf("sent %q", f.sent())
 			}
 			f.private(r)
 			// An observation stores every code, and the store accepts it again.
-			f.requests = nil
 			if r, err = f.adopt(Options{Send: true, Observe: true}); err != nil || r.Outcome != "observed" {
 				t.Fatalf("observation = %+v, %v", r, err)
 			}
@@ -299,8 +310,8 @@ func TestNothingIsSentWhenConfigurationDiffers(t *testing.T) {
 	f.targets = []string{"b", "a"}
 	announced := false
 	r, err := f.adopt(Options{Send: true, Announce: func([]string) { announced = true }})
-	if err != nil || r.Outcome != "not-adopted" || r.Receipt.Requests != "not-sent" || len(served(r)) != 0 || len(f.requests) != 0 || announced {
-		t.Fatalf("report = %+v, %v, sent %q", r, err, f.requests)
+	if err != nil || r.Outcome != "not-adopted" || r.Receipt.Requests != "not-sent" || len(served(r)) != 0 || len(f.sent()) != 0 || announced {
+		t.Fatalf("report = %+v, %v, sent %q", r, err, f.sent())
 	}
 }
 
@@ -327,21 +338,21 @@ func TestSendRefusesBeforeTheFirstRequest(t *testing.T) {
 			t.Setenv("LAB_KEY", tc.env)
 			tc.edit(&f.file)
 			r, err := f.adopt(Options{Send: true, Announce: func([]string) { t.Error("announced") }})
-			if err == nil || r.Outcome != "refused" || !strings.Contains(r.Reason, tc.want) || len(f.requests) != 0 {
-				t.Errorf("report = %+v, %v, sent %q", r, err, f.requests)
+			if err == nil || r.Outcome != "refused" || !strings.Contains(r.Reason, tc.want) || len(f.sent()) != 0 {
+				t.Errorf("report = %+v, %v, sent %q", r, err, f.sent())
 			}
 			if strings.Contains(r.Reason, "pasted-key") || tc.env != "" && strings.Contains(r.Reason, tc.env) {
 				t.Errorf("reason = %q", r.Reason)
 			}
 			// The same file is fine for a call that does not send.
-			if r, err := f.adopt(Options{}); err != nil || r.Outcome != "adopted" || len(f.requests) != 0 {
+			if r, err := f.adopt(Options{}); err != nil || r.Outcome != "adopted" || len(f.sent()) != 0 {
 				t.Errorf("without --send: %+v, %v", r, err)
 			}
 		})
 	}
 	t.Run("with a dry run", func(t *testing.T) {
 		f := newSendFixture(t)
-		if r, err := f.adopt(Options{Send: true, DryRun: true}); err == nil || r.Outcome != "refused" || len(f.requests) != 0 {
+		if r, err := f.adopt(Options{Send: true, DryRun: true}); err == nil || r.Outcome != "refused" || len(f.sent()) != 0 {
 			t.Errorf("report = %+v, %v", r, err)
 		}
 	})
@@ -350,7 +361,7 @@ func TestSendRefusesBeforeTheFirstRequest(t *testing.T) {
 		entry := f.Gateways.Entries["east"]
 		entry.URL = "http://gateway.invalid/v1"
 		f.Gateways.Entries["east"] = entry
-		if r, err := f.adopt(Options{Send: true}); err == nil || !strings.Contains(r.Reason, "allow_http") || len(f.requests) != 0 {
+		if r, err := f.adopt(Options{Send: true}); err == nil || !strings.Contains(r.Reason, "allow_http") || len(f.sent()) != 0 {
 			t.Errorf("report = %+v, %v", r, err)
 		}
 	})
@@ -361,15 +372,15 @@ func TestInterruptedSendStoresNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	usual := f.answer
 	f.answer = func(w http.ResponseWriter, gateway, model string) {
-		if len(f.requests) == 2 {
+		if len(f.sent()) == 2 {
 			cancel()
 			panic(http.ErrAbortHandler)
 		}
 		usual(w, gateway, model)
 	}
 	r, err := f.Adopt(ctx, "coding-v1", f.write("deployment", f.file), Options{Send: true, Observe: true})
-	if err == nil || r.Outcome != "refused" || r.Receipt != nil || len(f.requests) != 2 {
-		t.Errorf("report = %+v, %v, sent %q", r, err, f.requests)
+	if err == nil || r.Outcome != "refused" || r.Receipt != nil || len(f.sent()) != 2 {
+		t.Errorf("report = %+v, %v, sent %q", r, err, f.sent())
 	}
 	if rows, err := f.Adoptions(""); err != nil || len(rows) != 0 {
 		t.Errorf("receipts = %+v, %v", rows, err)

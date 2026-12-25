@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -49,15 +50,17 @@ func TestAskSendsOneColdRequest(t *testing.T) {
 // Ask goes by the rules of a trial for redirects, size and interruption.
 func TestAskFailures(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	hits := 0
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		switch r.URL.Path {
 		case "/redirect/chat/completions":
 			http.Redirect(w, r, "/v1/chat/completions", http.StatusTemporaryRedirect)
 		case "/large/chat/completions":
 			_, _ = io.WriteString(w, strings.Repeat(" ", maxReplyBytes+1))
 		case "/cancel/chat/completions":
+			// The server sees the end of the connection only after the body.
+			_, _ = io.Copy(io.Discard, r.Body)
 			cancel()
 			<-r.Context().Done()
 		default:
@@ -73,8 +76,8 @@ func TestAskFailures(t *testing.T) {
 	if a := Ask(ctx, Question{URL: srv.URL + "/cancel", Model: "m", Accept: []string{"m"}}); !a.Interrupted {
 		t.Errorf("answer = %+v", a)
 	}
-	if hits != 3 {
-		t.Errorf("%d requests", hits)
+	if hits.Load() != 3 {
+		t.Errorf("%d requests", hits.Load())
 	}
 }
 
