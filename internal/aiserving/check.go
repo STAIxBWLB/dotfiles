@@ -57,6 +57,9 @@ func must[T comparable](v Value[T], want T, reason Reason, subject, field string
 // amount returns a count of bytes or requests. A negative one is no reading.
 func amount(v Value[int64]) (int64, bool) { return v.v, v.known && v.v >= 0 }
 
+// port returns a port number, or 0 for none. One out of range is no reading.
+func port(v Value[int]) (int, bool) { return v.v, v.known && v.v >= 0 && v.v <= 65535 }
+
 // text returns an ID. An empty one is no reading.
 func text(v Value[string]) (string, bool) { return v.v, v.known && v.v != "" }
 
@@ -219,7 +222,7 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 	if _, ok := text(launch.Revision); !ok {
 		return &Refusal{ReasonUnknown, c.Launch, "revision"}
 	}
-	if !launch.Port.known {
+	if _, ok := port(launch.Port); !ok {
 		return &Refusal{ReasonUnknown, c.Launch, "port"}
 	}
 	if launch.Memory == nil {
@@ -270,11 +273,11 @@ func checkStart(h HostState, c Change, was Instance, others []Neighbor) error {
 		stay = append(stay, c.Service)
 	}
 	for _, name := range stay {
-		port := h.Services[name].Port
-		if !port.known {
+		used, ok := port(h.Services[name].Port)
+		if !ok {
 			return &Refusal{ReasonUnknown, name, "port"}
 		}
-		if port.v == launch.Port.v {
+		if used == launch.Port.v {
 			return &Refusal{ReasonPort, name, "port"}
 		}
 	}

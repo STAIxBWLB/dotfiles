@@ -1,5 +1,7 @@
 package aiserving
 
+import "slices"
+
 // Seen is what a reading shows about one change.
 type Seen string
 
@@ -42,8 +44,10 @@ func (e *Entry) owner(h HostState, name string) (owner, ServiceState) {
 	if !s.Op.known {
 		return ownerUnknown, s
 	}
+	// The operation alone decides only while no reading has shown the generation
+	// it made. Another one with the same operation is a restart by somebody else.
 	for _, op := range e.Operations {
-		if op.Kind == KindStart && op.Service == name && op.ID == s.Op.v {
+		if op.Kind == KindStart && op.Service == name && op.ID == s.Op.v && (op.Generation == "" || op.Generation == generation) {
 			if op.Restoring {
 				return ownerOld, s
 			}
@@ -51,6 +55,26 @@ func (e *Entry) owner(h HostState, name string) (owner, ServiceState) {
 		}
 	}
 	return ownerForeign, s
+}
+
+// settleStarts records the generation of each start whose result was not
+// certain and whose instance now runs. From then on only that one is ours.
+func (e *Entry) settleStarts(h HostState) {
+	for i := range e.Operations {
+		op := &e.Operations[i]
+		if op.Kind != KindStart || op.Generation != "" {
+			continue
+		}
+		if whose, s := e.owner(h, op.Service); (whose == ownerOld || whose == ownerNew) && is(s.Op, op.ID) {
+			op.Generation = s.Generation.v
+		}
+	}
+}
+
+// started reports whether an instance carries an operation of this switch,
+// whatever its generation.
+func (e *Entry) started(s ServiceState) bool {
+	return slices.ContainsFunc(e.Operations, func(op Operation) bool { return op.Kind == KindStart && is(s.Op, op.ID) })
 }
 
 // sees decides from a reading what became of a change.

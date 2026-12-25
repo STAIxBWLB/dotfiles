@@ -178,6 +178,10 @@ func TestJournalWithUnfitStateBeforeRefuses(t *testing.T) {
 		"neighbor state":     {`"service": "embed",` + "\n          \"state\": \"running\"", `"service": "embed",` + "\n          \"state\": \"stopped\""},
 		"policy of a change": {`"policy": "no"`, `"policy": "on-failure"`},
 		"transition":         {`"transition": "exclusive"`, `"transition": "side-by-side"`},
+		"policy from before": {before, strings.Replace(before, "always", "no", 1)},
+		"previous policy":    {`"previous_policy": "always"`, `"previous_policy": "no"`},
+		"kept":               {`"state": "running",` + "\n      \"started_at\"", `"state": "kept",` + "\n      \"started_at\""},
+		"restored":           {`"state": "running",` + "\n      \"started_at\"", `"state": "restored",` + "\n      \"started_at\""},
 	} {
 		damaged := strings.Replace(text, edit[0], edit[1], 1)
 		if damaged == text {
@@ -197,6 +201,91 @@ func TestJournalWithUnfitStateBeforeRefuses(t *testing.T) {
 		t.Errorf("recover = %+v, %v", result, err)
 	}
 	f.asBefore(t)
+}
+
+// A kept entry shows each change of the plan in effect.
+func TestKeptJournalWithoutItsChangesRefuses(t *testing.T) {
+	for _, mode := range modes {
+		f := setup(t, mode, true)
+		if result, err := f.do(t.Context()); err != nil || result.State != aiserving.StateKept {
+			t.Fatalf("%s: result = %+v, %v", mode, result, err)
+		}
+		good, sent := f.journal(t), len(f.Received())
+		last := strings.LastIndex(good, "        {\n")
+		edits := map[string]string{
+			"keep":            strings.Replace(good, `"keep": true`, `"keep": false`, 1),
+			"seen":            strings.Replace(good, `"seen": "planned"`, `"seen": "unknown"`, 1),
+			"last seen":       good[:last] + strings.Replace(good[last:], `"seen": "planned"`, `"seen": "before"`, 1),
+			"last generation": good[:last] + strings.Replace(good[last:], "started-1", "started-2", 1),
+			"no last change":  strings.TrimRight(good[:last], ",\n") + good[strings.LastIndex(good, "\n      ],"):],
+			"failed step":     strings.Replace(good, `"state": "kept",`, `"state": "kept",`+"\n      \"failed_step\": \"keep\",", 1),
+		}
+		for what, damaged := range edits {
+			if damaged == good {
+				t.Fatalf("%s, %s: nothing changed in %s", mode, what, good)
+			}
+			if err := os.WriteFile(filepath.Join(f.rt.Dir, "serving.json"), []byte(damaged), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.recover(); !errors.Is(err, aiserving.ErrJournal) || len(f.Received()) != sent {
+				t.Errorf("%s, %s: %v", mode, what, err)
+			}
+		}
+	}
+}
+
+// Every entry that a switch or a recovery writes is accepted again. setup reads
+// back each write; this test reaches every state in every way a change can fail.
+func TestWrittenJournalIsAccepted(t *testing.T) {
+	faults := map[string]servingtest.Fault{
+		"none": {}, "error": {Error: true}, "no effect": {NoEffect: true}, "error without effect": {Error: true, NoEffect: true},
+		"hang": {Hang: true}, "hang without effect": {Hang: true, NoEffect: true},
+	}
+	seen := map[string]bool{}
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for name, fault := range faults {
+			for at := 1; at <= 6; at++ {
+				for _, lasting := range []bool{false, true} { // also for the restore
+					f := setup(t, mode, keep)
+					f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
+						if n == at || lasting && n > at {
+							return fault
+						}
+						return servingtest.Fault{}
+					}
+					result, _ := f.do(t.Context())
+					seen[mode+" "+string(result.State)] = true
+					failed, err := f.recover()
+					if errors.Is(err, aiserving.ErrJournal) || failed.State == "" {
+						t.Errorf("%s at %d, lasting %v: recover = %+v, %v", name, at, lasting, failed, err)
+					}
+					f.Fault = nil
+					settled, err := f.recover()
+					if err != nil || !settled.State.Settled() {
+						t.Errorf("%s at %d, lasting %v: last recover = %+v, %v, %q", name, at, lasting, settled, err, f.changes())
+					}
+					// A settled entry does not stand in the way of the next switch.
+					f.change.Seen = get(f.Host().Services["chat"].Generation)
+					if _, err := f.do(t.Context()); errors.Is(err, aiserving.ErrJournal) || errors.Is(err, aiserving.ErrUnsettled) {
+						t.Errorf("%s at %d, lasting %v: next switch: %v", name, at, lasting, err)
+					}
+				}
+			}
+		}
+	})
+	for _, mode := range modes {
+		for _, state := range []aiserving.EntryState{aiserving.StateKept, aiserving.StateRestored, aiserving.StateRecoveryRequired} {
+			if !seen[mode+" "+string(state)] {
+				t.Errorf("no %s entry for %s", state, mode)
+			}
+		}
+	}
+}
+
+func TestJournalOfAnotherUserRefuses(t *testing.T) {
+	f := setup(t, side, false)
+	defer aiserving.SetJournalOwner(os.Geteuid() + 1)()
+	f.refusesJournal(t)
 }
 
 func TestAmbiguousJournalDirectoryRefuses(t *testing.T) {

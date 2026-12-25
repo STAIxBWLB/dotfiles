@@ -88,7 +88,7 @@ func setup(t *testing.T, mode string, keep bool, edits ...func(*host)) *fixture 
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	f.rt = aiserving.Runtime{Adapter: f.Runtime, Dir: dir, Clock: f.Clock}
+	f.rt = aiserving.OnSave(aiserving.Runtime{Adapter: f.Runtime, Dir: dir, Clock: f.Clock}, nil)
 	f.before = f.Host()
 	return f
 }
@@ -287,6 +287,10 @@ func TestRefusalsReceiveNoChange(t *testing.T) {
 		"available?":           {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Available = noBool })},
 		"revision?":            {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Revision = noText })},
 		"launch port?":         {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = noPort })},
+		"launch port < 0":      {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(-1) })},
+		"launch port > 65535":  {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Port = known(65536) })},
+		"old port > 65535":     {aiserving.ReasonUnknown, []string{side}, onService("chat", func(s *service) { s.Port = known(65536) })},
+		"neighbor port < 0":    {aiserving.ReasonUnknown, all, onService("embed", func(s *service) { s.Port = known(-1) })},
 		"launch memory?":       {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Memory = nil })},
 		"memory on device?":    {aiserving.ReasonUnknown, all, onLaunch("new", func(l *aiserving.LaunchState) { l.Memory["gpu-0"] = noInt })},
 		"old available?":       {aiserving.ReasonUnknown, replaces, onLaunch("old", func(l *aiserving.LaunchState) { l.Available = noBool })},
@@ -892,6 +896,90 @@ func TestForeignInstanceIsNotTouched(t *testing.T) {
 		if s := f.Host().Services["chat-2"]; get(s.Generation) != "foreign-1" {
 			t.Errorf("chat-2 = %+v", s)
 		}
+	})
+}
+
+// A restart by somebody else keeps the operation but not the generation, so the
+// instance is no longer one of this switch.
+func TestRestartedInstanceIsNotTouched(t *testing.T) {
+	restart := func(name string) func(*host) {
+		return onService(name, func(s *service) { s.Generation = known("restarted-1") })
+	}
+	untouched := func(t *testing.T, f *fixture, name string) {
+		t.Helper()
+		if s := f.Host().Services[name]; get(s.State) != aiserving.Running || get(s.Generation) != "restarted-1" {
+			t.Errorf("%s = %+v", name, s)
+		}
+		for _, change := range f.changes() {
+			if strings.Contains(change, "restarted-1") {
+				t.Errorf("changes = %q", f.changes())
+			}
+		}
+	}
+	each(t, func(t *testing.T, mode string, keep bool) {
+		name := map[string]string{side: "chat-2", exclusive: "chat", fresh: "chat"}[mode]
+		f := setup(t, mode, keep)
+		f.change.Run = func(context.Context) error {
+			f.Edit(restart(name))
+			return nil
+		}
+		result, err := f.do(t.Context())
+		if err == nil || result.State != aiserving.StateRecoveryRequired || result.Restore == nil {
+			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+		}
+		untouched(t, f, name)
+		sent := len(f.Received())
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent {
+			t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		// Settled by hand.
+		f.Edit(func(h *host) {
+			h.Services[name] = service{State: known(aiserving.Stopped)}
+			onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known(get(d.FreeBytes) + 70) })(h)
+		})
+		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+			t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		f.asBefore(t)
+	})
+	t.Run("old instance of a restore", func(t *testing.T) {
+		f := setup(t, exclusive, false)
+		f.OnProbe = func(launch string, _ *aiserving.Answer) error {
+			if launch == "old" {
+				return errors.New(servingtest.Secret)
+			}
+			return nil
+		}
+		if result, err := f.do(t.Context()); err == nil || result.State != aiserving.StateRecoveryRequired {
+			t.Fatalf("result = %+v, %v, %q", result, err, f.changes())
+		}
+		f.OnProbe = nil
+		f.Edit(restart("chat"))
+		f.Edit(onService("chat", func(s *service) { s.Restart = known("no") }))
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired {
+			t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		untouched(t, f, "chat")
+	})
+	// The first recovery finds the instance of a start without a known result
+	// and cannot stop it. From then on its generation counts.
+	t.Run("after an uncertain start", func(t *testing.T) {
+		f := setup(t, side, false)
+		f.After = func(int, servingtest.Received) { panic(errDied) }
+		if !dies(func() { _, _ = f.do(t.Context()) }) {
+			t.Fatal("the switch did not end")
+		}
+		f.After = nil
+		f.Fault = func(int, servingtest.Received) servingtest.Fault { return servingtest.Fault{NoEffect: true} }
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired || !slices.Contains(f.changes(), "stop chat-2 started-1") {
+			t.Fatalf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		f.Fault = nil
+		f.Edit(restart("chat-2"))
+		if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired {
+			t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+		}
+		untouched(t, f, "chat-2")
 	})
 }
 

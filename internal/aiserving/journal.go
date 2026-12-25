@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
@@ -28,7 +29,7 @@ var (
 	ErrUnsettled = errors.New("the last serving switch on this host is not settled. Recover it first")
 	// ErrJournal: the journal cannot be read or written. A file that is not
 	// valid is never rewritten.
-	ErrJournal = errors.New("the serving journal is not usable. It must be a valid owner-only file (mode 0600) in an existing owner-only directory (mode 0700), and neither may be a link. Name the directory by its absolute path, without \"..\" or a slash at the end")
+	ErrJournal = errors.New("the serving journal is not usable. It must be a valid file (mode 0600) in an existing directory (mode 0700), both must belong to you, and neither may be a link. Name the directory by its absolute path, without \"..\" or a slash at the end")
 )
 
 // EntryState is the state of the last switch on a host.
@@ -122,7 +123,7 @@ func openJournal(dir string) (*journal, error) {
 		return nil, ErrJournal
 	}
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 || !owned(info) {
 		return nil, ErrJournal
 	}
 	// The lock helper reads the process ID. A FIFO there would never answer.
@@ -145,13 +146,21 @@ func openJournal(dir string) (*journal, error) {
 	return &journal{dir: dir, document: document, release: release}, nil
 }
 
+// journalOwner is who must own the directory and the file. Tests replace it.
+var journalOwner = os.Geteuid
+
+func owned(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == journalOwner()
+}
+
 func readJournal(path string) (journalDocument, error) {
 	empty := journalDocument{Schema: journalSchema}
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return empty, nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !owned(info) {
 		return empty, ErrJournal
 	}
 	data, err := os.ReadFile(path)
@@ -236,7 +245,7 @@ func (e Entry) valid() bool {
 	}
 	return (e.Transition == SideBySide || e.Transition == Exclusive) &&
 		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.Settled()) &&
-		e.fits()
+		e.fits() && e.settledAsShown()
 }
 
 // fits reports whether the parts of the entry agree: only a service that ran
@@ -259,6 +268,9 @@ func (e *Entry) fits() bool {
 	for _, op := range e.Operations {
 		onOld := ran && op.Service == e.Service
 		old := onOld && op.Generation == e.Before.Generation
+		if op.Kind == KindStart && op.Seen == SeenPlanned && op.Generation == "" {
+			return false
+		}
 		var ok bool
 		switch {
 		case op.Kind == KindStart && op.Restoring:
@@ -272,11 +284,51 @@ func (e *Entry) fits() bool {
 		case op.Restoring:
 			ok = onOld && op.Policy == e.Before.Restart
 		default:
-			ok = old && op.Policy == RestartNo || e.Keep && op.Service == name && op.Policy == e.Restart
+			ok = old && op.Policy == RestartNo && op.Previous == e.Before.Restart ||
+				e.Keep && op.Service == name && op.Policy == e.Restart && op.Previous == RestartNo
 		}
 		if !ok {
 			return false
 		}
+	}
+	return true
+}
+
+// settledAsShown reports whether the changes led to the state of a settled
+// entry. An open entry can end anywhere.
+func (e *Entry) settledAsShown() bool {
+	switch e.State {
+	case StateKept:
+		// Every change of the plan, in its order and seen in effect.
+		want := []Kind{KindStart, KindRestart}
+		if e.Before.State == Running {
+			want = []Kind{KindRestart, KindStop, KindStart, KindRestart}
+			if e.Second != "" {
+				want = []Kind{KindStart, KindRestart, KindStop, KindRestart}
+			}
+		}
+		if !e.Keep || e.FailedStep != "" || len(e.Operations) != len(want) {
+			return false
+		}
+		made := ""
+		for i, op := range e.Operations {
+			if op.Kind != want[i] || op.Restoring || op.Seen != SeenPlanned {
+				return false
+			}
+			if op.Kind == KindStart {
+				made = op.Generation
+			}
+		}
+		last := e.Operations[len(want)-1]
+		return last.Generation == made && last.Policy == e.Restart
+	case StateRestored:
+		// An old instance that was stopped is back only by a start.
+		stopped := slices.ContainsFunc(e.Operations, func(op Operation) bool {
+			return op.Kind == KindStop && !op.Restoring && op.Seen == SeenPlanned
+		})
+		return !stopped || slices.ContainsFunc(e.Operations, func(op Operation) bool {
+			return op.Kind == KindStart && op.Restoring && op.Generation != ""
+		})
 	}
 	return true
 }

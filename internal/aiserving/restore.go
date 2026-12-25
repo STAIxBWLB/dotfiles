@@ -75,6 +75,7 @@ func (s *session) putBack(ctx context.Context) error {
 	if whose == ownerForeign {
 		return &StepError{StepRead, errForeign}
 	}
+	e.settleStarts(h) // Written with the next change, before it is sent.
 	for _, name := range names {
 		if owned, instance := e.owner(h, name); owned == ownerNew {
 			op := Operation{Kind: KindStop, Service: name, Generation: instance.Generation.v}
@@ -143,8 +144,13 @@ func (s *session) asBefore(h HostState, generation string) error {
 		return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Service, "state"}}
 	}
 	if e.Second != "" {
-		// Somebody else may use the second name by now.
-		if whose, _ := e.owner(h, e.Second); whose != ownerNone && whose != ownerForeign {
+		// Somebody else may use the second name by now, but not with a restart
+		// of the new instance.
+		whose, second := e.owner(h, e.Second)
+		if whose == ownerForeign && e.started(second) {
+			return &StepError{StepStopNew, errForeign}
+		}
+		if whose != ownerNone && whose != ownerForeign {
 			return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Second, "state"}}
 		}
 	}
