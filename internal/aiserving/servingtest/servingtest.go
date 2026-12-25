@@ -274,6 +274,9 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 			r.OnStart(launch, &s)
 		}
 		r.reserve(s.Memory, 1)
+		if r.host.Services == nil {
+			r.host.Services = map[string]aiserving.ServiceState{}
+		}
 		r.host.Services[service] = s
 		return nil
 	})

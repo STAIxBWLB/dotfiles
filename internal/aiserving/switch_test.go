@@ -423,7 +423,9 @@ func TestWatchCancelsTheFunction(t *testing.T) {
 		"new unhealthy":          {modes, onNew(func(s *service) { s.Healthy = known(false) })},
 		"new health unknown":     {modes, onNew(func(s *service) { s.Healthy = aiserving.Value[bool]{} })},
 		"new stopped":            {modes, onNew(func(s *service) { *s = service{State: known(aiserving.Stopped)} })},
-		"old restarted":          {[]string{side}, same(onService("chat", func(s *service) { s.Healthy = known(false) }))},
+		"new replaced":           {modes, onNew(func(s *service) { s.Generation = known("other-1") })},
+		"old replaced":           {[]string{side}, same(onService("chat", func(s *service) { s.Generation = known("other-1") }))},
+		"old unhealthy":          {[]string{side}, same(onService("chat", func(s *service) { s.Healthy = known(false) }))},
 		"neighbor unhealthy":     {modes, same(onService("embed", func(s *service) { s.Healthy = known(false) }))},
 		"neighbor restarted":     {modes, same(onService("embed", func(s *service) { s.Generation = known("embed-2") }))},
 		"neighbor state unknown": {modes, same(onService("embed", func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} }))},
@@ -963,8 +965,113 @@ func TestForeignRestartPolicyStays(t *testing.T) {
 	})
 }
 
-func TestAddressesAreNoNames(t *testing.T) {
-	for _, address := range []string{"192.0.2.7", "192.0.2.7:8000", "2001:db8::7", "fe80::1"} {
+// A change that is known not to have worked does not make a policy ours, and a
+// later change of ours takes the place of an earlier one.
+func TestRestartPolicyOfAnOperatorStays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		write    int // the journal write at which the process ends
+		noEffect bool
+	}{
+		"after a change without effect": {3, true},
+		"after the policy was put back": {13, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, exclusive, false)
+			f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
+				return servingtest.Fault{NoEffect: tc.noEffect && n == 1}
+			}
+			good, count := f.rt, 0
+			f.rt = aiserving.OnSave(f.rt, func() {
+				if count++; count == tc.write {
+					panic(errDied)
+				}
+			})
+			if !dies(func() { _, _ = f.do(t.Context()) }) {
+				t.Fatal("the switch did not end")
+			}
+			f.rt = good
+			if s := f.Host().Services["chat"]; get(s.Launch) != "old" || get(s.Restart) != "always" {
+				t.Fatalf("chat = %+v, %q", s, f.changes())
+			}
+			f.Edit(onService("chat", func(s *service) { s.Restart = known("no") }))
+			sent := len(f.Received())
+			result, err := f.recover()
+			if err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent || get(f.Host().Services["chat"].Restart) != "no" {
+				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+			}
+			f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
+			if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+				t.Errorf("recover = %+v, %v", result, err)
+			}
+			f.asBefore(t)
+		})
+	}
+}
+
+// A call of the restore that hangs leaves time for the rest of it.
+func TestHangingRestoreCallsAreCutShort(t *testing.T) {
+	for _, mode := range modes {
+		f := setup(t, mode, false)
+		hung := 0
+		f.Fault = func(_ int, r servingtest.Received) servingtest.Fault {
+			hang := f.ran.Load() > 0 && (r.Kind == aiserving.KindStop || r.Kind == aiserving.KindStart)
+			if hang {
+				hung++
+			}
+			return servingtest.Fault{Hang: hang}
+		}
+		result, err := f.do(t.Context())
+		if want := map[string]int{side: 1, exclusive: 2, fresh: 1}[mode]; err != nil || result.State != aiserving.StateRestored || hung != want {
+			t.Errorf("%s: result = %+v, %v, %d calls hung", mode, result, err, hung)
+		}
+		f.asBefore(t)
+	}
+}
+
+func TestStartOnAnEmptyHost(t *testing.T) {
+	for _, keep := range []bool{true, false} {
+		f := setup(t, fresh, keep, func(h *host) { h.Services = nil })
+		f.change.Others = nil
+		result, err := f.do(t.Context())
+		if err != nil || !result.Ran || !result.State.Settled() {
+			t.Errorf("keep=%v: result = %+v, %v", keep, result, err)
+		}
+		if running := get(f.Host().Services["chat"].State) == aiserving.Running; running != keep {
+			t.Errorf("keep=%v: running = %v", keep, running)
+		}
+	}
+}
+
+func TestStepErrorNamesTheNextStep(t *testing.T) {
+	fallback := func(f *fixture) {
+		f.OnProbe = func(_ string, a *aiserving.Answer) error { a.Fallback = known(true); return nil }
+	}
+	for want, edit := range map[string]func(*fixture){
+		"Check the revision": fallback,
+		"Check that it is":   func(f *fixture) { f.OnInspect = func(int, *host) error { return errors.New(servingtest.Secret) } },
+		"Check the runtime": func(f *fixture) {
+			f.Fault = func(n int, _ servingtest.Received) servingtest.Fault { return servingtest.Fault{NoEffect: n == 1} }
+		},
+		"allow more time": func(f *fixture) {
+			f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
+				return servingtest.Fault{NoEffect: n == 1, Hang: n == 1}
+			}
+		},
+		"See the function": func(f *fixture) { f.change.Run = func(context.Context) error { return errors.New(servingtest.Secret) } },
+	} {
+		f := setup(t, side, true)
+		edit(f)
+		_, err := f.do(t.Context())
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+		f.private(t, err)
+	}
+}
+
+func TestAddressesAndCredentialsAreNoNames(t *testing.T) {
+	for _, address := range []string{"192.0.2.7", "192.0.2.7:8000", "2001:db8::7", "fe80::1",
+		"sk-0123456789abcdef", "ghp_0123456789abcdef", "github_pat_0123456789abcdef", "xoxb-0123456789abcdef", "AKIA0123456789ABCDEF"} {
 		for name, edit := range map[string]func(*aiserving.Change){
 			"host":    func(c *aiserving.Change) { c.Host = address },
 			"service": func(c *aiserving.Change) { c.Others = append(c.Others, address) },
@@ -980,7 +1087,7 @@ func TestAddressesAreNoNames(t *testing.T) {
 			}
 		}
 		f := setup(t, side, true, onService("chat", func(s *service) { s.Launch = known(address) }))
-		if _, err := f.do(t.Context()); err == nil || strings.Contains(err.Error(), address) || f.journal(t) != "" {
+		if _, err := f.do(t.Context()); err == nil || strings.Contains(err.Error(), address) || f.journal(t) != "" || len(f.Received()) != 0 {
 			t.Errorf("read %s: %v", address, err)
 		}
 	}

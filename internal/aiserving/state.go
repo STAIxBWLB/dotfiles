@@ -79,18 +79,26 @@ func (e *Entry) sees(h HostState, op Operation) Seen {
 	return SeenForeign
 }
 
-// setPolicy reports whether this switch gave the old instance its restart
-// policy, or found it so. Any other policy is somebody else's.
+// setPolicy reports whether the restart policy of the old instance is the one
+// from before, or one that this switch gave it. Any other policy is somebody
+// else's. The last change that took effect counts; one that was seen not to
+// take effect proves nothing, and one with an uncertain result may have.
 func (e *Entry) setPolicy(s ServiceState, policy string) bool {
-	generation, _ := text(s.Generation)
-	if generation == e.Before.Generation && policy == e.Before.Restart {
+	if policy == e.Before.Restart {
 		return true
 	}
+	generation, _ := text(s.Generation)
+	ours := map[string]bool{}
 	for _, op := range e.Operations {
-		if op.Kind == KindRestart && op.Generation == generation && op.Policy == policy ||
-			op.Kind == KindStart && op.Restoring && is(s.Op, op.ID) && policy == RestartNo {
-			return true
+		switch {
+		case op.Kind == KindStart && op.Restoring && is(s.Op, op.ID):
+			ours = map[string]bool{RestartNo: true}
+		case op.Kind != KindRestart || op.Generation != generation:
+		case op.Seen == SeenPlanned:
+			ours = map[string]bool{op.Policy: true}
+		case op.Seen == SeenUnknown || op.Seen == "":
+			ours[op.Policy] = true
 		}
 	}
-	return false
+	return ours[policy]
 }

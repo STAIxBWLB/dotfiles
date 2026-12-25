@@ -78,7 +78,7 @@ func (s *session) putBack(ctx context.Context) error {
 	for _, name := range names {
 		if owned, instance := e.owner(h, name); owned == ownerNew {
 			op := Operation{Kind: KindStop, Service: name, Generation: instance.Generation.v}
-			if _, err := s.change(ctx, ctx, StepStopNew, op); err != nil {
+			if _, err := s.changeWithin(ctx, s.timing.Idle, StepStopNew, op); err != nil {
 				return err
 			}
 		}
@@ -86,7 +86,7 @@ func (s *session) putBack(ctx context.Context) error {
 	generation := running.Generation.v
 	if e.Before.State == Running {
 		if whose != ownerOld {
-			op, err := s.change(ctx, ctx, StepStartOld, Operation{Kind: KindStart, Service: e.Service, Launch: e.Before.Launch})
+			op, err := s.changeWithin(ctx, s.timing.Healthy, StepStartOld, Operation{Kind: KindStart, Service: e.Service, Launch: e.Before.Launch})
 			if err != nil {
 				return err
 			}

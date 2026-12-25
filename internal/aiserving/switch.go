@@ -80,7 +80,7 @@ func (c Change) validate() error {
 	names := map[string]bool{}
 	for i, label := range labels {
 		if !validLabel(label) {
-			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no IP address")
+			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no IP address or credential")
 		}
 		if i > 0 && names[label] {
 			return errors.New("a service is named twice in one switch")
@@ -88,7 +88,7 @@ func (c Change) validate() error {
 		names[label] = i > 0
 	}
 	if !validToken(c.Launch) || c.Seen != "" && !validToken(c.Seen) || c.Keep && !validToken(c.Restart) {
-		return errors.New("invalid launch, generation or restart policy. Use the ID that the runtime reports; an IP address is not one")
+		return errors.New("invalid launch, generation or restart policy. Use the ID that the runtime reports; an IP address or a credential is not one")
 	}
 	if c.Transition != SideBySide && c.Transition != Exclusive {
 		return errors.New("invalid transition. Use side-by-side or exclusive")
@@ -135,14 +135,14 @@ func (e *StepError) Error() string {
 func (e *StepError) Unwrap() error { return e.Err }
 
 var (
-	errRuntime    = errors.New("the runtime did not give a usable answer")
-	errNotDone    = errors.New("the change did not take effect")
-	errUncertain  = errors.New("it is not certain whether the change took effect")
-	errForeign    = errors.New("an instance or value that is not part of this switch is in the place of the service")
-	errUnverified = errors.New("the answer did not verify the planned revision")
-	errFunction   = errors.New("the function returned an error")
+	errRuntime    = errors.New("the runtime did not give a usable answer. Check that it is reachable and reports valid IDs, then retry")
+	errNotDone    = errors.New("the change did not take effect. Check the runtime for the reason, then retry")
+	errUncertain  = errors.New("it is not certain whether the change took effect. Inspect the host before the next change")
+	errForeign    = errors.New("an instance or value that is not part of this switch is in the place of the service. Inspect the host, settle that change by hand and recover again")
+	errUnverified = errors.New("the answer did not verify the planned revision. Check the revision of the launch, and that neither a fallback nor a cache answered")
+	errFunction   = errors.New("the function returned an error. See the function result")
 	// ErrLimit is the end of a time limit of Timing.
-	ErrLimit = errors.New("the time limit has passed")
+	ErrLimit = errors.New("the time limit has passed. Check whether the runtime is stuck, or allow more time")
 )
 
 // Result keeps what the function and the restore returned apart.
@@ -474,6 +474,13 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	return op, nil
 }
 
+// changeWithin sends a change with a time limit for its call.
+func (s *session) changeWithin(ctx context.Context, limit time.Duration, step Step, op Operation) (Operation, error) {
+	limited, cancel := s.Clock.Limit(ctx, limit)
+	defer cancel()
+	return s.change(ctx, limited, step, op)
+}
+
 // setRestart changes a restart policy that is still the previous one.
 func (s *session) setRestart(ctx context.Context, step Step, service, generation, previous, policy string) error {
 	h, err := s.inspect(ctx)
@@ -486,9 +493,7 @@ func (s *session) setRestart(ctx context.Context, step Step, service, generation
 	if err != nil {
 		return &StepError{step, err}
 	}
-	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
-	defer cancel()
-	_, err = s.change(ctx, limited, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
+	_, err = s.changeWithin(ctx, s.timing.Probe, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
 	return err
 }
 

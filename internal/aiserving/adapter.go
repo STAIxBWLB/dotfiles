@@ -40,8 +40,8 @@ const RestartNo = "no"
 // are labels: only the adapter knows addresses and credentials. A launch is the
 // ID of an immutable start specification that the adapter keeps. Launch IDs,
 // generations and restart policies have up to 128 letters, digits, dots,
-// underscores, colons and hyphens, and none may be an IP address: a reading
-// with any other value counts as failed.
+// underscores, colons and hyphens, and none may be an IP address or look like a
+// credential: a reading with any other value counts as failed.
 type Adapter interface {
 	// Inspect reads the host and changes nothing.
 	Inspect(ctx context.Context, host string) (HostState, error)
@@ -105,20 +105,23 @@ var (
 	// tokenText covers what the journal takes from the adapter. It has no room
 	// for a URL, a path or an argument.
 	tokenText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	// credentialText has the token forms that the model profiles refuse. This
+	// package cannot import them: they depend on packages that will import it.
+	credentialText = regexp.MustCompile(`\b(sk-|ghp_|github_pat_|xoxb-|AKIA)[A-Za-z0-9_-]{16,}`)
 )
 
 // validLabel reports whether a name may stand for a host, service or device.
-func validLabel(s string) bool { return labelText.MatchString(s) && !isAddress(s) }
+func validLabel(s string) bool { return labelText.MatchString(s) && !isPrivate(s) }
 
 // validToken reports whether an ID, generation or policy may be kept.
-func validToken(s string) bool { return tokenText.MatchString(s) && !isAddress(s) }
+func validToken(s string) bool { return tokenText.MatchString(s) && !isPrivate(s) }
 
-// isAddress reports whether a text is an IP address, with or without a port. A
-// host name cannot be told from an ID.
-func isAddress(s string) bool {
+// isPrivate reports whether a text is an IP address, with or without a port, or
+// has the form of a known credential. A host name cannot be told from an ID.
+func isPrivate(s string) bool {
 	_, err := netip.ParseAddr(s)
 	_, portErr := netip.ParseAddrPort(s)
-	return err == nil || portErr == nil
+	return err == nil || portErr == nil || credentialText.MatchString(s)
 }
 
 // wellFormed reports whether every name in a reading may enter the journal or
