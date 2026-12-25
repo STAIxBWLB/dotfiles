@@ -485,3 +485,124 @@ func TestCheckServingVariantEmptyWantsKeepsBlocked(t *testing.T) {
 		}
 	}
 }
+
+func TestExclusiveRevisionChange(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services[0].Before.Revision = "old"
+	c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "interruption")
+	if c.Status != "blocked" {
+		t.Fatalf("exclusive revision change: %+v", c)
+	}
+}
+
+func TestVariantMismatchNamesOnlyDefiniteMismatches(t *testing.T) {
+	f := servingBase()
+	missing := f.Services[0]
+	missing.Service = "missing"
+	missing.After.Revision = ""
+	missing.After.Port = ptr(8001)
+	missing.Before = missing.After
+	f.Services[0].After.Revision = "other"
+	f.Services = append(f.Services, missing)
+	for range 2 {
+		c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "variant")
+		if c.Status != "blocked" || len(c.Services) != 1 || c.Services[0] != "svc-a" {
+			t.Errorf("mixed variant evidence: %+v", c)
+		}
+		f.Services[0], f.Services[1] = f.Services[1], f.Services[0]
+	}
+}
+
+func TestServingTransitionMatrix(t *testing.T) {
+	for _, transition := range []string{"side-by-side", "exclusive"} {
+		for _, tc := range []struct {
+			name, check, side, exclusive string
+			change                       func(*Serving)
+		}{
+			{"empty", "memory", "ok", "ok", func(f *Serving) { f.Services[0].After.Memory = []servingMemoryUse{} }},
+			{"cpu only", "memory", "ok", "ok", func(f *Serving) {
+				f.Hosts[0].Devices = []servingDevice{}
+				f.Services[0].Before.Memory = []servingMemoryUse{}
+				f.Services[0].After.Memory = []servingMemoryUse{}
+			}},
+			{"cpu missing", "memory", "unknown", "unknown", func(f *Serving) {
+				f.Hosts[0].Devices = []servingDevice{}
+				f.Services[0].Before.Memory = []servingMemoryUse{}
+				f.Services[0].After.Memory = nil
+			}},
+			{"cpu missing before", "memory", "unknown", "unknown", func(f *Serving) {
+				f.Hosts[0].Devices = []servingDevice{}
+				f.Services[0].Before.Memory = nil
+				f.Services[0].After.Memory = []servingMemoryUse{}
+			}},
+			{"zero", "memory", "ok", "ok", func(f *Serving) {
+				f.Hosts[0].Devices[0].MemoryBytes = ptr(0)
+				f.Services[0].Before.Memory[0].Bytes = ptr(0)
+				f.Services[0].After.Memory[0].Bytes = ptr(0)
+			}},
+			{"missing stopped", "memory", "ok", "ok", func(f *Serving) { f.Services[0].Before = servingState{State: "stopped"} }},
+			{"no device", "device", "blocked", "blocked", func(f *Serving) { f.Hosts[0].Devices = []servingDevice{} }},
+			{"zero port", "port", "ok", "ok", func(f *Serving) { f.Services[0].After.Port = ptr(0) }},
+			{"missing port", "port", "unknown", "unknown", func(f *Serving) { f.Services[0].After.Port = nil }},
+			{"reverse overlap", "port", "blocked", "ok", func(f *Serving) {
+				f.Services[0].Before.Port = ptr(8001)
+				f.Services = append(f.Services, servingService{Service: "other", Host: "host-a", Before: servingState{State: "running", Port: ptr(8000)}, After: servingState{State: "stopped"}})
+			}},
+			{"empty routes", "route", "blocked", "blocked", func(f *Serving) { f.Services[0].Routes = []servingRoute{} }},
+			{"missing route", "occupant", "blocked", "blocked", func(f *Serving) { f.Services[0].Routes = nil; f.Services[0].After.Port = ptr(0) }},
+			{"multiple routes", "occupant", "ok", "ok", func(f *Serving) {
+				f.Services[0].Routes = append(f.Services[0].Routes, servingRoute{Gateway: "east", Model: "other"})
+				f.Services[0].After.Port = ptr(0)
+			}},
+			{"zero context", "variant", "blocked", "blocked", func(f *Serving) { f.Services[0].After.ContextTokens = ptr(0) }},
+			{"absent context", "variant", "unknown", "unknown", func(f *Serving) { f.Services[0].After.ContextTokens = nil }},
+			{"new revision", "interruption", "ok", "blocked", func(f *Serving) { f.Services[0].Before.Revision = "old" }},
+			{"memory presence", "interruption", "ok", "blocked", func(f *Serving) { f.Services[0].Before.Memory = nil; f.Services[0].After.Memory = []servingMemoryUse{} }},
+			{"changed fallback", "interruption", "ok", "blocked", func(f *Serving) {
+				f.Services[0].After.State = "stopped"
+				f.Services = append(f.Services, servingService{Service: "other", Host: "host-a", Routes: []servingRoute{{Gateway: "east", Model: "east/model-fallback"}}, Before: servingState{State: "running", Port: ptr(8001)}, After: servingState{State: "running", Port: ptr(8002)}})
+			}},
+		} {
+			t.Run(transition+"/"+tc.name, func(t *testing.T) {
+				f := servingBase()
+				f.Transition = transition
+				tc.change(&f)
+				if err := f.validateServing(); err != nil {
+					t.Fatal(err)
+				}
+				want := tc.side
+				if transition == "exclusive" {
+					want = tc.exclusive
+				}
+				c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), tc.check)
+				if c.Status != want {
+					t.Fatalf("want %s, got %+v", want, c)
+				}
+			})
+		}
+	}
+}
+
+func TestServingEmptyAllocationDigest(t *testing.T) {
+	f := servingBase()
+	f.Services[0].After.Memory = nil
+	omitted := digest(f)
+	f.Services[0].After.Memory = []servingMemoryUse{}
+	if digest(f) == omitted {
+		t.Fatal("empty declaration lost in deployment checksum")
+	}
+}
+
+func TestVariantNoComparableProfile(t *testing.T) {
+	for _, v := range []*aiprofiles.Variant{nil, {}} {
+		d := servingDecision()
+		d.Choices[0].Primary.Variant = v
+		profiles := servingProfiles()
+		profiles[0].Variant = v
+		c := checkByName(t, CheckServing(servingBase(), servingBindings(), d, profiles), "variant")
+		if c.Status != "unknown" || len(c.Services) != 0 {
+			t.Fatal(c)
+		}
+	}
+}

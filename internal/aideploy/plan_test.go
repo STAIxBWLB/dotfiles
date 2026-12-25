@@ -407,6 +407,7 @@ func TestPromoteServingChange(t *testing.T) {
 	if p.Result != "ready" || p.ServingReport.Transition != "side-by-side" || len(p.ServingReport.Changes) != 0 || p.Fingerprint == "" {
 		t.Fatalf("equal before/after should be ready: %+v", p)
 	}
+	fp := p.Fingerprint
 	// A differing after state is a serving-change, not ready, and has
 	// no fingerprint: the operator carries it out first.
 	data, err := os.ReadFile(file)
@@ -431,6 +432,30 @@ func TestPromoteServingChange(t *testing.T) {
 	}
 	if p.Result != "serving-change" || p.Fingerprint != "" || len(p.ServingReport.Changes) != 1 || p.ServingReport.Changes[0].Fields[0] != "port" {
 		t.Fatalf("serving-change: %+v", p)
+	}
+	d.Serving.Transition = "exclusive"
+	d.Serving.Services[0].After.Port = ptr(8000)
+	d.Serving.Services[0].Before.Revision = "old"
+	rewriteDeploymentServing(t, file, d.Serving)
+	opts := planOpts(home, id, file)
+	p, err = s.PlanPromotion(t.Context(), opts)
+	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-interruption" }) {
+		t.Fatal("exclusive revision change escaped", p.Blockers, err)
+	}
+	d.Serving.Services[0].Before = d.Serving.Services[0].After
+	d.Serving.Hosts[0].Devices = []servingDevice{}
+	d.Serving.Services[0].Before.Memory = []servingMemoryUse{}
+	d.Serving.Services[0].After.Memory = []servingMemoryUse{}
+	rewriteDeploymentServing(t, file, d.Serving)
+	p, err = s.PlanPromotion(t.Context(), opts)
+	if err != nil || p.Result != "ready" || p.Fingerprint == "" || p.Fingerprint == fp {
+		t.Fatal("empty allocation declaration", p.Blockers, err)
+	}
+	d.Serving.Services[0].After.Memory = nil
+	rewriteDeploymentServing(t, file, d.Serving)
+	p, err = s.PlanPromotion(t.Context(), opts)
+	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-memory-unknown" }) {
+		t.Fatal("missing CPU host allocation escaped", p.Blockers, err)
 	}
 }
 

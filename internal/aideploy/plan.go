@@ -94,7 +94,7 @@ func NewPromotionPlan(decision string) PromotionPlan {
 	return PromotionPlan{
 		Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: publicName(decision),
 		Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{},
-		Serving: "not-declared", ServingChecksNotDone: []string{"device", "memory", "port", "route", "variant", "occupant", "interruption"},
+		Serving: "unread", ServingChecksNotDone: []string{"device", "memory", "port", "route", "variant", "occupant", "interruption"},
 		Unbound: []string{}, Unmanaged: []string{},
 	}
 }
@@ -104,7 +104,6 @@ func NewPromotionPlan(decision string) PromotionPlan {
 // without writing anything.
 func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out PromotionPlan, err error) {
 	out = NewPromotionPlan(opts.Decision)
-	read := false
 	defer func() {
 		if err != nil {
 			if e, ok := err.(*eligibilityError); ok {
@@ -112,11 +111,6 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 			}
 			out.Result = "refused"
 			out.Reason = err.Error()
-			if !read {
-				// The deployment file was never read, so
-				// whether it declares serving is unknown.
-				out.Serving = "unread"
-			}
 		}
 	}()
 	decision, err := s.decision(opts.Decision, false)
@@ -128,7 +122,7 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	if err != nil {
 		return out, err
 	}
-	read = true
+	out.Serving = "not-declared"
 	out.DeploymentChecksum = digest(d)
 	if d.Serving != nil {
 		out.Serving = "declared"

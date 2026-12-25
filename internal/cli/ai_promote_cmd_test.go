@@ -220,7 +220,7 @@ func TestPromoteEarlyRefusals(t *testing.T) {
 		t.Fatalf("false dry-run reached config: %s %v", out, err)
 	}
 	out, _, err = runDotForTest(append(args, "--dry-run")...)
-	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"decision":"coding-v1"`) || !strings.Contains(out, `"result":"refused"`) || strings.Contains(out, home) {
+	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"decision":"coding-v1"`) || !strings.Contains(out, `"result":"refused"`) || !strings.Contains(out, `"serving":"unread"`) || strings.Contains(out, home) {
 		t.Fatalf("config refusal: %s %v", out, err)
 	}
 }
