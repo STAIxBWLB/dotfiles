@@ -865,13 +865,15 @@ func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dry
 // removalTarget finds the one API-key connection to delete. A config entry
 // limits the search to its provider; without an entry, provider is empty.
 func removalTarget(rows []map[string]any, name, provider string) (map[string]any, error) {
-	providers := config.CloudProviders
-	if provider != "" {
-		providers = []string{provider}
-	}
 	var found map[string]any
+	other := ""
 	for _, row := range rows {
-		if str(row, "name") != name || !slices.Contains(providers, str(row, "provider")) || str(row, "authType", "auth_type") != "apikey" {
+		id := str(row, "provider")
+		if str(row, "name") != name || !isCloudProvider(id) || str(row, "authType", "auth_type") != "apikey" {
+			continue
+		}
+		if provider != "" && id != provider {
+			other = id
 			continue
 		}
 		if found != nil {
@@ -880,8 +882,8 @@ func removalTarget(rows []map[string]any, name, provider string) (map[string]any
 		found = row
 	}
 	if found == nil && provider != "" {
-		if other := otherProvider(rows, name, provider); other != "" {
-			return nil, fmt.Errorf("the config entry providers.%s limits the search to the provider %s, and the gateway's connection of that name belongs to the provider %s. If you mean that connection, correct the provider of the entry and retry", name, provider, other)
+		if other != "" {
+			return nil, fmt.Errorf("the config entry providers.%s limits the search to the provider %s, and the gateway's API-key connection of that name belongs to the provider %s. If you mean that connection, correct the provider of the entry and retry", name, provider, other)
 		}
 		return nil, fmt.Errorf("no API-key connection of the provider %s matches %s, and the config entry providers.%s limits the search to that provider. Check the provider and name with dot ai gateway routes", provider, name, name)
 	}

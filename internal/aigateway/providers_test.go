@@ -1401,10 +1401,12 @@ func TestProviderRemoveSelection(t *testing.T) {
 		{"provider narrows", "[" + alternate + "," + removeTarget + "]", "", true},
 		{"ambiguous", "[" + alternate + "," + removeTarget + "]", "Rename", false},
 		{"unknown", "[]", "no Anthropic or OpenAI API-key connection matches credits. Check the provider and name with dot ai gateway routes", false},
-		{"entry of another provider", "[" + alternate + "]", "providers.credits limits the search to the provider anthropic, and the gateway's connection of that name belongs to the provider openai", true},
+		{"entry of another provider", "[" + alternate + "]", "providers.credits limits the search to the provider anthropic, and the gateway's API-key connection of that name belongs to the provider openai", true},
 		{"entry without a connection", "[]", "no API-key connection of the provider anthropic matches credits, and the config entry providers.credits limits", true},
 		{"login", "[" + strings.Replace(removeTarget, "apikey", "oauth", 1) + "]", "no API-key connection of the provider anthropic matches credits", true},
 		{"other provider", "[" + strings.Replace(alternate, "openai", "other", 1) + "]", "routes", false},
+		{"entry and an unsupported provider", "[" + strings.Replace(alternate, "openai", "other", 1) + "]", "no API-key connection of the provider anthropic matches credits", true},
+		{"entry and a login of another provider", "[" + strings.Replace(alternate, "apikey", "oauth", 1) + "]", "no API-key connection of the provider anthropic matches credits", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := providerFixture(t, tc.rows)
