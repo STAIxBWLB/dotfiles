@@ -208,6 +208,109 @@ func TestBuildControlRunsBuildThenCommand(t *testing.T) {
 	}
 }
 
+// fakeRuntime writes a shell script named as a container runtime into
+// a temp dir on PATH. It answers create, start, inspect, rm, image
+// inspect and ps from the environment, and records argv to a log.
+func fakeRuntime(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "argv.log")
+	script := `#!/bin/sh
+echo "$@" >> "` + log + `"
+case "$1" in
+create) echo cid-1 ;;
+start) printf 'hello-from-container'; exit ${FAKE_EXIT:-0} ;;
+inspect) echo '{"exitCode": 3, "oomKilled": true, "running": false}' ;;
+rm) exit 0 ;;
+image) printf 'sha256:%s|linux/amd64|%s\n' "$(printf 'a%.0s' $(seq 64))" "${FAKE_VOLUMES:-null}" ;;
+ps) echo "cid-1 cid-2" ;;
+esac
+`
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_RUNTIME_LOG", log)
+	return log
+}
+
+func TestExecRunnerStartAndInspect(t *testing.T) {
+	log := fakeRuntime(t)
+	runner := &execRunner{runtime: "docker"}
+	spec := ContainerSpec{Sandbox: testSandbox(), Image: "sha256:" + strings.Repeat("a", 64), Label: "lbl", Workdir: "/work", Command: []string{"sh", "-c", "true"}}
+	res, err := runner.start(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if res.ExitCode != 3 || !res.OOMKilled || string(res.Output) != "hello-from-container" {
+		t.Fatalf("res = %+v", res)
+	}
+	argv, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(argv), "create") || !strings.Contains(string(argv), "start -a -i cid-1") || !strings.Contains(string(argv), "rm -f cid-1") {
+		t.Fatalf("argv log = %q err=%v", argv, err)
+	}
+}
+
+func TestExecRunnerInspectImageAndRemoveByLabel(t *testing.T) {
+	fakeRuntime(t)
+	runner := &execRunner{runtime: "docker"}
+	img, err := runner.inspectImage(context.Background(), "test/image@"+imageDigest)
+	if err != nil {
+		t.Fatalf("inspectImage: %v", err)
+	}
+	if img.ID != "sha256:"+strings.Repeat("a", 64) || img.Platform != "linux/amd64" {
+		t.Fatalf("img = %+v", img)
+	}
+	t.Setenv("FAKE_VOLUMES", `{"data":{}}`)
+	if _, err := runner.inspectImage(context.Background(), "test/image@"+imageDigest); err == nil {
+		t.Fatal("inspectImage accepted an image declaring a volume")
+	}
+	failed, err := runner.removeByLabel(context.Background(), "lbl")
+	if failed || err != nil {
+		t.Fatalf("removeByLabel: failed=%v err=%v", failed, err)
+	}
+}
+
+func TestExecRunnerCreateFailure(t *testing.T) {
+	fakeRuntime(t)
+	t.Setenv("FAKE_EXIT", "1")
+	runner := &execRunner{runtime: "docker"}
+	// start's exit code is taken from the state, not the process.
+	res, err := runner.start(context.Background(), ContainerSpec{Sandbox: testSandbox(), Image: "sha256:" + strings.Repeat("a", 64), Label: "lbl", Workdir: "/work", Command: []string{"sh", "-c", "false"}})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if res.ExitCode != 1 {
+		t.Fatalf("res.ExitCode = %d, want 1 from the process exit", res.ExitCode)
+	}
+}
+
+func TestExecRunnerCheckLocal(t *testing.T) {
+	runner := &execRunner{runtime: "docker"}
+	t.Setenv("DOCKER_HOST", "tcp://10.0.0.5:2375")
+	if err := runner.checkLocal(context.Background()); err == nil {
+		t.Fatal("checkLocal accepted a remote DOCKER_HOST")
+	}
+	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+	if err := runner.checkLocal(context.Background()); err != nil {
+		t.Fatalf("checkLocal: %v", err)
+	}
+}
+
+func TestBoundedBufferTruncates(t *testing.T) {
+	b := &boundedBuffer{limit: 4}
+	if _, err := b.Write([]byte("abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Write([]byte("more")); err != nil {
+		t.Fatal(err)
+	}
+	if string(b.Bytes()) != "abcd" {
+		t.Fatalf("Bytes() = %q", b.Bytes())
+	}
+}
+
 func TestRunControlsRemovesOldContainersFirst(t *testing.T) {
 	repo, base, ref := makeRepo(t)
 	plan := repoPlan(t, repo, base, ref, "patch", []string{"src/main.go"}, []string{"README.md"})
