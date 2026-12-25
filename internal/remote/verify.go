@@ -607,6 +607,9 @@ func (d Deps) Verify(ctx context.Context, cfg Config, opts VerifyOptions) (resul
 		_, _ = fmt.Fprintf(d.out(), "  %s\n", strings.Join(SSHArgv(h.SSH, VerifyCommand(h, container, bare, ref, base, command)), " "))
 		return nil
 	}
+	if err := attempt.correlate(d, opts.Launch.Correlate, command); err != nil {
+		return err
+	}
 
 	admissionOptions := admitOptions{
 		Scope: PathScope(checkout), Cwd: checkout, Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc, IgnoreFrom: opts.IgnoreFrom,

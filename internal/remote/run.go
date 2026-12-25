@@ -168,6 +168,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 		d.describe(opts, h, path, rel, h.MirrorDir(rel), h.ContainerName(rel))
 		return nil
 	}
+	if err := attempt.correlate(d, opts.Launch.Correlate, opts.Command); err != nil {
+		return err
+	}
 	var leases *Leases
 	if len(pool) > 0 {
 		options := admitOptions{Wait: opts.Wait, Ignore: opts.Ignore, IgnoreSrc: opts.IgnoreSrc, IgnoreFrom: opts.IgnoreFrom, Timing: timing}

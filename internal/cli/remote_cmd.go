@@ -50,6 +50,7 @@ same path removes the one left behind.
 	cmd.AddCommand(newRemoteSetupCmd())
 	cmd.AddCommand(newRemoteRunCmd())
 	cmd.AddCommand(newRemoteVerifyCmd())
+	cmd.AddCommand(newRemoteEvidenceCmd())
 	cmd.AddCommand(newRemoteHoldCmd())
 	cmd.AddCommand(newRemoteSrcCmd())
 	cmd.AddCommand(newRemoteStatusCmd())
@@ -266,7 +267,9 @@ with every capability removed before the command runs. The host must use
 cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.
 
 --plan --json prints the resolved launch environment without acquiring a slot.
-For an execution, --json writes one completion receipt to stderr after cleanup.`,
+For an execution, --json writes one completion receipt to stderr after cleanup.
+--correlate ID also keeps local evidence of the command and prints its handle on
+the next line; 'dot remote evidence' checks it.`,
 		Args:         cobra.ArbitraryArgs,
 		RunE:         runRemoteRun,
 		SilenceUsage: true,
@@ -419,7 +422,9 @@ remote.projects.<path>.base, or the remote's default branch. The pushed ref is
 deleted when the job ends. verify and run of one checkout exclude each other.
 
 --plan --json prints the resolved launch environment without acquiring a slot.
-For an execution, --json writes one completion receipt to stderr after cleanup.`,
+For an execution, --json writes one completion receipt to stderr after cleanup.
+--correlate ID also keeps local evidence of the command and prints its handle on
+the next line; 'dot remote evidence' checks it.`,
 		Args:         cobra.ArbitraryArgs,
 		RunE:         runRemoteVerify,
 		SilenceUsage: true,
@@ -487,6 +492,7 @@ func addRemoteLaunchFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("json", false, "emit a JSON plan or completion receipt and preserve JSON deferrals")
 	cmd.Flags().Bool("plan", false, "print the launch plan without claiming a slot (requires --json)")
 	cmd.Flags().String("expect-plan", "", "require a plan ID or saved plan JSON before launch (mismatch exits 78)")
+	cmd.Flags().String("correlate", "", "keep local evidence of this command under your ID and print its handle (requires --json)")
 }
 
 func remoteLaunchFlags(cmd *cobra.Command) (remote.LaunchOptions, error) {
@@ -503,7 +509,65 @@ func remoteLaunchFlags(cmd *cobra.Command) (remote.LaunchOptions, error) {
 	if (plan && expect != "") || (dryRun && (plan || expect != "")) {
 		return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--plan, --expect-plan and --dry-run cannot be combined"))
 	}
-	return remote.LaunchOptions{Plan: plan, Expect: expect, Receipt: asJSON && !dryRun, Version: cmd.Root().Version}, nil
+	correlate, _ := cmd.Flags().GetString("correlate")
+	if cmd.Flags().Changed("correlate") {
+		switch {
+		case !remote.ValidCorrelation(correlate):
+			return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--correlate needs an ID of 1 to 128 letters, digits, '.', '_', ':' or '-'"))
+		case !asJSON:
+			return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--correlate requires --json"))
+		case plan || dryRun:
+			return remote.LaunchOptions{}, usageError(cmd, fmt.Errorf("--correlate cannot be combined with --plan or --dry-run: neither launches the command"))
+		}
+	}
+	return remote.LaunchOptions{Plan: plan, Expect: expect, Receipt: asJSON && !dryRun, Version: cmd.Root().Version, Correlate: correlate}, nil
+}
+
+func newRemoteEvidenceCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "evidence <handle> --operation run|verify --expect-plan <id|file> -- <command> [<arg>...]",
+		Short: "Check that a launch passed with this plan and command",
+		Long: `Check the evidence that 'dot remote run' or 'dot remote verify' kept with
+--json --correlate ID. HANDLE is the handle of the dot.remote.correlation/v1
+line that launch printed. The check reads only this machine's state and never
+contacts a host.
+
+It exits 0 only when the launch passed and its operation, plan and command are
+the ones given here. Another operation, plan or command exits 78 and names what
+differs. An unknown handle, or a launch that did not pass or never reported,
+exits 1. Give COMMAND as it ran: one argument is a shell script, several are an
+argv, and a verify without a command ran the project's 'verify' value as one
+argument.
+
+The answer says nothing about the source. Compare the commit or tree yourself.`,
+		Example: `  dot remote verify --json --expect-plan ./plan.json --correlate ci-42 -- make test
+  dot remote evidence 0123456789abcdef0123456789abcdef --operation verify --expect-plan ./plan.json -- make test`,
+		Args:         cobra.ArbitraryArgs,
+		RunE:         runRemoteEvidence,
+		SilenceUsage: true,
+	}
+	cmd.Flags().String("operation", "", "the operation that was launched: run or verify")
+	cmd.Flags().String("expect-plan", "", "the plan ID or saved plan JSON of the launch")
+	return cmd
+}
+
+func runRemoteEvidence(cmd *cobra.Command, args []string) error {
+	if cmd.ArgsLenAtDash() != 1 || len(args) < 2 {
+		return usageError(cmd, errors.New("pass one handle, then the command after --: dot remote evidence HANDLE --operation run|verify --expect-plan ID|FILE -- COMMAND [ARG...]"))
+	}
+	operation, _ := cmd.Flags().GetString("operation")
+	if operation != "run" && operation != "verify" {
+		return usageError(cmd, errors.New("--operation must be run or verify"))
+	}
+	expect, _ := cmd.Flags().GetString("expect-plan")
+	if strings.TrimSpace(expect) == "" {
+		return usageError(cmd, errors.New("--expect-plan requires a plan ID or file"))
+	}
+	if err := remote.DefaultDeps(watchdogRunner(false)).CheckEvidence(args[0], operation, expect, args[1:]); err != nil {
+		return err
+	}
+	printerFrom(cmd).Success("passed with this operation, plan and command (the source is not checked)")
+	return nil
 }
 
 func remoteTimings(cmd *cobra.Command, verify bool) *remote.Timings {

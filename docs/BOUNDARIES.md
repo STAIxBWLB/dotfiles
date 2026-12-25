@@ -654,7 +654,12 @@ destination, remote root, relative path, local checkout), is replaced by rename,
 and one written for another mirror is read as no record rather than acted on.
 The listing stays on this machine rather than on the host because two machines
 can share one mirror, and a listing written by the other machine must never
-drive deletions here. Every remote path is either anchored at the remote user's
+drive deletions here. A run or verify with `--correlate` also keeps one record,
+`~/.local/state/dot/remote-evidence/<handle>.json` (0600 in a 0700 directory,
+replaced by rename). It holds the caller's ID, the operation, the plan ID, a
+SHA-256 of the command, the result and times, never an argument, an environment
+value or the ssh destination. The next record deletes those older than 30 days.
+Every remote path is either anchored at the remote user's
 `$HOME` or carries the host's `prefix`. The `remote:` block configures host roots,
 image names and runtime name prefixes:
 

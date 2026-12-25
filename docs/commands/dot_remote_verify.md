@@ -18,6 +18,8 @@ deleted when the job ends. verify and run of one checkout exclude each other.
 
 --plan --json prints the resolved launch environment without acquiring a slot.
 For an execution, --json writes one completion receipt to stderr after cleanup.
+--correlate ID also keeps local evidence of the command and prints its handle on
+the next line; 'dot remote evidence' checks it.
 
 ```
 dot remote verify [<path>] [--dirty] [-- <command> [<arg>...]] [flags]
@@ -35,6 +37,7 @@ dot remote verify [<path>] [--dirty] [-- <command> [<arg>...]] [flags]
 ```
       --allow-large-input[=true|false]   allow this invocation to exceed --max-input-bytes
       --artifact stringArray             send one build artifact separately from the checkout (repeatable; verify requires --dirty)
+      --correlate string                 keep local evidence of this command under your ID and print its handle (requires --json)
       --dirty[=true|false]               verify the working tree as it is, not HEAD (index and refs untouched)
       --expect-plan string               require a plan ID or saved plan JSON before launch (mismatch exits 78)
   -h, --help[=true|false]                help for verify

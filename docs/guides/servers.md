@@ -413,6 +413,40 @@ Plans and receipts omit command arguments, SSH destinations and environment
 values. Callers comparing workloads still need to compare the source,
 command and other inputs separately.
 
+A plan ID names an environment, so two commands on one plan produce receipts
+that look alike. To use a receipt as evidence for one command, add
+`--correlate` with an ID of your own (1 to 128 letters, digits, `.`, `_`, `:`
+or `-`):
+
+```sh
+dot remote verify --json --expect-plan ./plan.json --correlate ci-42 -- make test
+dot remote evidence HANDLE --operation verify --expect-plan ./plan.json -- make test
+```
+
+The first command prints one `dot.remote.correlation/v1` JSON line after the
+receipt: your ID, a random `handle`, the operation, the plan ID, the receipt's
+state and its exit status. Pass that handle to the second command, which reads
+only this machine's state. Four things stay separate:
+
+- **Environment**: the plan ID. `--expect-plan` checks it.
+- **Command**: the arguments and their boundaries. One argument is a shell
+  script and several are an argv, so `'make test'` and `make test` differ. A
+  verify without a command ran the project's `verify` value as one argument.
+  Dot keeps a SHA-256 of the command in the local record and never prints it,
+  because a short command can be guessed from its hash.
+- **Observation**: the receipt's state. A launch that is still running, was
+  killed or could not update its record is unknown, not passed.
+- **Source**: not covered. Compare the commit or tree yourself.
+
+`dot remote evidence` exits 0 only when the launch passed with that operation,
+plan and command. Another operation, plan or command exits **78** and names what
+differs. An unknown handle or any other state exits 1. Records are in
+`~/.local/state/dot/remote-evidence/` and are deleted after 30 days, when a new
+one is written. If dot cannot write the record before the launch, it launches
+nothing. If it cannot update the record afterwards, it warns, leaves the line out
+and keeps the command's exit status. A plan mismatch stops before the record,
+so it prints the receipt alone.
+
 ### Compare remote phase timings
 
 Add `--timings` to `dot remote run` or `dot remote verify` to get one
@@ -783,8 +817,9 @@ repository per repository under `~/dot-remote-git`, and `src` keeps clones
 under `~/dot-remote-src`. Images, cache volumes and
 containers carry the host's `prefix`, so two people can share one host without
 colliding. Nothing else on the host is written, and on this machine a run adds
-only the admission leases and the sent listing of that mirror, under
-`~/.local/state/dot/remote-sent/`.
+only the admission leases, the sent listing of that mirror, under
+`~/.local/state/dot/remote-sent/`, and with `--correlate` one evidence record
+under `~/.local/state/dot/remote-evidence/`.
 
 To reclaim space, run `dot remote prune`: it lists mirrors whose local
 checkout (`remote.local_root/<path>`) no longer exists, verify refs a killed
