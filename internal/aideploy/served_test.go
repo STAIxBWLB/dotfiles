@@ -232,6 +232,23 @@ func TestSendAdoptsWhenThePrimaryAnswers(t *testing.T) {
 	f.private(r)
 }
 
+// ai.gateways takes a URL without /v1 or with a slash at its end.
+func TestSendUsesTheInferenceBase(t *testing.T) {
+	f := newSendFixture(t)
+	for gateway, form := range map[string]func(string) string{
+		"east": func(url string) string { return strings.TrimSuffix(url, "/v1") },
+		"west": func(url string) string { return url + "/" },
+	} {
+		entry := f.Gateways.Entries[gateway]
+		entry.URL = form(entry.URL)
+		f.Gateways.Entries[gateway] = entry
+	}
+	r, err := f.adopt(Options{Send: true})
+	if err != nil || r.Outcome != "adopted" || len(f.sent()) != 6 {
+		t.Errorf("report = %+v, %v, sent %q", r, err, f.sent())
+	}
+}
+
 func TestServedCodes(t *testing.T) {
 	text := func(body string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) { _, _ = io.WriteString(w, body) }

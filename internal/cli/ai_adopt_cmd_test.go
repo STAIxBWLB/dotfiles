@@ -188,10 +188,17 @@ func TestAdoptionSend(t *testing.T) {
 		home, file := adoptionSendFixture(t, "example/other")
 		before := treeOf(t, home)
 		out, diag, err := runDotForTest(args(home, file, "--json")...)
-		if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "served") || !strings.Contains(out, "served-not-accepted") || !maps.Equal(before, treeOf(t, home)) {
+		if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "did not match") || !strings.Contains(out, "served-not-accepted") || !maps.Equal(before, treeOf(t, home)) {
 			t.Fatalf("%s %v", out, err)
 		}
 		private(t, home, out, diag, err.Error())
+	})
+	t.Run("not confirmed", func(t *testing.T) {
+		home, file := adoptionSendFixture(t, "")
+		out, _, err := runDotForTest(args(home, file, "--json")...)
+		if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "could not be confirmed") || !strings.Contains(out, "served-unknown") {
+			t.Fatalf("%s %v", out, err)
+		}
 	})
 	t.Run("unset key", func(t *testing.T) {
 		home, file := adoptionSendFixture(t, "example/model-a")

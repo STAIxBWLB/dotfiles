@@ -81,6 +81,9 @@ func runAdopt(cmd *cobra.Command, args []string) error {
 		return errAdoptionOutput
 	}
 	if r.Outcome == "not-adopted" {
+		if r.Receipt.Requests == "sent" && r.Receipt.Result == "unknown" {
+			return errors.New("the served models could not be confirmed. Review the served checks and retry")
+		}
 		if r.Receipt.Requests == "sent" {
 			return errors.New("the served models did not match. Review the served checks and retry")
 		}

@@ -68,11 +68,12 @@ func (d deployment) questions(s Store) ([]question, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gateway %s does not resolve. Check its entry in ai.gateways", b.Gateway)
 		}
-		key, err := aieval.AskKey(entry.KeyEnv, t.Entry.URL, entry.AllowHTTP)
+		url := aieval.URLFromConfig(t.Entry.URL)
+		key, err := aieval.AskKey(entry.KeyEnv, url, entry.AllowHTTP)
 		if err != nil {
 			return nil, fmt.Errorf("requests entry for gateway %s: %w", b.Gateway, err)
 		}
-		targets[b.Gateway] = aieval.Question{URL: t.Entry.URL, Key: key}
+		targets[b.Gateway] = aieval.Question{URL: url, Key: key}
 	}
 	var out []question
 	add := func(b binding, name string, routes []string) {
