@@ -66,6 +66,9 @@ Exit 1 if no profile qualifies or the request is refused.`,
 			if flags.Changed("locality") && f.Locality == "" {
 				return errors.New("use local or cloud for --locality")
 			}
+			if flags.Changed("scope") && f.Scope == "" {
+				return errors.New("supply a scope name for --scope")
+			}
 			settings, err := gatewaySettingsForCmd(cmd)
 			if err != nil {
 				return err
@@ -77,6 +80,9 @@ Exit 1 if no profile qualifies or the request is refused.`,
 			reported := profilesWithEvidence(cmd, aiprofiles.Report(profiles))
 			var report aiprofiles.Recommendation
 			if f.Scope != "" {
+				if !aiprofiles.ValidTask(f.Task) {
+					return errors.New("supply --task with one of coding, bug-fix, review, long-context, general")
+				}
 				choice, ref, err := scopedChoice(cmd, f, reported)
 				if err != nil {
 					return err
@@ -172,7 +178,7 @@ func scopedChoice(cmd *cobra.Command, f aiprofiles.Filters, reported []aiprofile
 			}
 			return out
 		}
-		scoped := aiprofiles.ScopeChoice{Primary: convert(choice.Primary)}
+		scoped := aiprofiles.ScopeChoice{DecisionID: entry.ID, Primary: convert(choice.Primary)}
 		for _, fb := range choice.Fallbacks {
 			scoped.Fallbacks = append(scoped.Fallbacks, convert(fb))
 		}

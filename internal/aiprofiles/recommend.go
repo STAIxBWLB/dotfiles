@@ -67,11 +67,12 @@ type ScopeSelection struct {
 }
 
 // ScopeChoice is one task choice of a decision: a primary, fallbacks in
-// order and rejected profile IDs.
+// order and rejected profile IDs, plus the decision's own ID.
 type ScopeChoice struct {
-	Primary   ScopeSelection
-	Fallbacks []ScopeSelection
-	Rejected  []string
+	DecisionID string
+	Primary    ScopeSelection
+	Fallbacks  []ScopeSelection
+	Rejected   []string
 }
 
 // DecisionReference is the decision metadata a scoped report carries.
@@ -273,7 +274,7 @@ func recommend(profiles []ProfileReport, gateways []string, f Filters, choice *S
 		}
 		if choice != nil {
 			if rejected[p.ID] {
-				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: "rejected", Detail: "The decision rejected this profile. Record a new decision to select it again"}}})
+				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: "rejected", Detail: "Decision " + choice.DecisionID + " rejected this profile. Record a new decision to select it again"}}})
 				continue
 			}
 			if s, ok := sel[p.ID]; ok && scopedStatus(p, true, s.ProfileChecksum) != "current" {
@@ -483,31 +484,27 @@ func selectCandidate(p ProfileReport, gateways []string, f Filters, cutoff time.
 		if f.NoFallback {
 			require("no-fallback", route.Fallback != "", route.Fallback == "none", "Fallback must be none")
 		}
-		if usable {
-			c.Routes = append(c.Routes, route)
-		}
-	}
-	if choice != nil && c.Role != "" {
-		// A selected profile is offered only over the decision's routes.
-		// Other routes stay out with the scope filter, however usable.
-		allowed := map[string]bool{}
-		for _, s := range append([]ScopeSelection{choice.Primary}, choice.Fallbacks...) {
-			if s.Profile != p.ID {
-				continue
+		if choice != nil && c.Role != "" {
+			// A selected profile is offered only over the decision's
+			// routes. Every unchosen route is reported here, even when
+			// another requirement already failed for it.
+			allowed := map[string]bool{}
+			for _, s := range append([]ScopeSelection{choice.Primary}, choice.Fallbacks...) {
+				if s.Profile != p.ID {
+					continue
+				}
+				for _, r := range s.Routes {
+					allowed[r.Gateway+"\x00"+r.Model] = true
+				}
 			}
-			for _, r := range s.Routes {
-				allowed[r.Gateway+"\x00"+r.Model] = true
-			}
-		}
-		kept := c.Routes[:0]
-		for _, route := range c.Routes {
-			if allowed[route.Gateway+"\x00"+route.Model] {
-				kept = append(kept, route)
-			} else {
+			if !allowed[route.Gateway+"\x00"+route.Model] {
+				usable = false
 				c.check("scope", true, false, "The decision does not select this route", &route)
 			}
 		}
-		c.Routes = kept
+		if usable {
+			c.Routes = append(c.Routes, route)
+		}
 	}
 	if len(c.Routes) == 0 {
 		c.Reasons = append(c.Reasons, Reason{Code: "no-route", Detail: "No usable route"})

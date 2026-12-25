@@ -280,7 +280,7 @@ func TestRecommendScopedRouteRestrictionAndRejection(t *testing.T) {
 	f := requestFixture()
 	a, b, c := candidateFixture("a"), candidateFixture("b"), candidateFixture("c")
 	a.Routes = []Route{{Gateway: "lab", Model: "request", Fallback: "none"}, {Gateway: "other", Model: "elsewhere", Fallback: "none"}}
-	choice := ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"}), Rejected: []string{"b"}}
+	choice := ScopeChoice{DecisionID: "dec-9", Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"}), Rejected: []string{"b"}}
 	r := scopedFixture(t, f, choice, a, b, c)
 	var first *Candidate
 	for i := range r.Candidates {
@@ -297,9 +297,9 @@ func TestRecommendScopedRouteRestrictionAndRejection(t *testing.T) {
 		t.Fatal("scope route reason missing", r.Candidates[0].Reasons)
 	}
 	if !slices.ContainsFunc(r.Excluded, func(e Exclusion) bool {
-		return e.ID == "b" && slices.ContainsFunc(e.Reasons, func(x Reason) bool { return x.Code == "rejected" })
+		return e.ID == "b" && slices.ContainsFunc(e.Reasons, func(x Reason) bool { return x.Code == "rejected" && strings.Contains(x.Detail, "dec-9") })
 	}) {
-		t.Fatal("rejected reason missing", r.Excluded)
+		t.Fatal("rejected reason must name the decision", r.Excluded)
 	}
 	if !slices.Contains(r.Alternatives, "c") {
 		t.Fatal("unselected eligible profile is an alternative", r.Alternatives)
@@ -350,6 +350,29 @@ func TestRecommendScopedDecisionReference(t *testing.T) {
 	gone := DecisionReferenceFor("dec-1", "team", "sha256:abc", "2026-01-01T00:00:00Z", ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})}, nil)
 	if gone.Selected[0].Status != "missing" {
 		t.Fatal(gone)
+	}
+}
+
+func TestRecommendScopedScopeReasonBesideGatewayFailure(t *testing.T) {
+	f := requestFixture()
+	f.Gateway = "lab"
+	a := candidateFixture("a")
+	a.Routes = []Route{{Gateway: "lab", Model: "request", Fallback: "none"}, {Gateway: "other", Model: "elsewhere", Fallback: "none"}}
+	choice := ScopeChoice{DecisionID: "dec-1", Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})}
+	r := scopedFixture(t, f, choice, a)
+	if len(r.Candidates) != 1 || len(r.Candidates[0].Routes) != 1 {
+		t.Fatalf("only the decision route is offered: %+v", r.Candidates)
+	}
+	// The unchosen other-gateway route must carry both reasons.
+	if !slices.ContainsFunc(r.Candidates[0].Reasons, func(x Reason) bool {
+		return x.Code == "not-met" && x.Filter == "gateway" && x.Route != nil && x.Route.Model == "elsewhere"
+	}) {
+		t.Fatal("gateway reason missing", r.Candidates[0].Reasons)
+	}
+	if !slices.ContainsFunc(r.Candidates[0].Reasons, func(x Reason) bool {
+		return x.Code == "not-met" && x.Filter == "scope" && x.Route != nil && x.Route.Model == "elsewhere"
+	}) {
+		t.Fatal("scope reason missing", r.Candidates[0].Reasons)
 	}
 }
 

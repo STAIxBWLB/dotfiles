@@ -80,6 +80,13 @@ func TestRecommendScope(t *testing.T) {
 	if _, err := run("--scope", "absent"); err == nil || !strings.Contains(fmt.Sprint(err), "no current decision for scope absent") {
 		t.Fatal("missing scope must refuse", err)
 	}
+	if _, err := run("--scope", ""); err == nil || !strings.Contains(fmt.Sprint(err), "supply a scope name") {
+		t.Fatal("explicitly empty scope must refuse, not fall back to roles", err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "recommend", "--task", "bad", "--scope", "team", "--as-of", "2026-01-03")
+	if err == nil || !strings.Contains(fmt.Sprint(err), "supply --task") || strings.Contains(fmt.Sprint(err), "has no choice") {
+		t.Fatal("bad task must be diagnosed before the scope lookup", out, err)
+	}
 	if snapshotTree(t, home) != before {
 		t.Fatal("scoped recommend changed home")
 	}
@@ -105,6 +112,11 @@ func TestRecommendNoScopeIgnoresUnreadableDecisionStore(t *testing.T) {
 	var r aiprofiles.Recommendation
 	if json.Unmarshal([]byte(out), &r) != nil || r.Decision != nil || r.Recommended == "" {
 		t.Fatal(out)
+	}
+	// The same corrupt store with --scope must refuse, not fall back to roles.
+	out, _, err = runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--scope", "team", "--as-of", "2026-01-03", "--json")
+	if err == nil || !strings.Contains(fmt.Sprint(err), "cannot read the decision store") || strings.Contains(out, `"recommended"`) {
+		t.Fatal("scoped call must refuse on an unreadable store", out, err)
 	}
 }
 
@@ -135,6 +147,35 @@ func TestRecommendScopeRefusals(t *testing.T) {
 	out, _, err = runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--scope", "review", "--as-of", "2026-01-03")
 	if err == nil || !strings.Contains(fmt.Sprint(err), "has no choice for task coding") {
 		t.Fatal(out, err)
+	}
+}
+
+func TestRecommendScopeRefreshOnlyDecisionGateways(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("SYNTHETIC_RECOMMEND_TOKEN", recommendTokenFixture)
+	lab := newRecommendGateway(t, `[{"provider":"lab","model":"example/model-a-gpu0","fullModel":"example/model-a-gpu0"}]`, "[]", nil)
+	other := newRecommendGateway(t, `[{"provider":"other","model":"example/model-a-gpu0","fullModel":"example/model-a-gpu0"}]`, "[]", nil)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", "../../docs/examples/model-profiles/profiles.json"); err != nil {
+		t.Fatal(err)
+	}
+	// Give gpu0 a route on both gateways; the decision names only lab.
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "ai:\n  gateways:\n    lab:\n      url: "+lab.URL+"/v1\n      token_env: SYNTHETIC_RECOMMEND_TOKEN\n      version: 3.8.55\n    other:\n      url: "+other.URL+"/v1\n      token_env: SYNTHETIC_RECOMMEND_TOKEN\n      version: 3.8.55\n")
+	path := filepath.Join(t.TempDir(), "decision.json")
+	writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"team-v1","scope":"team","decided_at":"2026-01-03T00:00:00Z","reason":"Synthetic.","choices":[{"task":"coding","primary":{"profile":"example-model-a-gpu0","routes":[{"gateway":"lab","model":"example/model-a-gpu0"}]},"exceptions":[{"profile":"example-model-a-gpu0","code":"no-evidence","reason":"Synthetic trial without stored runs."}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", path); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--scope", "team", "--refresh", "--as-of", "2026-01-03", "--json")
+	var r aiprofiles.Recommendation
+	if err != nil || json.Unmarshal([]byte(out), &r) != nil || r.Recommended != "example-model-a-gpu0" || len(r.Availability) != 1 || r.Availability[0].Gateway != "lab" {
+		t.Fatal(out, err)
+	}
+	if len(lab.requests()) == 0 || len(other.requests()) != 0 {
+		t.Fatalf("only the decision gateway may be asked: lab %v other %v", lab.requests(), other.requests())
 	}
 }
 
