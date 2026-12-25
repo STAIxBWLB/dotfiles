@@ -54,8 +54,8 @@ func (s *Sandbox) validate() error {
 	if s == nil {
 		return nil
 	}
-	if s.Runtime != "docker" && s.Runtime != "podman" {
-		return errors.New("sandbox runtime must be docker or podman")
+	if s.Runtime != "docker" {
+		return errors.New("sandbox runtime must be docker. Set it to docker")
 	}
 	for _, f := range []struct {
 		name string

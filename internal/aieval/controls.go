@@ -46,6 +46,12 @@ func judgeControl(control string, ended outcome) string {
 
 // controlHint is the next step after a control with that result.
 func controlHint(result string) string {
+	if limit, ok := strings.CutPrefix(result, outcomeRefused); ok {
+		return "Docker refused this sandbox." + limit + ". Change it in the trial to a value that docker allows here and plan again"
+	}
+	if limit, ok := strings.CutPrefix(result, outcomeIgnored); ok {
+		return "Docker does not enforce the " + limit + " limit of the sandbox here. Enable it in the kernel and for docker, see docker info"
+	}
 	switch outcome(result) {
 	case "before-passed":
 		return "Choose check_paths or a command that fail without the solution"
@@ -59,10 +65,16 @@ func controlHint(result string) string {
 		return "Raise timeout_seconds or use a shorter check"
 	case outcomeOutput:
 		return "Make the commands print less than 1 MiB"
+	case outcomeTotal:
+		return "Raise total_timeout_seconds and plan again"
+	case outcomeInterrupt:
+		return "Run the controls again"
+	case outcomePages:
+		return "The kernel under docker has larger memory pages than dot counts with, so the files may not fit. Use a docker whose kernel has pages of 4 KiB"
 	case outcomeMemory:
 		return "Raise sandbox.memory_bytes"
 	}
-	return "Check that the runtime works and that the image has sh, tar, rm and git"
+	return "Check that docker works, that the image has sh, tar, rm and git, and that git fsck finds nothing missing in the repository"
 }
 
 // runControls runs both controls of every repository case. An error means that
@@ -89,17 +101,17 @@ func runControls(ctx context.Context, runner containerRunner, plan Plan, repos [
 				spec.restore = tc.Repository.CheckPaths
 			}
 			ended, err := runner.run(ctx, spec)
-			if err == nil {
+			if ended.outcome != "" {
 				result := controlResult{Case: tc.ID, Control: control, Result: judgeControl(control, ended.outcome)}
 				if result.Result != controlAsRequired {
 					result.OutputTail = outputTail(ended.output)
 				}
 				results = append(results, result)
 			}
-			if left := runner.removeByLabel(ctx, plan.Checksum); left != nil {
-				return results, leftContainers(plan, left)
-			}
 			if err != nil {
+				return results, leftContainers(plan, err)
+			}
+			if err := ctx.Err(); err != nil {
 				return results, err
 			}
 		}
@@ -110,12 +122,8 @@ func runControls(ctx context.Context, runner containerRunner, plan Plan, repos [
 // leftContainers says how to remove containers that dot could not remove, or
 // could not look for. It keeps the cause.
 func leftContainers(plan Plan, cause error) error {
-	file := plan.ProvenanceName
-	if file == "" {
-		file = "PLAN-FILE"
-	}
-	return fmt.Errorf("%w\ncontainers with the label %s=%s may be left. Check that %s is running, then run dot ai eval run %s --close",
-		cause, sandboxLabel, plan.Checksum, plan.Trial.Sandbox.Runtime, file)
+	return fmt.Errorf("%w\ncontainers with the label %s=%s may be left. Check that docker is running, then run dot ai eval run PLAN-FILE --close with the file of this plan",
+		cause, sandboxLabel, plan.Checksum)
 }
 
 // outputTail returns the last 20 lines, at most 4 KiB, without the characters
@@ -197,7 +205,7 @@ func checkUnchanged(ctx context.Context, runner containerRunner, plan Plan) ([]r
 	}
 	if refused, ok := errors.AsType[*repositoryError](err); ok {
 		if refused.image {
-			return nil, fmt.Errorf("case %s: the image of the plan cannot be read. Check that %s is running and has the image, or run dot ai eval plan again, which names it", refused.caseID, plan.Trial.Sandbox.Runtime)
+			return nil, fmt.Errorf("case %s: the image of the plan cannot be read. Check that docker is running and has the image, or run dot ai eval plan again, which names it", refused.caseID)
 		}
 		return nil, fmt.Errorf("case %s: a commit or a file of the plan cannot be read any more. Run dot ai eval plan again, which names it", refused.caseID)
 	}
@@ -216,7 +224,7 @@ func VerifyRepositories(ctx context.Context, plan Plan) ([]PlanRepository, error
 	if !hasRepositoryCases(plan.Trial) {
 		return nil, nil
 	}
-	runner, err := connectRuntime(ctx, plan.Trial.Sandbox.Runtime)
+	runner, err := connectRuntime(ctx, plan.KeyEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -285,12 +293,12 @@ func RunControls(ctx context.Context, home string, plan Plan, opts RunOptions) e
 
 // controlPlan runs the controls of a plan whose lock is held.
 func controlPlan(ctx context.Context, plan Plan) ([]controlResult, error) {
-	runner, err := connectRuntime(ctx, plan.Trial.Sandbox.Runtime)
+	runner, err := connectRuntime(ctx, plan.KeyEnv)
 	if err != nil {
 		return nil, leftContainers(plan, err)
 	}
 	// An earlier process may have died and left containers.
-	if err := runner.removeByLabel(ctx, plan.Checksum); err != nil {
+	if err := runner.remove(ctx, plan.Checksum); err != nil {
 		return nil, leftContainers(plan, err)
 	}
 	repos, err := checkUnchanged(ctx, runner, plan)
@@ -316,11 +324,11 @@ func (s Store) closeRepositories(plan Plan) error {
 		return err
 	}
 	defer release()
-	runner, err := connectRuntime(context.Background(), plan.Trial.Sandbox.Runtime)
+	runner, err := connectRuntime(context.Background(), plan.KeyEnv)
 	if err != nil {
 		return leftContainers(plan, err)
 	}
-	if err := runner.removeByLabel(context.Background(), plan.Checksum); err != nil {
+	if err := runner.remove(context.Background(), plan.Checksum); err != nil {
 		return leftContainers(plan, err)
 	}
 	return nil

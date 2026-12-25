@@ -1,7 +1,6 @@
 package aieval
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -38,24 +36,24 @@ const (
 // container, so a runtime that does not answer cannot hold dot.
 var runtimeTimeout = time.Minute
 
-// createSettle is how long dot waits after a create without an answer. The
-// runtime may still make the container, and the removal must find it.
-var createSettle = 2 * time.Second
+// createSettle is how long dot looks for the container of a create that got no
+// answer. The runtime may still make it.
+var createSettle = 5 * time.Second
 
 // errRuntime stands for each failure of the runtime. Its own text is untrusted
 // and may hold paths, so it is not shown.
 var errRuntime = errors.New("the container runtime did not do what was asked. Check that it is running and retry")
 
-// containerRunner is what the plan and the controls need of a container
+// containerRunner is what the plan and the controls need of the container
 // runtime on this machine.
 type containerRunner interface {
 	// resolveImage finds a local image. It never pulls.
 	resolveImage(ctx context.Context, image string) (ResolvedImage, error)
-	// run creates and runs one container. An error means that ctx has ended.
-	// The caller removes the container by its label.
+	// run creates, runs and removes one container. Without an outcome it did not
+	// start one. An error means that a container may be left.
 	run(ctx context.Context, spec containerSpec) (containerResult, error)
-	// removeByLabel removes the containers with the label and no others.
-	removeByLabel(ctx context.Context, label string) error
+	// remove removes the containers with the label and no others.
+	remove(ctx context.Context, label string) error
 }
 
 type containerSpec struct {
@@ -82,7 +80,13 @@ const (
 	outcomeTimeout    outcome = "check-timeout"
 	outcomeMemory     outcome = "check-out-of-memory"
 	outcomeOutput     outcome = "check-output-too-large"
+	outcomeTotal      outcome = "total-timeout"
+	outcomeInterrupt  outcome = "interrupted"
+	outcomePages      outcome = "unsupported-page-size"
 	outcomeSandbox    outcome = "sandbox"
+	// These two go before the name of a limit.
+	outcomeRefused = "refused-"
+	outcomeIgnored = "not-enforced-"
 )
 
 type containerResult struct {
@@ -90,43 +94,37 @@ type containerResult struct {
 	output  []byte // the end of what the commands printed
 }
 
-// runtimeClient calls the command line client of a runtime. global holds the
-// flags that pin the endpoint, so every call reaches the one that was checked.
-type runtimeClient struct {
-	name   string
-	global []string
-	env    []string
+// dockerClient calls the docker command line client. Every call reaches the
+// endpoint that was checked and gets the same small environment.
+type dockerClient struct {
+	host string
+	env  []string
 }
 
-// runtimeEnv is what the client gets of the environment of dot. The endpoint
-// variables are left out: the endpoint is a flag.
-func runtimeEnv() []string {
+// dockerEnv is what the client gets of the environment of dot: enough to find
+// the active context. keyEnv, the variable with the key of the trial, is never
+// part of it.
+func dockerEnv(keyEnv string) []string {
 	var env []string
-	for _, name := range []string{
-		"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-		"DBUS_SESSION_BUS_ADDRESS", "DOCKER_CONFIG", "CONTAINERS_STORAGE_CONF",
-	} {
-		if value, ok := os.LookupEnv(name); ok {
+	for _, name := range []string{"PATH", "HOME", "DOCKER_CONFIG", "DOCKER_CONTEXT"} {
+		if value, ok := os.LookupEnv(name); ok && name != keyEnv {
 			env = append(env, name+"="+value)
 		}
 	}
 	return env
 }
 
-// connectRuntime finds the endpoint that the client would use, refuses one that
-// is not a local socket and pins it for every later call.
-func connectRuntime(ctx context.Context, name string) (containerRunner, error) {
-	if _, err := osexec.LookPath(name); err != nil {
-		return nil, fmt.Errorf("sandbox runtime %s is not installed. Install %s, or set sandbox.runtime to the one you have", name, name)
+// connectRuntime finds the endpoint that docker would use, refuses one that is
+// not a local socket and pins it for every later call.
+func connectRuntime(ctx context.Context, keyEnv string) (containerRunner, error) {
+	if _, err := osexec.LookPath("docker"); err != nil {
+		return nil, errors.New("docker is not installed. Install it to plan or run repository cases")
 	}
-	if name == "podman" {
-		return connectPodman(ctx)
-	}
+	client := &dockerClient{env: dockerEnv(keyEnv)}
 	// The client reads the variable first, then the context.
 	host := os.Getenv("DOCKER_HOST")
 	if host == "" {
-		asIs := &runtimeClient{name: name, env: os.Environ()}
-		out, err := asIs.call(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+		out, err := client.call(ctx, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 		if err != nil {
 			return nil, errors.New("cannot read the active docker context. Check docker context show, or set DOCKER_HOST to a local unix:// socket")
 		}
@@ -135,51 +133,7 @@ func connectRuntime(ctx context.Context, name string) (containerRunner, error) {
 	if !isLocalSocket(host) {
 		return nil, errors.New("docker does not use a local socket, and dot runs containers only on this machine. Set DOCKER_HOST to a local unix:// socket, or choose a local context with docker context use")
 	}
-	return &runtimeClient{name: name, global: []string{"--host=" + host}, env: runtimeEnv()}, nil
-}
-
-func connectPodman(ctx context.Context) (containerRunner, error) {
-	client := &runtimeClient{
-		name: "podman",
-		// containers.conf can add host variables, mounts and devices to every
-		// container.
-		env: append(runtimeEnv(), "CONTAINERS_CONF="+os.DevNull),
-	}
-	asIs := &runtimeClient{name: "podman", env: os.Environ()}
-	host, connection := os.Getenv("CONTAINER_HOST"), os.Getenv("CONTAINER_CONNECTION")
-	if host != "" && connection != "" {
-		return nil, errors.New("both CONTAINER_HOST and CONTAINER_CONNECTION are set. Unset one, so it is clear which podman is used")
-	}
-	if host == "" && connection == "" {
-		out, err := asIs.call(ctx, "info", "--format", "{{.Host.ServiceIsRemote}}")
-		if err != nil {
-			return nil, errors.New("podman does not answer. Check podman info")
-		}
-		if strings.TrimSpace(string(out)) == "false" {
-			client.global = []string{"--remote=false"}
-			return client, nil
-		}
-	}
-	if host == "" {
-		out, err := asIs.call(ctx, "system", "connection", "list", "--format", "json")
-		var list []struct {
-			Name    string
-			URI     string
-			Default bool
-		}
-		if err != nil || json.Unmarshal(out, &list) != nil {
-			return nil, errors.New("cannot read the podman connections. Check podman system connection list")
-		}
-		for _, c := range list {
-			if c.Name == connection || connection == "" && c.Default {
-				host = c.URI
-			}
-		}
-	}
-	if !isLocalSocket(host) {
-		return nil, errors.New("podman does not use a local socket, and dot runs containers only on this machine. Set CONTAINER_HOST to a local unix:// socket, or choose a local connection with podman system connection default")
-	}
-	client.global = []string{"--url=" + host}
+	client.host = host
 	return client, nil
 }
 
@@ -188,8 +142,11 @@ func isLocalSocket(endpoint string) bool { return strings.HasPrefix(endpoint, "u
 // command prepares a call. The child leads its own process group: an interrupt
 // in the terminal reaches dot alone, which then stops the child and removes the
 // container.
-func (c *runtimeClient) command(ctx context.Context, args ...string) *osexec.Cmd {
-	cmd := osexec.CommandContext(ctx, c.name, append(slices.Clone(c.global), args...)...)
+func (c *dockerClient) command(ctx context.Context, args ...string) *osexec.Cmd {
+	if c.host != "" {
+		args = append([]string{"--host=" + c.host}, args...)
+	}
+	cmd := osexec.CommandContext(ctx, "docker", args...)
 	cmd.Env = c.env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -197,30 +154,21 @@ func (c *runtimeClient) command(ctx context.Context, args ...string) *osexec.Cmd
 	return cmd
 }
 
-func (c *runtimeClient) call(ctx context.Context, args ...string) ([]byte, error) {
+func (c *dockerClient) call(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, runtimeTimeout)
 	defer cancel()
 	return c.command(ctx, args...).Output()
 }
 
-// imageName is how the client takes an image. Podman knows IDs without the
-// algorithm.
-func (c *runtimeClient) imageName(image string) string {
-	if c.name == "podman" {
-		return strings.TrimPrefix(image, "sha256:")
-	}
-	return image
-}
-
 var validImageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-func (c *runtimeClient) resolveImage(ctx context.Context, image string) (ResolvedImage, error) {
+func (c *dockerClient) resolveImage(ctx context.Context, image string) (ResolvedImage, error) {
 	if _, err := c.call(ctx, "version"); err != nil {
-		return ResolvedImage{}, fmt.Errorf("%s does not answer. Start it and retry", c.name)
+		return ResolvedImage{}, errors.New("docker does not answer. Start it and retry")
 	}
-	out, err := c.call(ctx, "image", "inspect", c.imageName(image))
+	out, err := c.call(ctx, "image", "inspect", image)
 	if err != nil {
-		return ResolvedImage{}, fmt.Errorf("image %s is not on this machine. dot never pulls an image: load it with %s and retry", image, c.name)
+		return ResolvedImage{}, fmt.Errorf("image %s is not on this machine. dot never pulls an image: load it with docker and retry", image)
 	}
 	var found []struct {
 		ID           string `json:"Id"`
@@ -229,11 +177,11 @@ func (c *runtimeClient) resolveImage(ctx context.Context, image string) (Resolve
 		Config       struct{ Volumes map[string]any }
 	}
 	if json.Unmarshal(out, &found) != nil || len(found) != 1 {
-		return ResolvedImage{}, fmt.Errorf("cannot read image %s. Check %s image inspect", image, c.name)
+		return ResolvedImage{}, fmt.Errorf("cannot read image %s. Check docker image inspect", image)
 	}
-	id := "sha256:" + strings.TrimPrefix(found[0].ID, "sha256:")
+	id := found[0].ID
 	if !validImageID.MatchString(id) || found[0].OS == "" || found[0].Architecture == "" {
-		return ResolvedImage{}, fmt.Errorf("image %s has no usable ID or platform. Check %s image inspect", image, c.name)
+		return ResolvedImage{}, fmt.Errorf("image %s has no usable ID or platform. Check docker image inspect", image)
 	}
 	if len(found[0].Config.Volumes) > 0 {
 		return ResolvedImage{}, fmt.Errorf("image %s declares a volume, which the runtime would mount. Use an image without VOLUME", image)
@@ -247,13 +195,10 @@ var proxyVariables = []string{"HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PRO
 
 // createArgs is the whole command line of a new container. Every flag is one
 // word, so the image is the first word after create without a dash.
-func (c *runtimeClient) createArgs(spec containerSpec) []string {
+func createArgs(spec containerSpec) []string {
 	memory := strconv.FormatInt(*spec.sandbox.MemoryBytes, 10)
 	// exec, because a check may run what a build made.
 	tmpfs := sandboxDir + ":rw,exec,nosuid,nodev,mode=1777,size=" + strconv.FormatInt(*spec.sandbox.WorkBytes, 10)
-	if c.name == "podman" {
-		tmpfs += ",notmpcopyup"
-	}
 	args := []string{
 		"create",
 		"--interactive",
@@ -279,28 +224,32 @@ func (c *runtimeClient) createArgs(spec containerSpec) []string {
 	for _, name := range proxyVariables {
 		args = append(args, "--env="+name+"=", "--env="+strings.ToLower(name)+"=")
 	}
-	if c.name == "podman" {
-		args = append(args, "--read-only-tmpfs=false", "--http-proxy=false")
-	}
-	args = append(args, "--entrypoint=sh", c.imageName(spec.image), "-c", bootstrap, "dot",
-		strconv.Itoa(len(spec.build)), strconv.Itoa(len(spec.command)))
+	args = append(args, "--entrypoint=sh", spec.image, "-c", bootstrap, "dot",
+		strconv.Itoa(len(spec.build)), strconv.Itoa(len(spec.command)), strconv.FormatInt(pageSize()>>10, 10))
 	return slices.Concat(args, spec.build, spec.command, spec.restore)
 }
 
 // bootstrap runs in the container. Its input is a line with a random token and
 // then the archive. What the commands print goes to standard output. Standard
 // error carries reports that begin with the token, so nothing a command prints
-// is taken for one. The arguments are the lengths of the two commands, their
-// words and the files to write again after a build.
+// is taken for one. The arguments are the lengths of the two commands, the page
+// size in KiB that the plan counted with, the words of the commands and the
+// files to write again after a build.
 //
 // It uses the POSIX shell, tar and rm, and looks for git, which the cases need.
 const bootstrap = `umask 022
 IFS= read -r token || exit 125
 exec 3>&2 2>/dev/null
 say() { printf '%s %s\n' "$token" "$1" >&3; }
+# The files take whole pages of this kernel.
+page=
+while read -r key size _; do
+  [ "$key" = KernelPageSize: ] && { page=$size; break; }
+done </proc/self/smaps
+[ "${page:-none}" -le "$3" ] || { say pages; exit 1; }
 command -v git >/dev/null && tar -xmof - && cd tree || exit 125
 nb=$1 nc=$2
-shift 2
+shift 3
 # run SKIP COUNT WORDS: no word is split or read as shell text.
 run() {
   skip=$1 count=$2
@@ -389,6 +338,8 @@ func (r *reports) outcome(exit int) outcome {
 	has := func(phase string) bool { _, ok := r.found[phase]; return ok }
 	is := func(phase string) bool { return r.found[phase] == strconv.Itoa(exit) }
 	switch {
+	case has("pages"):
+		return outcomePages
 	case has("nostart"):
 		return outcomeNotStarted
 	case has("norestore"):
@@ -416,169 +367,324 @@ func (t *tailWriter) Write(p []byte) (int, error) {
 
 var validContainerID = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 
-// readOutput copies a stream of a container until its end, or until total, which
-// the streams share, is above the limit. Then it calls over and reads no more.
-func readOutput(w io.Writer, from io.Reader, total *atomic.Int64, over func()) {
+// outputBudget is what may still be read of a container. Its streams share it,
+// so a read takes its bytes from the budget while no other one can.
+type outputBudget struct {
+	mu   sync.Mutex
+	left int
+	over chan struct{} // closed when there was more
+}
+
+// copy reads a stream until its end, or until there is more than the budget.
+func (b *outputBudget) copy(w io.Writer, from *os.File) {
+	raw, err := from.SyscallConn()
+	if err != nil {
+		return
+	}
 	buf := make([]byte, 32<<10)
 	for {
-		// One byte above the limit shows that there is more.
-		n, err := from.Read(buf[:min(int64(len(buf)), max(1, maxOutput+1-total.Load()))])
-		_, _ = w.Write(buf[:n]) // It never fails.
-		if total.Add(int64(n)) > maxOutput {
-			over()
+		n := 0
+		err := raw.Read(func(fd uintptr) bool {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.left < 0 {
+				return true
+			}
+			// The descriptor does not block. With nothing left, one byte shows
+			// that there is more.
+			err := error(syscall.EINTR)
+			for errors.Is(err, syscall.EINTR) {
+				n, err = syscall.Read(int(fd), buf[:min(len(buf), max(1, b.left))])
+			}
+			if err != nil {
+				n = 0
+				return !errors.Is(err, syscall.EAGAIN)
+			}
+			if n > b.left {
+				n, b.left = 0, -1
+				close(b.over)
+				return true
+			}
+			b.left -= n
+			return true
+		})
+		if err != nil || n <= 0 {
 			return
 		}
-		if err != nil {
-			return
+		_, _ = w.Write(buf[:n]) // It never fails.
+	}
+}
+
+// limitNames are the fields of the sandbox, in the words that docker uses when
+// it refuses one.
+var limitNames = []struct{ word, field string }{{"cpu", "cpus"}, {"memory", "memory_bytes"}, {"pids", "pids"}}
+
+// create makes a container. It returns its ID, or why there is none. An error
+// means that dot does not know whether there is one.
+func (c *dockerClient) create(ctx context.Context, spec containerSpec) (string, outcome, error) {
+	out, err := c.call(ctx, createArgs(spec)...)
+	if id := strings.TrimSpace(string(out)); err == nil && validContainerID.MatchString(id) {
+		return id, "", nil
+	}
+	exit, ok := errors.AsType[*osexec.ExitError](err)
+	if !ok || !exit.Exited() {
+		return "", "", errRuntime
+	}
+	// Only the daemon itself can say that it made nothing.
+	_, refusal, answered := strings.Cut(strings.ToLower(string(exit.Stderr)), "error response from daemon:")
+	if !answered {
+		return "", "", errRuntime
+	}
+	for _, limit := range limitNames {
+		if strings.Contains(refusal, limit.word) {
+			return "", outcomeRefused + outcome(limit.field), nil
+		}
+	}
+	return "", outcomeSandbox, nil
+}
+
+// reconcile finds and removes the container of a create without an answer. When
+// none shows up, it may still come: that is an error.
+func (c *dockerClient) reconcile(ctx context.Context, label string) error {
+	ctx = context.WithoutCancel(ctx)
+	for end := time.Now().Add(createSettle); ; time.Sleep(200 * time.Millisecond) {
+		ids, err := c.find(ctx, label)
+		if err == nil && len(ids) > 0 {
+			return c.remove(ctx, label)
+		}
+		if err != nil || time.Now().After(end) {
+			return errRuntime
 		}
 	}
 }
 
-func (c *runtimeClient) run(ctx context.Context, spec containerSpec) (containerResult, error) {
-	broken := containerResult{outcome: outcomeSandbox}
-	if err := ctx.Err(); err != nil {
-		return broken, err
+func (c *dockerClient) run(ctx context.Context, spec containerSpec) (containerResult, error) {
+	if ctx.Err() != nil {
+		return containerResult{}, nil
 	}
-	apart := context.WithoutCancel(ctx)
-	// An interrupt does not cut create short: the runtime could still make the
-	// container after dot has looked for it. The total timeout does.
-	setup, done := apart, context.CancelFunc(func() {})
+	// An interrupt does not cut create short: its answer says what to remove.
+	// The total timeout does.
+	setup, done := context.WithoutCancel(ctx), context.CancelFunc(func() {})
 	if end, ok := ctx.Deadline(); ok {
-		setup, done = context.WithDeadline(apart, end)
+		setup, done = context.WithDeadline(setup, end)
 	}
 	defer done()
-	out, err := c.call(setup, c.createArgs(spec)...)
-	id := strings.TrimSpace(string(out))
+	id, refused, err := c.create(setup, spec)
 	if err != nil {
-		// A client that was stopped did not answer.
-		if exit, ok := errors.AsType[*osexec.ExitError](err); !ok || !exit.Exited() {
-			time.Sleep(createSettle)
+		result := containerResult{outcome: outcomeSandbox}
+		if ctx.Err() != nil {
+			result = containerResult{}
 		}
-		return broken, ctx.Err()
+		return result, c.reconcile(ctx, spec.label)
 	}
-	if !validContainerID.MatchString(id) || !c.unmounted(setup, id) || ctx.Err() != nil {
-		return broken, ctx.Err()
+	if refused != "" {
+		return containerResult{outcome: refused}, c.remove(ctx, spec.label)
 	}
+	result := containerResult{outcome: outcomeSandbox}
+	if view, err := c.inspect(setup, id); err == nil {
+		result.outcome = view.differs(spec.sandbox)
+	}
+	switch {
+	case ctx.Err() != nil:
+		result = containerResult{} // It never started.
+	case result.outcome == "":
+		result = c.attach(ctx, id, spec)
+	}
+	return result, c.remove(ctx, spec.label)
+}
+
+// attach starts a container, feeds it, reads its output and waits for its end
+// or for the first limit, at which it stops the container.
+func (c *dockerClient) attach(ctx context.Context, id string, spec containerSpec) containerResult {
+	broken := containerResult{outcome: outcomeSandbox}
 	limited, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
 	raw := make([]byte, 16)
 	_, _ = rand.Read(raw) // It never fails.
 	seen, output := &reports{token: hex.EncodeToString(raw), found: map[string]string{}}, &tailWriter{}
-	cmd := c.command(limited, "start", "--attach", "--interactive", id)
+	budget := &outputBudget{left: maxOutput, over: make(chan struct{})}
+
+	// The client goes on until the container has been stopped.
+	client, detach := context.WithCancel(context.WithoutCancel(ctx))
+	defer detach()
+	cmd := c.command(client, "start", "--attach", "--interactive", id)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return broken, ctx.Err()
+		return broken
 	}
-	var total atomic.Int64
-	var tooMuch atomic.Bool
-	over := func() { tooMuch.Store(true); cancel() }
-	var readers sync.WaitGroup
-	var pipes []*os.File
-	for _, stream := range []struct {
-		to   *io.Writer
-		into io.Writer
-	}{{&cmd.Stdout, output}, {&cmd.Stderr, seen}} {
-		from, to, err := os.Pipe()
-		if err != nil {
-			closeAll(pipes)
-			return broken, ctx.Err()
-		}
-		*stream.to = to
-		pipes = append(pipes, to, from)
-		readers.Go(func() { readOutput(stream.into, from, &total, over) })
-	}
-	err = cmd.Start()
-	_, _ = pipes[0].Close(), pipes[2].Close() // The child has its own.
-	if err != nil {
-		readers.Wait()
-		closeAll(pipes)
-		return broken, ctx.Err()
-	}
-	sent := make(chan struct{})
-	go func() {
-		defer close(sent)
-		defer func() { _ = stdin.Close() }()
-		// A container that gets only a part of the archive cannot read it.
-		if _, err := io.WriteString(stdin, seen.token+"\n"); err == nil {
-			_ = spec.archive(limited, stdin)
+	var pipes [4]*os.File
+	defer func() {
+		for _, f := range pipes {
+			_ = f.Close() // Some are closed already, or were never opened.
 		}
 	}()
-	_ = cmd.Wait() // The state of the container counts, not the client.
+	for i := range 2 {
+		if pipes[i], pipes[i+2], err = os.Pipe(); err != nil {
+			return broken
+		}
+	}
+	cmd.Stdout, cmd.Stderr = pipes[2], pipes[3]
+	if cmd.Start() != nil {
+		return broken
+	}
+	_, _ = pipes[2].Close(), pipes[3].Close() // The client has its own.
+	var readers sync.WaitGroup
+	readers.Go(func() { budget.copy(output, pipes[0]) })
+	readers.Go(func() { budget.copy(seen, pipes[1]) })
+	sent, ended := make(chan error, 1), make(chan struct{})
+	go func() {
+		_, err := io.WriteString(stdin, seen.token+"\n")
+		if err == nil {
+			err = spec.archive(limited, stdin)
+		}
+		// Without the whole archive the input stays open, so that tar does not
+		// take what it has for all of it.
+		if err == nil {
+			_ = stdin.Close() // The client may have ended meanwhile.
+		}
+		sent <- err
+	}()
+	go func() {
+		_ = cmd.Wait() // The state of the container counts, not the client.
+		close(ended)
+	}()
+
+	complete, running := false, true
+	for running {
+		select {
+		case err := <-sent:
+			complete, sent = err == nil, nil
+			running = complete
+		case <-ended:
+			running = false
+		case <-budget.over:
+			running = false
+		case <-limited.Done():
+			running = false
+		}
+	}
 	expired := limited.Err() != nil
+	select {
+	case <-ended:
+	default:
+		// First of all the container stops. When it has ended by itself, this
+		// fails, and the state says so.
+		_, _ = c.call(client, "kill", id)
+		detach()
+		<-ended
+	}
+	cancel()
 	// The client is gone, so what it wrote is there. Something that it left
 	// behind could keep a stream open.
-	for _, from := range []*os.File{pipes[1], pipes[3]} {
+	for _, from := range pipes[:2] {
 		_ = from.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
 	}
 	readers.Wait()
-	closeAll(pipes)
-	cancel()
-	<-sent
-	if err := ctx.Err(); err != nil {
-		return broken, err
+	if sent != nil {
+		complete = <-sent == nil
 	}
+	tooMuch := false
+	select {
+	case <-budget.over:
+		tooMuch = true
+	default:
+	}
+
 	result := containerResult{outcome: outcomeSandbox, output: output.kept}
-	state, err := c.state(apart, id)
+	view, err := c.inspect(context.WithoutCancel(ctx), id)
+	known := err == nil && view.State.known()
 	switch {
-	case err == nil && state.OOMKilled:
+	case known && *view.State.OOMKilled:
 		result.outcome = outcomeMemory
-	case tooMuch.Load():
+	case tooMuch:
 		result.outcome = outcomeOutput
+	case expired && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		result.outcome = outcomeTotal
+	case expired && ctx.Err() != nil:
+		result.outcome = outcomeInterrupt
 	case expired:
 		result.outcome = outcomeTimeout
-	case err == nil && !state.Running:
-		result.outcome = seen.outcome(state.ExitCode)
+	case known && !*view.State.Running && seen.outcome(*view.State.ExitCode) == outcomePages:
+		result.outcome = outcomePages // It took no archive.
+	case known && !*view.State.Running && complete:
+		result.outcome = seen.outcome(*view.State.ExitCode)
 	}
-	return result, nil
+	return result
 }
 
-func closeAll(files []*os.File) {
-	for _, f := range files {
-		_ = f.Close() // Some are closed already.
+// containerView is what dot reads of a container. A field that is not there is
+// no confirmation of anything.
+type containerView struct {
+	Mounts     *[]struct{ Type string }
+	HostConfig *struct {
+		Memory, MemorySwap, NanoCpus, PidsLimit *int64
 	}
-}
-
-// unmounted reports whether the runtime added no mount of its own.
-func (c *runtimeClient) unmounted(ctx context.Context, id string) bool {
-	out, err := c.call(ctx, "container", "inspect", "--format", "{{json .Mounts}}", id)
-	var mounts []struct{ Type string }
-	if err != nil || json.Unmarshal(bytes.TrimSpace(out), &mounts) != nil {
-		return false
-	}
-	for _, m := range mounts {
-		if m.Type != "tmpfs" {
-			return false
-		}
-	}
-	return true
+	State containerState
 }
 
 type containerState struct {
-	Running   bool
-	OOMKilled bool
-	ExitCode  int
+	Running, OOMKilled *bool
+	ExitCode           *int
 }
 
-func (c *runtimeClient) state(ctx context.Context, id string) (containerState, error) {
-	var state *containerState
-	out, err := c.call(ctx, "container", "inspect", "--format", "{{json .State}}", id)
-	if err != nil || json.Unmarshal(out, &state) != nil || state == nil {
-		return containerState{}, errRuntime
+func (s containerState) known() bool {
+	return s.Running != nil && s.OOMKilled != nil && s.ExitCode != nil
+}
+
+func (c *dockerClient) inspect(ctx context.Context, id string) (containerView, error) {
+	var view containerView
+	out, err := c.call(ctx, "container", "inspect", "--format", "{{json .}}", id)
+	if err != nil || json.Unmarshal(out, &view) != nil {
+		return containerView{}, errRuntime
 	}
-	return *state, nil
+	return view, nil
 }
 
-func (c *runtimeClient) removeByLabel(ctx context.Context, label string) error {
-	// An interrupt must not stop the removal.
-	ctx = context.WithoutCancel(ctx)
+// differs says what the new container has other than dot asked for, or nothing.
+// Docker makes a container also when it has to leave a limit out.
+func (v containerView) differs(want Sandbox) outcome {
+	if v.Mounts == nil || v.HostConfig == nil {
+		return outcomeSandbox
+	}
+	for _, m := range *v.Mounts {
+		if m.Type != "tmpfs" {
+			return outcomeSandbox
+		}
+	}
+	for _, limit := range []struct {
+		field string
+		have  *int64
+		want  int64
+	}{
+		{"memory_bytes", v.HostConfig.Memory, *want.MemoryBytes},
+		{"swap", v.HostConfig.MemorySwap, *want.MemoryBytes},
+		{"cpus", v.HostConfig.NanoCpus, *want.CPUs * 1e9},
+		{"pids", v.HostConfig.PidsLimit, *want.PIDs},
+	} {
+		if limit.have == nil || *limit.have != limit.want {
+			return outcomeIgnored + outcome(limit.field)
+		}
+	}
+	return ""
+}
+
+func (c *dockerClient) find(ctx context.Context, label string) ([]string, error) {
 	out, err := c.call(ctx, "ps", "--all", "--quiet", "--no-trunc", "--filter=label="+sandboxLabel+"="+label)
 	if err != nil {
-		return errRuntime
+		return nil, errRuntime
 	}
-	for _, id := range strings.Fields(string(out)) {
-		if !validContainerID.MatchString(id) {
-			return errRuntime
-		}
+	ids := strings.Fields(string(out))
+	if slices.ContainsFunc(ids, func(id string) bool { return !validContainerID.MatchString(id) }) {
+		return nil, errRuntime
+	}
+	return ids, nil
+}
+
+func (c *dockerClient) remove(ctx context.Context, label string) error {
+	// An interrupt must not stop the removal.
+	ctx = context.WithoutCancel(ctx)
+	ids, err := c.find(ctx, label)
+	for _, id := range ids {
 		if _, failed := c.call(ctx, "rm", "--force", id); failed != nil {
 			err = errRuntime
 		}

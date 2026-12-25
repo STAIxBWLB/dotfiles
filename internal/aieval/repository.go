@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -285,8 +286,18 @@ func readRepository(ctx context.Context, tc TrialCase, work int64) (repository, 
 	return repo, nil
 }
 
+// pageSize is the memory page that sizes are counted with. On Linux docker runs
+// on this kernel. Elsewhere it has a kernel of its own, usually with 4 KiB. The
+// container checks that its pages are not larger. Tests replace it.
+var pageSize = func() int64 {
+	if runtime.GOOS == "linux" {
+		return int64(os.Getpagesize())
+	}
+	return 4096
+}
+
 // pages is what a file takes in the in-memory directory.
-func pages(size int64) int64 { return (size + 4095) / 4096 * 4096 }
+func pages(size int64) int64 { return (size + pageSize() - 1) / pageSize() * pageSize() }
 
 // files lists the tree of a control by path: base with the check files of
 // reference, and when solved its edited files too.

@@ -173,7 +173,7 @@ func TestRepositoryFieldsAreChecked(t *testing.T) {
 			func(_ *TrialCase, r *RepositoryCase, _ *Trial) { r.ContextPaths[0] = "check.sh" }},
 		"is a parent directory":  {func(_ *TrialCase, r *RepositoryCase, _ *Trial) { r.CheckPaths[0] = "src" }},
 		"sandbox is required":    {func(_ *TrialCase, _ *RepositoryCase, trial *Trial) { trial.Sandbox = nil }},
-		"docker or podman":       {func(_ *TrialCase, _ *RepositoryCase, trial *Trial) { trial.Sandbox.Runtime = "nerdctl" }},
+		"must be docker":         {func(_ *TrialCase, _ *RepositoryCase, trial *Trial) { trial.Sandbox.Runtime = "podman" }},
 		"larger than work_bytes": {func(_ *TrialCase, _ *RepositoryCase, trial *Trial) { *trial.Sandbox.MemoryBytes = 1 << 20 }},
 		"sandbox pids":           {func(_ *TrialCase, _ *RepositoryCase, trial *Trial) { *trial.Sandbox.PIDs = 0 }},
 		"sandbox cpus":           {func(_ *TrialCase, _ *RepositoryCase, trial *Trial) { trial.Sandbox.CPUs = nil }},
@@ -370,6 +370,25 @@ func TestArchiveHoldsWhatGitStores(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a hook or filter ran")
+	}
+}
+
+// A file takes whole pages of the kernel, so small files fill the directory
+// sooner on a kernel with larger ones.
+func TestFilesAreCountedInPages(t *testing.T) {
+	newFakeRuntime(t, "sh")
+	r := newTestRepo(t)
+	for i := range 17 {
+		r.write(fmt.Sprintf("small/%d.txt", i), "x")
+	}
+	r.base = r.commit()
+	r.reference = r.base
+	planned(t, r, func(c *TrialCase, _ *Trial) { c.Repository.Reference = r.base })
+	old := pageSize
+	t.Cleanup(func() { pageSize = old })
+	pageSize = func() int64 { return 64 << 10 }
+	if _, err := tryPlan(t, r, nil); err == nil || !strings.Contains(err.Error(), "sandbox.work_bytes (1048576)") {
+		t.Errorf("error = %v", err)
 	}
 }
 

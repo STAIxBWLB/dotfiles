@@ -29,7 +29,11 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 
 	run := &cobra.Command{
 		Use:   "run <plan-file>",
-		Short: "Run a reviewed plan; without --send it only checks the plan",
+		Short: "Preview a reviewed plan, or act on it with --send, --controls or --close",
+		Long: "Without an action flag, run checks the plan and shows what it would do.\n\n" +
+			"  --send      sends the requests of the plan and stores the run\n" +
+			"  --controls  runs the commands of the repository cases in disposable local containers\n" +
+			"  --close     settles an interrupted run; for repository cases it removes the containers of the plan by force",
 		Example: "dot ai eval run trial.plan.json\n" +
 			"dot ai eval run trial.plan.json --controls\n" +
 			"dot ai eval run trial.plan.json --send\n" +
@@ -37,7 +41,7 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 		Args: cobra.ExactArgs(1), RunE: runAIEvalRun,
 	}
 	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
-	run.Flags().Bool("controls", false, "run the controls of the repository cases in disposable local containers, sending and storing nothing")
+	run.Flags().Bool("controls", false, "run the controls of the repository cases in disposable local docker containers, sending and storing nothing")
 	run.Flags().Bool("keep-private", false, "store prompts and service outputs privately, excluding load and warm-up replies")
 	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending; for repository cases, remove its containers")
 	run.Flags().Bool("json", false, "emit a JSON report")

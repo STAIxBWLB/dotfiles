@@ -1,6 +1,14 @@
 ## dot ai eval run
 
-Run a reviewed plan; without --send it only checks the plan
+Preview a reviewed plan, or act on it with --send, --controls or --close
+
+### Synopsis
+
+Without an action flag, run checks the plan and shows what it would do.
+
+  --send      sends the requests of the plan and stores the run
+  --controls  runs the commands of the repository cases in disposable local containers
+  --close     settles an interrupted run; for repository cases it removes the containers of the plan by force
 
 ```
 dot ai eval run <plan-file> [flags]
@@ -19,7 +27,7 @@ dot ai eval run trial.plan.json --close
 
 ```
       --close[=true|false]          close an interrupted run from its journal without sending; for repository cases, remove its containers
-      --controls[=true|false]       run the controls of the repository cases in disposable local containers, sending and storing nothing
+      --controls[=true|false]       run the controls of the repository cases in disposable local docker containers, sending and storing nothing
   -h, --help[=true|false]           help for run
       --json[=true|false]           emit a JSON report
       --keep-private[=true|false]   store prompts and service outputs privately, excluding load and warm-up replies

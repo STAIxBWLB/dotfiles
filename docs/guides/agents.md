@@ -1080,7 +1080,7 @@ the evaluation store. The plan binds the resolved
 URL and route, the harness version, the request count, and a checksum over
 its content; `run` refuses a plan whose checksum, harness version, or
 resolved gateway URL no longer matches. `dot ai eval run PLAN-FILE` without
-`--send` previews what would be sent and exits 0; only `run --send` makes
+an action flag previews what would be sent and exits 0; only `run --send` makes
 requests, to `POST <base>/chat/completions`, and stores the finished run as
 an accepted run. Cold trials keep every request's first line unique, so no
 two requests share a prompt prefix. Every model name a reply reports must be
@@ -1136,7 +1136,7 @@ dot ai eval run trial.plan.json --controls   # run both controls of each case
 
 [trial-repository.json](../examples/ai-eval/trial-repository.json) is an
 example. Replace its repository, commits and image with your own. The trial
-needs a `sandbox` with the `runtime` (`docker` or `podman`) and the limits
+needs a `sandbox` with the `runtime`, which is `docker`, and the limits
 of every container: `memory_bytes`, `work_bytes`, `cpus` and `pids`. The
 files live in memory and count against the memory limit, so `memory_bytes`
 must be larger than `work_bytes`.
@@ -1178,9 +1178,11 @@ stores nothing and exits 1.
 
 The containers have no network, no host mount, no capability, no host
 environment and a read-only root file system. The runtime itself mounts
-`/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` read-only, and podman also
-`/run/.containerenv`. The commands run as a non-root user with `/work` in
-memory as the only writable directory. The tree is in `/work/tree`, without `.git`. The runtime must use a local `unix://` socket.
+`/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` read-only.
+The commands run as a non-root user with `/work` in memory as the only writable
+directory. Before a container starts, dot checks that docker took over every
+limit. It refuses a kernel that cannot enforce one, and a kernel with larger
+memory pages than dot counts with. The tree is in `/work/tree`, without `.git`. The runtime must use a local `unix://` socket.
 For `build`, dot writes the check files again after `build_command`.
 
 Two limits remain. A container shares the kernel of its Linux host and is not

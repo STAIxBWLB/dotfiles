@@ -94,10 +94,8 @@ shift
 case "$1 $2" in
 "image inspect") echo '[{"Id":"sha256:@ID@","Os":"linux","Architecture":"arm64","Config":{}}]' ;;
 "container inspect")
-  case $4 in
-  *Mounts*) echo '[]' ;;
-  *) echo '{"ExitCode":'"$(cat "$root/exit")"'}' ;;
-  esac ;;
+  printf '{"Mounts":[],"HostConfig":{"Memory":2097152,"MemorySwap":2097152,"NanoCpus":1000000000,"PidsLimit":64},'
+  printf '"State":{"Running":false,"OOMKilled":false,"ExitCode":%s}}' "$(cat "$root/exit")" ;;
 "create "*)
   if [ -f "$root/exit" ]; then echo 0 > "$root/exit"; else echo 1 > "$root/exit"; fi
   echo 0123456789ab ;;

@@ -85,7 +85,7 @@ func NewPlanContext(ctx context.Context, resolved ResolvedTrial, harnessVersion 
 		Trial:       resolved.Trial,
 	}
 	if hasRepositoryCases(resolved.Trial) {
-		runner, err := connectRuntime(ctx, resolved.Sandbox.Runtime)
+		runner, err := connectRuntime(ctx, resolved.Endpoint.KeyEnv)
 		if err != nil {
 			return Plan{}, err
 		}
