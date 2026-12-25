@@ -27,6 +27,7 @@ type promoteFake struct {
 	prefix     string
 	comboSteps []any
 	noCombos   bool
+	extraCombo string
 	models     []string
 	manual     map[string][]map[string]any
 	server     *httptest.Server
@@ -81,7 +82,11 @@ func (f *promoteFake) start(t *testing.T) string {
 				fmt.Fprint(w, `{"combos":[]}`)
 				break
 			}
-			rows, _ := json.Marshal([]any{map[string]any{"id": "c", "name": "fast", "models": f.comboSteps}})
+			combos := []map[string]any{{"id": "c", "name": "fast", "models": f.comboSteps}}
+			if f.extraCombo != "" {
+				combos = append(combos, map[string]any{"id": "other", "name": f.extraCombo, "models": []string{"east/model"}})
+			}
+			rows, _ := json.Marshal(combos)
 			fmt.Fprintf(w, `{"combos":%s}`, rows)
 		case "/api/models":
 			listed := f.models
@@ -121,6 +126,10 @@ func promoteFixture(t *testing.T, eastCombo bool) (Store, string, string, map[st
 }
 
 func promoteFixtureFallback(t *testing.T, eastCombo, fallback bool) (Store, string, string, map[string]*promoteFake) {
+	return promoteFixtureRoute(t, eastCombo, fallback, "east/model")
+}
+
+func promoteFixtureRoute(t *testing.T, eastCombo, fallback bool, eastModel string) (Store, string, string, map[string]*promoteFake) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("LAB_TOKEN", "oma_fixture_promote")
@@ -149,11 +158,8 @@ func promoteFixtureFallback(t *testing.T, eastCombo, fallback bool) (Store, stri
 	if err = json.Unmarshal(profiles, &doc); err != nil {
 		t.Fatal(err)
 	}
-	doc.Profiles[0].Routes = nil
 	doc.Profiles[0].Variant = &aiprofiles.Variant{ContextTokens: new(int64(131072))}
-	for _, g := range []string{"east", "west"} {
-		doc.Profiles[0].Routes = append(doc.Profiles[0].Routes, aiprofiles.Route{Gateway: g, Model: g + "/model", Fallback: "none"})
-	}
+	doc.Profiles[0].Routes = []aiprofiles.Route{{Gateway: "east", Model: eastModel, Fallback: "none"}, {Gateway: "west", Model: "west/model", Fallback: "none"}}
 	if fallback {
 		second := doc.Profiles[0]
 		second.ID = "fallback-profile"
@@ -178,7 +184,7 @@ func promoteFixtureFallback(t *testing.T, eastCombo, fallback bool) (Store, stri
 		t.Fatal(err)
 	}
 	d.Choices[0].Primary.Routes = []aidecisions.Route{
-		{Gateway: "east", Model: "east/model"},
+		{Gateway: "east", Model: eastModel},
 		{Gateway: "west", Model: "west/model"},
 	}
 	d.Choices[0].Primary.Variant = &aiprofiles.Variant{ContextTokens: new(int64(131072))}
@@ -749,5 +755,33 @@ func TestPromoteOpenCodeRefusal(t *testing.T) {
 		}) {
 			t.Fatalf("blockers: %+v, %v", p.Blockers, err)
 		}
+	}
+}
+
+func TestPromoteWriterNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		route  string
+		combo  bool
+		object string
+	}{
+		{"east/east/model", false, "east/east/model"},
+		{"gpu/east/model", false, "gpu/east/model"},
+		{"nested", true, "fast"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			s, id, file, fakes := promoteFixtureRoute(t, tc.combo, false, tc.route)
+			selected := tc.route
+			if tc.combo {
+				fakes["east"].extraCombo = tc.route
+				selected = "fast"
+			}
+			writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":%q,"baseUrl":%q}}`, selected, s.Gateways.Entries["east"].URL))
+			writeAgentConfig(t, s.Home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"gateway":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, s.Gateways.Entries["west"].URL))
+			writeAgentConfig(t, s.Home, ".pi/agent/settings.json", `{"defaultProvider":"gateway","defaultModel":"fast"}`)
+			p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+			if err != nil || p.Result != "blocked" || p.Fingerprint != "" || len(p.Operations) != 0 || len(p.Blockers) != 1 || p.Blockers[0].Object != tc.object || p.Blockers[0].Code != "refused" {
+				t.Fatalf("plan: %+v, %v", p, err)
+			}
+		})
 	}
 }

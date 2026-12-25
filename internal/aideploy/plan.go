@@ -246,9 +246,13 @@ func (st *planState) modelAdd(b binding, model string) {
 		return
 	}
 	contextTokens := st.profileContext(b, model)
-	_, err = st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
+	preview, err := st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
 	if err != nil {
 		st.blocker("refused", b.Gateway, model, err.Error())
+		return
+	}
+	if preview.ModelID != bare {
+		st.blocker("refused", b.Gateway, model, "model add would change the upstream model ID. Check the node prefix with dot ai gateway routes and select the exact route before retrying")
 		return
 	}
 	op := PromotionOperation{Kind: "model-add", Gateway: b.Gateway, Object: model, After: []string{model}, Context: contextTokens}
@@ -287,8 +291,15 @@ func (st *planState) comboSet(b binding) {
 		st.blocker("refused", b.Gateway, b.Combo, err.Error())
 		return
 	}
+	// Adoption compares plain model steps. A bare combo name can become
+	// a reference in the writer even when it is listed as a route.
+	after, ok := res.After.([]string)
+	if !ok || !slices.Equal(after, b.routes) || slices.ContainsFunc(after, func(target string) bool { return strings.HasPrefix(target, "combo:") }) {
+		st.blocker("refused", b.Gateway, b.Combo, "combo set would store a reference instead of the expected model. Select a provider-prefixed model route and rerun promote")
+		return
+	}
 	before, _ := res.Before.([]string)
-	op := PromotionOperation{Kind: "combo-set", Gateway: b.Gateway, Object: b.Combo, After: b.routes}
+	op := PromotionOperation{Kind: "combo-set", Gateway: b.Gateway, Object: b.Combo, After: after}
 	for _, target := range before {
 		op.Before = append(op.Before, publicName(target))
 		if !slices.Contains(b.routes, target) {
