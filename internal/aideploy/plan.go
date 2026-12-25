@@ -79,7 +79,7 @@ type planState struct {
 	boundCombos  []string
 	boundDigests []string
 	plan         *PromotionPlan
-	// firstCheck remembers the first check of each kind per object, so a
+	// seen remembers the first check of each kind per object, so a
 	// later check for the same object does not plan a second operation.
 	seen map[[2]string]bool
 }
@@ -281,6 +281,13 @@ func (st *planState) modelAdd(b binding, model string) {
 		st.blocker("unknown-node", b.Gateway, model, "model "+model+" is not listed on gateway "+b.Gateway+" and no known node can add it. Check the gateway nodes, then rerun promote")
 		return
 	}
+	// The first addition changes the node's manual-model digest. Even
+	// distinct routes using its ID and prefix share that same state.
+	nodeKey := [2]string{"model-add-node", b.Gateway + "\x00" + node}
+	if st.seen[nodeKey] {
+		st.blocker("refused", b.Gateway, model, "Only one model can be added to node "+publicName(node)+" on gateway "+b.Gateway+" per plan. Run dot ai gateway model add for the required models first, then rerun promote with --dry-run")
+		return
+	}
 	contextTokens, consistent := st.profileContext(b, model)
 	if !consistent {
 		st.blocker("refused", b.Gateway, model, "Selected profiles declare conflicting context_tokens for "+model+" on "+b.Gateway+". Choose a decision with consistent context sizes and rerun promote")
@@ -302,6 +309,7 @@ func (st *planState) modelAdd(b binding, model string) {
 		return
 	}
 	op.digests = []string{digest(map[string]any{"node": row, "manual_models": models})}
+	st.seen[nodeKey] = true
 	st.plan.Operations = append(st.plan.Operations, op)
 }
 

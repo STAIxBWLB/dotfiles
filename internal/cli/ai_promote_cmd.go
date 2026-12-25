@@ -21,8 +21,10 @@ func newAIPromoteCmd() *cobra.Command {
 		Long: `Show the operations that would make the configured gateways and
 clients match a decision, in the order they would be applied. The plan
 is read-only: gateways are read with GET only and no config file is
-written. --dry-run is required. An equal fingerprint means an equal
-plan on equal state; it grants nothing.`,
+written. --dry-run is required. A plan adds at most one model per node,
+so use dot ai gateway model add first if a node needs more and rerun
+the dry run. An equal fingerprint means an equal plan on equal state
+and grants nothing.`,
 		Example: "dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-run",
 		Args:    cobra.NoArgs, RunE: runAIPromote,
 	}

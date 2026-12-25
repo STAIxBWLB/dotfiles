@@ -30,6 +30,7 @@ type promoteFake struct {
 	noCombos   bool
 	extraCombo string
 	nodeLabel  string
+	secondNode bool
 	active     bool
 	models     []string
 	manual     map[string][]map[string]any
@@ -79,6 +80,10 @@ func (f *promoteFake) start(t *testing.T) string {
 		case "/api/providers":
 			fmt.Fprintf(w, `{"connections":[{"id":"conn","provider":"gpu","isActive":%t}]}`, f.active)
 		case "/api/provider-nodes":
+			if f.secondNode {
+				fmt.Fprint(w, `{"nodes":[{"id":"gpu","prefix":"east","type":"openai-compatible","baseUrl":"https://backend.invalid/v1"},{"id":"gpu2","prefix":"aux","type":"openai-compatible","baseUrl":"https://other.invalid/v1"}],"total":2}`)
+				return
+			}
 			fmt.Fprintf(w, `{"nodes":[{"id":"gpu","name":%q,"prefix":%q,"type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`, f.nodeLabel, f.prefix)
 		case "/api/combos":
 			if f.noCombos {
@@ -132,7 +137,7 @@ func promoteFixtureFallback(t *testing.T, eastCombo, fallback bool) (Store, stri
 	return promoteFixtureRoute(t, eastCombo, fallback, "east/model")
 }
 
-func promoteFixtureRoute(t *testing.T, eastCombo, fallback bool, eastModel string) (Store, string, string, map[string]*promoteFake) {
+func promoteFixtureRoute(t *testing.T, eastCombo, fallback bool, eastModel string, extra ...string) (Store, string, string, map[string]*promoteFake) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("LAB_TOKEN", "oma_fixture_promote")
@@ -163,6 +168,11 @@ func promoteFixtureRoute(t *testing.T, eastCombo, fallback bool, eastModel strin
 	}
 	doc.Profiles[0].Variant = &aiprofiles.Variant{ContextTokens: new(int64(131072))}
 	doc.Profiles[0].Routes = []aiprofiles.Route{{Gateway: "east", Model: eastModel, Fallback: "none"}, {Gateway: "west", Model: "west/model", Fallback: "none"}}
+	for _, model := range extra {
+		if model != eastModel {
+			doc.Profiles[0].Routes = append(doc.Profiles[0].Routes, aiprofiles.Route{Gateway: "east", Model: model, Fallback: "none"})
+		}
+	}
 	if fallback {
 		second := doc.Profiles[0]
 		second.ID = "fallback-profile"
@@ -195,6 +205,16 @@ func promoteFixtureRoute(t *testing.T, eastCombo, fallback bool, eastModel strin
 		d.Choices[0].Fallbacks = []aidecisions.Selection{{Profile: "fallback-profile", Routes: []aidecisions.Route{{Gateway: "east", Model: "east/model"}}}}
 		d.Choices[0].Exceptions = append(d.Choices[0].Exceptions, aidecisions.Exception{Profile: "fallback-profile", Code: "no-evidence", Reason: "no run"})
 	}
+	for _, model := range extra {
+		if model != eastModel {
+			d.Choices[0].Primary.Routes = append(d.Choices[0].Primary.Routes, aidecisions.Route{Gateway: "east", Model: model})
+		}
+	}
+	if slices.Contains(extra, eastModel) {
+		review := d.Choices[0]
+		review.Task = "review"
+		d.Choices = append(d.Choices, review)
+	}
 	ds := aidecisions.Store{Home: home}
 	if _, err = ds.Select(write("decision", marshal(d)), false, false); err != nil {
 		t.Fatal(err)
@@ -203,12 +223,15 @@ func promoteFixtureRoute(t *testing.T, eastCombo, fallback bool, eastModel strin
 	if eastCombo {
 		eastBinding.Combo = "fast"
 	}
+	bindings := []binding{eastBinding, {Task: "coding", Gateway: "west", Combo: "fast", Clients: []string{"pi"}}}
+	if slices.Contains(extra, eastModel) {
+		review := eastBinding
+		review.Task = "review"
+		bindings = append(bindings, review)
+	}
 	deployment := write("deployment", marshal(deployment{
 		Schema: "dot.ai.deployment/v1", Scope: d.Scope,
-		Bindings: []binding{
-			eastBinding,
-			{Task: "coding", Gateway: "west", Combo: "fast", Clients: []string{"pi"}},
-		},
+		Bindings: bindings,
 	}))
 	s := Store{Home: home, Gateways: config.GatewaysConfig{Entries: entries}, Getenv: func(string) string { return "" }, Manager: aigateway.New(home, "linux", true)}
 	return s, d.ID, deployment, map[string]*promoteFake{"east": east, "west": west}
@@ -934,5 +957,54 @@ func TestPromotionFingerprintScope(t *testing.T) {
 	p.Unmanaged = []string{"model g other"}
 	if st.fingerprint() != initial {
 		t.Fatal("unmanaged affects fingerprint")
+	}
+}
+
+func TestPromoteOneAdditionPerNode(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		extra, want, refused []string
+	}{
+		{"node ID and prefix", []string{"gpu/model"}, []string{"east/model"}, []string{"gpu/model"}},
+		{"two models one node", []string{"east/second"}, []string{"east/model"}, []string{"east/second"}},
+		{"each later addition", []string{"east/second", "gpu/third"}, []string{"east/model"}, []string{"east/second", "gpu/third"}},
+		{"two nodes", []string{"aux/second"}, []string{"east/model", "aux/second"}, nil},
+		{"two bindings same route", []string{"east/model"}, []string{"east/model"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, id, file, fakes := promoteFixtureRoute(t, false, false, "east/model", tc.extra...)
+			fakes["east"].models = []string{"east/other"}
+			fakes["east"].secondNode = true
+			east, west := s.Gateways.Entries["east"].URL, s.Gateways.Entries["west"].URL
+			writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"east/model","baseUrl":%q}}`, east))
+			writeAgentConfig(t, s.Home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"gateway":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, west))
+			writeAgentConfig(t, s.Home, ".pi/agent/settings.json", `{"defaultProvider":"gateway","defaultModel":"fast"}`)
+			p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Operations) != len(tc.want) || len(p.Blockers) != len(tc.refused) {
+				t.Fatalf("operations=%+v blockers=%+v", p.Operations, p.Blockers)
+			}
+			for i, op := range p.Operations {
+				if op.Kind != "model-add" || op.Gateway != "east" || op.Object != tc.want[i] {
+					t.Fatalf("unexpected addition: %+v", op)
+				}
+			}
+			if len(tc.refused) == 0 {
+				if p.Result != "ready" || p.Fingerprint == "" {
+					t.Fatalf("want ready: %+v", p)
+				}
+				return
+			}
+			if p.Result != "blocked" || p.Fingerprint != "" {
+				t.Fatalf("want blocked without fingerprint: %+v", p)
+			}
+			for i, b := range p.Blockers {
+				if b.Code != "refused" || b.Gateway != "east" || b.Object != tc.refused[i] || !strings.Contains(b.Message, "node gpu") || !strings.Contains(b.Message, "dot ai gateway model add") || !strings.Contains(b.Message, "--dry-run") {
+					t.Fatalf("bad blocker: %+v", b)
+				}
+			}
+		})
 	}
 }
