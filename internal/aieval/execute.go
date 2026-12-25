@@ -46,14 +46,54 @@ func (e *executor) coldPrefix(caseID string, round int) string {
 }
 
 func (e *executor) baseRequest(tc TrialCase, stream bool) chatRequest {
+	return e.roundRequest(tc, 0, stream)
+}
+
+// roundRequest builds the request for one round of a case: round 0 is
+// the first prompt, round 1 the tool follow-up. A cold trial gives
+// every round its own first line, so no two requests share a prefix.
+func (e *executor) roundRequest(tc TrialCase, round int, stream bool) chatRequest {
 	return chatRequest{
 		Model:           e.plan.Trial.Model,
-		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, 0) + "\n" + tc.Prompt}},
+		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, round) + "\n" + tc.Prompt}},
 		Stream:          stream,
 		Seed:            e.plan.Trial.Seed,
 		MaxTokens:       e.plan.Trial.MaxOutputTokens,
 		ReasoningEffort: e.plan.Trial.ReasoningEffort,
 	}
+}
+
+// firstRequest builds the measured request that the warm-up repeats,
+// so a warm-up carries the same text as the request it warms for.
+// The tool warm-up is only the first request: the follow-up depends
+// on the first reply, which the warm-up discards.
+func (e *executor) firstRequest(tc TrialCase) chatRequest {
+	switch tc.Check {
+	case "text":
+		return e.roundRequest(tc, 0, false)
+	case "stream", "load":
+		return e.roundRequest(tc, 0, true)
+	case "structured":
+		return e.roundRequest(tc, 0, false)
+	case "tool":
+		req := e.roundRequest(tc, 0, false)
+		req.Tools = []toolSpec{{
+			Type:     "function",
+			Function: toolFunction{Name: tc.Tool.Name, Description: tc.Tool.Description, Parameters: canonicalRaw(tc.Tool.Parameters)},
+		}}
+		req.ToolChoice = map[string]any{"type": "function", "function": map[string]any{"name": tc.Tool.Name}}
+		return req
+	case "retrieval":
+		prompt := retrievalPrompt(tc)
+		return chatRequest{
+			Model:           e.plan.Trial.Model,
+			Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, 0) + "\n" + prompt}},
+			Seed:            e.plan.Trial.Seed,
+			MaxTokens:       e.plan.Trial.MaxOutputTokens,
+			ReasoningEffort: e.plan.Trial.ReasoningEffort,
+		}
+	}
+	return e.roundRequest(tc, 0, false)
 }
 
 func (e *executor) runTextLike(ctx context.Context, tc TrialCase, stream bool) (Case, caseEnd) {
@@ -86,13 +126,7 @@ func (e *executor) runStructured(ctx context.Context, tc TrialCase) (Case, caseE
 }
 
 func (e *executor) runTool(ctx context.Context, tc TrialCase) (Case, caseEnd) {
-	req := e.baseRequest(tc, false)
-	req.Tools = []toolSpec{{
-		Type:     "function",
-		Function: toolFunction{Name: tc.Tool.Name, Description: tc.Tool.Description, Parameters: canonicalRaw(tc.Tool.Parameters)},
-	}}
-	req.ToolChoice = map[string]any{"type": "function", "function": map[string]any{"name": tc.Tool.Name}}
-	first := e.request(ctx, req, false)
+	first := e.request(ctx, e.firstRequest(tc), false)
 	if first.status != "" || first.interrupted {
 		return e.caseResult(tc, tc.Prompt, "", first)
 	}
@@ -182,14 +216,7 @@ func retrievalPrompt(tc TrialCase) string {
 
 func (e *executor) runRetrieval(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 	prompt := retrievalPrompt(tc)
-	req := chatRequest{
-		Model:           e.plan.Trial.Model,
-		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, 0) + "\n" + prompt}},
-		Seed:            e.plan.Trial.Seed,
-		MaxTokens:       e.plan.Trial.MaxOutputTokens,
-		ReasoningEffort: e.plan.Trial.ReasoningEffort,
-	}
-	out := e.request(ctx, req, false)
+	out := e.request(ctx, e.firstRequest(tc), false)
 	if out.status != "" || out.interrupted {
 		return e.caseResult(tc, prompt, "", out)
 	}
@@ -219,14 +246,15 @@ func (s Store) runSummary(id string, cachedCases map[string]bool) (RunSummary, e
 			cached = append(cached, c.ID)
 		}
 	}
-	return RunSummary{ID: r.ID, Counts: counts, Cases: len(r.Cases), Cached: cached}, nil
+	return RunSummary{ID: r.ID, Counts: counts, Cases: len(r.Cases), Cached: cached, CacheState: r.CacheState}, nil
 }
 
 type RunSummary struct {
-	ID     string
-	Counts map[string]int
-	Cases  int
-	Cached []string
+	ID         string
+	Counts     map[string]int
+	Cases      int
+	Cached     []string
+	CacheState string
 }
 
 func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
@@ -238,7 +266,13 @@ func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
 			Cases       int            `json:"cases"`
 			CachedCases []string       `json:"cached_cases,omitempty"`
 		}
-		return json.NewEncoder(w).Encode(countsJSON{Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases, CachedCases: s.Cached})
+		cached := s.Cached
+		if s.CacheState == "warm" {
+			// Cached tokens are expected in a warm trial, so the
+			// contamination list is a cold-run report only.
+			cached = nil
+		}
+		return json.NewEncoder(w).Encode(countsJSON{Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases, CachedCases: cached})
 	}
 	parts := []string{}
 	for _, status := range []string{"pass", "fail", "error", "missing", "skipped"} {
@@ -249,7 +283,9 @@ func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
 	if _, err := fmt.Fprintf(w, "run %s: %s (%d cases)\n", s.ID, strings.Join(parts, ", "), s.Cases); err != nil {
 		return err
 	}
-	if len(s.Cached) > 0 {
+	if len(s.Cached) > 0 && s.CacheState != "warm" {
+		// In a warm trial cached tokens are the point; only a cold
+		// run's are a contamination report.
 		_, err := fmt.Fprintf(w, "cached tokens reported by cold cases: %s\n", strings.Join(s.Cached, ", "))
 		return err
 	}

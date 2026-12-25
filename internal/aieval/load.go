@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,14 +14,7 @@ import (
 // usable is not a failure: identity stops and interruptions follow the
 // normal rules through the outcome.
 func (e *executor) warmUp(ctx context.Context, tc TrialCase) *replyOutcome {
-	req := chatRequest{
-		Model:           e.plan.Trial.Model,
-		Messages:        []chatMessage{{Role: "user", Content: e.coldPrefix(tc.ID, 0) + "\n" + tc.Prompt}},
-		Stream:          tc.Kind == "load",
-		Seed:            e.plan.Trial.Seed,
-		MaxTokens:       e.plan.Trial.MaxOutputTokens,
-		ReasoningEffort: e.plan.Trial.ReasoningEffort,
-	}
+	req := e.firstRequest(tc)
 	out := e.request(ctx, req, req.Stream)
 	if out.stop || out.interrupted || out.status != "" {
 		return &out
@@ -52,25 +46,67 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 	start := time.Now()
 	total := int(*tc.Requests)
 	outs := make([]replyOutcome, total)
-	sem := make(chan struct{}, *tc.Concurrency)
+	sent := make([]bool, total)
+	var stopFlag atomic.Bool
+	jobs := make(chan int)
 	var wg sync.WaitGroup
-	for i := range total {
+	for range *tc.Concurrency {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			// Each request judges against its own copy, so the shared
-			// served state and journal callback stay race-free; the
-			// merge below folds the outcomes back in request order.
-			worker := *e
-			worker.saveServed = nil
-			outs[i] = worker.request(ctx, e.baseRequest(tc, true), true)
+			for i := range jobs {
+				// A served-identity stop ends the trial: queued
+				// requests never start, so the wrong model is
+				// not sent more work.
+				if stopFlag.Load() {
+					continue
+				}
+				sent[i] = true
+				// Each request judges against its own copy, so the
+				// shared served state and journal callback stay
+				// race-free; the merge below folds the outcomes
+				// back in request order.
+				worker := *e
+				worker.saveServed = nil
+				outs[i] = worker.request(ctx, e.roundRequest(tc, i, true), true)
+				if outs[i].stop {
+					stopFlag.Store(true)
+				}
+			}
 		}()
 	}
+	for i := range total {
+		jobs <- i
+	}
+	close(jobs)
 	wg.Wait()
 	for _, out := range outs {
 		e.noteServed(out, out.served)
+	}
+	// A stop outranks an interruption, as in caseResult: an
+	// interrupted request must not hide a served identity.
+	stop, interrupted, sentCount := false, false, 0
+	for i, out := range outs {
+		if !sent[i] {
+			continue
+		}
+		sentCount++
+		stop = stop || out.stop
+		interrupted = interrupted || out.interrupted
+	}
+	if stop {
+		c := Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category, Status: "error",
+			Requests: ptrInt64(*tc.Requests), Concurrency: ptrInt64(*tc.Concurrency)}
+		for _, out := range outs {
+			if out.stop {
+				c.FailureType = out.failureType
+				break
+			}
+		}
+		return c, caseEnd{stop: true, interrupted: interrupted, early: sentCount < total}
+	}
+	if interrupted {
+		return missingCase(tc), caseEnd{interrupted: true}
 	}
 	c := Case{ID: tc.ID, Kind: "load", Category: tc.Category,
 		Requests: ptrInt64(*tc.Requests), Concurrency: ptrInt64(*tc.Concurrency),
@@ -79,13 +115,12 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 	var firsts, latencies []decimal
 	var outputTokens int64
 	allReported := true
-	for _, out := range outs {
-		if out.stop {
-			c.Status = "error"
-			c.FailureType = "served-not-accepted"
+	for i, out := range outs {
+		if !sent[i] {
+			continue
 		}
-		if out.interrupted {
-			return missingCase(tc), caseEnd{stop: out.stop, interrupted: true}
+		if out.cached != nil && *out.cached > 0 && e.cachedCases != nil {
+			e.cachedCases[tc.ID] = true
 		}
 		if out.status == "error" {
 			failed++
@@ -103,12 +138,10 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 		}
 	}
 	c.FailedRequests = ptrInt64(failed)
-	if c.Status == "" {
-		if failed == 0 {
-			c.Status = "pass"
-		} else {
-			c.Status = "fail"
-		}
+	if failed == 0 {
+		c.Status = "pass"
+	} else {
+		c.Status = "fail"
 	}
 	if len(firsts) > 0 {
 		c.FirstOutputSeconds = medianDecimal(firsts)
@@ -119,11 +152,7 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 	if allReported && len(latencies) > 0 && *c.WallSeconds > 0 {
 		c.OutputTokensPerSecond = ptrDecimal(decimal(outputTokens) / *c.WallSeconds)
 	}
-	end := caseEnd{}
-	for _, out := range outs {
-		end.stop = end.stop || out.stop
-	}
-	return c, end
+	return c, caseEnd{}
 }
 
 func medianDecimal(values []decimal) *decimal {

@@ -189,8 +189,8 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 		return s.writeJournal(state)
 	}
 	cases := make([]Case, 0, len(plan.Trial.Cases))
-	stop := false
-	for _, tc := range plan.Trial.Cases {
+	stop, earlyStop := false, false
+	for index, tc := range plan.Trial.Cases {
 		if stop || ctx.Err() != nil {
 			cases = append(cases, missingCase(tc))
 			continue
@@ -198,6 +198,11 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 		result, end := ex.executeCase(ctx, tc)
 		ex.interrupted = ex.interrupted || end.interrupted
 		stop = end.stop
+		if end.stop && (end.early || index < len(plan.Trial.Cases)-1) {
+			// A stop on the last case that finished its work
+			// leaves the stored results alone to tell the story.
+			earlyStop = true
+		}
 		cases = append(cases, result)
 		state.Cases = append(state.Cases, result)
 		if result.Status != "missing" {
@@ -214,11 +219,19 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 	if err := s.storeRun(plan, buildRun(plan, state, cases)); err != nil {
 		return false, err
 	}
-	return true, s.removeJournal(id)
+	if err := s.removeJournal(id); err != nil {
+		return true, err
+	}
+	if earlyStop {
+		// A served identity ended the trial early: the cases that
+		// never ran are stored as missing.
+		return true, fmt.Errorf("trial stopped: a reply named a model the trial does not accept. The run is stored; check dot ai eval show %s", id)
+	}
+	return true, nil
 }
 
 func missingCase(tc TrialCase) Case {
-	return Case{ID: tc.ID, Kind: "service", Category: tc.Category, Status: "missing"}
+	return Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category, Status: "missing"}
 }
 
 func buildRun(plan Plan, state journalState, cases []Case) Run {
@@ -246,7 +259,7 @@ func computeTotals(cases []Case) []Total {
 	groups := map[string]*int64{}
 	passed := map[string]*int64{}
 	for _, c := range cases {
-		key := "service\x00" + c.Category
+		key := c.Kind + "\x00" + c.Category
 		if groups[key] == nil {
 			var n int64
 			groups[key] = &n
@@ -260,8 +273,8 @@ func computeTotals(cases []Case) []Total {
 	}
 	var totals []Total
 	for key := range groups {
-		_, category, _ := strings.Cut(key, "\x00")
-		totals = append(totals, Total{Kind: "service", Category: category, Cases: groups[key], Passed: passed[key]})
+		kind, category, _ := strings.Cut(key, "\x00")
+		totals = append(totals, Total{Kind: kind, Category: category, Cases: groups[key], Passed: passed[key]})
 	}
 	return totals
 }

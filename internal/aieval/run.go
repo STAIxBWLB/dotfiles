@@ -285,6 +285,7 @@ func (e *executor) hasKey(text string) bool {
 type caseEnd struct {
 	stop        bool // a served identity ends the trial
 	interrupted bool // an interrupt or the total timeout stopped a request
+	early       bool // the case stopped before its remaining work was sent
 }
 
 // caseResult builds the stored Case for one trial case. A case with a stopped
