@@ -48,19 +48,21 @@ type PromotionBlocker struct {
 }
 
 type PromotionPlan struct {
-	Schema             string               `json:"schema"`
-	DryRun             bool                 `json:"dry_run"`
-	Decision           string               `json:"decision"`
-	DecisionChecksum   string               `json:"decision_checksum"`
-	DeploymentChecksum string               `json:"deployment_checksum"`
-	Result             string               `json:"result"`
-	Fingerprint        string               `json:"fingerprint,omitempty"`
-	Operations         []PromotionOperation `json:"operations"`
-	Blockers           []PromotionBlocker   `json:"blockers"`
-	Serving            string               `json:"serving"`
-	Unbound            []string             `json:"unbound"`
-	Unmanaged          []string             `json:"unmanaged"`
-	Reason             string               `json:"reason,omitempty"`
+	Schema               string               `json:"schema"`
+	DryRun               bool                 `json:"dry_run"`
+	Decision             string               `json:"decision"`
+	DecisionChecksum     string               `json:"decision_checksum"`
+	DeploymentChecksum   string               `json:"deployment_checksum"`
+	Result               string               `json:"result"`
+	Fingerprint          string               `json:"fingerprint,omitempty"`
+	Operations           []PromotionOperation `json:"operations"`
+	Blockers             []PromotionBlocker   `json:"blockers"`
+	Serving              string               `json:"serving"`
+	ServingChecksNotDone []string             `json:"serving_checks_not_done"`
+	FingerprintNote      string               `json:"fingerprint_note,omitempty"`
+	Unbound              []string             `json:"unbound"`
+	Unmanaged            []string             `json:"unmanaged"`
+	Reason               string               `json:"reason,omitempty"`
 }
 
 type planState struct {
@@ -82,11 +84,21 @@ type planState struct {
 	seen map[[2]string]bool
 }
 
+// NewPromotionPlan initializes the public report even if configuration loading fails.
+func NewPromotionPlan(decision string) PromotionPlan {
+	return PromotionPlan{
+		Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: publicName(decision),
+		Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{},
+		Serving: "not-declared", ServingChecksNotDone: []string{"device", "memory", "port", "route", "variant", "occupant", "interruption"},
+		Unbound: []string{}, Unmanaged: []string{},
+	}
+}
+
 // PlanPromotion builds the read-only promotion plan for a decision and a
 // deployment file. It makes GET-only gateway reads and plans local edits
 // without writing anything.
 func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out PromotionPlan, err error) {
-	out = PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: publicName(opts.Decision), Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
+	out = NewPromotionPlan(opts.Decision)
 	defer func() {
 		if err != nil {
 			if e, ok := err.(*eligibilityError); ok {
@@ -116,7 +128,7 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	for _, b := range d.Bindings {
 		st.binding(b)
 	}
-	out.Unmanaged = d.unmanaged(decision.Decision.Choices, st.reads, st.clients, s.Gateways.Entries)
+	out.Unmanaged = d.promotionUnmanaged(st.reads, st.clients)
 	// Part 4 applies model additions, then combo changes, then client
 	// edits, regardless of binding order.
 	rank := map[string]int{"model-add": 0, "combo-set": 1, "client-model": 2}
@@ -131,6 +143,7 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	}
 	if out.Result == "ready" {
 		out.Fingerprint = st.fingerprint()
+		out.FingerprintNote = "An equal fingerprint means an equal plan on equal state and grants nothing."
 	}
 	return out, nil
 }
@@ -192,7 +205,7 @@ func (st *planState) binding(b binding) {
 			case "":
 				st.boundComboDigest(b)
 			case "not-read":
-				// The gateway read failed; already blocked above.
+				st.blocker(c.Code, b.Gateway, b.Combo, "combo-targets for "+b.Combo+" could not be read on "+b.Gateway+". Check gateway access and rerun promote")
 			}
 		case "combo-first":
 			switch c.Code {
@@ -206,14 +219,18 @@ func (st *planState) binding(b binding) {
 			case "undetermined":
 				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" has no determined first route. "+promotionReason(g.Combos[b.Combo].Reason))
 			case "not-read":
-				// The gateway read failed; already blocked above.
+				cause := "gateway access failed"
+				if g.code == "" {
+					cause = "the combo is missing"
+				}
+				st.blocker(c.Code, b.Gateway, b.Combo, "combo-first for "+b.Combo+" could not be read on "+b.Gateway+" because "+cause+". Check the combo with dot ai gateway doctor and rerun promote")
 			}
 		case "client":
 			switch c.Code {
 			case "other-model":
 				st.clientModel(b, c)
 			case "other-gateway":
-				st.blocker("other-gateway", b.Gateway, c.Name, "client "+c.Name+" is not on gateway "+b.Gateway+". Check the agent settings with dot ai models, point the client at the bound gateway and rerun promote")
+				st.blocker("other-gateway", b.Gateway, c.Name, "client "+c.Name+" is not on gateway "+b.Gateway+". Review the agent switch with dot ai gateway use "+b.Gateway+" --dry-run, then run dot ai gateway use "+b.Gateway+" and rerun promote")
 			case "no-fallback-order":
 				st.blocker("no-fallback-order", b.Gateway, c.Name, "client "+c.Name+" uses a fallback route with no combo, so its order cannot be checked. Bind a combo for task "+b.Task+" in --deployment and rerun promote")
 			case "not-configured":
@@ -264,7 +281,11 @@ func (st *planState) modelAdd(b binding, model string) {
 		st.blocker("unknown-node", b.Gateway, model, "model "+model+" is not listed on gateway "+b.Gateway+" and no known node can add it. Check the gateway nodes, then rerun promote")
 		return
 	}
-	contextTokens := st.profileContext(b, model)
+	contextTokens, consistent := st.profileContext(b, model)
+	if !consistent {
+		st.blocker("refused", b.Gateway, model, "Selected profiles declare conflicting context_tokens for "+model+" on "+b.Gateway+". Choose a decision with consistent context sizes and rerun promote")
+		return
+	}
 	preview, err := st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
 	if err != nil {
 		st.plannerRefusal(b.Gateway, model, err)
@@ -376,7 +397,7 @@ func (st *planState) clientModel(b binding, c Check) {
 // publicName shows a discovered model only when it is a public name;
 // a local path or URL stays out of the report.
 func publicName(s string) string {
-	if safeName(s) {
+	if safeName(s) && !strings.Contains(s, "//") && !strings.Contains(s, "oma_") {
 		return s
 	}
 	return "(omitted)"
@@ -413,22 +434,39 @@ func (st *planState) getenv() func(string) string {
 	return nil
 }
 
-// profileContext returns variant.context_tokens of the selection that
-// carries the model, when the profile declares it.
-func (st *planState) profileContext(b binding, model string) int {
+// An addition serves every task bound to this gateway and route. An
+// omitted context is not a declaration, while an explicit zero is.
+func (st *planState) profileContext(b binding, model string) (int, bool) {
+	tasks := map[string]bool{b.Task: true}
+	for _, other := range st.dep.Bindings {
+		if other.Gateway == b.Gateway {
+			tasks[other.Task] = true
+		}
+	}
+	var value *int64
 	for _, choice := range st.decision.Decision.Choices {
-		if choice.Task != b.Task {
+		if !tasks[choice.Task] {
 			continue
 		}
 		for _, sel := range append([]aidecisions.Selection{choice.Primary}, choice.Fallbacks...) {
+			if sel.Variant == nil || sel.Variant.ContextTokens == nil {
+				continue
+			}
 			for _, route := range sel.Routes {
-				if route.Gateway == b.Gateway && route.Model == model && sel.Variant != nil && sel.Variant.ContextTokens != nil {
-					return int(*sel.Variant.ContextTokens)
+				if route.Gateway != b.Gateway || route.Model != model {
+					continue
 				}
+				if value != nil && *value != *sel.Variant.ContextTokens {
+					return 0, false
+				}
+				value = sel.Variant.ContextTokens
 			}
 		}
 	}
-	return 0
+	if value == nil {
+		return 0, true
+	}
+	return int(*value), true
 }
 
 func (st *planState) fingerprint() string {

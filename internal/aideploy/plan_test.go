@@ -29,6 +29,8 @@ type promoteFake struct {
 	comboSteps []any
 	noCombos   bool
 	extraCombo string
+	nodeLabel  string
+	active     bool
 	models     []string
 	manual     map[string][]map[string]any
 	server     *httptest.Server
@@ -75,9 +77,9 @@ func (f *promoteFake) start(t *testing.T) string {
 		case "/api/monitoring/health":
 			fmt.Fprint(w, `{"version":"3.8.55"}`)
 		case "/api/providers":
-			fmt.Fprint(w, `{"connections":[]}`)
+			fmt.Fprintf(w, `{"connections":[{"id":"conn","provider":"gpu","isActive":%t}]}`, f.active)
 		case "/api/provider-nodes":
-			fmt.Fprintf(w, `{"nodes":[{"id":"gpu","prefix":%q,"type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`, f.prefix)
+			fmt.Fprintf(w, `{"nodes":[{"id":"gpu","name":%q,"prefix":%q,"type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`, f.nodeLabel, f.prefix)
 		case "/api/combos":
 			if f.noCombos {
 				fmt.Fprint(w, `{"combos":[]}`)
@@ -264,6 +266,32 @@ func TestPromoteReady(t *testing.T) {
 	if err != nil || p2.Fingerprint != p1.Fingerprint {
 		t.Fatalf("fingerprint not stable: %q vs %q (%v)", p1.Fingerprint, p2.Fingerprint, err)
 	}
+	fingerprint := func() string {
+		t.Helper()
+		p, err := s.PlanPromotion(t.Context(), opts)
+		if err != nil || p.Result != "ready" || p.Fingerprint == "" {
+			t.Fatalf("plan: %+v %v", p, err)
+		}
+		return p.Fingerprint
+	}
+	eastFake := fakes["east"]
+	eastFake.nodeLabel = "changed"
+	if fingerprint() == p1.Fingerprint {
+		t.Fatal("node change ignored")
+	}
+	eastFake.nodeLabel = ""
+	eastFake.manual["gpu"] = []map[string]any{{"id": "other"}}
+	if fingerprint() == p1.Fingerprint {
+		t.Fatal("manual models ignored")
+	}
+	delete(eastFake.manual, "gpu")
+	eastFake.active = true
+	eastFake.models = []string{"gpu/another"}
+	eastFake.extraCombo = "spare"
+	writeAgentConfig(t, s.Home, ".jcode/config.toml", fmt.Sprintf("[provider]\ndefault_provider='g'\ndefault_model='east/model'\n[providers.g]\nbase_url=%q\n", eastURL))
+	if fingerprint() != p1.Fingerprint {
+		t.Fatal("unbound inventory or connection health changed fingerprint")
+	}
 	// The home is byte-identical after planning.
 	for _, rel := range []string{".qwen/settings.json", ".pi/agent/models.json", ".pi/agent/settings.json"} {
 		if got := mustRead(t, filepath.Join(home, rel)); strings.Contains(got, "east/model") && rel == ".qwen/settings.json" {
@@ -335,7 +363,9 @@ func TestPromoteClientOtherGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "other-gateway" && b.Object == "qwen" }) {
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool {
+		return b.Code == "other-gateway" && b.Object == "qwen" && strings.Contains(b.Message, "dot ai gateway use east")
+	}) {
 		t.Fatalf("blockers: %+v", p.Blockers)
 	}
 }
@@ -796,5 +826,113 @@ func TestPromotionWriterGuidance(t *testing.T) {
 		if strings.Contains(b.Message, "--") || strings.Contains(b.Message, "private.invalid") || !strings.Contains(b.Message, "rerun promote") {
 			t.Errorf("unsafe or incomplete guidance: %s", b.Message)
 		}
+	}
+}
+
+func TestPromoteSharedContext(t *testing.T) {
+	s, id, _, fakes := promoteFixture(t, false)
+	fakes["east"].models = []string{"gpu/other"}
+	for _, tc := range []struct {
+		name     string
+		second   *int64
+		conflict bool
+	}{
+		{"omitted", nil, false},
+		{"equal", new(int64(131072)), false},
+		{"different", new(int64(8192)), true},
+		{"explicit zero", new(int64(0)), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry, err := s.decision(id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			choice := entry.Decision.Choices[0]
+			choice.Task = "second"
+			choice.Primary.Variant = &aiprofiles.Variant{ContextTokens: tc.second}
+			entry.Decision.Choices = append(entry.Decision.Choices, choice)
+			// No binding for this task on east, so its context must not count.
+			choice.Task = "elsewhere"
+			choice.Primary.Variant = &aiprofiles.Variant{ContextTokens: new(int64(32))}
+			entry.Decision.Choices = append(entry.Decision.Choices, choice)
+			bindings := []binding{{Task: "coding", Gateway: "east"}, {Task: "second", Gateway: "east"}, {Task: "elsewhere", Gateway: "west"}}
+			for range 2 {
+				st := planState{ctx: t.Context(), s: s, decision: entry, dep: deployment{Bindings: bindings}, plan: &PromotionPlan{}, seen: map[[2]string]bool{}}
+				for _, b := range bindings[:2] {
+					st.modelAdd(b, "east/model")
+				}
+				if tc.conflict {
+					if len(st.plan.Operations) != 0 || len(st.plan.Blockers) != 1 || st.plan.Blockers[0].Code != "refused" || !strings.Contains(st.plan.Blockers[0].Message, "context_tokens") {
+						t.Errorf("conflict lost: %+v", st.plan)
+					}
+				} else if len(st.plan.Operations) != 1 || st.plan.Operations[0].Context != 131072 || len(st.plan.Blockers) != 0 {
+					t.Errorf("wrong shared context: %+v", st.plan)
+				}
+				slices.Reverse(bindings[:2])
+			}
+		})
+	}
+}
+
+func TestPromoteUnmanaged(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, true)
+	fakes["east"].models = []string{"east/model", "east/unrelated", "https://private.invalid"}
+	fakes["east"].extraCombo = "spare"
+	writeAgentConfig(t, s.Home, ".jcode/config.toml", fmt.Sprintf("[provider]\ndefault_provider = 'east'\ndefault_model = %q\n[providers.east]\nbase_url = %q\n", "east/model", s.Gateways.Entries["east"].URL))
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []string{"model east east/unrelated", "combo east spare", "client jcode"} {
+		if !slices.Contains(p.Unmanaged, item) {
+			t.Errorf("missing %s from %v", item, p.Unmanaged)
+		}
+	}
+	if !slices.IsSorted(p.Unmanaged) || slices.Contains(p.Unmanaged, "model east fast") || slices.Contains(p.Unmanaged, "model east east/model") || strings.Contains(strings.Join(p.Unmanaged, " "), "private.invalid") {
+		t.Errorf("unexpected unmanaged: %v", p.Unmanaged)
+	}
+}
+
+func TestPromoteUnreadChecks(t *testing.T) {
+	for _, missing := range []bool{true, false} {
+		s, id, file, fakes := promoteFixture(t, true)
+		if missing {
+			fakes["west"].noCombos = true
+		} else {
+			fakes["west"].server.Close()
+		}
+		p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := []string{"combo-first"}
+		if !missing {
+			checks = append(checks, "combo-targets")
+		}
+		for _, check := range checks {
+			if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool {
+				return b.Gateway == "west" && b.Object == "fast" && b.Code == "not-read" && strings.Contains(b.Message, check)
+			}) {
+				t.Errorf("missing %s for missing=%t: %+v", check, missing, p.Blockers)
+			}
+		}
+	}
+}
+
+func TestPromotionFingerprintScope(t *testing.T) {
+	p := PromotionPlan{DecisionChecksum: "decision", DeploymentChecksum: "file", Operations: []PromotionOperation{{Kind: "combo-set", Gateway: "g", Object: "c", Before: []string{"a"}, After: []string{"b"}, digests: []string{"stored"}}}}
+	st := planState{plan: &p}
+	initial := st.fingerprint()
+	for _, field := range []*string{&p.DecisionChecksum, &p.DeploymentChecksum, &p.Operations[0].Before[0], &p.Operations[0].After[0], &p.Operations[0].digests[0]} {
+		old := *field
+		*field += "changed"
+		if st.fingerprint() == initial {
+			t.Errorf("ignored %s", old)
+		}
+		*field = old
+	}
+	p.Unmanaged = []string{"model g other"}
+	if st.fingerprint() != initial {
+		t.Fatal("unmanaged affects fingerprint")
 	}
 }

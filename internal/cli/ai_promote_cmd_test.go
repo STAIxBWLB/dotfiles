@@ -126,6 +126,11 @@ func TestPromoteJSON(t *testing.T) {
 			t.Fatal("sensitive content exposed")
 		}
 	}
+	for _, want := range []string{"device", "memory", "port", "route", "variant", "occupant", "interruption", "grants nothing"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report missing %q", want)
+		}
+	}
 	// A refused call is exit 1 with a refused JSON document.
 	out, _, err = runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "nope", "--deployment", file, "--dry-run", "--json")
 	if ErrorExitCode(err) != 1 || !strings.Contains(out, `"result":"refused"`) {
@@ -140,13 +145,14 @@ func TestPromoteJSON(t *testing.T) {
 func TestPromoteEarlyRefusals(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, "unreadable.yaml")
+	writeCLITestFile(t, config, "[")
 	args := []string{"--home", home, "--config", config, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", "missing", "--json"}
 	out, _, err := runDotForTest(append(args, "--dry-run=false")...)
 	if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "--dry-run") {
 		t.Fatalf("false dry-run reached config: %s %v", out, err)
 	}
 	out, _, err = runDotForTest(append(args, "--dry-run")...)
-	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"result":"refused"`) || strings.Contains(out, home) {
+	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"decision":"coding-v1"`) || !strings.Contains(out, `"result":"refused"`) || strings.Contains(out, home) {
 		t.Fatalf("config refusal: %s %v", out, err)
 	}
 }
@@ -258,6 +264,7 @@ func TestPromoteGuidance(t *testing.T) {
 			if tc.name != "file" {
 				writeCLITestFile(t, file, body)
 			}
+			before := treeOf(t, home)
 			out, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", id, "--deployment", file, "--dry-run", "--json")
 			var plan struct {
 				Result, Reason string
@@ -265,6 +272,9 @@ func TestPromoteGuidance(t *testing.T) {
 			}
 			if ErrorExitCode(err) != 1 || json.Unmarshal([]byte(out), &plan) != nil {
 				t.Fatalf("%s %v", out, err)
+			}
+			if !maps.Equal(before, treeOf(t, home)) {
+				t.Fatal("refusal or blocker wrote to home")
 			}
 			check(t, err.Error())
 			found := plan.Result == "refused" && strings.Contains(plan.Reason, tc.want)

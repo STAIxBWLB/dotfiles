@@ -41,12 +41,14 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	if !dry {
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("--dry-run must be true. Run promote with --dry-run")}
 	}
+	decision, _ := cmd.Flags().GetString("decision")
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
 	if err != nil {
 		err = errors.New("cannot read gateway settings. Check --config and file permissions")
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-			plan := aideploy.PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Result: "refused", Reason: err.Error(), Operations: []aideploy.PromotionOperation{}, Blockers: []aideploy.PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
+			plan := aideploy.NewPromotionPlan(decision)
+			plan.Result, plan.Reason = "refused", err.Error()
 			if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
 				return errors.New("cannot write promotion report. Check the output destination")
 			}
@@ -56,7 +58,6 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	}
 	store := aideploy.Store{Home: opts.Home, Getenv: getenv, Gateways: settings,
 		Manager: aigateway.New(opts.Home, runtime.GOOS, opts.ExplicitHome)}
-	decision, _ := cmd.Flags().GetString("decision")
 	deployment, _ := cmd.Flags().GetString("deployment")
 	plan, err := store.PlanPromotion(cmd.Context(), aideploy.PlanOptions{
 		Decision: decision, Deployment: deployment, Models: opts, Getenv: getenv,
@@ -66,6 +67,7 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(&text, "%s %s\n", plan.Result, evalCell(plan.Decision))
 	if plan.Fingerprint != "" {
 		fmt.Fprintf(&text, "Fingerprint %s\n", plan.Fingerprint)
+		fmt.Fprintln(&text, plan.FingerprintNote)
 	}
 	for _, op := range plan.Operations {
 		fmt.Fprintf(&text, "%s %s %s", op.Kind, evalCell(op.Gateway), evalCell(op.Object))
@@ -94,7 +96,7 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintf(&text, "Serving %s\n", evalCell(plan.Serving))
 	if plan.Serving == "not-declared" {
-		text.WriteString("Serving checks not done: no serving field in the deployment file.\n")
+		fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
 	}
 	for _, task := range plan.Unbound {
 		fmt.Fprintf(&text, "Unbound %s\n", evalCell(task))

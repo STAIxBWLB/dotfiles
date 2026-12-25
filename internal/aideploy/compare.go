@@ -211,6 +211,48 @@ func (b binding) check(r *Report, g gatewayRead, clients map[string]client, entr
 	}
 }
 
+// Promotion reports the entire unbound inventory. Adoption reports only
+// consumers of selected routes and bound combos.
+func (d deployment) promotionUnmanaged(gateways map[string]gatewayRead, clients map[string]client) []string {
+	bound := map[string]bool{}
+	for _, b := range d.Bindings {
+		for _, model := range b.routes {
+			bound["model "+b.Gateway+" "+model] = true
+		}
+		bound["combo "+b.Gateway+" "+b.Combo] = true
+		for _, agent := range b.Clients {
+			bound["client "+agent] = true
+		}
+	}
+	items := []string{}
+	add := func(name string) {
+		if !bound[name] {
+			items = append(items, name)
+		}
+	}
+	for gateway, g := range gateways {
+		for model, listed := range g.Listed {
+			// Listed includes combo names and node-prefixed aliases.
+			// A URL used as a model can yield an alias like prefix//host.
+			if _, combo := g.Combos[model]; listed && !combo && publicName(model) == model {
+				add("model " + gateway + " " + model)
+			}
+		}
+		for name := range g.Combos {
+			if publicName(name) == name {
+				add("combo " + gateway + " " + name)
+			}
+		}
+	}
+	for agent := range clients {
+		if safeName(agent) {
+			add("client " + agent)
+		}
+	}
+	slices.Sort(items)
+	return items
+}
+
 func (d deployment) unmanaged(choices []aidecisions.Choice, gateways map[string]gatewayRead, clients map[string]client, entries map[string]config.GatewayConfig) []string {
 	bound := map[string]bool{}
 	combos := map[[2]string]bool{}
