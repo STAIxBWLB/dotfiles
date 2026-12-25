@@ -25,6 +25,7 @@ type promoteFake struct {
 	name       string
 	prefix     string
 	comboSteps []any
+	noCombos   bool
 	models     []string
 	manual     map[string][]map[string]any
 	server     *httptest.Server
@@ -49,6 +50,10 @@ func (f *promoteFake) start(t *testing.T) string {
 		case "/api/provider-nodes":
 			fmt.Fprintf(w, `{"nodes":[{"id":"gpu","prefix":%q,"type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`, f.prefix)
 		case "/api/combos":
+			if f.noCombos {
+				fmt.Fprint(w, `{"combos":[]}`)
+				break
+			}
 			rows, _ := json.Marshal([]any{map[string]any{"id": "c", "name": "fast", "models": f.comboSteps}})
 			fmt.Fprintf(w, `{"combos":%s}`, rows)
 		case "/api/models":
@@ -85,6 +90,10 @@ func (f *promoteFake) start(t *testing.T) string {
 // the model-add case reachable, since combo-first needs its first target
 // listed.
 func promoteFixture(t *testing.T, eastCombo bool) (Store, string, string, map[string]*promoteFake) {
+	return promoteFixtureFallback(t, eastCombo, false)
+}
+
+func promoteFixtureFallback(t *testing.T, eastCombo, fallback bool) (Store, string, string, map[string]*promoteFake) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("LAB_TOKEN", "oma_fixture_promote")
@@ -118,6 +127,15 @@ func promoteFixture(t *testing.T, eastCombo bool) (Store, string, string, map[st
 	for _, g := range []string{"east", "west"} {
 		doc.Profiles[0].Routes = append(doc.Profiles[0].Routes, aiprofiles.Route{Gateway: g, Model: g + "/model", Fallback: "none"})
 	}
+	if fallback {
+		second := doc.Profiles[0]
+		second.ID = "fallback-profile"
+		second.Routes = []aiprofiles.Route{{Gateway: "east", Model: "east/model", Fallback: "none"}}
+		second.Provenance = nil
+		second.Variant = nil
+		second.Aliases = nil
+		doc.Profiles = append(doc.Profiles, second)
+	}
 	marshal := func(v any) string {
 		data, err := json.Marshal(v)
 		if err != nil {
@@ -125,8 +143,8 @@ func promoteFixture(t *testing.T, eastCombo bool) (Store, string, string, map[st
 		}
 		return string(data)
 	}
-	if _, err = aiprofiles.NewCatalog(home).Import(write("profiles", marshal(doc)), false); err != nil {
-		t.Fatal(err)
+	if res, err := aiprofiles.NewCatalog(home).Import(write("profiles", marshal(doc)), false); err != nil {
+		t.Fatalf("import: %v %+v", err, res)
 	}
 	var d aidecisions.Decision
 	if err = json.Unmarshal(decision, &d); err != nil {
@@ -137,6 +155,10 @@ func promoteFixture(t *testing.T, eastCombo bool) (Store, string, string, map[st
 		{Gateway: "west", Model: "west/model"},
 	}
 	d.Choices[0].Primary.Variant = &aiprofiles.Variant{ContextTokens: new(int64(131072))}
+	if fallback {
+		d.Choices[0].Fallbacks = []aidecisions.Selection{{Profile: "fallback-profile", Routes: []aidecisions.Route{{Gateway: "east", Model: "east/model"}}}}
+		d.Choices[0].Exceptions = append(d.Choices[0].Exceptions, aidecisions.Exception{Profile: "fallback-profile", Code: "no-evidence", Reason: "no run"})
+	}
 	ds := aidecisions.Store{Home: home}
 	if _, err = ds.Select(write("decision", marshal(d)), false, false); err != nil {
 		t.Fatal(err)
@@ -213,6 +235,227 @@ func TestPromoteReady(t *testing.T) {
 		if got := mustRead(t, filepath.Join(home, rel)); strings.Contains(got, "east/model") && rel == ".qwen/settings.json" {
 			t.Fatalf("planning wrote %s", rel)
 		}
+	}
+}
+
+func planOpts(home string, id, file string) PlanOptions {
+	return PlanOptions{Decision: id, Deployment: file, Models: aimodels.Options{Home: home, LocationFile: filepath.Join(home, "locations.yaml")}, Getenv: func(string) string { return "" }}
+}
+
+func TestPromoteComboSet(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, true)
+	home := s.Home
+	eastURL := s.Gateways.Entries["east"].URL
+	westURL := s.Gateways.Entries["west"].URL
+	// west's combo "fast" targets west/model first but then west/extra,
+	// so the targets differ and the combo-set branch plans a change.
+	// east matches fully.
+	fakes["west"].comboSteps = []any{
+		map[string]any{"kind": "model", "id": "s", "model": "west/model"},
+		map[string]any{"kind": "model", "id": "s2", "model": "west/extra"},
+	}
+	fakes["west"].models = []string{"west/model", "west/extra"}
+	writeAgentConfig(t, home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"fast"},"modelProviders":{"openai":[{"id":"fast","baseUrl":%q}]}}`, eastURL))
+	writeAgentConfig(t, home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"gateway":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, westURL))
+	writeAgentConfig(t, home, ".pi/agent/settings.json", `{"defaultProvider":"gateway","defaultModel":"fast"}`)
+	p, err := s.PlanPromotion(t.Context(), planOpts(home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Result != "ready" || len(p.Operations) != 1 || p.Operations[0].Kind != "combo-set" || p.Operations[0].Gateway != "west" || p.Operations[0].Object != "fast" {
+		t.Fatalf("plan: %+v", p)
+	}
+	op := p.Operations[0]
+	if !slices.Equal(op.Before, []string{"west/model", "west/extra"}) || !slices.Equal(op.After, []string{"west/model"}) || !slices.Equal(op.Removed, []string{"west/extra"}) {
+		t.Fatalf("combo-set op: %+v", op)
+	}
+	if p.Fingerprint == "" {
+		t.Fatalf("fingerprint missing: %+v", p)
+	}
+}
+
+func TestPromoteGatewayNotRead(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, false)
+	// A dead east server makes every east check unknown, hence blocked.
+	fakes["east"].server.Close()
+	opts := planOpts(s.Home, id, file)
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Result != "blocked" || p.Fingerprint != "" {
+		t.Fatalf("plan: %+v", p)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "not-read" && b.Gateway == "east" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteClientOtherGateway(t *testing.T) {
+	s, id, file, _ := promoteFixture(t, false)
+	home := s.Home
+	// qwen points at west's URL while east binds it: other-gateway.
+	writeAgentConfig(t, home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"east/old"},"modelProviders":{"openai":[{"id":"east/old","baseUrl":%q}]}}`, s.Gateways.Entries["west"].URL))
+	opts := planOpts(home, id, file)
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "other-gateway" && b.Object == "qwen" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteClientNotConfigured(t *testing.T) {
+	s, id, file, _ := promoteFixture(t, false)
+	// No qwen config at all: not-configured blocker, no client-model op.
+	opts := planOpts(s.Home, id, file)
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "not-configured" && b.Object == "qwen" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteMissingCombo(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, true)
+	// west has no combos, so its binding's combo is missing.
+	fakes["west"].noCombos = true
+	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"fast"},"modelProviders":{"openai":[{"id":"fast","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	opts := planOpts(s.Home, id, file)
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "missing-combo" && b.Gateway == "west" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestNodeFor(t *testing.T) {
+	routes := aigateway.Routes{Nodes: []aigateway.Node{{ID: "gpu", Prefix: "east"}, {ID: "gpu2", Prefix: "west"}}}
+	if _, _, ok := nodeFor(routes, "noslash"); ok {
+		t.Fatal("no slash must not match")
+	}
+	if _, _, ok := nodeFor(routes, "/model"); ok {
+		t.Fatal("empty prefix must not match")
+	}
+	if _, _, ok := nodeFor(routes, "east/"); ok {
+		t.Fatal("empty bare model must not match")
+	}
+	if id, bare, ok := nodeFor(routes, "west/model"); !ok || id != "gpu2" || bare != "model" {
+		t.Fatalf("nodeFor west: %q %q %v", id, bare, ok)
+	}
+	if _, _, ok := nodeFor(routes, "other/model"); ok {
+		t.Fatal("unknown prefix must not match")
+	}
+}
+
+func TestPromoteOtherFirst(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, true)
+	// west's combo lists the right model but as a second step, so the
+	// targets match and only the first step differs.
+	fakes["west"].comboSteps = []any{
+		map[string]any{"kind": "model", "id": "s", "model": "west/extra"},
+		map[string]any{"kind": "model", "id": "s2", "model": "west/model"},
+	}
+	fakes["west"].models = []string{"west/model", "west/extra"}
+	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"fast"},"modelProviders":{"openai":[{"id":"fast","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "other-first" && b.Gateway == "west" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteAmbiguousTarget(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, true)
+	// A step with no readable model makes the combo ambiguous.
+	fakes["west"].comboSteps = []any{map[string]any{"kind": "model", "id": "s"}}
+	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"fast"},"modelProviders":{"openai":[{"id":"fast","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "ambiguous-target" && b.Gateway == "west" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteNoFallbackOrder(t *testing.T) {
+	// A fallback route on the bound gateway, with no combo, makes the
+	// client check undetermined: the order cannot be checked.
+	s, id, file, _ := promoteFixtureFallback(t, false, true)
+	home := s.Home
+	writeAgentConfig(t, home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"east/model"},"modelProviders":{"openai":[{"id":"east/model","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	p, err := s.PlanPromotion(t.Context(), planOpts(home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "no-fallback-order" && b.Object == "qwen" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteUndetermined(t *testing.T) {
+	s, id, file, fakes := promoteFixture(t, true)
+	// A combo whose first step is a provider wildcard has no
+	// determinable first route.
+	fakes["west"].comboSteps = []any{map[string]any{"kind": "provider-wildcard", "id": "s", "provider": "gpu", "modelPattern": "*"}}
+	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"fast"},"modelProviders":{"openai":[{"id":"fast","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "undetermined" && b.Gateway == "west" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestPromoteConfigUnreadable(t *testing.T) {
+	s, id, file, _ := promoteFixture(t, false)
+	// A malformed qwen config is unreadable, hence a blocker.
+	writeAgentConfig(t, s.Home, ".qwen/settings.json", `{not json`)
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "config-unreadable" && b.Object == "qwen" }) {
+		t.Fatalf("blockers: %+v", p.Blockers)
+	}
+}
+
+func TestRelativeToHome(t *testing.T) {
+	if got := relativeToHome("/home/x", "/home/x/.pi/agent/models.json"); got != ".pi/agent/models.json" {
+		t.Fatalf("relative: %q", got)
+	}
+	if got := relativeToHome("", "/home/x/.pi/agent/models.json"); got != "/home/x/.pi/agent/models.json" {
+		t.Fatalf("empty home: %q", got)
+	}
+	if got := relativeToHome("/home/x", "/elsewhere/models.json"); got != "/elsewhere/models.json" {
+		t.Fatalf("outside home: %q", got)
+	}
+}
+
+func TestPromoteRefusedBadDeployment(t *testing.T) {
+	s, id, _, _ := promoteFixture(t, false)
+	opts := planOpts(s.Home, id, filepath.Join(s.Home, "missing.json"))
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err == nil || p.Result != "refused" || p.Reason == "" {
+		t.Fatalf("plan: %+v err %v", p, err)
+	}
+}
+
+func TestPromoteRefusedUnknownDecision(t *testing.T) {
+	s, _, file, _ := promoteFixture(t, false)
+	opts := planOpts(s.Home, "nope", file)
+	p, err := s.PlanPromotion(t.Context(), opts)
+	if err == nil || p.Result != "refused" {
+		t.Fatalf("plan: %+v err %v", p, err)
 	}
 }
 
