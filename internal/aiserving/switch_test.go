@@ -660,16 +660,37 @@ func TestCancelAtEachPoint(t *testing.T) {
 			for at := 1; ; at++ {
 				f := setup(t, mode, keep)
 				ctx, cancel := context.WithCancel(t.Context())
-				count, hit := 0, false
+				var returned atomic.Bool
+				run := f.change.Run
+				f.change.Run = func(ctx context.Context) error {
+					defer returned.Store(true)
+					return run(ctx)
+				}
+				// late: the cancellation comes after the last journal write of a
+				// kept switch, or while the state from before is restored anyway.
+				// Only then may the switch end without an error.
+				count, readings, hit, late := 0, 0, false, false
 				point := func() {
 					if count++; count == at {
 						hit = true
+						if keep {
+							late = strings.Contains(f.journal(t), `"state": "kept"`)
+						} else {
+							// One reading after the function still belongs to the watch.
+							late = returned.Load() && (where != "reading" || readings > 1)
+						}
 						cancel()
 					}
 				}
 				switch where {
 				case "reading":
-					f.OnInspect = func(int, *host) error { point(); return nil }
+					f.OnInspect = func(int, *host) error {
+						if returned.Load() {
+							readings++
+						}
+						point()
+						return nil
+					}
 				case "journal":
 					f.rt = aiserving.OnSave(f.rt, point)
 				case "change":
@@ -684,6 +705,9 @@ func TestCancelAtEachPoint(t *testing.T) {
 					f.once(t)
 					if result.State == aiserving.StateRecoveryRequired || err != nil && !errors.Is(err, context.Canceled) {
 						t.Errorf("result = %+v, %v", result, err)
+					}
+					if !late && (!errors.Is(err, context.Canceled) || result.State == aiserving.StateKept) {
+						t.Errorf("the cancellation was ignored: %+v, %v", result, err)
 					}
 					f.settle(t, result, err)
 				})
