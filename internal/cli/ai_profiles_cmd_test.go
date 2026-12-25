@@ -604,6 +604,9 @@ func TestAIModelProfilesConvert(t *testing.T) {
 	if out, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output, "--json"); err == nil || ErrorExitCode(err) != 1 || !strings.Contains(out, `"outcome":"refused"`) || !strings.Contains(out, `"converted":0`) {
 		t.Fatalf("convert to existing output: %s %v", out, err)
 	}
+	if out, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", "", "--json"); err == nil || ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "output path is empty") || !strings.Contains(out, `"outcome":"refused"`) || !strings.Contains(out, `"converted":0`) {
+		t.Fatalf("convert to an empty output path: %s %v", out, err)
+	}
 	if _, _, err := run("convert", csv, "--id-suffix", "-converted"); err != nil {
 		t.Fatalf("convert again (report only): %v", err)
 	}

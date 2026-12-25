@@ -17,7 +17,7 @@ import (
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "profiles",
-		Short: "Import, set, list, show and export host-local model profiles",
+		Short: "Import, set, convert, list, show and export model profiles",
 		Long: `Model profiles record what was known about a model on a variant:
 routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
@@ -128,7 +128,14 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
-			result, err := aiModelProfileCatalog(cmd).Convert(args[0], suffix, output, dryRun)
+			var result aiprofiles.ConvertReport
+			var err error
+			if cmd.Flags().Changed("output") && output == "" {
+				err = errors.New("converted profiles output path is empty. Name a new file with --output or omit the flag for the report alone")
+				result = aiprofiles.RefuseConvert(args[0], err)
+			} else {
+				result, err = aiModelProfileCatalog(cmd).Convert(args[0], suffix, output, dryRun)
+			}
 			w := cmd.OutOrStdout()
 			var writeErr error
 			if asJSON {

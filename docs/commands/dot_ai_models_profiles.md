@@ -1,6 +1,6 @@
 ## dot ai models profiles
 
-Import, set, list, show and export host-local model profiles
+Import, set, convert, list, show and export model profiles
 
 ### Synopsis
 

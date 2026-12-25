@@ -45,23 +45,29 @@ const maxConvertBytes = 1024 * 1024
 
 var convertColumns = []string{"name", "task", "fit", "reason", "date", "reference", "run", "checksum"}
 
+// RefuseConvert is the report of a refused call. A refusal can come after rows
+// were counted. It reports none of them, so it never looks like a partial
+// conversion.
+func RefuseConvert(file string, err error) ConvertReport {
+	name := filepath.Base(file)
+	if looksLikeCredential(name) || textHoldsBadURL(name) {
+		name = ""
+	}
+	return ConvertReport{
+		Schema: "dot.ai.profiles.convert/v1", File: name, Outcome: "refused", Reason: err.Error(),
+		Profiles: []ConvertedProfile{}, Details: []ConvertDetail{},
+	}
+}
+
 // Convert turns a judgments CSV into profiles that supersede the current
 // ones. It never writes the catalog. A dry run also leaves output unwritten.
 func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertReport, error) {
 	result := ConvertReport{
 		Schema: "dot.ai.profiles.convert/v1", File: filepath.Base(file),
-		Outcome: "refused", Profiles: []ConvertedProfile{}, Details: []ConvertDetail{},
+		Profiles: []ConvertedProfile{}, Details: []ConvertDetail{},
 	}
-	// A refusal can come after rows were counted. Report none of them, so a
-	// refused call never looks like a partial conversion.
-	refuse := func(err error) (ConvertReport, error) {
-		return ConvertReport{
-			Schema: result.Schema, File: result.File, Outcome: "refused", Reason: err.Error(),
-			Profiles: []ConvertedProfile{}, Details: []ConvertDetail{},
-		}, err
-	}
+	refuse := func(err error) (ConvertReport, error) { return RefuseConvert(file, err), err }
 	if looksLikeCredential(result.File) || textHoldsBadURL(result.File) {
-		result.File = ""
 		return refuse(errors.New("judgments CSV file name looks like a credential. Rename the file and retry"))
 	}
 	if suffix == "" {
