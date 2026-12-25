@@ -291,8 +291,8 @@ func TestRunLoadIdentityStopHalts(t *testing.T) {
 	srv := httptest.NewServer(m)
 	defer srv.Close()
 	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":4,"concurrency":1}`
-	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-stop", "cold", cases)), RunOptions{}); err == nil {
-		t.Fatal("identity stop must fail the run")
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-stop", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("the last case has an identity error result, no case is missing: %v", err)
 	}
 	if m.count() != 1 {
 		t.Fatalf("server saw %d requests, want 1: the stop must halt the case", m.count())
@@ -313,8 +313,8 @@ func TestRunLoadServedUnknown(t *testing.T) {
 	}})
 	defer srv.Close()
 	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":2,"concurrency":1}`
-	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-unknown", "cold", cases)), RunOptions{}); err == nil {
-		t.Fatal("unnamed model must fail the run")
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-unknown", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("the last case has an identity error result, no case is missing: %v", err)
 	}
 	c := storedCase(t, home, "run-load-unknown", "l1")
 	if c.Status != "error" || c.FailureType != "served-unknown" {

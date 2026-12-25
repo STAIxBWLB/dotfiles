@@ -53,9 +53,6 @@ func TestDecodeTrialRefusals(t *testing.T) {
 		"load concurrency above requests": func(_ *testing.T, s string) string {
 			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load", "check": "load", "requests": 2, "concurrency": 3`, 1)
 		},
-		"load requests above cap": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load", "check": "load", "requests": 10001, "concurrency": 1`, 1)
-		},
 		"unknown field": func(_ *testing.T, s string) string {
 			return strings.Replace(s, `"id": "trial-1"`, `"id": "trial-1", "bogus": 1`, 1)
 		},

@@ -2,9 +2,9 @@ package aieval
 
 import (
 	"context"
+	"math"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -38,105 +38,90 @@ func (e *executor) warmUpFailure(tc TrialCase, warm *replyOutcome) (Case, caseEn
 // otherwise; medians use successful requests only, and throughput is
 // missing when any successful request reports no output tokens.
 func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd) {
-	if e.plan.Trial.CacheState == "warm" {
-		if warm := e.warmUp(ctx, tc); warm != nil {
-			return e.warmUpFailure(tc, warm)
-		}
-	}
 	start := time.Now()
-	total := int(*tc.Requests)
-	outs := make([]replyOutcome, total)
-	sent := make([]bool, total)
-	var stopFlag atomic.Bool
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for range *tc.Concurrency {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				// A served-identity stop ends the trial: queued
-				// requests never start, so the wrong model is
-				// not sent more work.
-				if stopFlag.Load() {
-					continue
-				}
-				sent[i] = true
-				// Each request judges against its own copy, so the
-				// shared served state and journal callback stay
-				// race-free; the merge below folds the outcomes
-				// back in request order.
-				worker := *e
-				worker.saveServed = nil
-				outs[i] = worker.request(ctx, e.roundRequest(tc, i, true), true)
-				if outs[i].stop {
-					stopFlag.Store(true)
-				}
-			}
-		}()
-	}
-	for i := range total {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-	for _, out := range outs {
-		e.noteServed(out, out.served)
-	}
-	// A stop outranks an interruption, as in caseResult: an
-	// interrupted request must not hide a served identity.
-	stop, interrupted, sentCount := false, false, 0
-	for i, out := range outs {
-		if !sent[i] {
-			continue
-		}
-		sentCount++
-		stop = stop || out.stop
-		interrupted = interrupted || out.interrupted
-	}
-	if stop {
-		c := Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category, Status: "error",
-			Requests: ptrInt64(*tc.Requests), Concurrency: ptrInt64(*tc.Concurrency)}
-		for _, out := range outs {
-			if out.stop {
-				c.FailureType = out.failureType
-				break
-			}
-		}
-		return c, caseEnd{stop: true, interrupted: interrupted, early: sentCount < total}
-	}
-	if interrupted {
-		return missingCase(tc), caseEnd{interrupted: true}
-	}
-	c := Case{ID: tc.ID, Kind: "load", Category: tc.Category,
-		Requests: ptrInt64(*tc.Requests), Concurrency: ptrInt64(*tc.Concurrency),
-		WallSeconds: ptrDecimal(decimal(time.Since(start).Seconds()))}
-	var failed int64
+	c := Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category,
+		Requests: ptrInt64(*tc.Requests), Concurrency: ptrInt64(*tc.Concurrency)}
+	var end caseEnd
+	var next int
 	var firsts, latencies []decimal
-	var outputTokens int64
-	allReported := true
-	for i, out := range outs {
-		if !sent[i] {
-			continue
+	var failed, cached int64
+	var outputTokens decimal
+	allReported, allCached := true, true
+
+	// Keep only the samples needed for exact medians. Reserve each round
+	// under the same lock that records stops, without queuing future work.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	template := *e
+	template.saveServed = nil
+	claim := func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if end.stop || end.interrupted || next == int(*tc.Requests) || ctx.Err() != nil {
+			return 0, false
+		}
+		next++
+		return next - 1, true
+	}
+	record := func(out replyOutcome) {
+		mu.Lock()
+		defer mu.Unlock()
+		e.noteServed(out, out.served)
+		end.interrupted = end.interrupted || out.interrupted
+		if out.stop && (!end.stop || out.failureType == "served-not-accepted") {
+			end.stop = true
+			c.Status, c.FailureType = "error", out.failureType
 		}
 		if out.cached != nil && *out.cached > 0 && e.cachedCases != nil {
 			e.cachedCases[tc.ID] = true
 		}
-		if out.status == "error" {
-			failed++
-			continue
-		}
-		// A successful request: a complete reply decide left unchecked.
-		if out.firstOutput != nil {
-			firsts = append(firsts, *out.firstOutput)
-		}
-		latencies = append(latencies, out.wallSeconds)
-		if out.outputTokens == nil {
-			allReported = false
+		if out.cached == nil || *out.cached > math.MaxInt64-cached {
+			allCached = false
 		} else {
-			outputTokens += *out.outputTokens
+			cached += *out.cached
+		}
+		if out.status == "error" || out.interrupted {
+			failed++
+		} else {
+			if out.firstOutput != nil {
+				firsts = append(firsts, *out.firstOutput)
+			}
+			latencies = append(latencies, out.wallSeconds)
+			if out.outputTokens == nil {
+				allReported = false
+			} else {
+				outputTokens += decimal(*out.outputTokens)
+			}
 		}
 	}
+	for range *tc.Concurrency {
+		i, ok := claim()
+		if !ok {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			worker := template
+			for ; ok; i, ok = claim() {
+				record(worker.request(ctx, worker.roundRequest(tc, i, true), true))
+			}
+		}()
+	}
+	wg.Wait()
+	if next < int(*tc.Requests) && !end.stop {
+		end.interrupted = true
+	}
+	if end.stop {
+		return c, end
+	}
+	if end.interrupted {
+		return missingCase(tc), end
+	}
+	if allCached {
+		c.CachedTokens = ptrInt64(cached)
+	}
+	c.WallSeconds = ptrDecimal(decimal(time.Since(start).Seconds()))
 	c.FailedRequests = ptrInt64(failed)
 	if failed == 0 {
 		c.Status = "pass"
@@ -150,7 +135,7 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 		c.LatencySeconds = medianDecimal(latencies)
 	}
 	if allReported && len(latencies) > 0 && *c.WallSeconds > 0 {
-		c.OutputTokensPerSecond = ptrDecimal(decimal(outputTokens) / *c.WallSeconds)
+		c.OutputTokensPerSecond = ptrDecimal(outputTokens / *c.WallSeconds)
 	}
 	return c, caseEnd{}
 }

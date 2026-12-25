@@ -195,7 +195,11 @@ func (t Trial) validate() error {
 			return fmt.Errorf("case %s: %w", c.ID, err)
 		}
 	}
-	if *t.MaxOutputTokens > int64(math.MaxInt64)/int64(t.Requests()) {
+	requests := t.Requests()
+	if requests == 0 {
+		return errors.New("trial request count overflows. Reduce requests or the number of cases")
+	}
+	if *t.MaxOutputTokens > math.MaxInt64/int64(requests) {
 		return errors.New("trial max_output_tokens is too large for the request count. Reduce max_output_tokens or the number of cases")
 	}
 	return nil
@@ -229,8 +233,8 @@ func (c *TrialConfig) validate() error {
 
 func (c TrialCase) validate() error {
 	if c.Kind == "load" {
-		if c.Prompt == "" || c.Requests == nil || *c.Requests < 1 || *c.Requests > maxLoadRequests || c.Concurrency == nil || *c.Concurrency < 1 || *c.Concurrency > *c.Requests {
-			return errors.New("load cases need prompt, a requests count from 1 to 10000 and a concurrency between 1 and requests")
+		if c.Prompt == "" || c.Requests == nil || *c.Requests < 1 || c.Concurrency == nil || *c.Concurrency < 1 || *c.Concurrency > *c.Requests {
+			return errors.New("load cases need prompt, a positive requests count and a concurrency between 1 and requests")
 		}
 		if c.Check != c.Category {
 			return errors.New("case check must equal category. Set category to the check name")
@@ -332,10 +336,6 @@ func isJSONObject(raw json.RawMessage) bool {
 
 const maxRetrievalFillerWords = 100000
 
-// maxLoadRequests bounds one load case, so a mistyped count cannot
-// exhaust memory in the runner or overflow the request total.
-const maxLoadRequests = 10000
-
 // maxTimeoutSecs bounds timeout values to the range a time.Duration
 // (int64 nanoseconds) can represent, so a huge positive value cannot
 // overflow into an immediately expired deadline.
@@ -381,24 +381,28 @@ func URLFromConfig(configured string) string {
 
 // Requests returns the number of HTTP requests the trial makes,
 // including the warm-up request of every case in a warm trial.
+// An unrepresentable total returns zero and fails validation.
 func (t Trial) Requests() int {
-	n := int64(0)
+	var n int64
 	for _, c := range t.Cases {
-		switch c.Kind {
-		case "load":
-			n += *c.Requests
-		case "service":
-			if c.Check == "tool" {
-				n += 2
-			} else {
-				n++
+		count := int64(1)
+		if c.Kind == "load" {
+			if c.Requests == nil || *c.Requests < 1 {
+				return 0
 			}
+			count = *c.Requests
+		} else if c.Check == "tool" {
+			count++
 		}
+		if count > math.MaxInt-n {
+			return 0
+		}
+		n += count
 		if t.CacheState == "warm" {
+			if n == math.MaxInt {
+				return 0
+			}
 			n++
-		}
-		if n > math.MaxInt32 {
-			return int(math.MaxInt32)
 		}
 	}
 	return int(n)
@@ -407,10 +411,11 @@ func (t Trial) Requests() int {
 // TokenBudget is the largest number of output tokens the trial's requests
 // may produce in total.
 func (t Trial) TokenBudget() int64 {
-	if t.MaxOutputTokens == nil || *t.MaxOutputTokens > int64(math.MaxInt64)/int64(t.Requests()) {
+	requests := int64(t.Requests())
+	if requests == 0 || t.MaxOutputTokens == nil || *t.MaxOutputTokens > math.MaxInt64/requests {
 		return 0
 	}
-	return int64(t.Requests()) * *t.MaxOutputTokens
+	return requests * *t.MaxOutputTokens
 }
 
 // ConfigForRun projects the trial's declared context into the stored

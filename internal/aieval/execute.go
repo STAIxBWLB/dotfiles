@@ -13,15 +13,15 @@ import (
 // executeCase runs one trial case. The second return value reports a
 // served-identity stop: the trial must not send further requests.
 func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, caseEnd) {
-	if tc.Kind == "load" {
-		return e.executeLoad(ctx, tc)
-	}
 	if e.plan.Trial.CacheState == "warm" {
 		// One warm-up with the same text as the measured request. Its
 		// reply is judged for served identity only and never stored.
 		if warm := e.warmUp(ctx, tc); warm != nil {
 			return e.warmUpFailure(tc, warm)
 		}
+	}
+	if tc.Kind == "load" {
+		return e.executeLoad(ctx, tc)
 	}
 	switch tc.Check {
 	case "text":
@@ -69,12 +69,8 @@ func (e *executor) roundRequest(tc TrialCase, round int, stream bool) chatReques
 // on the first reply, which the warm-up discards.
 func (e *executor) firstRequest(tc TrialCase) chatRequest {
 	switch tc.Check {
-	case "text":
-		return e.roundRequest(tc, 0, false)
 	case "stream", "load":
 		return e.roundRequest(tc, 0, true)
-	case "structured":
-		return e.roundRequest(tc, 0, false)
 	case "tool":
 		req := e.roundRequest(tc, 0, false)
 		req.Tools = []toolSpec{{
