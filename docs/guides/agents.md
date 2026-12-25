@@ -1013,6 +1013,42 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 An ID is unique among accepted runs and, separately, among quarantined ones. A run that conflicts with the one stored under its ID on the same side makes `import` refuse the whole file. For an accepted run, that means different public content, or private content that differs from what is stored. Adding private content to an accepted run that has none, and importing the same run again without its private content, both work. The other side does not count: a corrected version of a quarantined run can be accepted under its original ID, and `compare` then uses the accepted run.
 
+Trials run against an endpoint that already serves models; `dot` starts,
+stops, and reconfigures nothing on the serving host. `dot ai eval plan
+TRIAL-FILE --output PLAN-FILE` resolves a `dot.ai.eval.trial/v1` trial into
+a reviewed plan (mode 0600) and sends nothing. It refuses an output path inside
+the evaluation store. The plan binds the resolved
+URL and route, the harness version, the request count, and a checksum over
+its content; `run` refuses a plan whose checksum, harness version, or
+resolved gateway URL no longer matches. `dot ai eval run PLAN-FILE` without
+`--send` previews what would be sent and exits 0; only `run --send` makes
+requests, to `POST <base>/chat/completions`, and stores the finished run as
+an accepted run. Cold trials keep every request's first line unique, so no
+two requests share a prompt prefix. Every model name a reply reports must be
+in `accept_served`, also in an HTTP error or a reply that was cut off, and a
+complete 2xx reply must report one. Otherwise the trial stops and its
+remaining cases are `missing`. An HTTP error or a cut-off reply without a
+name is an `error` of that case only. A case that an interrupt or the total
+timeout cuts short has no result, and the command exits 1. A key named by `key_env` is read from
+the environment at send time and goes only into the `Authorization` header;
+it is never written to the plan, journal, store, or output. Its value may hold
+only visible ASCII characters. A reply that repeats a JSON field or holds more
+than one choice is an `invalid-reply`. Replies are requested uncompressed;
+one that is compressed anyway is judged by the bytes that were sent, without
+unpacking it. `dot` trusts the endpoint to measure: it
+does not detect one that forges its model name, token counts or timing. When a
+finished run cannot be stored, its journal stays and `--close` stores it once
+the cause is fixed. `dot ai eval
+status` lists in-flight and interrupted runs from their journals; an
+interrupted run is finished without sending anything by `run PLAN-FILE
+--close`, with the plan file that started it. Until then `import` refuses
+another run under its ID; one whose totals disagree with its cases is
+quarantined as always, which does not take the ID. The `config` values of a trial are what the
+operator declares about the deployment: `dot` records them and does not
+verify them. Requests carry no temperature, so the server's default applies
+and results can differ between servers for that reason alone. Warm cache trials and load cases are not supported yet. A
+synthetic trial ships in `docs/examples/ai-eval/trial-cold.json`.
+
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 
 ### Record a model selection

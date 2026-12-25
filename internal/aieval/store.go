@@ -41,6 +41,9 @@ type StoredRun struct {
 type records struct {
 	accepted    map[string]StoredRun
 	quarantined map[string]StoredRun
+	// reserved holds the IDs of trials that have a journal. Only the trial
+	// itself may store a run under such an ID.
+	reserved map[string]bool
 }
 
 func (r records) set(quarantined bool) map[string]StoredRun {
@@ -66,7 +69,7 @@ func (s Store) load() (records, error) {
 		return records{}, err
 	}
 	quarantined, err := s.loadSet(true)
-	return records{accepted, quarantined}, err
+	return records{accepted: accepted, quarantined: quarantined}, err
 }
 
 func (s Store) loadSet(quarantined bool) (map[string]StoredRun, error) {
@@ -80,7 +83,7 @@ func (s Store) loadSet(quarantined bool) (map[string]StoredRun, error) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, errors.New("cannot list evaluation records. Check the evaluation store permissions")
+		return nil, withCause("cannot list evaluation records. Check the evaluation store permissions", err)
 	}
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".json")
@@ -130,7 +133,7 @@ func (s Store) checkStoreDir(path string) error {
 			return err
 		}
 		if err != nil {
-			return errors.New("cannot inspect the evaluation store directory. Check its parent directories and permissions")
+			return withCause("cannot inspect the evaluation store directory. Check its parent directories and permissions", err)
 		}
 		if !info.IsDir() {
 			return errors.New("evaluation store path contains a symlink or non-directory. Use real directories under the selected home")
@@ -148,9 +151,23 @@ func (s Store) makePrivateDir(path string) error {
 		return err
 	}
 	if err := os.MkdirAll(path, 0700); err != nil {
-		return errors.New("cannot create the evaluation store directory. Check its parent directory and permissions")
+		return withCause("cannot create the evaluation store directory. Check its parent directory and permissions", err)
 	}
 	return s.checkStoreDir(path)
+}
+
+var errStoreLocked = errors.New("another evaluation import is running. Retry when it finishes")
+
+// lockForTrial waits for the store. A trial shares it with imports and with
+// other trials, and must not lose its result to a lock held for a moment.
+func (s Store) lockForTrial() (func(), error) {
+	const wait, step = 30 * time.Second, 20 * time.Millisecond
+	for deadline := time.Now().Add(wait); ; time.Sleep(step) {
+		release, err := s.lock()
+		if !errors.Is(err, errStoreLocked) || time.Now().After(deadline) {
+			return release, err
+		}
+	}
 }
 
 func (s Store) lock() (func(), error) {
@@ -158,16 +175,29 @@ func (s Store) lock() (func(), error) {
 		return nil, err
 	}
 	lockDir := filepath.Join(s.dir, ".import.lock")
-	release, err := fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{Label: "another evaluation import is running"})
+	if err := checkLock(lockDir); err != nil {
+		return nil, err
+	}
+	release, err := privateLock(lockDir, "another evaluation import is running")
 	if err != nil {
 		if errors.Is(err, fileutil.ErrLockHeld) {
-			return nil, errors.New("another evaluation import is running. Retry when it finishes")
+			return nil, errStoreLocked
 		}
-		return nil, errors.New("cannot lock the evaluation store. Check its permissions and retry")
+		return nil, withCause("cannot lock the evaluation store. Check its permissions and retry", err)
 	}
-	if os.Chmod(lockDir, 0700) != nil || os.Chmod(filepath.Join(lockDir, "lock.pid"), 0600) != nil {
+	return release, nil
+}
+
+// privateLock takes a lock with the modes of the store: the shared helper
+// leaves them to the umask.
+func privateLock(dir, label string) (func(), error) {
+	release, err := fileutil.AcquirePIDLock(dir, fileutil.LockOptions{Label: label})
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(os.Chmod(dir, 0700), os.Chmod(filepath.Join(dir, "lock.pid"), 0600)); err != nil {
 		release()
-		return nil, errors.New("cannot secure the evaluation lock. Check the evaluation store permissions")
+		return nil, err
 	}
 	return release, nil
 }
@@ -184,7 +214,7 @@ func (s Store) save(change pendingRecord) error {
 	runner := dotexec.NewRunner(false, slog.Default())
 	path := filepath.Join(dir, change.record.ID+".json")
 	if err := runner.WriteFileAtomic(path, append(data, '\n'), 0600); err != nil {
-		return fmt.Errorf("cannot save evaluation record %s. Check store permissions and retry the import", change.record.ID)
+		return withCause(fmt.Sprintf("cannot save evaluation record %s. Check store permissions and retry the import", change.record.ID), err)
 	}
 	return nil
 }
@@ -217,6 +247,12 @@ type pendingRecord struct {
 var ErrFilesRefused = errors.New("one or more evaluation files were refused. Check the import summary and retry the refused files")
 
 func (s Store) Import(paths []string, dryRun bool) (ImportSummary, error) {
+	return s.importFiles(paths, dryRun, "")
+}
+
+// importFiles is Import with the ID of the trial that is storing its own run,
+// or "".
+func (s Store) importFiles(paths []string, dryRun bool, owner string) (ImportSummary, error) {
 	summary := ImportSummary{Schema: "dot.ai.eval.import/v1", DryRun: dryRun, Files: []FileOutcome{}}
 	if err := s.checkHome(); err != nil {
 		return summary, err
@@ -244,11 +280,15 @@ func (s Store) Import(paths []string, dryRun bool) (ImportSummary, error) {
 		}
 		if loaded == nil {
 			if !dryRun {
-				release, err = s.lock()
+				if release, err = s.lock(); owner != "" && errors.Is(err, errStoreLocked) {
+					release, err = s.lockForTrial()
+				}
 			}
 			if err == nil {
 				var initial records
-				initial, err = s.load()
+				if initial, err = s.load(); err == nil {
+					initial.reserved, err = s.journaledIDs(owner)
+				}
 				loaded = &initial
 			}
 			if err != nil {
@@ -346,6 +386,8 @@ func (r records) plan(doc Document, provenance Provenance, outcome *FileOutcome)
 	return changes, nil
 }
 
+const alreadyImported = "already imported"
+
 const privateChecksumMismatch = "declared private_checksum differs from the computed checksum"
 
 func (r records) classify(run Run, provenance Provenance) (*pendingRecord, string, string, error) {
@@ -365,6 +407,9 @@ func (r records) classify(run Run, provenance Provenance) (*pendingRecord, strin
 		return r.quarantine(run, reasons)
 	}
 	existing, found := r.accepted[run.ID]
+	if !found && r.reserved[run.ID] {
+		return nil, "", "", fmt.Errorf("run ID %s belongs to a trial that is not finished. Wait for it or close it with dot ai eval run PLAN-FILE --close, or import the run under a new ID", run.ID)
+	}
 	if !found {
 		run.Checksum, run.PrivateChecksum = public, private
 		return &pendingRecord{record: StoredRun{Run: run}}, "stored", "", nil
@@ -373,7 +418,7 @@ func (r records) classify(run Run, provenance Provenance) (*pendingRecord, strin
 	case existing.Checksum != public:
 		return nil, "", "", fmt.Errorf("run %s conflicts with an accepted run. Import the changed run under a new ID, with rerun_of if it repeats the original", run.ID)
 	case private == "" || existing.PrivateChecksum == private:
-		return nil, "already imported", "", nil
+		return nil, alreadyImported, "", nil
 	case existing.PrivateChecksum != "":
 		return nil, "", "", fmt.Errorf("run %s conflicts with stored private content. Give the changed run a new ID", run.ID)
 	default:

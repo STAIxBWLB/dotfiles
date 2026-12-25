@@ -29,6 +29,9 @@ Manage local AI evaluation records
 * [dot ai eval decisions](dot_ai_eval_decisions.md)	 - Inspect offline model selections
 * [dot ai eval export](dot_ai_eval_export.md)	 - Export deterministic dot.ai.eval/v1 JSON
 * [dot ai eval import](dot_ai_eval_import.md)	 - Import dot.ai.eval/v1 JSON or CSV records
+* [dot ai eval plan](dot_ai_eval_plan.md)	 - Resolve a trial into a reviewed plan, sending nothing
+* [dot ai eval run](dot_ai_eval_run.md)	 - Run a reviewed plan; without --send it only checks the plan
 * [dot ai eval select](dot_ai_eval_select.md)	 - Record an offline model selection for a whole scope
 * [dot ai eval show](dot_ai_eval_show.md)	 - List evaluation runs or show a run's public observations
+* [dot ai eval status](dot_ai_eval_status.md)	 - List interrupted or running trials from their journals
 
