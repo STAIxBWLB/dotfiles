@@ -1037,10 +1037,11 @@ func TestFirstReadingOfAStartCounts(t *testing.T) {
 					if st.mode == side {
 						name = "chat-2"
 					}
-					var started, running, shown bool
+					var started, shown bool
+					var running atomic.Bool
 					count, readings := 0, 0
 					f.change.Run = func(context.Context) error {
-						running = true
+						running.Store(true)
 						return nil
 					}
 					f.After = func(_ int, r servingtest.Received) {
@@ -1062,7 +1063,7 @@ func TestFirstReadingOfAStartCounts(t *testing.T) {
 						if reading == inRestore && readings == 1 {
 							return errors.New(servingtest.Secret)
 						}
-						if reading == inSwitch && !running {
+						if reading == inSwitch && !running.Load() {
 							return nil // It shows the start as well, but nothing is wrong yet.
 						}
 						shown = true
@@ -1098,6 +1099,132 @@ func TestFirstReadingOfAStartCounts(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// lateReadings hands out a good reading and lets something happen before the
+// switch has it.
+type lateReadings struct {
+	aiserving.Adapter
+	late func(h *host)
+}
+
+func (l lateReadings) Inspect(ctx context.Context, name string) (host, error) {
+	h, err := l.Adapter.Inspect(ctx, name)
+	if err == nil {
+		l.late(&h)
+	}
+	return h, err
+}
+
+// The call is canceled, or its limit ends, while the first reading with the
+// generation of a start is on its way. Somebody else restarts the instance
+// right after it. The generation still counts, now and in the journal.
+func TestLateReadingOfAStartCounts(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		mode   string
+		number int // of the start: the new instance, or the old one put back
+		cancel bool
+	}
+	rows := []row{
+		{side, 1, true}, {exclusive, 1, true}, {fresh, 1, true},
+		{side, 1, false}, {exclusive, 1, false}, {fresh, 1, false}, {exclusive, 2, false},
+	}
+	for _, r := range rows {
+		for _, known := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/start %d/canceled=%v/state known=%v", r.mode, r.number, r.cancel, known), func(t *testing.T) {
+				f := setup(t, r.mode, false)
+				name := "chat"
+				if r.mode == side {
+					name = "chat-2"
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				sent := 0
+				f.rt.Adapter = lateReadings{f.Runtime, func(h *host) {
+					starts := 0
+					for _, c := range f.Received() {
+						if c.Kind == aiserving.KindStart {
+							starts++
+						}
+					}
+					if sent > 0 || starts != r.number {
+						return
+					}
+					sent = len(f.Received())
+					if !known {
+						onService(name, func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} })(h)
+					}
+					if r.cancel {
+						cancel()
+					} else if err := f.Clock.Wait(context.Background(), timing.Probe); err != nil {
+						t.Error(err)
+					}
+					f.Edit(onService(name, func(s *service) { s.Generation = aiserving.Known("restarted-1") }))
+				}}
+				result, err := f.do(ctx)
+				if err == nil || sent == 0 || result.Ran && r.number == 1 || result.State != aiserving.StateRecoveryRequired {
+					t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+				}
+				if again, err := f.recover(); err == nil || again.State != aiserving.StateRecoveryRequired {
+					t.Errorf("recover = %+v, %v", again, err)
+				}
+				if s := f.Host().Services[name]; len(f.Received()) != sent || get(s.State) != aiserving.Running || get(s.Generation) != "restarted-1" {
+					t.Errorf("changes = %q, %s = %+v", f.changes(), name, s)
+				}
+			})
+		}
+	}
+}
+
+// The idle limit also holds for the restart policy that the old instance gets
+// first.
+func TestIdleLimitHoldsForThePolicy(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{side, exclusive} {
+		short := func(t *testing.T) *fixture {
+			f := setup(t, mode, true)
+			f.change.Timing.Idle, f.change.Timing.Probe = time.Second, time.Minute
+			return f
+		}
+		check := func(t *testing.T, f *fixture) {
+			t.Helper()
+			result, err := f.do(t.Context())
+			step, ok := errors.AsType[*aiserving.StepError](err)
+			if !ok || step.Step != aiserving.StepIdle || !errors.Is(err, aiserving.ErrLimit) || result.State != aiserving.StateRestored {
+				t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+			}
+			f.asBefore(t)
+		}
+		t.Run(mode+"/slow reading", func(t *testing.T) {
+			f := short(t)
+			f.OnInspect = func(int, *host) error { return f.Clock.Wait(context.Background(), 2*time.Second) }
+			check(t, f)
+			for _, c := range f.changes() {
+				if strings.HasPrefix(c, "set-restart") {
+					t.Errorf("changes = %q", f.changes())
+				}
+			}
+		})
+		t.Run(mode+"/hanging change", func(t *testing.T) {
+			f := short(t)
+			var off, back time.Time
+			f.Before = func(_ int, r servingtest.Received) {
+				if r.Kind == aiserving.KindRestart && r.Policy == aiserving.RestartNo {
+					off = f.Clock.Now()
+				} else if r.Kind == aiserving.KindRestart {
+					back = f.Clock.Now()
+				}
+			}
+			f.Fault = func(_ int, r servingtest.Received) servingtest.Fault {
+				return servingtest.Fault{Hang: r.Kind == aiserving.KindRestart && r.Policy == aiserving.RestartNo}
+			}
+			check(t, f)
+			if off.IsZero() || back.Sub(off) > 2*time.Second {
+				t.Errorf("the policy was off from %s to %s", off, back)
+			}
+		})
 	}
 }
 

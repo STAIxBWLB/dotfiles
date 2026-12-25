@@ -291,7 +291,7 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 			return err
 		}
 	}
-	if err := s.setRestart(ctx, StepKeep, name, op.Generation, RestartNo, c.Restart); err != nil {
+	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart); err != nil {
 		return err
 	}
 	if h, err = s.inspect(ctx); err == nil {
@@ -320,7 +320,7 @@ func (s *session) retire(ctx context.Context, check func(HostState) error) error
 	was, name := s.entry.Before, s.entry.Service
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Idle)
 	defer cancel()
-	if err := s.setRestart(ctx, StepIdle, name, was.Generation, was.Restart, RestartNo); err != nil {
+	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo); err != nil {
 		return err
 	}
 	err := s.poll(ctx, limited, StepIdle, func(h HostState) (bool, error) {
@@ -422,15 +422,19 @@ func (s *session) inspect(ctx context.Context) (HostState, error) {
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
 	defer cancel()
 	h, err := s.Adapter.Inspect(limited, s.entry.Host)
+	valid := err == nil && h.wellFormed()
+	if valid {
+		// Every reading comes through here, so none can show the generation of
+		// a start without it being kept. That holds for a reading that came too
+		// late as well. The next journal write has it.
+		s.entry.settleStarts(h)
+	}
 	if over := ended(ctx, limited); over != nil {
 		return HostState{}, over
 	}
-	if err != nil || !h.wellFormed() {
+	if !valid {
 		return HostState{}, errRuntime
 	}
-	// Every reading comes through here, so none can show the generation of a
-	// start without it being kept. The next journal write has it.
-	s.entry.settleStarts(h)
 	return h, nil
 }
 
@@ -445,13 +449,16 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	_, _ = rand.Read(id) // It never fails.
 	op.ID, op.At, op.Restoring = hex.EncodeToString(id), s.now(), s.restoring
 	s.entry.Operations = append(s.entry.Operations, op)
+	// From here on only the entry holds the operation. A reading may add the
+	// generation to it, which a copy would lose.
+	sent := &s.entry.Operations[len(s.entry.Operations)-1]
 	if err := s.save(); err != nil {
-		return op, &StepError{StepJournal, err}
+		return *sent, &StepError{StepJournal, err}
 	}
 	if err := ended(ctx, limited); err != nil {
 		// Not sent. The next journal write says so.
-		s.entry.Operations[len(s.entry.Operations)-1].Seen = SeenBefore
-		return op, &StepError{step, err}
+		sent.Seen = SeenBefore
+		return *sent, &StepError{step, err}
 	}
 	switch op.Kind {
 	case KindRestart:
@@ -461,12 +468,11 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	case KindStart:
 		_ = s.Adapter.Start(limited, op.Service, op.Launch, op.ID)
 	}
-	op.Seen = SeenUnknown
 	h, failed := s.inspect(ctx)
+	sent.Seen = SeenUnknown
 	if failed == nil {
-		op = s.entry.Operations[len(s.entry.Operations)-1] // With the generation of a start.
-		op.Seen = s.entry.sees(h, op)
-		switch op.Seen {
+		sent.Seen = s.entry.sees(h, *sent)
+		switch sent.Seen {
 		case SeenPlanned:
 		case SeenBefore:
 			if failed = ended(ctx, limited); failed == nil {
@@ -478,14 +484,13 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 			failed = errUncertain
 		}
 	}
-	s.entry.Operations[len(s.entry.Operations)-1] = op
 	if err := s.save(); err != nil {
-		return op, &StepError{StepJournal, err}
+		return *sent, &StepError{StepJournal, err}
 	}
 	if failed != nil {
-		return op, &StepError{step, failed}
+		return *sent, &StepError{step, failed}
 	}
-	return op, nil
+	return *sent, nil
 }
 
 // changeWithin sends a change with a time limit for its call.
@@ -495,19 +500,25 @@ func (s *session) changeWithin(ctx context.Context, limit time.Duration, step St
 	return s.change(ctx, limited, step, op)
 }
 
-// setRestart changes a restart policy that is still the previous one.
-func (s *session) setRestart(ctx context.Context, step Step, service, generation, previous, policy string) error {
-	h, err := s.inspect(ctx)
+// setRestart changes a restart policy that is still the previous one. Nothing
+// is sent once limited has ended, and the call has no more time than it.
+func (s *session) setRestart(ctx, limited context.Context, step Step, service, generation, previous, policy string) error {
+	h, err := s.inspect(limited)
 	if err == nil {
 		err = same(h, service, generation)
 	}
 	if err == nil {
 		err = must(h.Services[service].Restart, previous, ReasonChanged, service, "restart policy")
 	}
+	if over := ended(ctx, limited); over != nil {
+		err = over
+	}
 	if err != nil {
 		return &StepError{step, err}
 	}
-	_, err = s.changeWithin(ctx, s.timing.Probe, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
+	within, cancel := s.Clock.Limit(limited, s.timing.Probe)
+	defer cancel()
+	_, err = s.change(ctx, within, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
 	return err
 }
 
