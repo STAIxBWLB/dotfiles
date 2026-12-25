@@ -346,6 +346,13 @@ func (s *session) watch(ctx context.Context, c Change, result *Result, steady fu
 		}
 		return steady(h)
 	}
+	// The start may have harmed something else, so look before the first call.
+	if err := look(); err != nil {
+		if ctx.Err() != nil {
+			return &StepError{StepFunction, ctx.Err()}
+		}
+		return &StepError{StepWatch, err}
+	}
 	running, stop := context.WithCancel(ctx)
 	defer stop()
 	// waiting ends when the function returns, which cuts the pause short.
@@ -402,7 +409,17 @@ func ended(ctx, limited context.Context) error {
 	return nil
 }
 
+// inspect reads the host. What it shows about earlier changes is written at
+// once, so that it also counts after the process ended.
 func (s *session) inspect(ctx context.Context) (HostState, error) {
+	h, err := s.read(ctx)
+	if err == nil && s.entry.notePolicy(h) {
+		err = s.save()
+	}
+	return h, err
+}
+
+func (s *session) read(ctx context.Context) (HostState, error) {
 	if err := ctx.Err(); err != nil {
 		return HostState{}, err
 	}
@@ -446,8 +463,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		_ = s.Adapter.Start(limited, op.Service, op.Launch, op.ID)
 	}
 	op.Seen = SeenUnknown
-	h, failed := s.inspect(ctx)
+	h, failed := s.read(ctx)
 	if failed == nil {
+		s.entry.notePolicy(h)
 		op.Seen = s.entry.sees(h, op)
 		switch op.Seen {
 		case SeenPlanned:

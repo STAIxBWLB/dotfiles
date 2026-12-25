@@ -150,6 +150,55 @@ func TestJournalWithUnfitStartRefuses(t *testing.T) {
 	}
 }
 
+// The old instance is stopped and nothing is started yet, so a journal that
+// lost it would let a recovery end without bringing it back.
+func TestJournalWithUnfitStateBeforeRefuses(t *testing.T) {
+	f := setup(t, exclusive, false)
+	good, count := f.rt, 0
+	f.rt = aiserving.OnSave(f.rt, func() {
+		if count++; count == 5 { // the entry, the policy and the stop
+			panic(errDied)
+		}
+	})
+	if !dies(func() { _, _ = f.do(t.Context()) }) {
+		t.Fatal("the switch did not end")
+	}
+	f.rt = good
+	text, sent := f.journal(t), len(f.Received())
+	before := `"before": {
+        "state": "running",
+        "generation": "old-1",
+        "launch": "old",
+        "restart_policy": "always"
+      }`
+	for name, edit := range map[string][2]string{
+		"state":              {before, strings.Replace(before, "running", "stopped", 1)},
+		"whole state":        {before, `"before": {` + "\n        \"state\": \"stopped\"\n      }"},
+		"generation":         {before, strings.Replace(before, "old-1", "old-2", 1)},
+		"neighbor state":     {`"service": "embed",` + "\n          \"state\": \"running\"", `"service": "embed",` + "\n          \"state\": \"stopped\""},
+		"policy of a change": {`"policy": "no"`, `"policy": "on-failure"`},
+		"transition":         {`"transition": "exclusive"`, `"transition": "side-by-side"`},
+	} {
+		damaged := strings.Replace(text, edit[0], edit[1], 1)
+		if damaged == text {
+			t.Fatalf("%s: %q is not in %s", name, edit[0], text)
+		}
+		if err := os.WriteFile(filepath.Join(f.rt.Dir, "serving.json"), []byte(damaged), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.recover(); !errors.Is(err, aiserving.ErrJournal) || len(f.Received()) != sent || f.journal(t) != damaged {
+			t.Errorf("%s: %v, %q", name, err, f.changes())
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.rt.Dir, "serving.json"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+		t.Errorf("recover = %+v, %v", result, err)
+	}
+	f.asBefore(t)
+}
+
 func TestAmbiguousJournalDirectoryRefuses(t *testing.T) {
 	f := setup(t, side, false)
 	dir := f.rt.Dir

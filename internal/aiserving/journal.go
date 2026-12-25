@@ -90,16 +90,19 @@ const (
 // Operation is one change. It is written before the change is sent, and again
 // with Seen afterwards.
 type Operation struct {
-	ID         string    `json:"op"`
-	Kind       Kind      `json:"kind"`
-	Service    string    `json:"service"`
-	Generation string    `json:"generation,omitempty"` // for a start, the one it made
-	Launch     string    `json:"launch,omitempty"`
-	Policy     string    `json:"policy,omitempty"`
-	Previous   string    `json:"previous_policy,omitempty"`
-	Restoring  bool      `json:"restoring,omitempty"`
-	Seen       Seen      `json:"seen,omitempty"`
-	At         time.Time `json:"at"`
+	ID         string `json:"op"`
+	Kind       Kind   `json:"kind"`
+	Service    string `json:"service"`
+	Generation string `json:"generation,omitempty"` // for a start, the one it made
+	Launch     string `json:"launch,omitempty"`
+	Policy     string `json:"policy,omitempty"`
+	Previous   string `json:"previous_policy,omitempty"`
+	Restoring  bool   `json:"restoring,omitempty"`
+	Seen       Seen   `json:"seen,omitempty"`
+	// Lost says that a later reading showed another restart policy than the one
+	// this change gave. If the policy comes back, somebody else set it.
+	Lost bool      `json:"lost,omitempty"`
+	At   time.Time `json:"at"`
 }
 
 type journalDocument struct {
@@ -236,23 +239,45 @@ func (e Entry) valid() bool {
 	}
 	return (e.Transition == SideBySide || e.Transition == Exclusive) &&
 		(e.State == StateRunning || e.State == StateRecoveryRequired || e.State.Settled()) &&
-		e.startsFit()
+		e.fits()
 }
 
-// startsFit reports whether every recorded start is the one of the plan or, in
-// a restore, the one of the state from before. A recovery tells its own
-// instances from others by them.
-func (e *Entry) startsFit() bool {
+// fits reports whether the parts of the entry agree: only a service that ran
+// has an instance to put back, and every change is one that the plan or its
+// restore makes. A recovery tells its own instances from others by them.
+func (e *Entry) fits() bool {
+	ran := e.Before.State == Running
+	if !ran && e.Before != (Instance{State: e.Before.State}) || (e.Second != "") != (ran && e.Transition == SideBySide) {
+		return false
+	}
+	for _, n := range e.Others {
+		if n.State != Running && n.Generation != "" {
+			return false
+		}
+	}
 	name := e.Service
 	if e.Second != "" {
 		name = e.Second
 	}
 	for _, op := range e.Operations {
-		if op.Kind != KindStart {
-			continue
+		onOld := ran && op.Service == e.Service
+		old := onOld && op.Generation == e.Before.Generation
+		var ok bool
+		switch {
+		case op.Kind == KindStart && op.Restoring:
+			ok = onOld && op.Launch == e.Before.Launch
+		case op.Kind == KindStart:
+			ok = op.Service == name && op.Launch == e.Launch
+		case op.Kind == KindStop && op.Restoring:
+			ok = op.Service == name
+		case op.Kind == KindStop:
+			ok = old
+		case op.Restoring:
+			ok = onOld && op.Policy == e.Before.Restart
+		default:
+			ok = old && op.Policy == RestartNo || e.Keep && op.Service == name && op.Policy == e.Restart
 		}
-		if op.Restoring && (e.Before.State != Running || op.Service != e.Service || op.Launch != e.Before.Launch) ||
-			!op.Restoring && (op.Service != name || op.Launch != e.Launch) {
+		if !ok {
 			return false
 		}
 	}

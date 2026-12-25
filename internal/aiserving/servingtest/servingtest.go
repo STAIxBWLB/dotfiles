@@ -71,6 +71,13 @@ func (c *Clock) Wait(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
+// limited reports whether a limit is still ahead.
+func (c *Clock) limited() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.limits) > 0
+}
+
 // Received is one change that the runtime received.
 type Received struct {
 	Kind    aiserving.Kind
@@ -182,7 +189,9 @@ func (r *Runtime) Inspect(ctx context.Context, _ string) (aiserving.HostState, e
 
 // Hang waits until the context ends, by moving the clock.
 func (r *Runtime) Hang(ctx context.Context) {
-	_ = r.Clock.Wait(ctx, 1000*time.Hour)
+	for ctx.Err() == nil && r.Clock.limited() {
+		_ = r.Clock.Wait(ctx, 1000*time.Hour)
+	}
 	<-ctx.Done()
 }
 
@@ -256,7 +265,8 @@ func (r *Runtime) Stop(ctx context.Context, service, generation, op string) erro
 func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 	return r.change(ctx, Received{aiserving.KindStart, service, launch, "", op}, func() error {
 		l, ok := r.host.Launches[launch]
-		if state, _ := r.host.Services[service].State.Get(); !ok || state == aiserving.Running {
+		available, _ := l.Available.Get()
+		if state, _ := r.host.Services[service].State.Get(); !ok || !available || state == aiserving.Running {
 			return errors.New("cannot start")
 		}
 		for used := true; used; { // A seeded host may hold any generation.

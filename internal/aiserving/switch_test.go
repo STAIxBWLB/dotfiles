@@ -1008,6 +1008,101 @@ func TestRestartPolicyOfAnOperatorStays(t *testing.T) {
 	}
 }
 
+// A change of ours whose policy was seen gone does not count when an operator
+// sets the same policy later.
+func TestLostRestartPolicyIsNotOurs(t *testing.T) {
+	for name, spoil := range map[string]func(f *fixture){
+		"uncertain change": func(f *fixture) {
+			f.Fault = func(n int, _ servingtest.Received) servingtest.Fault { return servingtest.Fault{NoEffect: n == 1} }
+			f.OnInspect = func(int, *host) error {
+				if len(f.Received()) == 1 {
+					f.OnInspect = nil
+					return errors.New(servingtest.Secret)
+				}
+				return nil
+			}
+		},
+		"change that was undone": func(f *fixture) {
+			polls := 0
+			f.OnInspect = func(_ int, h *host) error {
+				onService("chat", func(s *service) { s.Queued = known[int64](1) })(h)
+				if len(f.Received()) == 0 {
+					onService("chat", func(s *service) { s.Queued = known[int64](0) })(h)
+				} else if polls++; polls == 2 { // After the reading that saw the change done.
+					f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
+				}
+				return nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, exclusive, false)
+			spoil(f)
+			f.OnProbe = func(string, *aiserving.Answer) error { return errors.New(servingtest.Secret) }
+			result, err := f.do(t.Context())
+			if err == nil || result.State != aiserving.StateRecoveryRequired || get(f.Host().Services["chat"].Restart) != "always" {
+				t.Fatalf("result = %+v, %v, %q", result, err, f.changes())
+			}
+			f.OnInspect, f.OnProbe = nil, nil
+			f.Edit(onService("chat", func(s *service) { s.Restart = known("no") }))
+			sent := len(f.Received())
+			if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent {
+				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+			}
+			f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
+			if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+				t.Errorf("recover = %+v, %v", result, err)
+			}
+			f.asBefore(t)
+		})
+	}
+}
+
+// What the start did to the rest of the host is seen before the function runs.
+func TestHarmOfTheStartKeepsTheFunctionFromRunning(t *testing.T) {
+	for name, harm := range map[string]func(*host){
+		"neighbor": onService("embed", func(s *service) { s.Healthy = known(false) }),
+		"device":   onDevice(func(d *aiserving.DeviceState) { d.Allowed = known(false) }),
+	} {
+		each(t, func(t *testing.T, mode string, keep bool) {
+			f := setup(t, mode, keep)
+			f.After = func(_ int, r servingtest.Received) {
+				if r.Kind == aiserving.KindStart && r.Target == "new" {
+					f.Edit(harm)
+				}
+			}
+			result, err := f.do(t.Context())
+			var step *aiserving.StepError
+			if !errors.As(err, &step) || step.Step != aiserving.StepWatch || result.Ran || f.ran.Load() != 0 {
+				t.Errorf("%s: result = %+v, %v", name, result, err)
+			}
+		})
+	}
+}
+
+func TestOldLaunchThatIsGoneIsNotRestored(t *testing.T) {
+	f := setup(t, exclusive, false)
+	available := func(v bool) func(*host) {
+		return func(h *host) {
+			l := h.Launches["old"]
+			l.Available = known(v)
+			h.Launches["old"] = l
+		}
+	}
+	f.change.Run = func(context.Context) error {
+		f.Edit(available(false))
+		return nil
+	}
+	if result, err := f.do(t.Context()); err == nil || result.State != aiserving.StateRecoveryRequired {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	f.Edit(available(true))
+	if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+		t.Errorf("recover = %+v, %v", result, err)
+	}
+	f.asBefore(t)
+}
+
 // A call of the restore that hangs leaves time for the rest of it.
 func TestHangingRestoreCallsAreCutShort(t *testing.T) {
 	for _, mode := range modes {
@@ -1025,6 +1120,17 @@ func TestHangingRestoreCallsAreCutShort(t *testing.T) {
 			t.Errorf("%s: result = %+v, %v, %d calls hung", mode, result, err, hung)
 		}
 		f.asBefore(t)
+	}
+}
+
+func TestLongLimitEndsAHangingStart(t *testing.T) {
+	f := setup(t, side, false)
+	f.change.Timing.Healthy = 5000 * time.Hour
+	f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
+		return servingtest.Fault{Hang: n == 1, NoEffect: n == 1}
+	}
+	if result, err := f.do(t.Context()); !errors.Is(err, aiserving.ErrLimit) || result.State != aiserving.StateRestored {
+		t.Errorf("result = %+v, %v", result, err)
 	}
 }
 

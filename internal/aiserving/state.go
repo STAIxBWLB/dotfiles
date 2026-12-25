@@ -79,10 +79,38 @@ func (e *Entry) sees(h HostState, op Operation) Seen {
 	return SeenForeign
 }
 
+// notePolicy marks the changes whose restart policy a reading no longer shows,
+// and reports whether there was a new one.
+func (e *Entry) notePolicy(h HostState) bool {
+	s := h.service(e.Service)
+	generation, ok := text(s.Generation)
+	policy, okPolicy := text(s.Restart)
+	if !ok || !okPolicy {
+		return false
+	}
+	found := false
+	for i := range e.Operations {
+		op := &e.Operations[i]
+		gave := op.Policy
+		switch {
+		case op.Kind == KindRestart && op.Service == e.Service && op.Generation == generation:
+		case op.Kind == KindStart && op.Restoring && is(s.Op, op.ID):
+			gave = RestartNo
+		default:
+			continue
+		}
+		if gave != policy && !op.Lost {
+			op.Lost, found = true, true
+		}
+	}
+	return found
+}
+
 // setPolicy reports whether the restart policy of the old instance is the one
 // from before, or one that this switch gave it. Any other policy is somebody
 // else's. The last change that took effect counts; one that was seen not to
-// take effect proves nothing, and one with an uncertain result may have.
+// take effect or that was lost proves nothing, and one with an uncertain result
+// may have.
 func (e *Entry) setPolicy(s ServiceState, policy string) bool {
 	if policy == e.Before.Restart {
 		return true
@@ -91,6 +119,7 @@ func (e *Entry) setPolicy(s ServiceState, policy string) bool {
 	ours := map[string]bool{}
 	for _, op := range e.Operations {
 		switch {
+		case op.Lost:
 		case op.Kind == KindStart && op.Restoring && is(s.Op, op.ID):
 			ours = map[string]bool{RestartNo: true}
 		case op.Kind != KindRestart || op.Generation != generation:
