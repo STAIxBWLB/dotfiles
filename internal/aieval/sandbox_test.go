@@ -1,362 +1,745 @@
 package aieval
 
 import (
+	"bytes"
 	"context"
-	"io"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-func ptr64(v int64) *int64 { return &v }
+// fakeRuntimeScript stands in for docker and podman. It keeps containers as
+// directories and runs their command on the test's own files: the shell script
+// that dot sends, with the shell and tar of this machine. Files in its state
+// directory change what it does.
+const fakeRuntimeScript = `#!/bin/sh
+root='@ROOT@'
+printf '%s %s %s\n' "$1" "$2" "$3" >> "$root/calls"
+env > "$root/env"
+case $1 in --host=* | --url=* | --remote=*) shift ;; esac
+case "$1 $2" in
+"context inspect" | "info --format" | "system connection")
+  [ -f "$root/endpoint-fails" ] && exit 1
+  cat "$root/$1"
+  exit ;;
+"image inspect")
+  [ -f "$root/image" ] || exit 1
+  cat "$root/image"
+  exit ;;
+"container inspect")
+  case $4 in
+  *Mounts*) cat "$root/mounts" ;;
+  *) [ -f "$root/no-state" ] && exit 1; cat "$root/containers/$5/state" ;;
+  esac
+  exit ;;
+esac
+case $1 in
+version) [ ! -f "$root/stopped" ] ;;
+create)
+  [ -f "$root/create-fails" ] && exit 1
+  n=$(($(cat "$root/count") + 1))
+  echo "$n" > "$root/count"
+  id=$(printf '%064x' "$n")
+  c=$root/containers/$id
+  mkdir -p "$c/work"
+  printf '%s\0' "$@" > "$root/create-$n"
+  shift
+  while :; do
+    case $1 in
+    --label=*) echo "${1#--label=}" > "$c/label" ;;
+    --*) ;;
+    *) break ;;
+    esac
+    shift
+  done
+  shift
+  for word do
+    printf "'%s' " "$(printf '%s' "$word" | sed "s/'/'\\\\''/g")"
+  done > "$c/words"
+  echo '{"Status":"created","Running":false,"OOMKilled":false,"ExitCode":0}' > "$c/state"
+  echo "$id" ;;
+start)
+  c=$root/containers/$4
+  [ -f "$root/start-fails" ] && { echo "cannot start $root" >&2; exit 1; }
+  echo '{"Status":"running","Running":true,"OOMKilled":false,"ExitCode":0}' > "$c/state"
+  cd "$c/work" || exit 1
+  eval "set -- $(cat "$c/words")"
+  env -i PATH="@PATH@" HOME="$c/work/home" TMPDIR="$c/work/tmp" @SHELL@ "$@"
+  rc=$?
+  oom=false
+  [ -f "$root/oom" ] && oom=true
+  [ -f "$root/other-exit" ] && rc=$((rc + 1))
+  echo '{"Status":"exited","Running":false,"OOMKilled":'$oom',"ExitCode":'$rc'}' > "$c/state"
+  exit "$rc" ;;
+ps)
+  [ -f "$root/ps-hangs" ] && exec sleep 60
+  [ -f "$root/ps-fails" ] && exit 1
+  for c in "$root"/containers/*; do
+    [ -f "$c/label" ] && [ "--filter=label=$(cat "$c/label")" = "$5" ] && basename "$c"
+  done
+  exit 0 ;;
+rm)
+  [ -f "$root/rm-fails" ] && exit 1
+  chmod -R u+w "$root/containers/$3"
+  rm -rf "$root/containers/$3" ;;
+*) exit 1 ;;
+esac
+`
 
-func testSandbox() *Sandbox {
-	return &Sandbox{Runtime: "docker", MemoryBytes: ptr64(1073741824), WorkBytes: ptr64(268435456), CPUs: ptr64(2), PIDs: ptr64(256)}
+const (
+	fakeSocket  = "unix:///fake/runtime.sock"
+	fakeImageID = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fakeImage   = "example/checker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+type fakeRuntime struct {
+	t    *testing.T
+	root string
 }
 
-func TestCreateArgsSafety(t *testing.T) {
-	spec := ContainerSpec{
-		Sandbox: testSandbox(),
-		Image:   "sha256:" + strings.Repeat("a", 64),
-		Label:   "checksum-1",
-		Workdir: "/work",
-		Env:     []string{"EVAL_SEED=7"},
-		Command: []string{"sh", "-c", "grep -q fixed src/main.go"},
-	}
-	joined := strings.Join(createArgs(spec), " ")
-	for _, want := range []string{
-		"--pull=never", "--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", "--pids-limit=256",
-		"--memory=1073741824", "--memory-swap=1073741824", "--cpus=2",
-		"--tmpfs=/work:rw,noexec,nosuid,nodev,size=268435456",
-		"--label=dot.ai.eval.plan=checksum-1",
-		"-e HTTP_PROXY=", "-e http_proxy=", "-e NO_PROXY=", "-e no_proxy=", "-e FTP_PROXY=", "-e ftp_proxy=",
-		"-e HOME=/work", "-e TMPDIR=/work", "-e EVAL_SEED=7",
-		"-e DOT_ARG_0=sh", "-e DOT_ARG_1=-c", "-e DOT_ARG_2=grep -q fixed src/main.go", "-e DOT_ARGC=3",
-		"--entrypoint sh",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("createArgs missing %q in %s", want, joined)
-		}
-	}
-	for _, forbidden := range []string{"--privileged", "--net=host", "-v ", "--volume", "--device", "-p ", "--publish", "--add-host", "--env-file", "--mount"} {
-		if strings.Contains(joined, forbidden) {
-			t.Fatalf("createArgs carries forbidden %q in %s", forbidden, joined)
-		}
-	}
-}
-
-func TestIsLocalSocket(t *testing.T) {
-	for _, local := range []string{"unix:///var/run/docker.sock", "/var/run/docker.sock", "tcp://localhost:2375", "tcp://127.0.0.1:2375"} {
-		if !isLocalSocket(local) {
-			t.Fatalf("isLocalSocket(%q) = false", local)
-		}
-	}
-	for _, remote := range []string{"tcp://10.0.0.5:2375", "ssh://user@host", "npipe:////./pipe/docker_engine"} {
-		if isLocalSocket(remote) {
-			t.Fatalf("isLocalSocket(%q) = true", remote)
-		}
-	}
-}
-
-func TestRuntimeEnvStripsProxyAndConnection(t *testing.T) {
-	t.Setenv("HTTP_PROXY", "http://proxy.invalid")
-	t.Setenv("DOCKER_HOST", "tcp://10.0.0.5:2375")
-	t.Setenv("CONTAINER_CONNECTION", "remote")
-	t.Setenv("EVAL_MARKER", "keep")
-	var names []string
-	for _, kv := range (&execRunner{}).runtimeEnv() {
-		name, _, _ := strings.Cut(kv, "=")
-		names = append(names, name)
-	}
-	for _, blocked := range []string{"HTTP_PROXY", "DOCKER_HOST", "CONTAINER_CONNECTION"} {
-		for _, n := range names {
-			if n == blocked {
-				t.Fatalf("runtimeEnv kept %s", blocked)
-			}
-		}
-	}
-	found := false
-	for _, n := range names {
-		if n == "EVAL_MARKER" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("runtimeEnv dropped an unrelated variable")
-	}
-}
-
-type fakeRunner struct {
-	checkErr   error
-	imageErr   error
-	imageID    string
-	results    []ContainerResult
-	startErr   error
-	removes    []string
-	removeFail bool
-	removesErr error
-	starts     []ContainerSpec
-}
-
-func (f *fakeRunner) checkLocal(context.Context) error { return f.checkErr }
-
-func (f *fakeRunner) inspectImage(_ context.Context, _ string) (ResolvedImage, error) {
-	if f.imageErr != nil {
-		return ResolvedImage{}, f.imageErr
-	}
-	return ResolvedImage{ID: f.imageID, Platform: "linux/amd64"}, nil
-}
-
-func (f *fakeRunner) start(_ context.Context, spec ContainerSpec) (ContainerResult, error) {
-	f.starts = append(f.starts, spec)
-	if f.startErr != nil {
-		return ContainerResult{}, f.startErr
-	}
-	if len(f.results) == 0 {
-		return ContainerResult{ExitCode: 1}, nil
-	}
-	r := f.results[0]
-	f.results = f.results[1:]
-	return r, nil
-}
-
-func (f *fakeRunner) removeByLabel(_ context.Context, label string) (bool, error) {
-	f.removes = append(f.removes, label)
-	return f.removeFail, f.removesErr
-}
-
-func repoPlan(t *testing.T, repo, base, ref, check string, edit, checkPaths []string) Plan {
+// newFakeRuntime puts a fake docker and podman first in PATH. shell runs what
+// the containers run.
+func newFakeRuntime(t *testing.T, shell string) fakeRuntime {
 	t.Helper()
-	data := repoTrial(repo, base, ref, check, edit, checkPaths, "")
-	trial := mustTrial(t, data)
-	plan, err := NewPlanWithRuntime(context.Background(), resolvedDirect(t, trial), "dev", &fakeRunner{imageID: "sha256:" + strings.Repeat("a", 64)})
+	f := fakeRuntime{t, t.TempDir()}
+	bin := t.TempDir()
+	script := strings.NewReplacer("@ROOT@", f.root, "@SHELL@", shell, "@PATH@", os.Getenv("PATH")).Replace(fakeRuntimeScript)
+	for _, name := range []string{"docker", "podman"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "CONTAINER_HOST", "CONTAINER_CONNECTION"} {
+		t.Setenv(name, "")
+	}
+	f.set("count", "0")
+	f.set("context", fakeSocket)
+	f.set("info", "false")
+	f.set("mounts", "[]")
+	f.setImage(fakeImageID, "null")
+	return f
+}
+
+func (f fakeRuntime) set(name, text string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.root, name), []byte(text+"\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f fakeRuntime) unset(name string) {
+	f.t.Helper()
+	if err := os.Remove(filepath.Join(f.root, name)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f fakeRuntime) setImage(id, volumes string) {
+	f.t.Helper()
+	f.set("image", fmt.Sprintf(`[{"Id":%q,"Os":"linux","Architecture":"arm64","Config":{"Volumes":%s}}]`, id, volumes))
+}
+
+func (f fakeRuntime) read(name string) string {
+	data, _ := os.ReadFile(filepath.Join(f.root, name))
+	return string(data)
+}
+
+// left lists the labels of the containers that exist.
+func (f fakeRuntime) left() []string {
+	labels, _ := filepath.Glob(filepath.Join(f.root, "containers", "*", "label"))
+	for i, name := range labels {
+		data, _ := os.ReadFile(name)
+		labels[i] = strings.TrimSpace(string(data))
+	}
+	return labels
+}
+
+// add leaves a container behind, as a process that died would.
+func (f fakeRuntime) add(id, label string) {
+	f.t.Helper()
+	dir := filepath.Join(f.root, "containers", strings.Repeat(id, 64))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "label"), []byte(sandboxLabel+"="+label+"\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f fakeRuntime) started() bool { return strings.Contains(f.read("calls"), " start ") }
+
+// planned makes the plan of one repository case through a trial file and a plan
+// file, as the commands do.
+func planned(t *testing.T, r *testRepo, edit func(*TrialCase, *Trial)) Plan {
+	t.Helper()
+	plan, err := tryPlan(t, r, edit)
 	if err != nil {
-		t.Fatalf("NewPlanWithRuntime: %v", err)
+		t.Fatal(err)
 	}
 	return plan
 }
 
-func TestNewPlanWithRuntimeResolvesImages(t *testing.T) {
-	repo, base, ref := makeRepo(t)
-	plan := repoPlan(t, repo, base, ref, "patch", []string{"src/main.go"}, []string{"README.md"})
-	if plan.Images["repo-1"].ID != "sha256:"+strings.Repeat("a", 64) {
-		t.Fatalf("Images = %+v", plan.Images)
-	}
-	if len(plan.Repositories) != 1 || plan.Repositories[0].Source != "label" {
-		t.Fatalf("Repositories = %+v", plan.Repositories)
-	}
-}
-
-func TestControlsPassAndFail(t *testing.T) {
-	repo, base, ref := makeRepo(t)
-	plan := repoPlan(t, repo, base, ref, "patch", []string{"src/main.go"}, []string{"README.md"})
-	// before exits non-zero (pass), reference exits 0 (pass).
-	runner := &fakeRunner{results: []ContainerResult{{Started: true, ExitCode: 1}, {Started: true, ExitCode: 0}}}
-	results := runControls(context.Background(), runner, plan)
-	if len(results) != 2 || !results[0].OK || !results[1].OK {
-		t.Fatalf("results = %+v", results)
-	}
-	if len(runner.starts) != 2 || runner.starts[0].Label != plan.Checksum {
-		t.Fatalf("starts = %+v", runner.starts)
-	}
-	// before passing (exit 0) fails; a timeout is not a failing
-	// before control either.
-	runner = &fakeRunner{results: []ContainerResult{{Started: true, ExitCode: 0}, {Started: true, ExitCode: 0}}}
-	results = runControls(context.Background(), runner, plan)
-	if results[0].OK || results[0].Failure != "before-passed" {
-		t.Fatalf("before-passed result = %+v", results[0])
-	}
-	runner = &fakeRunner{results: []ContainerResult{{Started: true, TimedOut: true}, {Started: true, ExitCode: 1}}}
-	results = runControls(context.Background(), runner, plan)
-	if results[0].OK || results[0].Failure != "check-timeout" || results[1].OK || results[1].Failure != "check-failed" {
-		t.Fatalf("timeout/check-failed results = %+v", results)
-	}
-	runner = &fakeRunner{results: []ContainerResult{{Started: true, OOMKilled: true}, {Started: true, ExitCode: 0}}}
-	results = runControls(context.Background(), runner, plan)
-	if results[0].OK || results[0].Failure != "check-out-of-memory" {
-		t.Fatalf("oom result = %+v", results[0])
-	}
-	// A container that never started is a sandbox failure, never
-	// a failing before control.
-	runner = &fakeRunner{results: []ContainerResult{{Started: false, ExitCode: 1}, {Started: false, ExitCode: 0}}}
-	results = runControls(context.Background(), runner, plan)
-	if results[0].OK || results[0].Failure != "sandbox" || results[1].OK || results[1].Failure != "sandbox" {
-		t.Fatalf("not-started results = %+v", results)
-	}
-}
-
-func TestBuildControlRunsBuildThenCommand(t *testing.T) {
-	repo, base, ref := makeRepo(t)
-	data := repoTrial(repo, base, ref, "build", []string{"src/main.go"}, []string{"README.md"}, "")
-	data = strings.Replace(data, `"command": ["sh", "-c", "grep -q fixed src/main.go"]`,
-		`"build_command": ["sh", "-c", "true"], "command": ["sh", "-c", "grep -q fixed src/main.go"]`, 1)
-	trial := mustTrial(t, data)
-	plan, err := NewPlanWithRuntime(context.Background(), resolvedDirect(t, trial), "dev", &fakeRunner{imageID: "sha256:" + strings.Repeat("a", 64)})
-	if err != nil {
-		t.Fatalf("NewPlanWithRuntime: %v", err)
-	}
-	// One container per control: build, restore, check. before
-	// fails the check, reference passes it.
-	runner := &fakeRunner{results: []ContainerResult{
-		{Started: true, ExitCode: 1}, // before: build ok, check fails
-		{Started: true, ExitCode: 0}, // reference: build ok, check passes
-	}}
-	results := runControls(context.Background(), runner, plan)
-	if len(results) != 2 || !results[0].OK || !results[1].OK {
-		t.Fatalf("results = %+v", results)
-	}
-	if len(runner.starts) != 2 {
-		t.Fatalf("starts = %d, want 2 (one container per control)", len(runner.starts))
-	}
-	if runner.starts[0].RestoreArchive == nil || len(runner.starts[0].CheckCommand) == 0 {
-		t.Fatalf("build start carries no restore phase: %+v", runner.starts[0])
-	}
-	// A failing build (bootstrap exit 200) is a control failure.
-	runner = &fakeRunner{results: []ContainerResult{{Started: true, ExitCode: 200}}}
-	results = runControls(context.Background(), runner, plan)
-	if results[0].OK || results[0].Failure != "build-failed" {
-		t.Fatalf("build-failed result = %+v", results[0])
-	}
-}
-
-// fakeRuntime writes a shell script named as a container runtime into
-// a temp dir on PATH. It answers create, start, inspect, rm, image
-// inspect and ps from the environment, and records argv to a log.
-func fakeRuntime(t *testing.T) string {
+func tryPlan(t *testing.T, r *testRepo, edit func(*TrialCase, *Trial)) (Plan, error) {
 	t.Helper()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv.log")
-	script := `#!/bin/sh
-echo "$@" >> "` + log + `"
-case "$1" in
-create) echo cid-1 ;;
-start) printf 'hello-from-container'; exit ${FAKE_EXIT:-0} ;;
-inspect) echo '{"exitCode": 3, "oomKilled": true, "running": false}' ;;
-rm) exit 0 ;;
-image) printf '[{"Id": "sha256:%s", "Architecture": "linux/amd64", "Os": "linux", "Config": {"Volumes": %s}}]\n' "$(printf 'a%.0s' $(seq 64))" "${FAKE_VOLUMES:-null}" ;;
-ps) echo "cid-1 cid-2" ;;
-esac
-`
-	bin := filepath.Join(dir, "docker")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	trial := r.trial()
+	if edit != nil {
+		edit(&trial.Cases[0], &trial)
+	}
+	data, err := json.Marshal(trial)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("FAKE_RUNTIME_LOG", log)
-	return log
-}
-
-func TestExecRunnerStartAndInspect(t *testing.T) {
-	log := fakeRuntime(t)
-	runner := &execRunner{runtime: "docker"}
-	spec := ContainerSpec{Sandbox: testSandbox(), Image: "sha256:" + strings.Repeat("a", 64), Label: "lbl", Workdir: "/work", Command: []string{"sh", "-c", "true"}}
-	res, err := runner.start(context.Background(), spec)
+	if trial, err = DecodeTrial(data); err != nil {
+		return Plan{}, err
+	}
+	made, err := NewPlan(ResolvedTrial{Trial: trial, Route: "direct", URL: trial.Endpoint.URL}, "dev")
 	if err != nil {
-		t.Fatalf("start: %v", err)
+		return Plan{}, err
 	}
-	if res.ExitCode != 3 || !res.OOMKilled || string(res.Output) != "hello-from-container" {
-		t.Fatalf("res = %+v", res)
-	}
-	argv, err := os.ReadFile(log)
-	if err != nil || !strings.Contains(string(argv), "create") || !strings.Contains(string(argv), "start -a -i cid-1") || !strings.Contains(string(argv), "rm -f cid-1") {
-		t.Fatalf("argv log = %q err=%v", argv, err)
-	}
-}
-
-func TestExecRunnerInspectImageAndRemoveByLabel(t *testing.T) {
-	fakeRuntime(t)
-	runner := &execRunner{runtime: "docker"}
-	img, err := runner.inspectImage(context.Background(), "test/image@"+imageDigest)
-	if err != nil {
-		t.Fatalf("inspectImage: %v", err)
-	}
-	if img.ID != "sha256:"+strings.Repeat("a", 64) || img.Platform != "linux/amd64/linux" {
-		t.Fatalf("img = %+v", img)
-	}
-	t.Setenv("FAKE_VOLUMES", `{"data":{}}`)
-	if _, err := runner.inspectImage(context.Background(), "test/image@"+imageDigest); err == nil {
-		t.Fatal("inspectImage accepted an image declaring a volume")
-	}
-	failed, err := runner.removeByLabel(context.Background(), "lbl")
-	if failed || err != nil {
-		t.Fatalf("removeByLabel: failed=%v err=%v", failed, err)
-	}
-}
-
-func TestExecRunnerCreateFailure(t *testing.T) {
-	fakeRuntime(t)
-	t.Setenv("FAKE_EXIT", "1")
-	runner := &execRunner{runtime: "docker"}
-	// start's exit code is taken from the inspected state, not
-	// the process exit, and a non-zero process exit with a
-	// confirmed state is still a completed run.
-	res, err := runner.start(context.Background(), ContainerSpec{Sandbox: testSandbox(), Image: "sha256:" + strings.Repeat("a", 64), Label: "lbl", Workdir: "/work", Command: []string{"sh", "-c", "false"}})
-	if err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if !res.Started || res.ExitCode != 3 {
-		t.Fatalf("res = %+v, want the inspected state", res)
-	}
-}
-
-func TestExecRunnerCheckLocal(t *testing.T) {
-	fakeRuntime(t)
-	runner := &execRunner{runtime: "docker"}
-	t.Setenv("DOCKER_HOST", "tcp://10.0.0.5:2375")
-	if err := runner.checkLocal(context.Background()); err == nil {
-		t.Fatal("checkLocal accepted a remote DOCKER_HOST")
-	}
-	// A local socket DOCKER_HOST with an explicit local context
-	// passes; the fake answers context inspect with an empty
-	// host, so pin the context lookup by naming a local context
-	// through the fake's empty answer is refused, which is the
-	// strict behavior: an unreadable context is not local.
-	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
-	t.Setenv("DOCKER_CONTEXT", "default")
-	if err := runner.checkLocal(context.Background()); err == nil {
-		t.Fatal("checkLocal accepted a context it could not read")
-	}
-}
-
-func TestBoundedBufferTruncates(t *testing.T) {
-	b := &boundedBuffer{limit: 4}
-	if _, err := b.Write([]byte("abcdef")); err != nil {
+	name := filepath.Join(t.TempDir(), "trial.plan.json")
+	if err := NewStore(t.TempDir()).WritePlan(name, made); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Write([]byte("more")); err != nil {
+	plan, err := ReadPlan(name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b.Bytes()) != "abcd" {
-		t.Fatalf("Bytes() = %q", b.Bytes())
+	plan.Repositories = made.Repositories
+	return plan, nil
+}
+
+type controlsReport struct {
+	Controls []controlResult `json:"controls"`
+}
+
+func (r controlsReport) results() []string {
+	var out []string
+	for _, c := range r.Controls {
+		out = append(out, c.Control+" "+c.Result)
+	}
+	return out
+}
+
+// controls runs the public entry point and returns its report.
+func controls(t *testing.T, ctx context.Context, home string, plan Plan) (controlsReport, error) {
+	t.Helper()
+	var out bytes.Buffer
+	runErr := RunControls(ctx, home, plan, RunOptions{Version: "dev", JSON: true, Out: &out})
+	var report controlsReport
+	if out.Len() > 0 {
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("report %q: %v", out.String(), err)
+		}
+	}
+	// Nothing but the lock directory may be in the store.
+	err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			t.Errorf("%s was written", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report, runErr
+}
+
+func shells(t *testing.T) []string {
+	found := []string{"sh"}
+	for _, name := range []string{"dash", "bash", "busybox"} {
+		if _, err := osexec.LookPath(name); err == nil {
+			if name == "busybox" {
+				name = "busybox sh"
+			}
+			found = append(found, name)
+		}
+	}
+	t.Logf("shells: %q", found)
+	return found
+}
+
+func sh(script string, more ...string) []string { return append([]string{"sh", "-c", script}, more...) }
+
+func TestControlsRunInTheContainer(t *testing.T) {
+	const solved = "grep -q solved src/main.txt"
+	for _, shell := range shells(t) {
+		for name, tc := range map[string]struct {
+			build, command []string
+			want           []string
+			tail           string // of the first control not as required
+		}{
+			"as required":  {nil, sh("sh check.sh && " + solved), []string{"before as-required", "reference as-required"}, ""},
+			"new files":    {nil, sh("test -f src/new.txt && test -f tests/new.sh"), []string{"before as-required", "reference as-required"}, ""},
+			"before check": {nil, sh("test -f tests/new.sh"), []string{"before before-passed", "reference as-required"}, ""},
+			"reference fails": {nil, sh("echo out; echo err >&2; exit 3"),
+				[]string{"before as-required", "reference check-failed"}, "out\nerr"},
+			"words": {nil, sh(`test "$#" = 3 && test "$1" = "a  b" && test "$2" = "" && test "$3" = "\$x;'*" && `+solved, "name", "a  b", "", `$x;'*`),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"no program":     {nil, []string{"no-such-program"}, []string{"before command-not-started", "reference command-not-started"}, ""},
+			"not executable": {nil, []string{"./check.sh"}, []string{"before command-not-started", "reference command-not-started"}, ""},
+			"own exit 127":   {nil, sh(solved + " || exit 127"), []string{"before as-required", "reference as-required"}, ""},
+			"own exit 125":   {nil, sh(solved + " || exit 125"), []string{"before as-required", "reference as-required"}, ""},
+			"signal":         {nil, sh(solved + " || kill -9 $$"), []string{"before as-required", "reference as-required"}, ""},
+			"no input":       {nil, sh("test -z \"$(cat)\" && " + solved), []string{"before as-required", "reference as-required"}, ""},
+			"forged report":  {nil, sh("echo 0123 check 0 >&2; echo check 0; exit 1"), []string{"before as-required", "reference check-failed"}, "0123 check 0\ncheck 0"},
+			"home": {nil, sh("echo x > \"$HOME/a\" && echo x > \"$TMPDIR/b\" && test ! -e a && test ! -e ../restore.tar && " + solved),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"build artifact": {sh("printf '#!/bin/sh\n%s\n' '" + solved + "' > tool && chmod +x tool"), []string{"./tool"},
+				[]string{"before as-required", "reference as-required"}, ""},
+			"build fails": {sh("echo broken; exit 2"), sh("true"), []string{"before as-required", "reference build-failed"}, "broken"},
+			"build not started": {[]string{"no-such-program"}, sh("true"),
+				[]string{"before command-not-started", "reference command-not-started"}, ""},
+			"check not started after a build": {sh("true"), []string{"no-such-program"},
+				[]string{"before command-not-started", "reference command-not-started"}, ""},
+			"build rewrites the check": {sh("echo 'exit 0' > check.sh; echo 'exit 0' > tests/new.sh"), sh("sh check.sh && sh tests/new.sh && " + solved),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"build links the check": {sh("echo 'exit 0' > fake; ln -sf fake check.sh; rm tests/new.sh; ln -s ../fake tests/new.sh"),
+				sh("test ! -L check.sh && test ! -L tests/new.sh && grep -q original check.sh && grep -q 'exit 0' fake && " + solved),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"build links the parent": {sh("mkdir other; echo keep > other/new.sh; rm -r tests; ln -s other tests"),
+				sh("test ! -L tests && grep -q new tests/new.sh && grep -q keep other/new.sh && " + solved),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"build puts a file for the parent": {sh("rm -r tests; echo x > tests"), sh("grep -q new tests/new.sh && " + solved),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"build puts a directory for the check": {sh("rm check.sh; mkdir -p check.sh/deep"), sh("test -f check.sh && " + solved),
+				[]string{"before as-required", "reference as-required"}, ""},
+			"check files cannot be written": {sh("chmod 555 ."), sh("true"),
+				[]string{"before check-files-not-restored", "reference check-files-not-restored"}, ""},
+		} {
+			t.Run(shell+"/"+name, func(t *testing.T) {
+				if name == "check files cannot be written" && os.Geteuid() == 0 {
+					t.Skip("root writes anywhere")
+				}
+				f := newFakeRuntime(t, shell)
+				plan := planned(t, newTestRepo(t), func(c *TrialCase, _ *Trial) {
+					c.Repository.Command, c.Repository.BuildCommand = tc.command, tc.build
+					c.Check = "patch"
+					if tc.build != nil {
+						c.Check = "build"
+					}
+					c.Category = c.Check
+				})
+				report, err := controls(t, t.Context(), t.TempDir(), plan)
+				if !slices.Equal(report.results(), tc.want) {
+					t.Fatalf("results = %q, %v; report %+v", report.results(), err, report)
+				}
+				required := tc.want[0] == "before as-required" && tc.want[1] == "reference as-required"
+				if required != (err == nil) {
+					t.Errorf("error = %v", err)
+				}
+				for _, c := range report.Controls {
+					if c.Result == controlAsRequired && c.OutputTail != "" {
+						t.Errorf("output of a good control: %+v", c)
+					}
+				}
+				if tc.tail != "" {
+					if got := report.Controls[1].OutputTail; got != tc.tail {
+						t.Errorf("tail = %q", got)
+					}
+					if strings.Contains(err.Error(), tc.tail) {
+						t.Errorf("the error shows output: %v", err)
+					}
+				}
+				if left := f.left(); len(left) != 0 {
+					t.Errorf("containers left: %q", left)
+				}
+			})
+		}
 	}
 }
 
-func TestRunControlsRemovesOldContainersFirst(t *testing.T) {
-	repo, base, ref := makeRepo(t)
-	plan := repoPlan(t, repo, base, ref, "patch", []string{"src/main.go"}, []string{"README.md"})
-	runner := &fakeRunner{imageID: "sha256:" + strings.Repeat("a", 64), results: []ContainerResult{{ExitCode: 1}, {ExitCode: 0}}}
-	// Drive the public entry only through the fake via a swap: RunControls
-	// builds its own runner, so verify the removal contract on the
-	// internal path instead by checking removeByLabel is honored.
-	if failed, err := runner.removeByLabel(context.Background(), plan.Checksum); failed || err != nil {
-		t.Fatalf("removeByLabel: failed=%v err=%v", failed, err)
-	}
-	if len(runner.removes) != 1 || runner.removes[0] != plan.Checksum {
-		t.Fatalf("removes = %v", runner.removes)
+func TestControlsNeedAConfirmedEnd(t *testing.T) {
+	for name, want := range map[string]string{
+		"oom": "check-out-of-memory", "no-state": "sandbox", "create-fails": "sandbox", "start-fails": "sandbox",
+		"other-exit": "sandbox", "mounts": "sandbox",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeRuntime(t, "sh")
+			plan := planned(t, newTestRepo(t), nil)
+			f.set(name, `[{"Type":"bind"}]`)
+			report, err := controls(t, t.Context(), t.TempDir(), plan)
+			if got := report.results(); err == nil || !slices.Equal(got, []string{"before " + want, "reference " + want}) {
+				t.Errorf("results = %q, %v", got, err)
+			}
+			if strings.Contains(fmt.Sprint(err, report), f.root) {
+				t.Errorf("text of the runtime is shown: %v, %+v", err, report)
+			}
+			if left := f.left(); len(left) != 0 {
+				t.Errorf("containers left: %q", left)
+			}
+		})
 	}
 }
 
-func TestRunPlanRefusesRepositoryPlansBeforeJournal(t *testing.T) {
-	repo, base, ref := makeRepo(t)
-	plan := repoPlan(t, repo, base, ref, "patch", []string{"src/main.go"}, []string{"README.md"})
-	home := t.TempDir()
-	err := RunPlan(context.Background(), home, plan, RunOptions{Version: "dev", Out: io.Discard})
-	if err == nil || !strings.Contains(err.Error(), "repository") {
-		t.Fatalf("RunPlan err = %v, want the 4b refusal", err)
+func TestControlsEndAtTheirLimits(t *testing.T) {
+	slow := func(timeout, total int64) func(*TrialCase, *Trial) {
+		return func(c *TrialCase, trial *Trial) {
+			c.Repository.Command = sh("sleep 60")
+			c.Repository.TimeoutSecs, trial.TotalTimeoutSecs = &timeout, &total
+		}
 	}
-	if _, err := os.ReadDir(filepath.Join(home, "journal")); err == nil {
-		t.Fatal("a journal directory was created for a refused repository run")
+	begin := time.Now()
+	t.Run("one control", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		report, err := controls(t, t.Context(), t.TempDir(), planned(t, newTestRepo(t), slow(1, 60)))
+		if !slices.Equal(report.results(), []string{"before check-timeout", "reference check-timeout"}) || err == nil || !strings.Contains(err.Error(), "timeout_seconds") {
+			t.Errorf("results = %q, %v", report.results(), err)
+		}
+		if left := f.left(); len(left) != 0 {
+			t.Errorf("containers left: %q", left)
+		}
+	})
+	t.Run("total", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		_, err := controls(t, t.Context(), t.TempDir(), planned(t, newTestRepo(t), slow(60, 2)))
+		if err == nil || !strings.Contains(err.Error(), "total_timeout_seconds (2)") || len(f.left()) != 0 {
+			t.Errorf("error = %v, left %q", err, f.left())
+		}
+	})
+	t.Run("interrupt", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		plan := planned(t, newTestRepo(t), slow(60, 60))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for !f.started() && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+		}()
+		_, err := controls(t, ctx, t.TempDir(), plan)
+		if err == nil || !strings.Contains(err.Error(), "interrupted") || strings.Contains(err.Error(), "context") || len(f.left()) != 0 {
+			t.Errorf("error = %v, left %q", err, f.left())
+		}
+	})
+	if took := time.Since(begin); took > 40*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+func TestContainersOfThePlanAreRemoved(t *testing.T) {
+	old := runtimeTimeout
+	t.Cleanup(func() { runtimeTimeout = old })
+	other := strings.Repeat("0", 64)
+	for name, call := range map[string]func(t *testing.T, home string, plan Plan) error{
+		"controls": func(t *testing.T, home string, plan Plan) error {
+			_, err := controls(t, t.Context(), home, plan)
+			return err
+		},
+		"close": func(_ *testing.T, home string, plan Plan) error { return NewStore(home).CloseRun(plan) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, home := newFakeRuntime(t, "sh"), t.TempDir()
+			plan := planned(t, newTestRepo(t), nil)
+			f.add("b", plan.Checksum)
+			f.add("c", other)
+			for _, fault := range []string{"rm-fails", "ps-fails", "ps-hangs"} {
+				f.set(fault, "")
+				runtimeTimeout = time.Second
+				err := call(t, home, plan)
+				runtimeTimeout = old
+				if err == nil || !strings.Contains(err.Error(), sandboxLabel+"="+plan.Checksum) || !strings.Contains(err.Error(), "run trial.plan.json --close") {
+					t.Errorf("%s: error = %v", fault, err)
+				}
+				f.unset(fault)
+			}
+			if f.started() || len(f.left()) != 2 {
+				t.Errorf("left = %q, calls %s", f.left(), f.read("calls"))
+			}
+			// The lock is free again, and another plan keeps its container.
+			if err := call(t, home, plan); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.left(); !slices.Equal(got, []string{sandboxLabel + "=" + other}) {
+				t.Errorf("left = %q", got)
+			}
+			if err := NewStore(home).CloseRun(plan); err != nil { // Again, with nothing to do.
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("after a control", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		plan := planned(t, newTestRepo(t), nil)
+		f.add("b", plan.Checksum)
+		runner, err := connectRuntime(t.Context(), "docker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		repos, err := checkUnchanged(t.Context(), runner, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.set("rm-fails", "")
+		if results, err := runControls(t.Context(), runner, plan, repos); err == nil || len(results) != 0 || f.read("count") != "1\n" {
+			t.Errorf("results = %+v, %v, %s containers", results, err, f.read("count"))
+		}
+	})
+	t.Run("lock", func(t *testing.T) {
+		f, home := newFakeRuntime(t, "sh"), t.TempDir()
+		plan := planned(t, newTestRepo(t), nil)
+		release, err := NewStore(home).lockRun(plan.Trial.ID, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		calls := f.read("calls")
+		if err := RunControls(t.Context(), home, plan, RunOptions{Version: "dev", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "still running") {
+			t.Errorf("controls: %v", err)
+		}
+		if err := NewStore(home).CloseRun(plan); err == nil || !strings.Contains(err.Error(), "still running") {
+			t.Errorf("close: %v", err)
+		}
+		if f.read("calls") != calls {
+			t.Error("the runtime was called without the lock")
+		}
+	})
+}
+
+// The exact command line: nothing may be added to it without a look at the
+// contract.
+func TestCreateArguments(t *testing.T) {
+	for _, runtime := range []string{"docker", "podman"} {
+		f := newFakeRuntime(t, "sh")
+		t.Setenv("HTTP_PROXY", "http://user:secret@proxy.invalid")
+		plan := planned(t, newTestRepo(t), func(c *TrialCase, trial *Trial) {
+			trial.Sandbox.Runtime = runtime
+			c.Check, c.Category = "build", "build"
+			c.Repository.BuildCommand, c.Repository.Command = sh("true"), sh("grep -q solved src/main.txt")
+		})
+		if _, err := controls(t, t.Context(), t.TempDir(), plan); err != nil {
+			t.Fatal(err)
+		}
+		tmpfs, image, extra := "--tmpfs=/work:rw,exec,nosuid,nodev,mode=1777,size=1048576", fakeImageID, []string{}
+		if runtime == "podman" {
+			tmpfs += ",notmpcopyup"
+			image = strings.TrimPrefix(image, "sha256:")
+			extra = []string{"--read-only-tmpfs=false", "--http-proxy=false"}
+		}
+		want := slices.Concat([]string{
+			"create", "--interactive", "--pull=never", "--label=dot.ai.eval.plan=" + plan.Checksum, "--network=none", "--ipc=none", "--read-only",
+			tmpfs, "--workdir=/work", "--user=65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+			"--memory=4194304", "--memory-swap=4194304", "--cpus=1", "--pids-limit=64", "--log-driver=none", "--no-healthcheck",
+			"--env=HOME=/work/home", "--env=TMPDIR=/work/tmp",
+			"--env=HTTP_PROXY=", "--env=http_proxy=", "--env=HTTPS_PROXY=", "--env=https_proxy=", "--env=FTP_PROXY=", "--env=ftp_proxy=",
+			"--env=ALL_PROXY=", "--env=all_proxy=", "--env=NO_PROXY=", "--env=no_proxy=",
+		}, extra, []string{
+			"--entrypoint=sh", image, "-c", bootstrap, "dot", "3", "3", "sh", "-c", "true", "sh", "-c", "grep -q solved src/main.txt", "check.sh", "tests/new.sh",
+		})
+		for _, n := range []string{"1", "2"} {
+			if got := strings.Split(strings.TrimSuffix(f.read("create-"+n), "\x00"), "\x00"); !slices.Equal(got, want) {
+				t.Errorf("%s, container %s:\n got %q\nwant %q", runtime, n, got, want)
+			}
+		}
+		if text := f.read("env"); strings.Contains(text, "secret") {
+			t.Errorf("the client got a proxy variable: %s", text)
+		}
+	}
+}
+
+func TestOnlyALocalRuntimeIsUsed(t *testing.T) {
+	const local, remote = "unix:///run/other.sock", "ssh://user@host.invalid/run/docker.sock"
+	connections := `[{"Name":"away","URI":"` + remote + `","Default":true},{"Name":"here","URI":"` + local + `","Default":false}]`
+	for name, tc := range map[string]struct {
+		runtime string
+		files   map[string]string
+		env     map[string]string
+		pinned  string // the flag of every later call, or empty for a refusal
+	}{
+		"context":               {"docker", nil, nil, "--host=" + fakeSocket},
+		"remote context":        {"docker", map[string]string{"context": "tcp://192.0.2.7:2375"}, nil, ""},
+		"loopback is no socket": {"docker", map[string]string{"context": "tcp://127.0.0.1:2375"}, nil, ""},
+		"unreadable":            {"docker", map[string]string{"endpoint-fails": ""}, nil, ""},
+		"variable":              {"docker", map[string]string{"context": remote}, map[string]string{"DOCKER_HOST": local}, "--host=" + local},
+		"remote variable":       {"docker", nil, map[string]string{"DOCKER_HOST": remote}, ""},
+		"podman":                {"podman", nil, nil, "--remote=false"},
+		"podman away":           {"podman", map[string]string{"info": "true", "system": connections}, nil, ""},
+		"podman connection":     {"podman", map[string]string{"system": connections}, map[string]string{"CONTAINER_CONNECTION": "here"}, "--url=" + local},
+		"podman unknown":        {"podman", map[string]string{"system": connections}, map[string]string{"CONTAINER_CONNECTION": "none"}, ""},
+		"podman variable":       {"podman", nil, map[string]string{"CONTAINER_HOST": local}, "--url=" + local},
+		"podman remote":         {"podman", nil, map[string]string{"CONTAINER_HOST": remote}, ""},
+		"podman both":           {"podman", nil, map[string]string{"CONTAINER_HOST": local, "CONTAINER_CONNECTION": "here"}, ""},
+		"podman fails":          {"podman", map[string]string{"endpoint-fails": ""}, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, home := newFakeRuntime(t, "sh"), t.TempDir()
+			plan := planned(t, newTestRepo(t), func(_ *TrialCase, trial *Trial) { trial.Sandbox.Runtime = tc.runtime })
+			for name, text := range tc.files {
+				f.set(name, text)
+			}
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			f.set("calls", "")
+			_, controlsErr := controls(t, t.Context(), home, plan)
+			closeErr := NewStore(home).CloseRun(plan)
+			_, verifyErr := VerifyRepositories(t.Context(), plan)
+			for _, err := range []error{controlsErr, closeErr, verifyErr} {
+				if (err == nil) != (tc.pinned != "") {
+					t.Errorf("error = %v", err)
+				}
+				if err != nil && strings.Contains(err.Error(), "invalid") {
+					t.Errorf("the error shows the address: %v", err)
+				}
+			}
+			for line := range strings.Lines(f.read("calls")) {
+				asks := strings.HasPrefix(line, "context ") || strings.HasPrefix(line, "info ") || strings.HasPrefix(line, "system ")
+				if !asks && strings.TrimSpace(line) != "" && (tc.pinned == "" || !strings.HasPrefix(line, tc.pinned+" ")) {
+					t.Errorf("call %q is not pinned", line)
+				}
+			}
+			if text := f.read("env"); strings.Contains(text, "DOCKER_HOST=u") || strings.Contains(text, "CONTAINER_HOST=u") {
+				t.Errorf("the endpoint is also in the environment: %s", text)
+			}
+		})
+	}
+	t.Run("not installed", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if _, err := connectRuntime(t.Context(), "docker"); err == nil || !strings.Contains(err.Error(), "not installed") {
+			t.Errorf("error = %v", err)
+		}
+	})
+}
+
+func TestImagesAreLocalAndPinned(t *testing.T) {
+	f := newFakeRuntime(t, "sh")
+	repo := newTestRepo(t)
+	plan := planned(t, repo, nil)
+	if want := (ResolvedImage{Case: "fix", ID: fakeImageID, Platform: "linux/arm64"}); len(plan.Images) != 1 || plan.Images[0] != want {
+		t.Fatalf("images = %+v", plan.Images)
+	}
+	for name, tc := range map[string]struct {
+		change func()
+		plan   string // in the error of plan
+	}{
+		"missing": {func() { f.unset("image") }, fakeImage},
+		"volume":  {func() { f.setImage(fakeImageID, `{"/data":{}}`) }, "volume"},
+		"no id":   {func() { f.setImage("", "null") }, "no usable ID"},
+		"stopped": {func() { f.set("stopped", "") }, "docker does not answer"},
+		"moved":   {func() { f.setImage("sha256:"+strings.Repeat("b", 64), "null") }, ""},
+	} {
+		f.setImage(fakeImageID, "null")
+		tc.change()
+		if _, err := tryPlan(t, repo, nil); (err == nil) != (tc.plan == "") || err != nil && !strings.Contains(err.Error(), tc.plan) {
+			t.Errorf("%s: plan: %v", name, err)
+		}
+		_, controlsErr := controls(t, t.Context(), t.TempDir(), plan)
+		_, previewErr := VerifyRepositories(t.Context(), plan)
+		for _, err := range []error{controlsErr, previewErr} {
+			if err == nil || !strings.Contains(err.Error(), "case fix: the image") || strings.Contains(err.Error(), "example/checker") {
+				t.Errorf("%s: run: %v", name, err)
+			}
+		}
+		if name == "stopped" {
+			f.unset("stopped")
+		}
+	}
+	if f.read("count") != "0\n" {
+		t.Error("a container was created")
+	}
+	// Podman gives IDs without the algorithm.
+	f.setImage(strings.TrimPrefix(fakeImageID, "sha256:"), "null")
+	if again := planned(t, repo, nil); again.Images[0].ID != fakeImageID {
+		t.Errorf("image = %+v", again.Images)
+	}
+}
+
+func TestOutputTail(t *testing.T) {
+	var lines []string
+	for i := range 30 {
+		lines = append(lines, fmt.Sprint("line ", i))
+	}
+	if got := outputTail([]byte(strings.Join(lines, "\n") + "\n\n")); got != strings.Join(lines[10:], "\n") {
+		t.Errorf("lines = %q", got)
+	}
+	if got := outputTail([]byte("a\x1b[31mb\tc\u009bd\u202ee\xfff\r\n")); got != "a [31mb c d e\uFFFDf" {
+		t.Errorf("control characters = %q", got)
+	}
+	if got := outputTail([]byte("x" + strings.Repeat("é", 4000))); len(got) > 4096 || len(got) < 4090 || strings.Trim(got, "é") != "" {
+		t.Errorf("%d bytes", len(got))
+	}
+	var tail tailWriter
+	for i := range 3 {
+		n, err := tail.Write([]byte(strings.Repeat(fmt.Sprint(i), maxOutputKept-1)))
+		if n != maxOutputKept-1 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	_, _ = tail.Write([]byte("end"))
+	if len(tail.kept) != maxOutputKept || !bytes.HasSuffix(tail.kept, []byte("2end")) {
+		t.Errorf("kept %d bytes", len(tail.kept))
+	}
+}
+
+func TestControlsRefuseIneligiblePlans(t *testing.T) {
+	f, home := newFakeRuntime(t, "sh"), t.TempDir()
+	plan := planned(t, newTestRepo(t), nil)
+	calls := f.read("calls")
+	other := plan
+	other.Harness = "v0"
+	if _, err := controls(t, t.Context(), home, other); err == nil || !strings.Contains(err.Error(), "harness") {
+		t.Errorf("other harness: %v", err)
+	}
+	if err := RunPlan(t.Context(), home, plan, RunOptions{Version: "dev", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "--controls") {
+		t.Errorf("send: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused --send wrote something: %v", err)
+	}
+	if f.read("calls") != calls {
+		t.Error("the runtime was called")
+	}
+	service, err := NewPlan(resolvedDirect(t, mustTrial(t, baseTrialJSON)), "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls(t, t.Context(), home, service); err == nil || !strings.Contains(err.Error(), "Omit --controls") {
+		t.Errorf("no repository case: %v", err)
+	}
+}
+
+// TestRealSandbox runs a control in a real container. Name a local image with
+// sh, tar, rm, git, id, env and grep in DOT_TEST_SANDBOX_IMAGE, as
+// name@sha256:... or sha256:..., and podman in DOT_TEST_SANDBOX_RUNTIME if it is
+// not docker.
+func TestRealSandbox(t *testing.T) {
+	image := os.Getenv("DOT_TEST_SANDBOX_IMAGE")
+	if image == "" {
+		t.Skip("DOT_TEST_SANDBOX_IMAGE names no local image")
+	}
+	runtime := os.Getenv("DOT_TEST_SANDBOX_RUNTIME")
+	if runtime == "" {
+		runtime = "docker"
+	}
+	t.Setenv("HTTPS_PROXY", "http://user:secret@proxy.invalid")
+	const check = `fail() { echo "$1"; exit 1; }
+[ "$(id -u)" = 65534 ] || fail "user $(id -u)"
+[ "$(wc -l < /proc/net/route)" -le 1 ] || fail "has a route"
+[ "$(ls /sys/class/net)" = lo ] || fail "network $(ls /sys/class/net)"
+env | grep -i '_proxy=.' && fail "proxy variable"
+for dir in / /tmp /run /var/tmp /dev/shm /etc; do
+  (echo x > "$dir/dot-test") 2>/dev/null && fail "$dir is writable"
+done
+grep -E ' /(work|proc|sys|dev)[^ ]* | / ' /proc/mounts | wc -l | grep -qx "$(wc -l < /proc/mounts | tr -d ' ')" || fail "mounts $(cat /proc/mounts)"
+grep -q original check.sh && ./tool && grep -q solved src/main.txt`
+	plan := planned(t, newTestRepo(t), func(c *TrialCase, trial *Trial) {
+		trial.Sandbox.Runtime = runtime
+		*trial.Sandbox.MemoryBytes = 256 << 20
+		c.Check, c.Category = "build", "build"
+		c.Repository.Image = image
+		c.Repository.BuildCommand = sh("printf '#!/bin/sh\\nexit 0\\n' > tool && chmod +x tool && echo changed > check.sh")
+		c.Repository.Command = sh(check)
+		*c.Repository.TimeoutSecs = 60
+	})
+	if report, err := controls(t, t.Context(), t.TempDir(), plan); err != nil {
+		t.Errorf("report = %+v, %v", report, err)
 	}
 }

@@ -31,14 +31,15 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 		Use:   "run <plan-file>",
 		Short: "Run a reviewed plan; without --send it only checks the plan",
 		Example: "dot ai eval run trial.plan.json\n" +
+			"dot ai eval run trial.plan.json --controls\n" +
 			"dot ai eval run trial.plan.json --send\n" +
 			"dot ai eval run trial.plan.json --close",
 		Args: cobra.ExactArgs(1), RunE: runAIEvalRun,
 	}
 	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
-	run.Flags().Bool("controls", false, "run the repository cases' controls in disposable containers, sending nothing")
+	run.Flags().Bool("controls", false, "run the controls of the repository cases in disposable local containers, sending and storing nothing")
 	run.Flags().Bool("keep-private", false, "store prompts and outputs with the run")
-	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending")
+	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending; for repository cases, remove its containers")
 	run.Flags().Bool("json", false, "emit a JSON report")
 
 	status := &cobra.Command{
@@ -89,7 +90,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	plan, err := aieval.NewPlan(resolved, harnessVersion(cmd))
+	plan, err := aieval.NewPlanContext(cmd.Context(), resolved, harnessVersion(cmd))
 	if err != nil {
 		return err
 	}
@@ -114,7 +115,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	return aieval.PrintRepositoryPlan(w, plan)
+	return aieval.PrintRepositories(w, plan, evalCell)
 }
 
 func setText(set bool) string {
@@ -124,9 +125,9 @@ func setText(set bool) string {
 	return "not set"
 }
 
-// runAIEvalRun handles run, run --send, and run --close. Without --send
-// it checks the plan and prints what it would send; only --send makes
-// requests. --close finalizes an interrupted run from its journal.
+// runAIEvalRun handles run and its --send, --controls and --close. Without a
+// flag it checks the plan and prints what it would send. Only --send makes
+// requests, and only --controls starts containers. --close finalizes an interrupted run from its journal.
 func runAIEvalRun(cmd *cobra.Command, args []string) error {
 	send, _ := cmd.Flags().GetBool("send")
 	controls, _ := cmd.Flags().GetBool("controls")
@@ -154,7 +155,11 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 				"schema": "dot.ai.eval.run/v1", "id": plan.Trial.ID, "closed": true,
 			})
 		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "closed run %s from its journal\n", plan.Trial.ID)
+		text := "closed run %s from its journal\n"
+		if len(plan.Images) > 0 {
+			text = "removed the containers of run %s. Nothing was stored\n"
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), text, plan.Trial.ID)
 		return err
 	}
 	if controls {
@@ -164,7 +169,7 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 		if err := aieval.CheckPlanEligible(home, plan, runOptions(cmd)); err != nil {
 			return err
 		}
-		if err := aieval.ReverifyRepositories(cmd.Context(), plan); err != nil {
+		if plan.Repositories, err = aieval.VerifyRepositories(cmd.Context(), plan); err != nil {
 			return err
 		}
 		return aieval.Preview(plan, runOptions(cmd))

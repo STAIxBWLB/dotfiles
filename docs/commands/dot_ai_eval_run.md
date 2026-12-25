@@ -10,6 +10,7 @@ dot ai eval run <plan-file> [flags]
 
 ```
 dot ai eval run trial.plan.json
+dot ai eval run trial.plan.json --controls
 dot ai eval run trial.plan.json --send
 dot ai eval run trial.plan.json --close
 ```
@@ -17,8 +18,8 @@ dot ai eval run trial.plan.json --close
 ### Options
 
 ```
-      --close[=true|false]          close an interrupted run from its journal without sending
-      --controls[=true|false]       run the repository cases' controls in disposable containers, sending nothing
+      --close[=true|false]          close an interrupted run from its journal without sending; for repository cases, remove its containers
+      --controls[=true|false]       run the controls of the repository cases in disposable local containers, sending and storing nothing
   -h, --help[=true|false]           help for run
       --json[=true|false]           emit a JSON report
       --keep-private[=true|false]   store prompts and outputs with the run

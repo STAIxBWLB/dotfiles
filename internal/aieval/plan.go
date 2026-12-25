@@ -38,15 +38,13 @@ type Plan struct {
 	KeyEnv      string `json:"key_env,omitempty"`
 	AllowHTTP   bool   `json:"allow_http,omitempty"`
 	Trial       Trial  `json:"trial"`
-	// Images holds the resolved image ID and platform of each
-	// repository case, keyed by case ID. A trial without repository
-	// cases leaves it empty, so its checksum is unchanged.
-	Images map[string]ResolvedImage `json:"images,omitempty"`
+	// Images holds the image of each repository case, in the order of the
+	// cases. Other trials have none, so their checksum does not change.
+	Images []ResolvedImage `json:"images,omitempty"`
 
-	// Repositories holds the plan-time repository check results for
-	// the plan output. It is not serialized: the plan file binds the
-	// trial and the images, and the checks re-run at run time.
-	Repositories []PlanRepositoryInfo `json:"-"`
+	// Repositories is what plan and the preview show of the repository cases.
+	// The plan file does not hold it.
+	Repositories []PlanRepository `json:"-"`
 
 	// ProvenanceName records the plan file's base name for the stored
 	// run's provenance; it is set at load time, never serialized.
@@ -60,15 +58,12 @@ type Plan struct {
 // keeps every request's first line unique, so a cold trial cannot share
 // a prompt prefix with another request.
 func NewPlan(resolved ResolvedTrial, harnessVersion string) (Plan, error) {
-	return NewPlanWithRuntime(context.Background(), resolved, harnessVersion, nil)
+	return NewPlanContext(context.Background(), resolved, harnessVersion)
 }
 
-// NewPlanWithRuntime is NewPlan with an explicit container runtime.
-// Repository cases are checked against the Git objects and each image
-// is resolved to its ID and platform before the plan is written; a
-// trial without repository cases keeps the plain NewPlan behavior and
-// its checksum.
-func NewPlanWithRuntime(ctx context.Context, resolved ResolvedTrial, harnessVersion string, runner containerRunner) (Plan, error) {
+// NewPlanContext is NewPlan with a context. A trial with repository cases reads
+// their commits and images, which can take time. It starts no container.
+func NewPlanContext(ctx context.Context, resolved ResolvedTrial, harnessVersion string) (Plan, error) {
 	if harnessVersion == "" {
 		return Plan{}, errors.New("harness version is missing. Run dot from a built binary")
 	}
@@ -90,27 +85,16 @@ func NewPlanWithRuntime(ctx context.Context, resolved ResolvedTrial, harnessVers
 		Trial:       resolved.Trial,
 	}
 	if hasRepositoryCases(resolved.Trial) {
-		if runner == nil {
-			runner = newRuntimeRunner(resolved.Sandbox.Runtime)
-		}
-		if err := runner.checkLocal(ctx); err != nil {
-			return Plan{}, err
-		}
-		infos, err := planRepositoryChecks(ctx, resolved.Trial)
+		runner, err := connectRuntime(ctx, resolved.Sandbox.Runtime)
 		if err != nil {
 			return Plan{}, err
 		}
-		plan.Repositories = infos
-		for _, info := range infos {
-			resolvedImage, err := runner.inspectImage(ctx, info.Image)
-			if err != nil {
-				return Plan{}, err
-			}
-			if plan.Images == nil {
-				plan.Images = map[string]ResolvedImage{}
-			}
-			plan.Images[info.ID] = resolvedImage
+		repos, images, err := inspectRepositories(ctx, runner, resolved.Trial)
+		if err != nil {
+			return Plan{}, err
 		}
+		plan.Images = images
+		plan.Repositories = planRepositories(plan, repos)
 	}
 	checksum, err := plan.checksum()
 	if err != nil {
@@ -120,61 +104,79 @@ func NewPlanWithRuntime(ctx context.Context, resolved ResolvedTrial, harnessVers
 	return plan, nil
 }
 
-// ResolvedImage is the image ID and platform the plan resolved for a
-// repository case. run refuses a plan whose image name now leads to
-// another ID.
+// ResolvedImage is the local image of a repository case. run refuses a plan
+// whose image name leads to another ID.
 type ResolvedImage struct {
+	Case     string `json:"case"`
 	ID       string `json:"id"`
 	Platform string `json:"platform"`
 }
 
-// PlanRepositoryInfo is what the plan output shows per repository
-// case: label, commits, image, commands and each context file with
-// its size.
-type PlanRepositoryInfo struct {
-	ID           string
-	Source       string
-	Base         string
-	Reference    string
-	Image        string
-	Command      []string
-	BuildCommand []string
-	Context      []PlanContextFile
+// PlanRepository is what an operator reviews of a repository case.
+type PlanRepository struct {
+	ID           string            `json:"id"`
+	Source       string            `json:"source"`
+	Base         string            `json:"base"`
+	Reference    string            `json:"reference"`
+	ImageID      string            `json:"image_id"`
+	Platform     string            `json:"platform"`
+	BuildCommand []string          `json:"build_command,omitempty"`
+	Command      []string          `json:"command"`
+	SentFiles    []PlanContextFile `json:"files_sent_to_endpoint"`
 }
 
+// PlanContextFile is a file that goes to the endpoint with the prompt.
 type PlanContextFile struct {
-	Path string
-	Size int64
+	Path string `json:"path"`
+	Size int64  `json:"size_bytes"`
 }
 
-// PrintRepositoryPlan writes the per-case repository lines of the
-// plan output: label, both commits, the image ID, the commands, and
-// each context file with its size, and says these files are sent to
-// the endpoint.
-func PrintRepositoryPlan(w io.Writer, plan Plan) error {
-	for _, info := range plan.Repositories {
-		if _, err := fmt.Fprintf(w, "  repository %s %s base %s reference %s image %s\n",
-			info.ID, info.Source, info.Base, info.Reference, plan.Images[info.ID].ID); err != nil {
-			return err
+func planRepositories(plan Plan, repos []repository) []PlanRepository {
+	var out []PlanRepository
+	for _, tc := range plan.Trial.Cases {
+		if tc.Kind != "repository" {
+			continue
 		}
-		if len(info.BuildCommand) > 0 {
-			if _, err := fmt.Fprintf(w, "    build %s\n", strings.Join(info.BuildCommand, " ")); err != nil {
-				return err
-			}
+		rc, image := tc.Repository, plan.Images[len(out)]
+		entry := PlanRepository{
+			ID: tc.ID, Source: rc.Source, Base: rc.Base, Reference: rc.Reference, ImageID: image.ID, Platform: image.Platform,
+			BuildCommand: rc.BuildCommand, Command: rc.Command, SentFiles: []PlanContextFile{},
 		}
-		if _, err := fmt.Fprintf(w, "    command %s\n", strings.Join(info.Command, " ")); err != nil {
-			return err
+		for _, f := range repos[len(out)].context {
+			entry.SentFiles = append(entry.SentFiles, PlanContextFile{Path: f.path, Size: f.size})
 		}
-		for _, file := range info.Context {
-			if _, err := fmt.Fprintf(w, "    context %s %d bytes\n", file.Path, file.Size); err != nil {
-				return err
-			}
-		}
-		if _, err := fmt.Fprintln(w, "    context files are sent to the endpoint with the prompt"); err != nil {
-			return err
+		out = append(out, entry)
+	}
+	return out
+}
+
+// PrintRepositories writes the repository cases of a plan as text. show makes a
+// value safe for a terminal.
+func PrintRepositories(w io.Writer, plan Plan, show func(string) string) error {
+	var b strings.Builder
+	words := func(name string, list []string) {
+		if len(list) > 0 {
+			// As a JSON list, so the borders of the arguments show.
+			text, _ := json.Marshal(list) // Strings always encode.
+			fmt.Fprintf(&b, "    %s %s\n", name, show(string(text)))
 		}
 	}
-	return nil
+	for _, r := range plan.Repositories {
+		fmt.Fprintf(&b, "  case %s: repository %s, base %s, reference %s\n", r.ID, show(r.Source), r.Base, r.Reference)
+		fmt.Fprintf(&b, "    image %s (%s)\n", r.ImageID, show(r.Platform))
+		words("build command", r.BuildCommand)
+		words("command", r.Command)
+		if len(r.SentFiles) == 0 {
+			b.WriteString("    no file is sent to the endpoint, only the prompt and the names of edit_paths\n")
+			continue
+		}
+		b.WriteString("    these files are sent to the endpoint with the prompt:\n")
+		for _, f := range r.SentFiles {
+			fmt.Fprintf(&b, "      %s (%d bytes)\n", show(f.Path), f.Size)
+		}
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func hasRepositoryCases(t Trial) bool {
@@ -272,21 +274,20 @@ func (p Plan) checkTrial() error {
 			return fmt.Errorf("plan field %s does not match its trial. Run dot ai eval plan again", field.name)
 		}
 	}
-	// Images must hold exactly one resolved image per repository
-	// case, and no others.
-	repoIDs := map[string]bool{}
+	// One image per repository case, in the same order.
+	mismatch := errors.New("plan field images does not match its repository cases. Run dot ai eval plan again")
+	var images int
 	for _, tc := range p.Trial.Cases {
-		if tc.Kind == "repository" {
-			repoIDs[tc.ID] = true
+		if tc.Kind != "repository" {
+			continue
 		}
-	}
-	if len(p.Images) != len(repoIDs) {
-		return errors.New("plan images do not match its repository cases. Run dot ai eval plan again")
-	}
-	for id := range p.Images {
-		if !repoIDs[id] {
-			return errors.New("plan images do not match its repository cases. Run dot ai eval plan again")
+		if images == len(p.Images) || p.Images[images].Case != tc.ID || !validImageID.MatchString(p.Images[images].ID) || p.Images[images].Platform == "" {
+			return mismatch
 		}
+		images++
+	}
+	if images != len(p.Images) {
+		return mismatch
 	}
 	return nil
 }
@@ -389,9 +390,7 @@ func ReadPlan(path string) (Plan, error) {
 }
 
 // PlanSummary is the human and JSON view of a plan. It names the key
-// variable but never its value. Repository cases add their label,
-// commits, resolved image, commands and context file sizes, and
-// say the context files are sent to the endpoint.
+// variable but never its value.
 type PlanSummary struct {
 	Schema      string `json:"schema"`
 	ID          string `json:"id"`
@@ -405,64 +404,24 @@ type PlanSummary struct {
 	Checksum    string `json:"checksum"`
 	KeyEnv      string `json:"key_env,omitempty"`
 	KeySet      bool   `json:"key_set"`
-	Repositories []PlanSummaryRepository `json:"repositories,omitempty"`
-}
-
-type PlanSummaryRepository struct {
-	ID           string `json:"id"`
-	Source       string `json:"source"`
-	Base         string `json:"base"`
-	Reference    string `json:"reference"`
-	Image        string `json:"image"`
-	ImageID      string `json:"image_id"`
-	Platform     string `json:"platform,omitempty"`
-	Command      []string `json:"command"`
-	BuildCommand []string `json:"build_command,omitempty"`
-	Context      []PlanContextFile `json:"context,omitempty"`
-	ContextSent  bool   `json:"context_sent_to_endpoint"`
+	// Repositories is absent from a plan without repository cases.
+	Repositories []PlanRepository `json:"repositories,omitempty"`
 }
 
 func (p Plan) Summary(keySet bool) PlanSummary {
-	summary := PlanSummary{
-		Schema:      "dot.ai.eval.plan.summary/v1",
-		ID:          p.Trial.ID,
-		Route:       p.Route,
-		Gateway:     p.Gateway,
-		URL:         p.URL,
-		Model:       p.Trial.Model,
-		Harness:     p.Harness,
-		Requests:    p.Requests,
-		TokenBudget: p.TokenBudget,
-		Checksum:    p.Checksum,
-		KeyEnv:      p.KeyEnv,
-		KeySet:      keySet,
+	return PlanSummary{
+		Schema:       "dot.ai.eval.plan.summary/v1",
+		ID:           p.Trial.ID,
+		Route:        p.Route,
+		Gateway:      p.Gateway,
+		URL:          p.URL,
+		Model:        p.Trial.Model,
+		Harness:      p.Harness,
+		Requests:     p.Requests,
+		TokenBudget:  p.TokenBudget,
+		Checksum:     p.Checksum,
+		KeyEnv:       p.KeyEnv,
+		KeySet:       keySet,
+		Repositories: p.Repositories,
 	}
-	infos := p.Repositories
-	if len(infos) == 0 {
-		// A plan read from disk has no plan-time infos; rebuild
-		// the repository details from the trial and Images.
-		for _, tc := range p.Trial.Cases {
-			if tc.Kind != "repository" {
-				continue
-			}
-			rc := tc.Repository
-			infos = append(infos, PlanRepositoryInfo{
-				ID: tc.ID, Source: rc.Source, Base: rc.Base, Reference: rc.Reference,
-				Image: rc.Image, Command: rc.Command, BuildCommand: rc.BuildCommand,
-			})
-		}
-	}
-	for _, info := range infos {
-		entry := PlanSummaryRepository{
-			ID: info.ID, Source: info.Source, Base: info.Base, Reference: info.Reference,
-			Image: info.Image, Command: info.Command, BuildCommand: info.BuildCommand,
-			Context: info.Context, ContextSent: true,
-		}
-		if resolved, ok := p.Images[info.ID]; ok {
-			entry.ImageID = resolved.ID
-			entry.Platform = resolved.Platform
-		}
-		summary.Repositories = append(summary.Repositories, entry)
-	}
-	return summary
 }

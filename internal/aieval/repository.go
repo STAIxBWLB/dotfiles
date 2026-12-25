@@ -2,572 +2,444 @@ package aieval
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	osexec "os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
-// maxArchiveBytes bounds one container archive and the stored tree
-// sizes a plan checks against the sandbox work limit.
-const maxArchiveBytes = 512 << 20
+var (
+	validCommitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	validImageRef = regexp.MustCompile(`^([^\s@-][^\s@]*@)?sha256:[0-9a-f]{64}$`)
+)
 
-var commitIDPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
-// validate checks the repository case fields that need no repository
-// access. The commit and path checks live in checkRepository, because
-// they read Git objects.
+// validate checks what can be checked without the repository.
 func (r *RepositoryCase) validate(check string) error {
-	switch check {
-	case "function", "patch", "build":
-	default:
+	if check != "function" && check != "patch" && check != "build" {
 		return errors.New("invalid case check. Repository cases use function, patch or build")
 	}
 	if r == nil {
-		return errors.New("repository cases need a repository object with source, repository, base, reference, prompt, edit_paths, check_paths, image, command and timeout_seconds")
+		return errors.New("repository cases need a repository object. Add source, repository, base, reference, prompt, edit_paths, check_paths, image, command and timeout_seconds")
 	}
-	if r.Source == "" {
+	switch {
+	case r.Source == "":
 		return errors.New("repository source is required. Name the repository with a text label")
+	case !filepath.IsAbs(r.Repository):
+		return errors.New("repository path must be absolute. Name a local Git repository")
+	case !validCommitID.MatchString(r.Base) || !validCommitID.MatchString(r.Reference):
+		return errors.New("repository base and reference must be full commit IDs. Use the output of git rev-parse")
+	case r.Prompt == "":
+		return errors.New("repository prompt is required. Describe the task")
+	case !validImageRef.MatchString(r.Image):
+		return errors.New("repository image must be a local image as name@sha256:<digest> or sha256:<id>. A tag alone can move, so add the digest")
+	case check != "build" && r.BuildCommand != nil:
+		return errors.New("repository build_command is only used by build cases. Remove it")
+	case r.TimeoutSecs == nil || *r.TimeoutSecs <= 0 || *r.TimeoutSecs > maxTimeoutSecs:
+		return fmt.Errorf("repository timeout_seconds must be from 1 to %d. Set it to a value in this range", maxTimeoutSecs)
+	case len(r.EditPaths) == 0:
+		return errors.New("repository edit_paths must name at least one file. Name the files the reply may change")
+	case check == "function" && len(r.EditPaths) != 1:
+		return errors.New("function cases have exactly one file in edit_paths. Use check patch for several files")
+	case len(r.CheckPaths) == 0:
+		return errors.New("repository check_paths must name at least one file. Name the files that judge the result")
 	}
-	if !filepath.IsAbs(r.Repository) {
-		return errors.New("repository repository must be an absolute path to a local Git repository")
-	}
-	if !commitIDPattern.MatchString(r.Base) {
-		return errors.New("repository base must be a full commit id in that repository")
-	}
-	if !commitIDPattern.MatchString(r.Reference) {
-		return errors.New("repository reference must be a full commit id in that repository")
-	}
-	if r.Base == r.Reference {
-		return errors.New("repository base and reference must differ")
-	}
-	if r.Prompt == "" {
-		return errors.New("repository prompt is required")
-	}
-	if !validImageRef(r.Image) {
-		return errors.New("repository image must be a local image as name@sha256:<digest> or sha256:<id>; a tag alone is refused")
-	}
-	if err := validArgv(r.Command, "command"); err != nil {
+	if err := validWords("command", r.Command); err != nil {
 		return err
 	}
 	if check == "build" {
-		if err := validArgv(r.BuildCommand, "build_command"); err != nil {
+		if err := validWords("build_command", r.BuildCommand); err != nil {
 			return err
 		}
-	} else if len(r.BuildCommand) != 0 {
-		return errors.New("repository build_command is only used by build cases. Remove it")
 	}
-	if r.TimeoutSecs == nil || *r.TimeoutSecs <= 0 || *r.TimeoutSecs > maxTimeoutSecs {
-		return fmt.Errorf("repository timeout_seconds must be a positive integer no larger than %d seconds. Reduce timeout_seconds", maxTimeoutSecs)
+	return r.validatePaths()
+}
+
+func validWords(name string, words []string) error {
+	if len(words) == 0 || words[0] == "" {
+		return fmt.Errorf("repository %s must be a list that begins with a program. Give the program and its arguments", name)
 	}
-	if len(r.EditPaths) == 0 {
-		return errors.New("repository edit_paths must name at least one file")
+	for _, word := range words {
+		if strings.ContainsRune(word, 0) {
+			return fmt.Errorf("repository %s holds a NUL character. Remove it", name)
+		}
 	}
-	if check == "function" && len(r.EditPaths) != 1 {
-		return errors.New("function cases have exactly one edit_path")
-	}
-	if len(r.CheckPaths) == 0 {
-		return errors.New("repository check_paths must name at least one file")
-	}
+	return nil
+}
+
+func (r *RepositoryCase) validatePaths() error {
+	var all []string
 	for _, group := range []struct {
 		name  string
 		paths []string
 	}{{"context_paths", r.ContextPaths}, {"edit_paths", r.EditPaths}, {"check_paths", r.CheckPaths}} {
-		for _, p := range group.paths {
-			if err := validRepoPath(p); err != nil {
-				return errors.New("repository " + group.name + ": " + err.Error())
+		for i, p := range group.paths {
+			if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || strings.ContainsFunc(p, unicode.IsControl) {
+				return fmt.Errorf("repository %s holds %q. Use relative paths of single files without . or .. parts", group.name, p)
+			}
+			if slices.Contains(group.paths[:i], p) {
+				return fmt.Errorf("repository %s repeats %q. Name each file once", group.name, p)
 			}
 		}
+		all = append(all, group.paths...)
 	}
-	// Only check_paths must be disjoint: a context file may be the
-	// same file as an edit target, but a check file may never be
-	// sent as context or edited.
-	seen := map[string]bool{}
 	for _, p := range r.CheckPaths {
-		if seen[p] {
-			return fmt.Errorf("repository check_paths repeats %s. Name each check file once", p)
-		}
-		seen[p] = true
-	}
-	for _, group := range []struct {
-		name  string
-		paths []string
-	}{{"context_paths", r.ContextPaths}, {"edit_paths", r.EditPaths}} {
-		for _, p := range group.paths {
-			if seen[p] {
-				return fmt.Errorf("repository path %s is in check_paths and %s. Check files are taken from the reference only", p, group.name)
-			}
+		if slices.Contains(r.EditPaths, p) || slices.Contains(r.ContextPaths, p) {
+			return fmt.Errorf("repository check_paths and another list both hold %q. A file that judges the result is neither sent nor edited: remove it from one list", p)
 		}
 	}
-	all := append(append(append([]string{}, r.ContextPaths...), r.EditPaths...), r.CheckPaths...)
-	for i := 0; i < len(all); i++ {
-		for j := 0; j < len(all); j++ {
-			if i != j && pathIsParent(all[i], all[j]) {
-				return fmt.Errorf("repository path %s is a parent directory of %s. Name single files", all[i], all[j])
+	for _, parent := range all {
+		for _, p := range all {
+			if strings.HasPrefix(p, parent+"/") {
+				return fmt.Errorf("repository path %q is a parent directory of %q. Name single files", parent, p)
 			}
 		}
 	}
 	return nil
 }
 
-func validRepoPath(p string) error {
-	if p == "" || path.IsAbs(p) || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
-		return fmt.Errorf("path %q must be relative and have no .. part", p)
-	}
-	if strings.Contains(p, "//") || strings.HasSuffix(p, "/") {
-		return fmt.Errorf("path %q must name a single file", p)
-	}
-	return nil
-}
-
-func pathIsParent(parent, child string) bool {
-	return strings.HasPrefix(child, parent+"/")
-}
-
-func validArgv(argv []string, name string) error {
-	if len(argv) == 0 {
-		return errors.New("repository " + name + " must be a non-empty list of arguments")
-	}
-	for _, arg := range argv {
-		if arg == "" {
-			return errors.New("repository " + name + " must not contain empty arguments")
-		}
-	}
-	return nil
-}
-
-func validImageRef(image string) bool {
-	if image == "" || strings.ContainsAny(image, " \t\n\r") {
-		return false
-	}
-	if strings.HasPrefix(image, "sha256:") {
-		return len(image) == len("sha256:")+64 && isHex(image[len("sha256:"):])
-	}
-	at := strings.LastIndex(image, "@")
-	if at <= 0 || !strings.HasPrefix(image[at+1:], "sha256:") || len(image[at+1:]) != len("sha256:")+64 || !isHex(image[at+1+len("sha256:"):]) {
-		return false
-	}
-	// A name with a tag as well as a digest is still identified by the
-	// digest, so accept it; a bare tag has no @ and was refused above.
-	return true
-}
-
-func isHex(s string) bool {
-	for _, c := range s {
-		if c < '0' || '9' < c && (c < 'a' || 'f' < c) {
-			return false
-		}
-	}
-	return len(s) > 0
-}
-
-// git runs one git command in the repository with a fixed environment,
-// so no filter, hook, replacement ref or credential helper can run
-// while dot reads objects. It never fetches.
-func git(ctx context.Context, repo, gitDir string, args ...string) ([]byte, error) {
+// gitCommand reads a repository. It sees no user or system configuration, runs
+// no hook or filter, ignores replacement refs and never fetches. Git before 2.45
+// does not know GIT_NO_LAZY_FETCH, but it may use no protocol either.
+func gitCommand(ctx context.Context, repo string, args ...string) *osexec.Cmd {
 	cmd := osexec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repo
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = []string{
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_NO_LAZY_FETCH=1",
-		"GIT_PROMISOR=0",
+		"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=",
+		"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0",
 		"GIT_CEILING_DIRECTORIES=" + filepath.Dir(repo),
-		"GIT_PAGER=cat",
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.Getenv("HOME"),
 	}
-	if gitDir != "" {
-		cmd.Env = append(cmd.Env, "GIT_DIR="+gitDir)
-	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	return cmd
 }
 
-func repoGitDir(repo string) (string, error) {
-	out, err := git(context.Background(), repo, "", "rev-parse", "--absolute-git-dir")
+// treeFile is one entry of a commit.
+type treeFile struct {
+	path, mode, object string
+	size               int64
+}
+
+func (f treeFile) regular() bool { return f.mode == "100644" || f.mode == "100755" }
+
+// repoTree is what a commit holds, without content.
+type repoTree struct {
+	field string // base or reference
+	files map[string]treeFile
+	dirs  map[string]bool
+}
+
+// openRepository returns the resolved path of a repository.
+func openRepository(ctx context.Context, repo string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(repo)
+	if err == nil {
+		err = gitCommand(ctx, resolved, "rev-parse", "--git-dir").Run()
+	}
 	if err != nil {
-		return "", errors.New("repository is not a local Git repository. Check the path")
+		return "", errors.New("the repository cannot be read. Check that its path is a Git repository that belongs to you")
 	}
-	return strings.TrimSpace(string(out)), nil
+	return resolved, nil
 }
 
-// checkRepository verifies that a repository case's commits exist and
-// every named path is a regular file in the commit that needs it. It
-// reports only the field, the path or the commit, never the repository
-// path itself.
-func checkRepository(ctx context.Context, rc *RepositoryCase, gitDir string) error {
-	for _, commit := range []struct{ name, id string }{{"base", rc.Base}, {"reference", rc.Reference}} {
-		out, err := git(ctx, rc.Repository, gitDir, "cat-file", "-t", commit.id)
-		if err != nil || strings.TrimSpace(string(out)) != "commit" {
-			return errors.New("repository " + commit.name + " " + commit.id + " is not a commit in the repository")
+func readTree(ctx context.Context, repo, field, commit string) (repoTree, error) {
+	tree := repoTree{field: field, files: map[string]treeFile{}, dirs: map[string]bool{}}
+	kind, err := gitCommand(ctx, repo, "cat-file", "-t", commit).Output()
+	if err != nil || strings.TrimSpace(string(kind)) != "commit" {
+		return tree, fmt.Errorf("%s %s is not a commit in the repository. Fetch it with git, or correct the ID", field, commit)
+	}
+	missing := fmt.Errorf("the repository does not hold all files of %s %s, and dot fetches nothing. Fetch them with git and retry", field, commit)
+	out, err := gitCommand(ctx, repo, "ls-tree", "-r", "-l", "-z", "--full-tree", commit).Output()
+	if err != nil {
+		return tree, missing
+	}
+	for record := range bytes.SplitSeq(out, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		meta, name, _ := strings.Cut(string(record), "\t")
+		words := strings.Fields(meta)
+		if len(words) != 4 || name == "" {
+			return tree, missing
+		}
+		file := treeFile{path: name, mode: words[0], object: words[2]}
+		if words[1] == "blob" {
+			if file.size, err = strconv.ParseInt(words[3], 10, 64); err != nil {
+				return tree, missing
+			}
+		}
+		tree.files[name] = file
+		for dir := path.Dir(name); dir != "." && !tree.dirs[dir]; dir = path.Dir(dir) {
+			tree.dirs[dir] = true
 		}
 	}
-	trees, err := repoTrees(ctx, rc, gitDir)
+	return tree, nil
+}
+
+// check refuses a path that is not a regular file in a real directory. A file
+// that is not needed may be absent.
+func (t repoTree) check(p string, needed bool) error {
+	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
+		if _, ok := t.files[dir]; ok {
+			return fmt.Errorf("path %q lies below %q, which is a link, a submodule or a file in %s. Name a file in a real directory", p, dir, t.field)
+		}
+	}
+	file, ok := t.files[p]
+	switch {
+	case t.dirs[p]:
+		return fmt.Errorf("path %q is a directory in %s. Name single files", p, t.field)
+	case !ok && needed:
+		return fmt.Errorf("path %q is missing in %s. Correct the path or the commit", p, t.field)
+	case ok && !file.regular():
+		return fmt.Errorf("path %q is a link or a submodule in %s. Name a regular file", p, t.field)
+	}
+	return nil
+}
+
+// repository is a case whose commits and paths were checked.
+type repository struct {
+	path          string
+	base          repoTree
+	context       []treeFile // from base
+	edits, checks []treeFile // from reference
+	// restoreSize is the size of the archive that writes the check files of a
+	// build case again. Other cases have none.
+	restoreSize int64
+}
+
+// readRepository checks the commits and the paths of a case, and that the files
+// fit in work bytes. It reads no content.
+func readRepository(ctx context.Context, tc TrialCase, work int64) (repository, error) {
+	rc := tc.Repository
+	var repo repository
+	var err error
+	if repo.path, err = openRepository(ctx, rc.Repository); err != nil {
+		return repo, err
+	}
+	if repo.base, err = readTree(ctx, repo.path, "base", rc.Base); err != nil {
+		return repo, err
+	}
+	reference, err := readTree(ctx, repo.path, "reference", rc.Reference)
+	if err != nil {
+		return repo, err
+	}
+	for _, p := range rc.ContextPaths {
+		if err := repo.base.check(p, true); err != nil {
+			return repo, err
+		}
+		if err := reference.check(p, false); err != nil {
+			return repo, err
+		}
+		repo.context = append(repo.context, repo.base.files[p])
+	}
+	for _, group := range []struct {
+		paths []string
+		into  *[]treeFile
+	}{{rc.EditPaths, &repo.edits}, {rc.CheckPaths, &repo.checks}} {
+		for _, p := range group.paths {
+			if err := repo.base.check(p, false); err != nil {
+				return repo, err
+			}
+			if err := reference.check(p, true); err != nil {
+				return repo, err
+			}
+			*group.into = append(*group.into, reference.files[p])
+		}
+	}
+	if tc.Check == "build" {
+		if repo.restoreSize, err = archiveSize(repo.checks); err != nil {
+			return repo, err
+		}
+	}
+	for _, tree := range []struct {
+		name  string
+		files []treeFile
+		more  int64
+	}{
+		{"base", slices.Collect(maps.Values(repo.base.files)), 0},
+		{"the before control", repo.files(false), pages(repo.restoreSize)},
+		{"the reference control", repo.files(true), pages(repo.restoreSize)},
+	} {
+		used := tree.more
+		for _, f := range tree.files {
+			used += pages(f.size)
+		}
+		if used > work {
+			return repo, fmt.Errorf("the files of %s need %d bytes, more than sandbox.work_bytes (%d). Raise work_bytes, and memory_bytes above it", tree.name, used, work)
+		}
+	}
+	return repo, nil
+}
+
+// pages is what a file takes in the in-memory directory.
+func pages(size int64) int64 { return (size + 4095) / 4096 * 4096 }
+
+// files lists the tree of a control by path: base with the check files of
+// reference, and when solved its edited files too.
+func (r repository) files(solved bool) []treeFile {
+	files := maps.Clone(r.base.files)
+	for _, f := range r.checks {
+		files[f.path] = f
+	}
+	if solved {
+		for _, f := range r.edits {
+			files[f.path] = f
+		}
+	}
+	return slices.SortedFunc(maps.Values(files), func(a, b treeFile) int { return strings.Compare(a.path, b.path) })
+}
+
+// blobs copies objects out of a repository, with one process for all of them.
+type blobs struct {
+	cmd *osexec.Cmd
+	in  io.WriteCloser
+	out *bufio.Reader
+}
+
+func openBlobs(ctx context.Context, repo string) (*blobs, error) {
+	b := &blobs{cmd: gitCommand(ctx, repo, "cat-file", "--batch")}
+	in, err := b.cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := b.cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	b.in, b.out = in, bufio.NewReader(out)
+	return b, b.cmd.Start()
+}
+
+var errBlob = errors.New("the repository does not hold a file of the commit. Fetch it with git and retry")
+
+func (b *blobs) copy(w io.Writer, f treeFile) error {
+	if _, err := io.WriteString(b.in, f.object+"\n"); err != nil {
+		return err
+	}
+	head, err := b.out.ReadString('\n')
 	if err != nil {
 		return err
 	}
-	baseTree, refTree := trees[rc.Base], trees[rc.Reference]
-	for _, p := range rc.ContextPaths {
-		if err := checkFilePath(baseTree, p, "base"); err != nil {
-			return err
-		}
+	if head != fmt.Sprintf("%s blob %d\n", f.object, f.size) {
+		return errBlob
 	}
-	for _, p := range rc.EditPaths {
-		// An edit may create a file, so absence in base is allowed,
-		// but a link, submodule or non-file leaf is refused. The
-		// file must exist in reference, where the control reads it.
-		if err := checkFilePath(baseTree, p, "base"); err != nil && !isMissing(err) {
-			return err
-		}
-		if err := checkFilePath(refTree, p, "reference"); err != nil {
-			return err
-		}
+	if _, err := io.CopyN(w, b.out, f.size); err != nil {
+		return err
 	}
-	for _, p := range rc.CheckPaths {
-		// A check file may be new in reference, but in base it must
-		// not be a link, submodule or non-file.
-		if err := checkFilePath(baseTree, p, "base"); err != nil && !isMissing(err) {
+	_, err = b.out.Discard(1)
+	return err
+}
+
+func (b *blobs) close() {
+	_ = b.in.Close()
+	_, _ = io.Copy(io.Discard, b.out)
+	_ = b.cmd.Wait()
+}
+
+// maxLink bounds the target of a symbolic link, which is held in memory.
+const maxLink = 4096
+
+// writeFiles adds files as Git stores them. A submodule is an empty directory.
+func writeFiles(tw *tar.Writer, prefix string, files []treeFile, content func(io.Writer, treeFile) error) error {
+	for _, f := range files {
+		// Every tar reads long names in this format, busybox included.
+		head := tar.Header{Typeflag: tar.TypeReg, Name: prefix + f.path, Mode: 0o644, Size: f.size, Format: tar.FormatGNU}
+		switch f.mode {
+		case "100644":
+		case "100755":
+			head.Mode = 0o755
+		case "120000":
+			if f.size > maxLink {
+				return errBlob
+			}
+			var target bytes.Buffer
+			if err := content(&target, f); err != nil {
+				return err
+			}
+			head.Typeflag, head.Size, head.Linkname = tar.TypeSymlink, 0, target.String()
+		case "160000":
+			head.Typeflag, head.Name, head.Mode = tar.TypeDir, head.Name+"/", 0o755
+		default:
+			return errBlob
+		}
+		if err := tw.WriteHeader(&head); err != nil {
 			return err
 		}
-		if err := checkFilePath(refTree, p, "reference"); err != nil {
-			return err
+		if head.Typeflag == tar.TypeReg {
+			if err := content(tw, f); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func checkFilePath(tree map[string]string, p, commit string) error {
-	mode, ok := tree[p]
-	if !ok {
-		return &repoPathError{path: p, kind: "missing"}
-	}
-	if mode == "120000" {
-		return &repoPathError{path: p, kind: "link"}
-	}
-	if mode == "160000" {
-		return &repoPathError{path: p, kind: "submodule"}
-	}
-	if mode != "100644" && mode != "100755" {
-		return &repoPathError{path: p, kind: "not-file"}
-	}
-	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		if m, ok := tree[dir]; ok && (m == "120000" || m == "160000") {
-			return &repoPathError{path: p, kind: "below"}
-		}
-	}
-	return nil
+// archiveSize is the size of the archive that writeFiles makes of regular files.
+func archiveSize(files []treeFile) (int64, error) {
+	var size countWriter
+	tw := tar.NewWriter(&size)
+	err := writeFiles(tw, "", files, func(w io.Writer, f treeFile) error {
+		_, err := io.CopyN(w, zeros{}, f.size)
+		return err
+	})
+	return int64(size), errors.Join(err, tw.Close())
 }
 
-type repoPathError struct{ path, kind string }
+type countWriter int64
 
-func (e *repoPathError) Error() string {
-	switch e.kind {
-	case "missing":
-		return fmt.Sprintf("repository path %s is missing in the commit that needs it", e.path)
-	case "link":
-		return fmt.Sprintf("repository path %s is a symbolic link in the commit", e.path)
-	case "submodule":
-		return fmt.Sprintf("repository path %s is a submodule in the commit", e.path)
-	case "below":
-		return fmt.Sprintf("repository path %s lies below a symbolic link or submodule in the commit", e.path)
-	default:
-		return fmt.Sprintf("repository path %s is not a regular file in the commit", e.path)
-	}
+func (c *countWriter) Write(p []byte) (int, error) {
+	*c += countWriter(len(p))
+	return len(p), nil
 }
 
-func isMissing(err error) bool {
-	var pe *repoPathError
-	return errors.As(err, &pe) && pe.kind == "missing"
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
-// repoTrees reads every tree entry of the two commits as a path to
-// mode map, from Git objects only.
-func repoTrees(ctx context.Context, rc *RepositoryCase, gitDir string) (map[string]map[string]string, error) {
-	out := make(map[string]map[string]string, 2)
-	for _, commit := range []string{rc.Base, rc.Reference} {
-		raw, err := git(ctx, rc.Repository, gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read the tree of repository commit %s", commit)
-		}
-		tree := map[string]string{}
-		for _, rec := range bytes.Split(raw, []byte{0}) {
-			if len(rec) == 0 {
-				continue
-			}
-			meta, p, ok := strings.Cut(string(rec), "\t")
-			if !ok {
-				continue
-			}
-			mode, _, _ := strings.Cut(meta, " ")
-			tree[p] = mode
-		}
-		out[commit] = tree
-	}
-	return out, nil
-}
-
-// treeBytes reads the full content of one commit's files as a path to
-// content map, with modes, from Git objects only. Gitlinks are kept
-// as empty entries without reading the submodule commit, and
-// symlinks keep their stored target. limit, when positive, refuses
-// the tree once its regular files exceed it, before reading more
-// blobs than the limit allows.
-func treeBytes(ctx context.Context, rc *RepositoryCase, gitDir, commit string, limit int64) (map[string]treeEntry, error) {
-	raw, err := git(ctx, rc.Repository, gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
+// writeArchive streams the input of a control: the files below tree/, the
+// directories for HOME and TMPDIR and, for a build, an archive with the check
+// files. No file is held in memory, so only work_bytes limits the size.
+func (r repository) writeArchive(ctx context.Context, w io.Writer, solved bool) error {
+	content, err := openBlobs(ctx, r.path)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the tree of repository commit %s", commit)
+		return err
 	}
-	out := map[string]treeEntry{}
-	var total int64
-	for _, rec := range bytes.Split(raw, []byte{0}) {
-		if len(rec) == 0 {
-			continue
-		}
-		meta, p, ok := strings.Cut(string(rec), "\t")
-		if !ok {
-			continue
-		}
-		parts := strings.Fields(meta)
-		if len(parts) != 3 {
-			continue
-		}
-		if parts[0] == "160000" {
-			out[p] = treeEntry{mode: parts[0]}
-			continue
-		}
-		data, err := git(ctx, rc.Repository, gitDir, "cat-file", "-p", parts[2])
-		if err != nil {
-			return nil, fmt.Errorf("cannot read repository commit %s", commit)
-		}
-		if parts[0] == "100644" || parts[0] == "100755" {
-			total += int64(len(data))
-			if limit > 0 && total > limit {
-				return nil, fmt.Errorf("repository commit %s holds more than %d bytes of files", commit, limit)
-			}
-		}
-		out[p] = treeEntry{mode: parts[0], data: data}
-	}
-	return out, nil
-}
-
-type treeEntry struct {
-	mode string
-	data []byte
-}
-
-// commitTreeSize returns the total size of a commit's regular files.
-// When limit is positive it refuses as soon as the running total
-// exceeds it, without buffering the whole tree first.
-func commitTreeSize(ctx context.Context, rc *RepositoryCase, gitDir, commit string, limit int64) (int64, error) {
-	raw, err := git(ctx, rc.Repository, gitDir, "ls-tree", "-r", "-z", "--full-tree", commit)
-	if err != nil {
-		return 0, fmt.Errorf("cannot read the tree of repository commit %s", commit)
-	}
-	var total int64
-	for _, rec := range bytes.Split(raw, []byte{0}) {
-		if len(rec) == 0 {
-			continue
-		}
-		meta, p, ok := strings.Cut(string(rec), "\t")
-		if !ok {
-			continue
-		}
-		parts := strings.Fields(meta)
-		if len(parts) != 3 || (parts[0] != "100644" && parts[0] != "100755") {
-			continue
-		}
-		data, err := git(ctx, rc.Repository, gitDir, "cat-file", "-p", parts[2])
-		if err != nil {
-			return 0, fmt.Errorf("cannot read repository commit %s", commit)
-		}
-		total += int64(len(data))
-		if limit > 0 && total > limit {
-			return 0, fmt.Errorf("repository commit %s holds more than %d bytes of files", commit, limit)
-		}
-		_ = p
-	}
-	return total, nil
-}
-
-// buildArchive writes a tar of a commit's files as Git stores them,
-// with overrides applied: files from another commit replace the base
-// entries. Links and submodules become empty directories; nothing
-// else in the tree is touched. No .git, no hook or filter runs.
-func buildArchive(ctx context.Context, rc *RepositoryCase, gitDir, base string, overrides map[string]treeEntry, workLimit int64) ([]byte, error) {
-	tree, err := treeBytes(ctx, rc, gitDir, base, workLimit)
-	if err != nil {
-		return nil, err
-	}
-	for p, e := range overrides {
-		tree[p] = e
-	}
-	paths := make([]string, 0, len(tree))
-	for p := range tree {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	for _, p := range paths {
-		e := tree[p]
-		if e.mode == "160000" {
-			// A submodule is an empty directory, never a link.
-			if err := tw.WriteHeader(&tar.Header{Name: p + "/", Typeflag: tar.TypeDir, Mode: 0755, ModTime: epochTime}); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if e.mode == "120000" {
-			// A symlink is preserved as Git stores it; the tar
-			// writer carries the stored target in Linkname.
-			if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeSymlink, Linkname: string(e.data), Mode: 0777, ModTime: epochTime}); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if e.mode != "100644" && e.mode != "100755" {
-			continue
-		}
-		mode := int64(0644)
-		if e.mode == "100755" {
-			mode = 0755
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeReg, Mode: mode, Size: int64(len(e.data)), ModTime: epochTime}); err != nil {
-			return nil, err
-		}
-		if _, err := tw.Write(e.data); err != nil {
-			return nil, err
-		}
-		if buf.Len() > maxArchiveBytes {
-			return nil, errors.New("repository archive exceeds the size limit")
+	defer content.close()
+	tw := tar.NewWriter(w)
+	for _, dir := range []string{"home/", "tmp/", "tree/"} {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0o755, Format: tar.FormatGNU}); err != nil {
+			return err
 		}
 	}
-	if err := tw.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-var epochTime = time.Unix(0, 0).UTC()
-
-// writeEntriesArchive writes a tar of the given entries, sorted by
-// path, as Git stores them. It is the restore archive of a build
-// control: only the check files, from the reference commit.
-func writeEntriesArchive(entries map[string]treeEntry) ([]byte, error) {
-	paths := make([]string, 0, len(entries))
-	for p := range entries {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	for _, p := range paths {
-		e := entries[p]
-		if e.mode == "160000" {
-			if err := tw.WriteHeader(&tar.Header{Name: p + "/", Typeflag: tar.TypeDir, Mode: 0755, ModTime: epochTime}); err != nil {
-				return nil, err
-			}
-			continue
+	if r.restoreSize > 0 {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "restore.tar", Mode: 0o600, Size: r.restoreSize, Format: tar.FormatGNU}); err != nil {
+			return err
 		}
-		if e.mode == "120000" {
-			if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeSymlink, Linkname: string(e.data), Mode: 0777, ModTime: epochTime}); err != nil {
-				return nil, err
-			}
-			continue
+		inner := tar.NewWriter(tw)
+		if err := writeFiles(inner, "", r.checks, content.copy); err != nil {
+			return err
 		}
-		if e.mode != "100644" && e.mode != "100755" {
-			continue
-		}
-		mode := int64(0644)
-		if e.mode == "100755" {
-			mode = 0755
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeReg, Mode: mode, Size: int64(len(e.data)), ModTime: epochTime}); err != nil {
-			return nil, err
-		}
-		if _, err := tw.Write(e.data); err != nil {
-			return nil, err
+		if err := inner.Close(); err != nil {
+			return err
 		}
 	}
-	if err := tw.Close(); err != nil {
-		return nil, err
+	if err := writeFiles(tw, "tree/", r.files(solved), content.copy); err != nil {
+		return err
 	}
-	return buf.Bytes(), nil
-}
-
-// fileAt reads one file from a commit.
-func fileAt(ctx context.Context, rc *RepositoryCase, gitDir, commit, p string) (treeEntry, error) {
-	raw, err := git(ctx, rc.Repository, gitDir, "ls-tree", "-z", "--full-tree", commit, "--", p)
-	if err != nil {
-		return treeEntry{}, fmt.Errorf("cannot read repository path %s in commit %s", p, commit)
-	}
-	meta, _, ok := strings.Cut(strings.TrimRight(string(raw), "\x00"), "\t")
-	if !ok {
-		return treeEntry{}, fmt.Errorf("repository path %s is missing in commit %s", p, commit)
-	}
-	parts := strings.Fields(meta)
-	if len(parts) != 3 {
-		return treeEntry{}, fmt.Errorf("cannot read repository path %s in commit %s", p, commit)
-	}
-	data, err := git(ctx, rc.Repository, gitDir, "cat-file", "-p", parts[2])
-	if err != nil {
-		return treeEntry{}, fmt.Errorf("cannot read repository path %s in commit %s", p, commit)
-	}
-	return treeEntry{mode: parts[0], data: data}, nil
-}
-
-// planRepositoryChecks runs the plan-time repository checks: commits
-// exist, every named path is a regular file where needed, and the
-// base files fit in the sandbox work limit. It returns the per-case
-// context file sizes for the plan output.
-func planRepositoryChecks(ctx context.Context, trial Trial) ([]PlanRepositoryInfo, error) {
-	infos := []PlanRepositoryInfo{}
-	for _, c := range trial.Cases {
-		if c.Kind != "repository" {
-			continue
-		}
-		rc := c.Repository
-		gitDir, err := repoGitDir(rc.Repository)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkRepository(ctx, rc, gitDir); err != nil {
-			return nil, fmt.Errorf("case %s: %w", c.ID, err)
-		}
-		var limit int64
-		if trial.Sandbox != nil {
-			limit = *trial.Sandbox.WorkBytes
-		}
-		if _, err := commitTreeSize(ctx, rc, gitDir, rc.Base, limit); err != nil {
-			return nil, fmt.Errorf("case %s: %w", c.ID, err)
-		}
-		info := PlanRepositoryInfo{ID: c.ID, Source: rc.Source, Base: rc.Base, Reference: rc.Reference, Image: rc.Image, Command: rc.Command, BuildCommand: rc.BuildCommand}
-		for _, p := range rc.ContextPaths {
-			e, err := fileAt(ctx, rc, gitDir, rc.Base, p)
-			if err != nil {
-				return nil, fmt.Errorf("case %s: %w", c.ID, err)
-			}
-			info.Context = append(info.Context, PlanContextFile{Path: p, Size: int64(len(e.data))})
-		}
-		infos = append(infos, info)
-	}
-	return infos, nil
+	return tw.Close()
 }

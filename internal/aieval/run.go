@@ -187,10 +187,8 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 		return err
 	}
 	if hasRepositoryCases(plan.Trial) {
-		// 4a sends no model request for repository cases: controls
-		// gate the cases, and the send path for them lands in 4b.
-		// Refuse before the key is read or a journal is written.
-		return errors.New("run --send does not send repository cases yet. Run dot ai eval run --controls first; sending repository cases lands with part 4b")
+		// Before the key is read or a journal is written.
+		return errors.New("this dot does not send repository cases yet. Check them with dot ai eval run PLAN-FILE --controls, or remove them from the trial to send its other cases")
 	}
 	key := ""
 	if plan.KeyEnv != "" {
@@ -250,33 +248,34 @@ func Preview(plan Plan, opts RunOptions) error {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(PlanSummary{
-			Schema:      "dot.ai.eval.preview/v1",
-			ID:          plan.Trial.ID,
-			Route:       plan.Route,
-			Gateway:     plan.Gateway,
-			URL:         plan.URL,
-			Model:       plan.Trial.Model,
-			Harness:     plan.Harness,
-			Requests:    plan.Requests,
-			TokenBudget: plan.TokenBudget,
-			Checksum:    plan.Checksum,
-			KeyEnv:      plan.KeyEnv,
-			KeySet:      plan.KeyEnv != "" && os.Getenv(plan.KeyEnv) != "",
+			Schema:       "dot.ai.eval.preview/v1",
+			ID:           plan.Trial.ID,
+			Route:        plan.Route,
+			Gateway:      plan.Gateway,
+			URL:          plan.URL,
+			Model:        plan.Trial.Model,
+			Harness:      plan.Harness,
+			Requests:     plan.Requests,
+			TokenBudget:  plan.TokenBudget,
+			Checksum:     plan.Checksum,
+			KeyEnv:       plan.KeyEnv,
+			KeySet:       plan.KeyEnv != "" && os.Getenv(plan.KeyEnv) != "",
+			Repositories: plan.Repositories,
 		})
 	}
 	if _, err := fmt.Fprintf(w, "dry run: %d requests, %d output tokens maximum, url %s, model %s\n",
 		plan.Requests, plan.TokenBudget, opts.show(plan.URL), opts.show(plan.Trial.Model)); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan."); err != nil {
-		return err
-	}
 	if hasRepositoryCases(plan.Trial) {
-		if _, err := fmt.Fprintln(w, "repository cases: run --controls first to check the controls in disposable containers."); err != nil {
+		if err := PrintRepositories(w, plan, opts.show); err != nil {
 			return err
 		}
+		_, err := fmt.Fprintln(w, "no requests sent and no container started. Add --controls to check the repository cases. This dot does not send them yet.")
+		return err
 	}
-	return nil
+	_, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan.")
+	return err
 }
 
 // redact replaces the key in reply text that dot keeps or prints.

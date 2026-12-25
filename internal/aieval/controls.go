@@ -9,372 +9,314 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
-// controlResult is one control's outcome. OutputTail is only ever
-// shown in the controls report; it is never stored or exported.
+// ControlsSchema names the JSON report of run --controls.
+const ControlsSchema = "dot.ai.eval.controls/v1"
+
+// controlResult is one entry of the report. The report is the only place that
+// shows the output of a control.
 type controlResult struct {
-	CaseID     string `json:"case_id"`
+	Case       string `json:"case"`
 	Control    string `json:"control"`
-	OK         bool   `json:"ok"`
-	Failure    string `json:"failure,omitempty"`
+	Result     string `json:"result"`
 	OutputTail string `json:"output_tail,omitempty"`
 }
 
-// printControlReport renders one line per control, plus the end of
-// a failing control's output in the report only.
-func printControlReport(w io.Writer, asJSON bool, results []controlResult) error {
-	if asJSON {
-		type entry struct {
-			CaseID     string `json:"case_id"`
-			Control    string `json:"control"`
-			Result     string `json:"result"`
-			Failure    string `json:"failure,omitempty"`
-			OutputTail string `json:"output_tail,omitempty"`
-		}
-		entries := make([]entry, 0, len(results))
-		for _, r := range results {
-			result := "fail"
-			if r.OK {
-				result = "pass"
-			}
-			entries = append(entries, entry{CaseID: r.CaseID, Control: r.Control, Result: result, Failure: r.Failure, OutputTail: r.OutputTail})
-		}
-		return json.NewEncoder(w).Encode(map[string]any{
-			"schema": "dot.ai.eval.controls/v1", "controls": entries,
-		})
+// controlAsRequired is the result of a control that behaves as it must.
+const controlAsRequired = "as-required"
+
+// judgeControl compares how a container ended with what the control requires.
+// The commands of before must run and fail. Whatever kept them from running, or
+// from ending by themselves, is not such a failure.
+func judgeControl(control string, ended outcome) string {
+	switch {
+	case control == "reference" && ended == outcomePassed,
+		control == "before" && (ended == outcomeFailed || ended == outcomeBuild):
+		return controlAsRequired
+	case ended == outcomePassed:
+		return "before-passed"
 	}
-	for _, r := range results {
-		result := "fail"
-		if r.OK {
-			result = "pass"
-		}
-		if _, err := fmt.Fprintf(w, "%s %s %s\n", r.CaseID, r.Control, result); err != nil {
-			return err
-		}
-		if !r.OK && r.OutputTail != "" {
-			if _, err := fmt.Fprintln(w, r.OutputTail); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return string(ended)
 }
 
-// runControls runs the before and reference controls of every
-// repository case in fresh containers, and reports every result.
-// A control that does not behave as required makes the run fail.
-func runControls(ctx context.Context, runner containerRunner, plan Plan) []controlResult {
+// controlHint is the next step after a control with that result.
+func controlHint(result string) string {
+	switch outcome(result) {
+	case "before-passed":
+		return "Choose check_paths or a command that fail without the solution"
+	case outcomeFailed, outcomeBuild:
+		return "Correct the commands, check_paths or the reference commit"
+	case outcomeRestore:
+		return "Correct build_command: it left something at check_paths that cannot be replaced"
+	case outcomeNotStarted:
+		return "Check that the image has the program that the command names"
+	case outcomeTimeout:
+		return "Raise timeout_seconds or use a shorter check"
+	case outcomeMemory:
+		return "Raise sandbox.memory_bytes"
+	}
+	return "Check that the runtime works and that the image has sh, tar, rm and git"
+}
+
+// runControls runs both controls of every repository case. An error means that
+// ctx has ended or that a container is left.
+func runControls(ctx context.Context, runner containerRunner, plan Plan, repos []repository) ([]controlResult, error) {
 	var results []controlResult
+	next := 0
 	for _, tc := range plan.Trial.Cases {
 		if tc.Kind != "repository" {
 			continue
 		}
-		results = append(results, runControl(ctx, runner, plan, tc, "before"))
-		results = append(results, runControl(ctx, runner, plan, tc, "reference"))
-	}
-	return results
-}
-
-// runControl runs one control in one container. before takes base
-// with check_paths from reference and must fail; reference adds
-// edit_paths from reference and must pass. A time limit, memory
-// kill, a command that cannot start or a runtime failure is not a
-// failing before control.
-func runControl(ctx context.Context, runner containerRunner, plan Plan, tc TrialCase, control string) controlResult {
-	result := controlResult{CaseID: tc.ID, Control: control}
-	rc := tc.Repository
-	gitDir, err := repoGitDir(rc.Repository)
-	if err != nil {
-		return controlFailed(result, "sandbox", "")
-	}
-	overrides := map[string]treeEntry{}
-	for _, p := range rc.CheckPaths {
-		e, err := fileAt(ctx, rc, gitDir, rc.Reference, p)
-		if err != nil {
-			return controlFailed(result, "sandbox", "")
-		}
-		overrides[p] = e
-	}
-	if control == "reference" {
-		for _, p := range rc.EditPaths {
-			e, err := fileAt(ctx, rc, gitDir, rc.Reference, p)
-			if err != nil {
-				return controlFailed(result, "sandbox", "")
+		repo, image := repos[next], plan.Images[next]
+		next++
+		for _, control := range []string{"before", "reference"} {
+			spec := containerSpec{
+				sandbox: *plan.Trial.Sandbox, image: image.ID, label: plan.Checksum,
+				timeout: time.Duration(*tc.Repository.TimeoutSecs) * time.Second,
+				build:   tc.Repository.BuildCommand, command: tc.Repository.Command,
+				archive: func(ctx context.Context, w io.Writer) error {
+					return repo.writeArchive(ctx, w, control == "reference")
+				},
 			}
-			overrides[p] = e
+			if tc.Check == "build" {
+				spec.restore = tc.Repository.CheckPaths
+			}
+			ended, err := runner.run(ctx, spec)
+			if runner.removeByLabel(ctx, plan.Checksum) != nil {
+				return results, leftContainers(plan)
+			}
+			if err != nil {
+				return results, err
+			}
+			result := controlResult{Case: tc.ID, Control: control, Result: judgeControl(control, ended.outcome)}
+			if result.Result != controlAsRequired {
+				result.OutputTail = outputTail(ended.output)
+			}
+			results = append(results, result)
 		}
 	}
-	var workLimit int64
-	if plan.Trial.Sandbox != nil {
-		workLimit = *plan.Trial.Sandbox.WorkBytes
-	}
-	archive, err := buildArchive(ctx, rc, gitDir, rc.Base, overrides, workLimit)
-	if err != nil {
-		return controlFailed(result, "sandbox", "")
-	}
-	spec := controlSpec(plan, tc, archive)
-	if tc.Check == "build" {
-		return runBuildControl(ctx, runner, spec, rc, control, result)
-	}
-	out, err := runner.start(ctx, spec)
-	if err != nil {
-		return controlFailed(result, "sandbox", "")
-	}
-	return judgeControl(result, control, out)
+	return results, nil
 }
 
-func controlSpec(plan Plan, tc TrialCase, archive []byte) ContainerSpec {
-	return ContainerSpec{
-		Sandbox: plan.Trial.Sandbox,
-		Image:   plan.Images[tc.ID].ID,
-		Label:   plan.Checksum,
-		Archive: archive,
-		Workdir: "/work",
-		Command: tc.Repository.Command,
-		Timeout: time.Duration(*tc.Repository.TimeoutSecs) * time.Second,
+// leftContainers says how to remove containers that dot could not remove.
+func leftContainers(plan Plan) error {
+	file := plan.ProvenanceName
+	if file == "" {
+		file = "PLAN-FILE"
 	}
+	return fmt.Errorf("the runtime did not remove the containers with the label %s=%s. Check that %s is running, then run dot ai eval run %s --close",
+		sandboxLabel, plan.Checksum, plan.Trial.Sandbox.Runtime, file)
 }
 
-// runBuildControl runs build_command, restores the check files
-// from the reference, and runs command in the one container. A
-// failing build is judged by the build exit code, a failing
-// check by the check exit code; both come from the one
-// ContainerResult, distinguished by whether the build phase
-// failed. The build's exit code is propagated by the bootstrap,
-// so a non-zero result is a build failure when the check never
-// ran; controls.go cannot tell from the exit code alone whether
-// the build or the check failed, so the build phase is judged
-// first by re-running only when the result is ambiguous: it is
-// not ambiguous, because the bootstrap exits with the build's
-// code before the restore phase, and the check runs only after
-// a zero build exit.
-func runBuildControl(ctx context.Context, runner containerRunner, spec ContainerSpec, rc *RepositoryCase, control string, result controlResult) controlResult {
-	restore, err := buildRestoreArchive(ctx, rc)
-	if err != nil {
-		return controlFailed(result, "sandbox", "")
-	}
-	buildSpec := spec
-	buildSpec.Command = rc.BuildCommand
-	buildSpec.RestoreArchive = restore
-	buildSpec.RestorePaths = rc.CheckPaths
-	buildSpec.CheckCommand = rc.Command
-	out, err := runner.start(ctx, buildSpec)
-	if err != nil {
-		return controlFailed(result, "sandbox", "")
-	}
-	// The bootstrap exits with the build's code before the check
-	// runs, so a non-zero result here is a build failure only
-	// when the check phase did not run. The restore phase is
-	// skipped on a failing build, so the check never ran; a
-	// build failure is the only cause of a non-zero result from
-	// the build phase. Distinguish by the check's expectation:
-	// judgeControl handles the check phase, and a build failure
-	// is reported only when the build exit was non-zero, which
-	// the bootstrap propagates as the container's exit code.
-	// Because the check runs only after a zero build exit, any
-	// non-zero result from a build control is a build failure
-	// unless the build succeeded and the check failed; the
-	// check's failure is judged by the control's expectation.
-	// To keep the two apart the build phase reports its own
-	// failure through the container exit code only when the
-	// check did not run, which is exactly the failing-build
-	// case. judgeBuildControl applies that rule.
-	return judgeBuildControl(result, control, out, rc)
-}
-
-func judgeBuildControl(result controlResult, control string, out ContainerResult, rc *RepositoryCase) controlResult {
-	if !out.Started {
-		return controlFailed(result, "sandbox", string(out.Output))
-	}
-	if out.TimedOut {
-		return controlFailed(result, "check-timeout", string(out.Output))
-	}
-	if out.OOMKilled {
-		return controlFailed(result, "check-out-of-memory", string(out.Output))
-	}
-	if out.ExitCode == 125 {
-		return controlFailed(result, "sandbox", string(out.Output))
-	}
-	if out.ExitCode == 200 {
-		// The bootstrap exits 200 when the build phase fails;
-		// the check never ran.
-		return controlFailed(result, "build-failed", string(out.Output))
-	}
-	// The build passed, so the check's exit code is judged as
-	// for a plain control.
-	return judgeControl(result, control, out)
-}
-
-// buildRestoreArchive builds a tar holding only the check files,
-// from the reference commit, for the restore phase of a build
-// control.
-func buildRestoreArchive(ctx context.Context, rc *RepositoryCase) ([]byte, error) {
-	gitDir, err := repoGitDir(rc.Repository)
-	if err != nil {
-		return nil, err
-	}
-	entries := map[string]treeEntry{}
-	for _, p := range rc.CheckPaths {
-		e, err := fileAt(ctx, rc, gitDir, rc.Reference, p)
-		if err != nil {
-			return nil, err
-		}
-		entries[p] = e
-	}
-	return writeEntriesArchive(entries)
-}
-
-func judgeControl(result controlResult, control string, out ContainerResult) controlResult {
-	if !out.Started {
-		return controlFailed(result, "sandbox", string(out.Output))
-	}
-	if out.TimedOut {
-		return controlFailed(result, "check-timeout", string(out.Output))
-	}
-	if out.OOMKilled {
-		return controlFailed(result, "check-out-of-memory", string(out.Output))
-	}
-	if out.ExitCode == 125 {
-		return controlFailed(result, "sandbox", string(out.Output))
-	}
-	if control == "before" {
-		if out.ExitCode != 0 {
-			result.OK = true
-			return result
-		}
-		return controlFailed(result, "before-passed", string(out.Output))
-	}
-	if out.ExitCode != 0 {
-		return controlFailed(result, "check-failed", string(out.Output))
-	}
-	result.OK = true
-	return result
-}
-
-func controlFailed(r controlResult, failure, output string) controlResult {
-	r.OK = false
-	r.Failure = failure
-	r.OutputTail = outputTail(output)
-	return r
-}
-
-func outputTail(output string) string {
-	sanitized := strings.Map(func(r rune) rune {
-		if r < 0x20 && r != '\n' && r != '\t' {
+// outputTail returns the last 20 lines, at most 4 KiB, without the characters
+// that a terminal would act on.
+func outputTail(output []byte) string {
+	text := strings.Map(func(r rune) rune {
+		if r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
 			return ' '
 		}
 		return r
-	}, output)
-	lines := strings.Split(sanitized, "\n")
-	if len(lines) > 20 {
-		lines = lines[len(lines)-20:]
+	}, strings.ToValidUTF8(string(output), "\uFFFD"))
+	lines := strings.Split(strings.TrimRight(text, "\n "), "\n")
+	text = strings.Join(lines[max(0, len(lines)-20):], "\n")
+	cut := max(0, len(text)-4096)
+	for cut < len(text) && !utf8.RuneStart(text[cut]) {
+		cut++
 	}
-	tail := strings.Join(lines, "\n")
-	if len(tail) > 4096 {
-		tail = tail[len(tail)-4096:]
-	}
-	return strings.TrimSpace(tail)
+	return text[cut:]
 }
 
-// reverifyRepositories re-checks, at run time, that each repository
-// case's commits still exist and each image name still resolves to
-// the ID the plan resolved. Nothing is written and no container
-// starts; failures name the case and failure class only, never a
-// commit ID, a relative path or the repository path.
-func reverifyRepositories(ctx context.Context, runner containerRunner, plan Plan) error {
-	if err := runner.checkLocal(ctx); err != nil {
-		return err
+func printControls(w io.Writer, asJSON bool, results []controlResult) error {
+	if asJSON {
+		return json.NewEncoder(w).Encode(struct {
+			Schema   string          `json:"schema"`
+			Controls []controlResult `json:"controls"`
+		}{ControlsSchema, append([]controlResult{}, results...)})
 	}
-	for _, tc := range plan.Trial.Cases {
-		if tc.Kind != "repository" {
-			continue
+	for _, r := range results {
+		text := fmt.Sprintf("%s %s: %s\n", r.Case, r.Control, r.Result)
+		if r.OutputTail != "" {
+			text += "    " + strings.ReplaceAll(r.OutputTail, "\n", "\n    ") + "\n"
 		}
-		rc := tc.Repository
-		gitDir, err := repoGitDir(rc.Repository)
-		if err != nil {
-			return fmt.Errorf("case %s: repository is not available. Check the repository path", tc.ID)
-		}
-		if err := checkRepository(ctx, rc, gitDir); err != nil {
-			return fmt.Errorf("case %s: repository state changed since the plan. Run dot ai eval plan again", tc.ID)
-		}
-		resolved, err := runner.inspectImage(ctx, rc.Image)
-		if err != nil {
-			return fmt.Errorf("case %s: image cannot be resolved. Run dot ai eval plan again", tc.ID)
-		}
-		if resolved.ID != plan.Images[tc.ID].ID {
-			return fmt.Errorf("case %s: image now resolves to another ID. Run dot ai eval plan again", tc.ID)
+		if _, err := io.WriteString(w, text); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// ReverifyRepositories re-checks a loaded plan's repository
-// cases read-only: commits and paths still hold, and each image
-// name still resolves to the ID the plan recorded. The preview
-// calls it so a drifted plan is refused before anything is
-// described as sendable. No container starts and nothing is
-// written.
-func ReverifyRepositories(ctx context.Context, plan Plan) error {
-	if !hasRepositoryCases(plan.Trial) {
-		return nil
+// inspectRepositories checks the commits, paths and images of every repository
+// case. It writes nothing and starts no container.
+func inspectRepositories(ctx context.Context, runner containerRunner, trial Trial) ([]repository, []ResolvedImage, error) {
+	var repos []repository
+	var images []ResolvedImage
+	for _, tc := range trial.Cases {
+		if tc.Kind != "repository" {
+			continue
+		}
+		repo, err := readRepository(ctx, tc, *trial.Sandbox.WorkBytes)
+		if err != nil {
+			return nil, nil, &repositoryError{tc.ID, false, err}
+		}
+		image, err := runner.resolveImage(ctx, tc.Repository.Image)
+		if err != nil {
+			return nil, nil, &repositoryError{tc.ID, true, err}
+		}
+		image.Case = tc.ID
+		repos, images = append(repos, repo), append(images, image)
 	}
-	return reverifyRepositories(ctx, newRuntimeRunner(plan.Trial.Sandbox.Runtime), plan)
+	return repos, images, nil
 }
 
-// RunControls runs the before and reference controls of every
-// repository case and reports them. It applies the shared run
-// eligibility checks, takes the run-ID lock first, removes
-// containers an earlier controls run left, and writes no journal
-// and stores nothing. It returns nil only when every control
-// behaves as required.
+// repositoryError is a refusal of plan. It names a commit, a path or an image,
+// which run must not show.
+type repositoryError struct {
+	caseID string
+	image  bool
+	cause  error
+}
+
+func (e *repositoryError) Error() string { return "case " + e.caseID + ": " + e.cause.Error() }
+
+// checkUnchanged repeats the checks of plan for run. Its errors name the case
+// and the kind of failure only.
+func checkUnchanged(ctx context.Context, runner containerRunner, plan Plan) ([]repository, error) {
+	repos, images, err := inspectRepositories(ctx, runner, plan.Trial)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if refused, ok := errors.AsType[*repositoryError](err); ok {
+		if refused.image {
+			return nil, fmt.Errorf("case %s: the image of the plan cannot be read. Check that %s is running and has the image, or run dot ai eval plan again, which names it", refused.caseID, plan.Trial.Sandbox.Runtime)
+		}
+		return nil, fmt.Errorf("case %s: a commit or a file of the plan cannot be read any more. Run dot ai eval plan again, which names it", refused.caseID)
+	}
+	for i, image := range images {
+		if image != plan.Images[i] {
+			return nil, fmt.Errorf("case %s: the image name leads to another image than in the plan. Run dot ai eval plan again", image.Case)
+		}
+	}
+	return repos, err
+}
+
+// VerifyRepositories refuses a plan whose commits or images are gone or have
+// moved, and returns the details that the preview shows. It writes nothing and
+// starts no container.
+func VerifyRepositories(ctx context.Context, plan Plan) ([]PlanRepository, error) {
+	if !hasRepositoryCases(plan.Trial) {
+		return nil, nil
+	}
+	runner, err := connectRuntime(ctx, plan.Trial.Sandbox.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	repos, err := checkUnchanged(ctx, runner, plan)
+	if err != nil {
+		return nil, err
+	}
+	return planRepositories(plan, repos), nil
+}
+
+// lockRun takes the lock of a run ID. busy is the next step when another
+// process has it.
+func (s Store) lockRun(id, busy string) (func(), error) {
+	if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
+		return nil, err
+	}
+	if err := checkLock(s.runLockDir(id)); err != nil {
+		return nil, err
+	}
+	release, err := privateLock(s.runLockDir(id), "another trial with this run id is running")
+	if errors.Is(err, fileutil.ErrLockHeld) {
+		return nil, fmt.Errorf("run %s is still running. %s", id, busy)
+	}
+	if err != nil {
+		return nil, errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
+	}
+	return release, nil
+}
+
+// RunControls runs the controls of a plan and reports them. It sends no
+// request, writes no journal and stores nothing. It returns nil only when every
+// control behaves as required.
 func RunControls(ctx context.Context, home string, plan Plan, opts RunOptions) error {
 	if !hasRepositoryCases(plan.Trial) {
-		return errors.New("this plan has no repository cases. There is nothing to control")
+		return errors.New("this plan has no repository cases, so there is no control to run. Omit --controls")
 	}
 	if err := CheckPlanEligible(home, plan, opts); err != nil {
 		return err
 	}
-	store := NewStore(home)
-	if err := store.makePrivateDir(filepath.Join(store.dir, journalDir)); err != nil {
-		return err
-	}
-	if err := checkLock(store.runLockDir(plan.Trial.ID)); err != nil {
-		return err
-	}
-	release, err := privateLock(store.runLockDir(plan.Trial.ID), "another trial with this run id is running")
+	release, err := NewStore(home).lockRun(plan.Trial.ID, "Wait for it to finish, then run the controls")
 	if err != nil {
-		if errors.Is(err, fileutil.ErrLockHeld) {
-			return fmt.Errorf("run %s is already running. Wait for it to finish or use a new trial id", plan.Trial.ID)
-		}
-		return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
+		return err
 	}
 	defer release()
-	runner := newRuntimeRunner(plan.Trial.Sandbox.Runtime)
-	if err := runner.checkLocal(ctx); err != nil {
-		return err
-	}
-	if failed, err := runner.removeByLabel(ctx, plan.Checksum); err != nil || failed {
-		if err != nil {
-			return err
-		}
-		return cleanupError(plan.Checksum, plan.ProvenanceName)
-	}
-	totalCtx, cancel := context.WithTimeout(ctx, time.Duration(*plan.Trial.TotalTimeoutSecs)*time.Second)
+	total := *plan.Trial.TotalTimeoutSecs
+	limited, cancel := context.WithTimeout(ctx, time.Duration(total)*time.Second)
 	defer cancel()
-	if err := reverifyRepositories(totalCtx, runner, plan); err != nil {
-		return err
+	results, err := controlPlan(limited, plan)
+	printed := printControls(opts.Out, opts.JSON, results)
+	switch {
+	case ctx.Err() != nil:
+		err = errors.Join(errors.New("the controls were interrupted. Run them again"), withoutContext(err))
+	case limited.Err() != nil:
+		err = errors.Join(fmt.Errorf("the controls did not end within total_timeout_seconds (%d). Raise it in the trial and plan again", total), withoutContext(err))
 	}
-	results := runControls(totalCtx, runner, plan)
-	if err := printControlReport(opts.Out, opts.JSON, results); err != nil {
+	if err = errors.Join(err, printed); err != nil {
 		return err
 	}
 	for _, r := range results {
-		if !r.OK {
-			return fmt.Errorf("control %s of case %s did not behave as required: %s", r.Control, r.CaseID, r.Failure)
+		if r.Result != controlAsRequired {
+			return fmt.Errorf("case %s: control %s did not behave as required (%s). %s", r.Case, r.Control, r.Result, controlHint(r.Result))
 		}
+	}
+	return nil
+}
+
+// controlPlan runs the controls of a plan whose lock is held.
+func controlPlan(ctx context.Context, plan Plan) ([]controlResult, error) {
+	runner, err := connectRuntime(ctx, plan.Trial.Sandbox.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	// An earlier process may have died and left containers.
+	if runner.removeByLabel(ctx, plan.Checksum) != nil {
+		return nil, leftContainers(plan)
+	}
+	repos, err := checkUnchanged(ctx, runner, plan)
+	if err != nil {
+		return nil, err
+	}
+	return runControls(ctx, runner, plan, repos)
+}
+
+// withoutContext drops the error of an ended context. The caller says more.
+func withoutContext(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+	return err
+}
+
+// closeRepositories removes the containers of a plan. No request was sent, so
+// there is nothing to store.
+func (s Store) closeRepositories(plan Plan) error {
+	release, err := s.lockRun(plan.Trial.ID, "Wait for it to finish before closing")
+	if err != nil {
+		return err
+	}
+	defer release()
+	runner, err := connectRuntime(context.Background(), plan.Trial.Sandbox.Runtime)
+	if err != nil {
+		return err
+	}
+	if runner.removeByLabel(context.Background(), plan.Checksum) != nil {
+		return leftContainers(plan)
 	}
 	return nil
 }

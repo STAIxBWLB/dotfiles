@@ -467,8 +467,6 @@ func (t Trial) Requests() int {
 		} else if c.Check == "tool" {
 			count++
 		}
-		// A repository case makes one request; the warm-up above
-		// counts one more in a warm trial.
 		if count > math.MaxInt-n {
 			return 0
 		}
