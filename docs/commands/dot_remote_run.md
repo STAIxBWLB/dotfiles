@@ -25,6 +25,8 @@ cgroup v2 and let the runtime grant CAP_SYS_ADMIN with AppArmor unconfined.
 
 --plan --json prints the resolved launch environment without acquiring a slot.
 For an execution, --json writes one completion receipt to stderr after cleanup.
+--correlate ID also keeps local evidence of the command and prints its handle on
+the next line; 'dot remote evidence' checks it.
 
 ```
 dot remote run [<path>] -- <command> [<arg>...] [flags]
@@ -43,6 +45,7 @@ dot remote run [<path>] -- <command> [<arg>...] [flags]
       --allow-large-input[=true|false]   allow this invocation to exceed --max-input-bytes
       --artifact stringArray             send one build artifact separately from the checkout (repeatable; verify requires --dirty)
       --cgroup[=true|false]              delegate a writable cgroup v2 subtree to the command (path in DOT_REMOTE_CGROUP)
+      --correlate string                 keep local evidence of this command under your ID and print its handle (requires --json)
       --expect-plan string               require a plan ID or saved plan JSON before launch (mismatch exits 78)
   -h, --help[=true|false]                help for run
       --json[=true|false]                emit a JSON plan or completion receipt and preserve JSON deferrals
