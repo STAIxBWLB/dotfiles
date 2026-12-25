@@ -16,9 +16,9 @@ import (
 // cache history, while the provider's circuit breaker is closed, taking the
 // combo as one OmniRoute accepts (spec #699). Only a plain priority combo is
 // judged: stored strategy priority, no settings key outside neutralSettings,
-// except for a complete tier chain on listed rows. Every step must be a plain
-// provider/model step with no schedule. Any other shape is
-// undetermined by presence; partial tier chains, nested combos, execute mode and
+// except for a complete tier chain or one level of flattening on listed rows.
+// Every leaf must be a plain provider/model step with no schedule.
+// Partial tier chains, deeper nesting, execute mode and
 // schedules are not ported (#723). Each rule cites the 3.8.55 npm package
 // source (open-sse/ and src/ ship as TypeScript).
 
@@ -253,7 +253,7 @@ var neutralSettings = map[string]bool{
 	"comboTimeoutMs": true, "maxGlobalAttempts": true, "maxSetRetries": true, "setRetryDelayMs": true,
 	"failoverBeforeRetry": true, "comboCooldownWaitEnabled": true,
 	// The depth is at least 1 (combo/comboPredicates.ts clampComboDepth), and a
-	// judged combo has no nested step.
+	// child at depth one is expanded even at that minimum.
 	"maxComboDepth": true,
 	// Only round-robin and quota-share queue (combo/roundRobinCombo.ts,
 	// combo/quotaShareConcurrency.ts).
@@ -281,7 +281,7 @@ var neutralSettings = map[string]bool{
 // the release's defaults, comboDefaults and the combo's config, and drops null
 // values. It applies providerOverrides only for a provider, and the combo setup
 // path passes none (resolveComboSetupConfig). Presence decides, never the
-// value, except for the three keys below. Some other keys do choose the first
+// value, except for the keys below. Some other keys do choose the first
 // target: contextRequirements and evalRouting (combo/targetResolution.ts
 // applyContinuityFilters), and hedging and predictiveTtftMs once
 // zeroLatencyOptimizationsEnabled is true.
@@ -307,6 +307,10 @@ func settingsReason(obj any, where string, defaults bool) string {
 		case "zeroLatencyOptimizationsEnabled", "connectionAwareExpansion":
 			// The dashboard stores the first as false.
 			if v == false {
+				continue
+			}
+		case "nestedComboMode":
+			if v == "flatten" {
 				continue
 			}
 		case "compositeTiers":
@@ -435,6 +439,41 @@ func listedChatSteps(steps []comboStep, marks []any) ([]comboStep, string) {
 	return slices.DeleteFunc(steps, func(step comboStep) bool { return hidden[step.id] }), ""
 }
 
+// childSteps follows comboStructure.ts resolveNestedComboTargets for one
+// level only. The child owns its step IDs and marks. A second reference
+// fails plainStep, so no recursive traversal or cycle recovery is needed.
+func childSteps(name string, parent Combo, all []Combo, env comboEnv) ([]comboStep, string) {
+	if name == "" || name == parent.Name {
+		return nil, "a nested combo reference is empty or names its parent"
+	}
+	var child Combo
+	for _, c := range all {
+		if c.Name == name {
+			if child.raw != nil {
+				return nil, "a nested combo name is ambiguous"
+			}
+			child = c
+		}
+	}
+	marks, listed := child.raw["hiddenMembers"].([]any)
+	models, ok := child.raw["models"].([]any)
+	if !listed || !ok {
+		return nil, "a nested combo is missing or lacks listed steps or hiddenMembers"
+	}
+	if why := comboSettingsReason(child, env, false); why != "" {
+		return nil, "a nested combo cannot be judged because " + why
+	}
+	var steps []comboStep
+	for i, entry := range models {
+		step, what := plainStep(entry, child.Name, i, nil, true)
+		if step == nil {
+			return nil, "a nested combo includes " + what
+		}
+		steps = append(steps, *step)
+	}
+	return listedChatSteps(steps, marks)
+}
+
 // resolveComboFirst uses the pinned release's chat marks when available.
 // The model list is still required: an unmarked step can be non-chat.
 func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
@@ -457,7 +496,31 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	// Every entry is checked before any is judged: doctor never skips a
 	// shape it does not judge to reach a later step.
 	var steps []comboStep
+	// Keep the reference ID until parent marks have been checked. Only
+	// the first visible step of each child can become the first target.
+	children := map[string]comboStep{}
 	for i, entry := range anyList(c.raw["models"]) {
+		if row, ok := entry.(map[string]any); listed && ok && row["kind"] == "combo-ref" {
+			id := str(row, "id")
+			if _, scheduled := row["schedule"]; scheduled || trimmed(row, "id") == "" || row["connectionId"] != nil || row["allowedConnectionIds"] != nil {
+				return undetermined("a nested combo step lacks an ID or has a schedule or connection restriction")
+			}
+			// With a reference, even a complete tier chain is outside the contract.
+			if why := comboSettingsReason(c, env, false); why != "" {
+				return undetermined("a nested combo cannot be flattened because " + why)
+			}
+			visible, why := childSteps(str(row, "comboName"), c, all, env)
+			if why != "" {
+				return undetermined(why)
+			}
+			var first comboStep
+			if len(visible) > 0 {
+				first = visible[0]
+			}
+			children[id] = first
+			steps = append(steps, comboStep{id: id})
+			continue
+		}
 		step, what := plainStep(entry, c.Name, i, names, listed)
 		if step == nil {
 			return undetermined("its steps include " + what)
@@ -478,9 +541,25 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		if reason != "" {
 			return undetermined(reason)
 		}
+		for _, mark := range marks {
+			row, _ := mark.(map[string]any)
+			if _, ref := children[str(row, "stepId")]; ref {
+				return undetermined("a hidden member names a nested combo step")
+			}
+		}
 		steps, reason = listedChatSteps(steps, marks)
 		if reason != "" {
 			return undetermined(reason)
+		}
+		// Child IDs are local to the child. Apply parent marks before
+		// substituting its first step, dropping references with no visible step.
+		if len(children) > 0 {
+			for i, step := range steps {
+				if child, ref := children[step.id]; ref {
+					steps[i] = child
+				}
+			}
+			steps = slices.DeleteFunc(steps, func(s comboStep) bool { return s.model == "" })
 		}
 		if len(steps) == 0 {
 			routes, _ := c.raw["routes"].(map[string]any)
@@ -678,7 +757,7 @@ func hiddenUnder(step comboStep, env comboEnv) (string, bool, bool) {
 const testsNext = "See the tests finding for the next step"
 
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release with listed chat marks it follows composite tiers only when the fallback chain covers every tier and step exactly once, then skips steps marked hidden for chat. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release with listed chat marks it follows composite tiers only when the fallback chain covers every tier and step exactly once, then skips steps marked hidden for chat. In flatten mode it follows one level of listed priority combos without tiers on either side, using each child's own chat marks. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
 
 // hiddenModels reads GET /api/provider-models hiddenModelsByProvider, built
 // by getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,

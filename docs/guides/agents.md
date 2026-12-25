@@ -601,7 +601,7 @@ problem. Both commands use stored connection results by default.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
   A `banned` status counts as failing.
-- Doctor judges priority combos with a supported configuration. Each step
+- Doctor judges priority combos with a supported configuration. Each model step
   must name a provider and model without a schedule. A missing strategy
   defaults to priority. It takes the gateway's
   model list as naming the chat models it serves, and judges the combo for
@@ -641,6 +641,16 @@ problem. Both commands use stored connection results by default.
   or null fallback ends the chain. Names and IDs must be nonempty strings
   without surrounding whitespace. Incomplete or cyclic chains, unknown step
   IDs and nonempty tiers in `comboDefaults` leave the verdict undetermined.
+- On 3.8.55, doctor can follow one level of nested priority combos. Each
+  reference must name exactly one other listed combo. Both combos must list
+  `hiddenMembers`, have no tiers and pass the same settings checks.
+  `nestedComboMode` in either config or in `comboDefaults` must be absent,
+  null or `flatten`. The minimum depth is one even with `maxComboDepth: 0`.
+  Doctor replaces the reference with the child's visible model steps, using
+  the child's chat marks and connection restrictions. If none remain, it
+  continues with the next parent step. If the whole list is empty, the
+  parent's routes determine the verdict as above. A parent mark on the
+  reference, deeper nesting or execute mode leaves the verdict undetermined.
 - Doctor requires the gateway to list the selected model. OmniRoute can
   skip a search or media model for chat without marking it hidden. Valid
   schedules stay undetermined because the active step depends on request
@@ -652,7 +662,7 @@ problem. Both commands use stored connection results by default.
   that provider's connection is failing or inactive, or when it has no
   connection. Any other combo is reported as undetermined, with the reason,
   and does not change the result: another strategy, a setting doctor does
-  not know, a nested combo, a provider wildcard, a schedule
+  not know, a provider wildcard, a schedule
   or a step lacking a provider or
   model part anywhere in its steps, a selected step the gateway does not
   list or whose provider does not read as one id, gateway

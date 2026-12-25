@@ -221,6 +221,11 @@ combo. On the pinned release with hiddenMembers, doctor follows composite
 tiers only if the fallback chain covers every tier and step exactly once.
 It then skips steps marked hidden for chat.
 
+In flatten mode doctor can follow one level of nested priority combos
+on that release. Both combos must list hiddenMembers and have no tiers.
+Each child contributes its own visible model steps. A hidden reference,
+execute mode or deeper nesting leaves the verdict undetermined.
+
 On that release with hiddenMembers, a connectionId pin or a nonempty
 allowedConnectionIds list limits the first visible step to those connections.
 The combo passes this check if at least one allowed connection exists under
