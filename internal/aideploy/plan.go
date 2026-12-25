@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
 )
@@ -72,7 +73,7 @@ type planState struct {
 	// boundCombos holds the stored-form digest of each distinct bound
 	// combo, read only for the fingerprint, so a stored-field change
 	// that leaves targets and first route intact still changes it.
-	boundCombos []string
+	boundCombos  []string
 	boundDigests []string
 	plan         *PromotionPlan
 	// firstCheck remembers the first check of each kind per object, so a
@@ -84,7 +85,7 @@ type planState struct {
 // deployment file. It makes GET-only gateway reads and plans local edits
 // without writing anything.
 func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out PromotionPlan, err error) {
-	out = PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: opts.Decision, Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
+	out = PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: publicName(opts.Decision), Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
 	defer func() {
 		if err != nil {
 			out.Result = "refused"
@@ -109,9 +110,7 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	st := &planState{ctx: ctx, s: s, opts: opts, decision: decision, dep: d, plan: &out,
 		clients: s.clients(), reads: map[string]gatewayRead{}, seen: map[[2]string]bool{}}
 	for _, b := range d.Bindings {
-		if err := st.binding(b); err != nil {
-			return out, err
-		}
+		st.binding(b)
 	}
 	out.Unmanaged = d.unmanaged(decision.Decision.Choices, st.reads, st.clients, s.Gateways.Entries)
 	// Part 4 applies model additions, then combo changes, then client
@@ -137,6 +136,9 @@ func (st *planState) gatewayRead(name string) gatewayRead {
 		return g
 	}
 	g := st.s.read(st.ctx, name)
+	if g.code != "" {
+		st.blocker(g.code, name, name, "Cannot read gateway "+name+". Check gateway access and the management token, then rerun promote")
+	}
 	st.reads[name] = g
 	return g
 }
@@ -152,10 +154,14 @@ func (st *planState) target(name string) aigateway.Target {
 }
 
 func (st *planState) blocker(code, gateway, object, message string) {
+	// Gateway transport errors can include the management URL.
+	if code == "refused" && (!safeName(message) || strings.Contains(message, "oma_") || strings.Contains(message, " /")) {
+		message = "Cannot plan the change. Check gateway access and the object in gateway doctor, then rerun promote"
+	}
 	st.plan.Blockers = append(st.plan.Blockers, PromotionBlocker{Code: code, Gateway: gateway, Object: object, Message: message})
 }
 
-func (st *planState) binding(b binding) error {
+func (st *planState) binding(b binding) {
 	g := st.gatewayRead(b.Gateway)
 	entry := st.s.Gateways.Entries[b.Gateway]
 	var report Report
@@ -165,9 +171,7 @@ func (st *planState) binding(b binding) error {
 		switch c.Type {
 		case "route":
 			if c.Code == "not-listed" {
-				if err := st.modelAdd(b, c.Name); err != nil {
-					return err
-				}
+				st.modelAdd(b, c.Name)
 			} else if c.Code != "" {
 				st.blocker(c.Code, b.Gateway, c.Name, fmt.Sprintf("route %s on gateway %s is %s. Check the gateway, then rerun promote", c.Name, b.Gateway, c.Code))
 			}
@@ -178,27 +182,20 @@ func (st *planState) binding(b binding) error {
 			case "ambiguous-target":
 				st.blocker("ambiguous-target", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" has a step dot cannot read. Check the combo in gateway doctor")
 			case "missing-target", "extra-target", "other-order":
-				if err := st.comboSet(b, c); err != nil {
-					return err
-				}
+				st.comboSet(b)
 			case "":
-				if err := st.boundComboDigest(b); err != nil {
-					return err
-				}
+				st.boundComboDigest(b)
 			case "not-read":
 				// The gateway read failed; already blocked above.
 			}
 		case "combo-first":
 			switch c.Code {
 			case "other-first":
-				// Only block when the target set already matches: when
-				// the combo-set operation replaces the list, the old
-				// first step is exactly what the replacement removes.
-				actual, want := slices.Clone(c.Actual), slices.Clone(b.routes)
-				slices.Sort(actual)
-				slices.Sort(want)
-				if slices.Equal(actual, want) {
-					st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. Check the combo in gateway doctor")
+				// A replacement also changes the first step. Only an unchanged
+				// list needs a separate diagnosis.
+				combo := g.Combos[b.Combo]
+				if slices.Equal(combo.Targets, b.routes) {
+					st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. "+firstReason(combo.Reason))
 				}
 			case "undetermined":
 				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+": "+firstReason(firstDetail(report, b.Combo)))
@@ -208,9 +205,7 @@ func (st *planState) binding(b binding) error {
 		case "client":
 			switch c.Code {
 			case "other-model":
-				if err := st.clientModel(b, c); err != nil {
-					return err
-				}
+				st.clientModel(b, c)
 			case "other-gateway":
 				st.blocker("other-gateway", b.Gateway, c.Name, "client "+c.Name+" is not on gateway "+b.Gateway+". Move it with dot ai gateway use")
 			case "no-fallback-order":
@@ -220,7 +215,6 @@ func (st *planState) binding(b binding) error {
 			}
 		}
 	}
-	return nil
 }
 
 func firstDetail(r Report, combo string) string {
@@ -233,119 +227,115 @@ func firstDetail(r Report, combo string) string {
 	return ""
 }
 
-func (st *planState) modelAdd(b binding, model string) error {
+func (st *planState) modelAdd(b binding, model string) {
 	key := [2]string{"model-add", b.Gateway + "\x00" + model}
 	if st.seen[key] {
-		return nil
+		return
 	}
 	st.seen[key] = true
 	t := st.target(b.Gateway)
 	routes, err := st.s.Manager.Routes(st.ctx, t)
 	if err != nil {
 		st.blocker("refused", b.Gateway, model, "gateway "+b.Gateway+" could not be read for planning. Check the gateway, then rerun promote")
-		return nil
+		return
 	}
 	node, bare, ok := nodeFor(routes, model)
 	if !ok {
 		st.blocker("unknown-node", b.Gateway, model, "model "+model+" is not listed on gateway "+b.Gateway+" and no known node can add it. Check the gateway nodes, then rerun promote")
-		return nil
+		return
 	}
 	contextTokens := st.profileContext(b, model)
-	res, err := st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
+	_, err = st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
 	if err != nil {
 		st.blocker("refused", b.Gateway, model, err.Error())
-		return nil
+		return
 	}
 	op := PromotionOperation{Kind: "model-add", Gateway: b.Gateway, Object: model, After: []string{model}, Context: contextTokens}
 	row, models, err := st.s.Manager.NodeState(st.ctx, t, node)
 	if err != nil {
 		st.blocker("refused", b.Gateway, model, err.Error())
-		return nil
+		return
 	}
 	op.digests = []string{digest(map[string]any{"node": row, "manual_models": models})}
-	_ = res
 	st.plan.Operations = append(st.plan.Operations, op)
-	return nil
 }
 
-func (st *planState) boundComboDigest(b binding) error {
+func (st *planState) boundComboDigest(b binding) {
 	key := b.Gateway + "\x00" + b.Combo
 	if slices.Contains(st.boundCombos, key) {
-		return nil
+		return
 	}
 	raw, err := st.s.Manager.ComboRaw(st.ctx, st.target(b.Gateway), b.Combo)
 	if err != nil {
 		st.blocker("refused", b.Gateway, b.Combo, "gateway "+b.Gateway+" could not be read for planning. Check the gateway, then rerun promote")
-		return nil
+		return
 	}
 	st.boundCombos = append(st.boundCombos, key)
 	st.boundDigests = append(st.boundDigests, digest(raw))
-	return nil
 }
 
-func (st *planState) comboSet(b binding, c Check) error {
+func (st *planState) comboSet(b binding) {
 	key := [2]string{"combo-set", b.Gateway + "\x00" + b.Combo}
 	if st.seen[key] {
-		return nil
+		return
 	}
 	st.seen[key] = true
 	t := st.target(b.Gateway)
 	res, err := st.s.Manager.ComboSet(st.ctx, t, b.Combo, b.routes, true)
 	if err != nil {
 		st.blocker("refused", b.Gateway, b.Combo, err.Error())
-		return nil
+		return
 	}
 	before, _ := res.Before.([]string)
-	op := PromotionOperation{Kind: "combo-set", Gateway: b.Gateway, Object: b.Combo, Before: before, After: b.routes}
+	op := PromotionOperation{Kind: "combo-set", Gateway: b.Gateway, Object: b.Combo, After: b.routes}
 	for _, target := range before {
+		op.Before = append(op.Before, publicName(target))
 		if !slices.Contains(b.routes, target) {
-			op.Removed = append(op.Removed, target)
+			op.Removed = append(op.Removed, publicName(target))
 		}
 	}
 	raw, err := st.s.Manager.ComboRaw(st.ctx, t, b.Combo)
 	if err != nil {
 		st.blocker("refused", b.Gateway, b.Combo, err.Error())
-		return nil
+		return
 	}
 	op.digests = []string{digest(raw)}
 	st.plan.Operations = append(st.plan.Operations, op)
-	return nil
 }
 
-func (st *planState) clientModel(b binding, c Check) error {
+func (st *planState) clientModel(b binding, c Check) {
 	key := [2]string{"client-model", c.Name}
 	if st.seen[key] {
-		return nil
+		return
 	}
 	st.seen[key] = true
 	cl := st.clients[c.Name]
 	want := b.model()
 	plan, err := aimodels.PlanGatewayEdits(st.ctx, st.opts.Models, st.getenv(), aimodels.GatewayEditRequest{
 		Action: "replace-model", Old: cl.model, New: want, Gateway: b.Gateway,
-		GatewayURL: st.s.Gateways.Entries[b.Gateway].URL, Agent: c.Name,
+		GatewayURL: cl.url, Agent: c.Name,
 	})
 	if err != nil {
 		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" cannot be planned. Check its config with dot ai models")
-		return nil
+		return
 	}
 	files := plan.EditedFiles()
-	if len(files) == 0 {
-		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+publicName(cl.model)+" but no config file is planned. Check its config with dot ai models")
-		return nil
+	if len(files) == 0 || c.Name == "pi" && !slices.ContainsFunc(plan.Fields, func(f aimodels.GatewayField) bool { return f.Field == "/defaultModel" }) {
+		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+publicName(cl.model)+" but its active model cannot be changed. Check its config with dot ai models")
+		return
 	}
 	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{publicName(cl.model)}, After: []string{want}}
 	for _, f := range files {
 		op.Files = append(op.Files, fileLabel(st.opts.Models.Home, f.File))
-		op.digests = append(op.digests, digest(f.Before))
+		op.digests = append(op.digests, aieval.FileDigest(f.Before))
 	}
 	for _, field := range plan.Fields {
-		op.Fields = append(op.Fields, fileLabel(st.opts.Models.Home, field.File)+" "+field.Field)
+		op.Fields = append(op.Fields, fieldLabel(st.opts.Models.Home, field.File, field.Field))
 	}
 	for _, skipped := range plan.Skipped {
-		op.Skipped = append(op.Skipped, fileLabel(st.opts.Models.Home, skipped.File)+" "+skipped.Field)
+		op.Skipped = append(op.Skipped, fieldLabel(st.opts.Models.Home, skipped.File, skipped.Field))
 	}
 	st.plan.Operations = append(st.plan.Operations, op)
-	return nil
 }
 
 // publicName shows a discovered model only when it is a public name;
@@ -355,6 +345,17 @@ func publicName(s string) string {
 		return s
 	}
 	return "(omitted)"
+}
+
+// Config pointers can include provider names supplied by the client.
+func fieldLabel(home, file, pointer string) string {
+	for _, part := range strings.Split(strings.TrimPrefix(pointer, "/"), "/") {
+		if !safeName(strings.ReplaceAll(part, "~1", "/")) {
+			pointer = "(omitted)"
+			break
+		}
+	}
+	return fileLabel(home, file) + " " + pointer
 }
 
 // fileLabel names a config file the way a reader sees it: relative to

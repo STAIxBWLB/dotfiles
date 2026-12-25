@@ -90,6 +90,8 @@ func TestGatewayReplaceModelAgentFilter(t *testing.T) {
 	home := t.TempDir()
 	loc := filepath.Join(home, ".config/dotfiles/ai-locations.yaml")
 	for file, original := range map[string]string{
+		".pi/agent/settings.json":            `{"defaultProvider":"g","defaultModel":"g/old"}`,
+		".pi/agent/models.json":              `{"providers":{"g":{"baseUrl":"https://old.example/v1","models":[{"id":"g/old"}]}}}`,
 		".qwen/settings.json":                `{"model":{"name":"g/old"},"modelProviders":{"openai":[{"id":"g/old","baseUrl":"https://old.example/v1","apiKey":"fixture-secret"}]}}`,
 		".jcode/config.toml":                 "[provider]\ndefault_provider = 'g'\ndefault_model = 'g/old'\n[providers.g]\nbase_url = 'https://old.example/v1'\ndefault_model = 'g/old'\n[[providers.g.models]]\nid = 'g/old'\n",
 		".config/dotfiles/ai-locations.yaml": "locations:\n  g/old:\n    location: Lab\n",
@@ -638,5 +640,14 @@ func TestGatewayReplacementLeavesOpenCodeMarkdownDiagnosticsIntact(t *testing.T)
 		if !slices.ContainsFunc(report.Warnings, func(warning error) bool { return strings.Contains(warning.Error(), file) }) {
 			t.Errorf("OpenCode should still report the invalid Markdown scan at %s", file)
 		}
+	}
+}
+
+func TestGatewayUnfilteredEndpointIsExact(t *testing.T) {
+	home := t.TempDir()
+	writeGatewayFixture(t, home, ".qwen/settings.json", `{"model":{"name":"g/old","baseUrl":"https://old.example/v1/"}}`)
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home}, func(string) string { return "" }, GatewayEditRequest{Action: "replace-model", Old: "g/old", New: "g/new", GatewayURL: "https://old.example/v1"})
+	if err != nil || len(plan.EditedFiles()) != 0 || len(plan.Skipped) == 0 {
+		t.Fatalf("plan %+v, %v", plan, err)
 	}
 }

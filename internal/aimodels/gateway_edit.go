@@ -275,7 +275,7 @@ func normalEndpoint(endpoint string) string {
 }
 
 func (r *gatewayConfigReader) usesGateway(endpoint string, path []string, field string) bool {
-	if endpoint != "" && normalEndpoint(endpoint) == normalEndpoint(r.request.GatewayURL) {
+	if endpoint != "" && (endpoint == r.request.GatewayURL || r.request.Agent != "" && normalEndpoint(endpoint) == normalEndpoint(r.request.GatewayURL)) {
 		return true
 	}
 	r.skipped = append(r.skipped, GatewaySkippedField{r.agent, r.path, configPointer(append(slices.Clone(path), field))})

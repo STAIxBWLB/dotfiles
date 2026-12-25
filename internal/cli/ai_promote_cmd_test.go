@@ -131,3 +131,17 @@ func TestPromoteJSON(t *testing.T) {
 		t.Fatal("--dry-run not required")
 	}
 }
+
+func TestPromoteEarlyRefusals(t *testing.T) {
+	home := t.TempDir()
+	config := filepath.Join(home, "unreadable.yaml")
+	args := []string{"--home", home, "--config", config, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", "missing", "--json"}
+	out, _, err := runDotForTest(append(args, "--dry-run=false")...)
+	if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "--dry-run") {
+		t.Fatalf("false dry-run reached config: %s %v", out, err)
+	}
+	out, _, err = runDotForTest(append(args, "--dry-run")...)
+	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"result":"refused"`) || strings.Contains(out, home) {
+		t.Fatalf("config refusal: %s %v", out, err)
+	}
+}

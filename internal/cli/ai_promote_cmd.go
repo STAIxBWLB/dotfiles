@@ -44,6 +44,7 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
 	if err != nil {
+		err = errors.New("cannot read gateway settings. Check --config and file permissions")
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			plan := aideploy.PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Result: "refused", Reason: err.Error(), Operations: []aideploy.PromotionOperation{}, Blockers: []aideploy.PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
 			if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
