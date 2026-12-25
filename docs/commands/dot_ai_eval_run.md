@@ -20,7 +20,7 @@ dot ai eval run trial.plan.json --close
       --close[=true|false]          close an interrupted run from its journal without sending
   -h, --help[=true|false]           help for run
       --json[=true|false]           emit a JSON report
-      --keep-private[=true|false]   store prompts and outputs with the run
+      --keep-private[=true|false]   store prompts and service outputs privately, excluding load and warm-up replies
       --send[=true|false]           send the plan's requests to the endpoint
 ```
 

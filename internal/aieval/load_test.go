@@ -3,9 +3,11 @@ package aieval
 import (
 	"bytes"
 	"context"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -178,5 +180,76 @@ func TestLoadIdentityPrecedence(t *testing.T) {
 	}
 	if c := storedCase(t, home, trial.ID, "l"); c.FailureType != "served-not-accepted" {
 		t.Fatalf("unexpected priority: %+v", c)
+	}
+}
+
+func TestLoadJournalFailure(t *testing.T) {
+	for _, cache := range []string{"cold", "warm"} {
+		t.Run(cache, func(t *testing.T) {
+			home := t.TempDir()
+			journal := NewStore(home).journalPath("load-journal")
+			m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+				if n == 1 {
+					if err := os.Remove(journal); err != nil {
+						t.Error(err)
+					}
+					if err := os.Mkdir(journal, 0700); err != nil {
+						t.Error(err)
+					}
+				}
+				return 200, nil, streamReply(cachedChunk)
+			}}
+			srv := httptest.NewServer(m)
+			defer srv.Close()
+			err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "load-journal", cache, loadRow)), RunOptions{})
+			if err == nil || !strings.Contains(err.Error(), "cannot write the evaluation journal") || m.count() != 1 {
+				t.Fatalf("sent %d, error %v", m.count(), err)
+			}
+		})
+	}
+}
+
+func TestLoadSentCount(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(int, recordedRequest) (int, http.Header, string) {
+		return 200, nil, streamReply(`{"model":"other"}`)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	trial := loadTrial(t, srv.URL, "sent", "cold", loadRow)
+	trial.Cases[0].Requests = ptrInt64(12)
+	if err := runPlan(t, home, planFor(t, trial), RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c := storedCase(t, home, "sent", "l")
+	if c.Requests == nil || *c.Requests != 1 || c.FailedRequests == nil || *c.FailedRequests != 1 || m.count() != 1 {
+		t.Errorf("want one failed request, got %+v", c)
+	}
+}
+
+func TestLoadAndWarmPrivatePrompt(t *testing.T) {
+	for _, tc := range []struct {
+		cache, row string
+		status     int
+	}{
+		{"cold", loadRow, 200},
+		{"warm", loadRow, 503},
+		{"warm", `{"id":"r","kind":"service","check":"retrieval","category":"retrieval","question":"where?","needle":"secret","filler_words":2,"depth_percent":50,"expect_contains":["ok"]}`, 503},
+	} {
+		trial := loadTrial(t, "http://127.0.0.1:9", "privacy", tc.cache, tc.row)
+		row := trial.Cases[0]
+		want := "prefix [key redacted]"
+		if row.Kind == "load" {
+			row.Prompt = "prefix secret"
+		} else {
+			want = strings.ReplaceAll(retrievalPrompt(row), "secret", "[key redacted]")
+		}
+		for _, keep := range []bool{false, true} {
+			ex := executor{transport: &scripted{status: tc.status, body: streamReply(cachedChunk), end: io.EOF}, url: trial.Endpoint.URL, key: "secret", keepPrivate: keep, timeout: time.Second, plan: planFor(t, trial)}
+			c, _ := ex.executeCase(t.Context(), row)
+			if !keep && c.Private != nil || keep && (c.Private == nil || c.Private.Prompt != want || c.Private.Output != "") {
+				t.Errorf("%s %d keep=%t private=%+v", row.Kind, tc.status, keep, c.Private)
+			}
+		}
 	}
 }
