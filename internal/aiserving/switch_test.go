@@ -930,132 +930,74 @@ func TestCanceledIntentIsNotSent(t *testing.T) {
 	})
 }
 
-func TestForeignRestartPolicyStays(t *testing.T) {
-	foreign := onService("chat", func(s *service) { s.Restart = known("on-failure") })
-	t.Run("recover", func(t *testing.T) {
-		f := setup(t, side, false)
-		f.After = func(int, servingtest.Received) { panic(errDied) }
-		if !dies(func() { _, _ = f.do(t.Context()) }) {
-			t.Fatal("the switch did not end")
-		}
-		f.After = nil
-		f.Edit(foreign)
-		for range 2 {
-			result, err := f.recover()
-			if err == nil || result.State != aiserving.StateRecoveryRequired || get(f.Host().Services["chat"].Restart) != "on-failure" {
-				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
+// A restore sets the restart policy from before the switch, whatever it is by
+// then, and only on the instance it names.
+func TestRestoreSetsThePolicyFromBefore(t *testing.T) {
+	for _, policy := range []string{"on-failure", "no", "always"} {
+		edit := onService("chat", func(s *service) { s.Restart = known(policy) })
+		for _, mode := range []string{side, exclusive} {
+			for _, keep := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%s/keep=%v", policy, mode, keep), func(t *testing.T) {
+					f := setup(t, mode, keep)
+					// The old instance runs in both modes when its first change
+					// comes, or the new one starts beside it.
+					f.After = func(int, servingtest.Received) { panic(errDied) }
+					if !dies(func() { _, _ = f.do(t.Context()) }) {
+						t.Fatal("the switch did not end")
+					}
+					f.After = nil
+					f.Edit(edit)
+					sent := len(f.Received())
+					if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+						t.Fatalf("recover = %+v, %v, %q", result, err, f.changes())
+					}
+					f.asBefore(t)
+					set := slices.Contains(f.changes()[sent:], "set-restart chat old-1 always")
+					if get(f.Host().Services["chat"].Generation) != "old-1" || set != (policy != "always") {
+						t.Errorf("changes = %q", f.changes())
+					}
+					sent = len(f.Received())
+					if _, err := f.recover(); err != nil || len(f.Received()) != sent {
+						t.Errorf("second recover: %v, %q", err, f.changes())
+					}
+				})
 			}
 		}
-		f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
-		if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
-			t.Errorf("recover = %+v, %v", result, err)
-		}
-		f.asBefore(t)
-	})
+		t.Run(policy+"/during the function", func(t *testing.T) {
+			f := setup(t, side, false)
+			f.change.Run = func(context.Context) error {
+				f.Edit(edit)
+				return nil
+			}
+			if result, err := f.do(t.Context()); err != nil || result.State != aiserving.StateRestored {
+				t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+			}
+			f.asBefore(t)
+		})
+	}
 	t.Run("before the old instance is stopped", func(t *testing.T) {
 		f := setup(t, side, true)
 		f.change.Run = func(context.Context) error {
-			f.Edit(foreign)
+			f.Edit(onService("chat", func(s *service) { s.Restart = known("on-failure") }))
+			return nil
+		}
+		// The switch does not go on from a policy it did not expect.
+		if result, err := f.do(t.Context()); err == nil || result.Restore != nil || result.State != aiserving.StateRestored {
+			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+		}
+		f.asBefore(t)
+	})
+	t.Run("unknown", func(t *testing.T) {
+		f := setup(t, side, false)
+		f.change.Run = func(context.Context) error {
+			f.Edit(onService("chat", func(s *service) { s.Restart = aiserving.Value[string]{} }))
 			return nil
 		}
 		result, err := f.do(t.Context())
-		if err == nil || result.State != aiserving.StateRecoveryRequired || get(f.Host().Services["chat"].Restart) != "on-failure" {
+		if err == nil || result.State != aiserving.StateRecoveryRequired || slices.Contains(f.changes(), "set-restart chat old-1 always") {
 			t.Errorf("result = %+v, %v, %q", result, err, f.changes())
 		}
 	})
-}
-
-// A change that is known not to have worked does not make a policy ours, and a
-// later change of ours takes the place of an earlier one.
-func TestRestartPolicyOfAnOperatorStays(t *testing.T) {
-	for name, tc := range map[string]struct {
-		write    int // the journal write at which the process ends
-		noEffect bool
-	}{
-		"after a change without effect": {3, true},
-		"after the policy was put back": {13, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := setup(t, exclusive, false)
-			f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
-				return servingtest.Fault{NoEffect: tc.noEffect && n == 1}
-			}
-			good, count := f.rt, 0
-			f.rt = aiserving.OnSave(f.rt, func() {
-				if count++; count == tc.write {
-					panic(errDied)
-				}
-			})
-			if !dies(func() { _, _ = f.do(t.Context()) }) {
-				t.Fatal("the switch did not end")
-			}
-			f.rt = good
-			if s := f.Host().Services["chat"]; get(s.Launch) != "old" || get(s.Restart) != "always" {
-				t.Fatalf("chat = %+v, %q", s, f.changes())
-			}
-			f.Edit(onService("chat", func(s *service) { s.Restart = known("no") }))
-			sent := len(f.Received())
-			result, err := f.recover()
-			if err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent || get(f.Host().Services["chat"].Restart) != "no" {
-				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
-			}
-			f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
-			if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
-				t.Errorf("recover = %+v, %v", result, err)
-			}
-			f.asBefore(t)
-		})
-	}
-}
-
-// A change of ours whose policy was seen gone does not count when an operator
-// sets the same policy later.
-func TestLostRestartPolicyIsNotOurs(t *testing.T) {
-	for name, spoil := range map[string]func(f *fixture){
-		"uncertain change": func(f *fixture) {
-			f.Fault = func(n int, _ servingtest.Received) servingtest.Fault { return servingtest.Fault{NoEffect: n == 1} }
-			f.OnInspect = func(int, *host) error {
-				if len(f.Received()) == 1 {
-					f.OnInspect = nil
-					return errors.New(servingtest.Secret)
-				}
-				return nil
-			}
-		},
-		"change that was undone": func(f *fixture) {
-			polls := 0
-			f.OnInspect = func(_ int, h *host) error {
-				onService("chat", func(s *service) { s.Queued = known[int64](1) })(h)
-				if len(f.Received()) == 0 {
-					onService("chat", func(s *service) { s.Queued = known[int64](0) })(h)
-				} else if polls++; polls == 2 { // After the reading that saw the change done.
-					f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
-				}
-				return nil
-			}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := setup(t, exclusive, false)
-			spoil(f)
-			f.OnProbe = func(string, *aiserving.Answer) error { return errors.New(servingtest.Secret) }
-			result, err := f.do(t.Context())
-			if err == nil || result.State != aiserving.StateRecoveryRequired || get(f.Host().Services["chat"].Restart) != "always" {
-				t.Fatalf("result = %+v, %v, %q", result, err, f.changes())
-			}
-			f.OnInspect, f.OnProbe = nil, nil
-			f.Edit(onService("chat", func(s *service) { s.Restart = known("no") }))
-			sent := len(f.Received())
-			if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent {
-				t.Errorf("recover = %+v, %v, %q", result, err, f.changes())
-			}
-			f.Edit(onService("chat", func(s *service) { s.Restart = known("always") }))
-			if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
-				t.Errorf("recover = %+v, %v", result, err)
-			}
-			f.asBefore(t)
-		})
-	}
 }
 
 // What the start did to the rest of the host is seen before the function runs.

@@ -90,19 +90,16 @@ const (
 // Operation is one change. It is written before the change is sent, and again
 // with Seen afterwards.
 type Operation struct {
-	ID         string `json:"op"`
-	Kind       Kind   `json:"kind"`
-	Service    string `json:"service"`
-	Generation string `json:"generation,omitempty"` // for a start, the one it made
-	Launch     string `json:"launch,omitempty"`
-	Policy     string `json:"policy,omitempty"`
-	Previous   string `json:"previous_policy,omitempty"`
-	Restoring  bool   `json:"restoring,omitempty"`
-	Seen       Seen   `json:"seen,omitempty"`
-	// Lost says that a later reading showed another restart policy than the one
-	// this change gave. If the policy comes back, somebody else set it.
-	Lost bool      `json:"lost,omitempty"`
-	At   time.Time `json:"at"`
+	ID         string    `json:"op"`
+	Kind       Kind      `json:"kind"`
+	Service    string    `json:"service"`
+	Generation string    `json:"generation,omitempty"` // for a start, the one it made
+	Launch     string    `json:"launch,omitempty"`
+	Policy     string    `json:"policy,omitempty"`
+	Previous   string    `json:"previous_policy,omitempty"`
+	Restoring  bool      `json:"restoring,omitempty"`
+	Seen       Seen      `json:"seen,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 type journalDocument struct {

@@ -117,9 +117,7 @@ func (s *session) oldAsBefore(ctx context.Context, generation string) error {
 	if !ok {
 		return &StepError{StepPolicy, &Refusal{ReasonUnknown, e.Service, "restart policy"}}
 	}
-	if !e.setPolicy(h.Services[e.Service], policy) {
-		return &StepError{StepPolicy, errForeign}
-	}
+	// Whatever the policy is by now: who set it does not count.
 	if policy != e.Before.Restart {
 		if err := s.setRestart(ctx, StepPolicy, e.Service, generation, policy, e.Before.Restart); err != nil {
 			return err

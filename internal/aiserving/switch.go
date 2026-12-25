@@ -409,17 +409,7 @@ func ended(ctx, limited context.Context) error {
 	return nil
 }
 
-// inspect reads the host. What it shows about earlier changes is written at
-// once, so that it also counts after the process ended.
 func (s *session) inspect(ctx context.Context) (HostState, error) {
-	h, err := s.read(ctx)
-	if err == nil && s.entry.notePolicy(h) {
-		err = s.save()
-	}
-	return h, err
-}
-
-func (s *session) read(ctx context.Context) (HostState, error) {
 	if err := ctx.Err(); err != nil {
 		return HostState{}, err
 	}
@@ -463,9 +453,8 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		_ = s.Adapter.Start(limited, op.Service, op.Launch, op.ID)
 	}
 	op.Seen = SeenUnknown
-	h, failed := s.read(ctx)
+	h, failed := s.inspect(ctx)
 	if failed == nil {
-		s.entry.notePolicy(h)
 		op.Seen = s.entry.sees(h, op)
 		switch op.Seen {
 		case SeenPlanned:
