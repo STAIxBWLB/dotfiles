@@ -29,3 +29,17 @@ func TestObserveListed(t *testing.T) {
 		}
 	}
 }
+
+func TestObservePinIdentity(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	put(t, filepath.Join(f.dir, "connections.json"), okConns, 0600)
+	for _, id := range []string{"conn1", "missing", "conn2", "noauth"} {
+		put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"coding","models":[{"kind":"model","id":"a","model":"g1/qwen","connectionId":"`+id+`"}],"hiddenMembers":[]}]`, 0600)
+		got, err := f.m.Observe(t.Context(), f.t)
+		c := got.Combos["coding"]
+		unknown := id == "conn2" || id == "noauth"
+		if err != nil || c.Ambiguous || (c.First == "") != unknown || (c.Reason != "") != unknown || strings.Join(c.Targets, ",") != "g1/qwen" {
+			t.Fatalf("%s: %+v %v", id, c, err)
+		}
+	}
+}

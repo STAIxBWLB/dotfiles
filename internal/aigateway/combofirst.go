@@ -35,6 +35,7 @@ const (
 // comboStep is one plain model step (src/lib/combos/steps.ts
 // normalizeComboStep for a model step).
 type comboStep struct {
+	pins     []string
 	id       string
 	model    string // provider/model
 	provider string
@@ -54,6 +55,7 @@ type comboFirst struct {
 
 // comboEnv is what combo resolution reads besides the combo rows.
 type comboEnv struct {
+	conns []connection
 	// hidden is the hidden-model list by provider key as stored, nil when it
 	// could not be read; hiddenReason then says why.
 	hidden       map[string]int
@@ -133,6 +135,32 @@ func firstNonEmpty(vs ...string) string {
 	return ""
 }
 
+// Only the pinned release's listed rows have known restriction semantics.
+func stepPins(row map[string]any, listed bool) ([]string, string) {
+	var pins []string
+	if v := row["connectionId"]; v != nil {
+		id, ok := v.(string)
+		if !listed || !ok || strings.TrimSpace(id) == "" {
+			return nil, "a step with connectionId"
+		}
+		pins = []string{id}
+	}
+	if v := row["allowedConnectionIds"]; v != nil {
+		ids, ok := v.([]any)
+		if !listed || !ok || len(ids) > 0 && len(pins) > 0 {
+			return nil, "a step with allowedConnectionIds"
+		}
+		for _, item := range ids {
+			id, ok := item.(string)
+			if !ok || strings.TrimSpace(id) == "" {
+				return nil, "a step with invalid allowedConnectionIds"
+			}
+			pins = append(pins, id)
+		}
+	}
+	return pins, ""
+}
+
 // plainStep reads one models entry as a plain model step, or says what it
 // is instead. Presence decides, never validity: a schedule key of any value,
 // a combo reference, a provider wildcard or an unknown shape is not plain.
@@ -148,6 +176,7 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		}
 	}
 	var raw, provider, id string
+	var pins []string
 	switch v := entry.(type) {
 	case string:
 		raw = strings.TrimSpace(v)
@@ -164,12 +193,10 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		default:
 			return nil, "a step doctor does not recognize"
 		}
-		// Pins are cut by presence (spec #699): any non-null value, even an
-		// empty string or list, makes the combo undetermined.
-		for _, key := range []string{"connectionId", "allowedConnectionIds"} {
-			if val, has := v[key]; has && val != nil {
-				return nil, "a step with " + key
-			}
+		var why string
+		pins, why = stepPins(v, listed)
+		if why != "" {
+			return nil, why
 		}
 		raw = trimmed(v, "model")
 		// Doctor picks no precedence between two provider fields.
@@ -203,7 +230,7 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 	if p, m, ok := strings.Cut(model, "/"); !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(m) == "" {
 		return nil, "a step doctor does not recognize (" + model + " lacks a provider or a model part)"
 	}
-	step := &comboStep{id: id, model: model, provider: provider}
+	step := &comboStep{id: id, model: model, provider: provider, pins: pins}
 	if m, ok := entry.(map[string]any); ok {
 		step.explicit = firstNonEmpty(trimmed(m, "providerId"), trimmed(m, "provider"))
 	}
@@ -422,6 +449,16 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	provider, why := stepProvider(first, env)
 	if why != "" {
 		return undetermined(why)
+	}
+	for _, id := range first.pins {
+		if id == "noauth" || strings.HasPrefix(id, "env:") || strings.Contains(id, "|fp|") {
+			return undetermined("its first step uses a synthetic connection ID")
+		}
+		for _, c := range env.conns {
+			if c.ID == id && c.Provider != provider {
+				return undetermined("a first-step connection belongs to another provider")
+			}
+		}
 	}
 	if env.hidden == nil {
 		return undetermined(env.hiddenReason)
@@ -656,53 +693,68 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), "first target undetermined: "+r.reason, false)
 			continue
 		}
-		provider := r.provider
-		var bad, unsettled, judged, spent []string
-		for _, conn := range conns {
-			// Every connection of the provider is judged; pinned steps are
-			// undetermined by presence (spec #699).
-			if conn.Provider != provider {
-				continue
-			}
-			judged = append(judged, conn.ID)
-			// Without a settled result the combo's health is not established,
-			// also for a connection the test inventory did not have.
-			f := fresh[conn.ID]
-			if fresh != nil && f != "failed" && f != "ok" && conn.Active && !conn.Malformed {
-				unsettled = append(unsettled, conn.ID)
-			}
-			switch v := conn.judge(f); {
-			case v.health == healthOutOfCredits:
-				spent = append(spent, conn.ID)
-			case v.reason == reasonMalformed:
-				bad = append(bad, conn.ID+" has no boolean isActive")
-			case v.reason == reasonInactive:
-				bad = append(bad, conn.ID+" is inactive")
-			case v.reason == reasonTest:
-				bad = append(bad, conn.ID+" failed its fresh test")
-			case v.health == healthFailing:
-				bad = append(bad, conn.ID+" has stored status "+conn.Test)
-			}
+		detail, fails := judgeFirst(r, conns, fresh, next)
+		add("combo", c.label(), detail, fails)
+	}
+}
+
+func judgeFirst(r comboFirst, conns []connection, fresh map[string]string, next string) (detail string, fails bool) {
+	provider := r.provider
+	var bad, unsettled, judged, spent []string
+	for _, conn := range conns {
+		if conn.Provider != provider || len(r.step.pins) > 0 && !slices.Contains(r.step.pins, conn.ID) {
+			continue
 		}
-		first := "first target " + r.step.model + " (step " + r.step.id + ")"
-		if len(spent) > 0 {
-			first += ", out of credits on connection " + strings.Join(spent, ", ")
+		judged = append(judged, conn.ID)
+		// Without a settled result the combo's health is not established,
+		// also for a connection the test inventory did not have.
+		f := fresh[conn.ID]
+		if fresh != nil && f != "failed" && f != "ok" && conn.Active && !conn.Malformed {
+			unsettled = append(unsettled, conn.ID)
 		}
-		switch {
-		case len(judged) == 0:
-			detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
-			if next == testsNext {
-				detail += ". " + testsNext
-			}
-			add("combo", c.label(), detail, true)
-		case len(bad) > 0:
-			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". "+next, true)
-		case len(unsettled) > 0:
-			add("combo", c.label(), first+": the fresh tests did not establish the health of connection "+strings.Join(unsettled, ", ")+" (see the tests finding)", false)
-		case len(spent) > 0:
-			add("combo", c.label(), first+": no other problem with its connections", false)
-		default:
-			add("combo", c.label(), first+": no failing or inactive connection", false)
+		switch v := conn.judge(f); {
+		case v.health == healthOutOfCredits:
+			spent = append(spent, conn.ID)
+		case v.reason == reasonMalformed:
+			bad = append(bad, conn.ID+" has no boolean isActive")
+		case v.reason == reasonInactive:
+			bad = append(bad, conn.ID+" is inactive")
+		case v.reason == reasonTest:
+			bad = append(bad, conn.ID+" failed its fresh test")
+		case v.health == healthFailing:
+			bad = append(bad, conn.ID+" has stored status "+conn.Test)
 		}
+	}
+	first := "first target " + r.step.model
+	// A generated step ID can include a missing connection ID.
+	if len(r.step.pins) == 0 {
+		first += " (step " + r.step.id + ")"
+	}
+	if len(spent) > 0 {
+		first += ", out of credits on connection " + strings.Join(spent, ", ")
+	}
+	switch {
+	case len(judged) == 0 && len(r.step.pins) > 0:
+		return first + ": the connections the step is limited to are not in the gateway inventory under " + provider + ". Check the step in OmniRoute", true
+	case len(judged) == 0:
+		detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
+		if next == testsNext {
+			detail += ". " + testsNext
+		}
+		return detail, true
+	case len(bad) > 0 && len(r.step.pins) > 0 && len(bad) < len(judged):
+		detail = first + ": connection " + strings.Join(bad, ", connection ") + ". Another connection the step is limited to is not failing"
+		if len(unsettled) > 0 {
+			detail += ". The fresh tests did not establish the health of connection " + strings.Join(unsettled, ", ") + " (see the tests finding)"
+		}
+		return detail, false
+	case len(bad) > 0:
+		return first + ": connection " + strings.Join(bad, ", connection ") + ". " + next, true
+	case len(unsettled) > 0:
+		return first + ": the fresh tests did not establish the health of connection " + strings.Join(unsettled, ", ") + " (see the tests finding)", false
+	case len(spent) > 0:
+		return first + ": no other problem with its connections", false
+	default:
+		return first + ": no failing or inactive connection", false
 	}
 }

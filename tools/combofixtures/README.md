@@ -17,9 +17,16 @@ decides when the synced catalog is authoritative. The two unlisted
 scenarios exercise the same target with and without a fresh catalog
 for its provider.
 
-These fixtures assume every catalogued step has a usable connection.
-Credentials, quota and connection health are outside this check. Pin IDs
-are recorded from the dispatch arguments.
+A scenario with a `connections` array also exercises credential selection.
+The probe creates synthetic API-key connections, assigns fixed IDs before
+writing the catalog and records only ID, provider, active flag and stored
+status. The catalog seed remains a healthy sibling. The release applies
+its combo restrictions and selects a credential for the first dispatch.
+`credential.connectionId` is null when it selects none. The release skips a
+pinned banned connection before dispatch (503, `ALL_TARGETS_SKIPPED`).
+That fixture has a rejection and inventory but no `credential` because
+selection never ran. Without the array
+the fixture records dispatch or rejection only.
 
 Run it by hand, never from make, CI or the dot binary:
 

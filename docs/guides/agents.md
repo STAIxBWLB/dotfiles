@@ -645,12 +645,22 @@ problem. Both commands use stored connection results by default.
   that provider's connection is failing or inactive, or when it has no
   connection. Any other combo is reported as undetermined, with the reason,
   and does not change the result: another strategy, a setting doctor does
-  not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
-  (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
+  not know, composite tiers, a nested combo, a provider wildcard, a schedule
+  or a step lacking a provider or
   model part anywhere in its steps, a selected step the gateway does not
   list or whose provider does not read as one id, gateway
   settings that could not be read, or a hidden-model list or model catalog
   that could not be read.
+- On 3.8.55 with a `hiddenMembers` array, doctor checks a first step with
+  `connectionId` or `allowedConnectionIds` against only those connections
+  under its provider. An empty list imposes no restriction. The combo fails
+  if none exist or all fail. One non-failing member suffices for a restricted
+  pool. Individual connection failures still appear in the gateway report.
+  Doctor fails a stored `error` or inactive pin even though the gateway can
+  select the former and retry a recoverable inactive connection once a minute.
+  Two nonempty restrictions, malformed values, synthetic IDs and first-step IDs
+  belonging to another provider leave the verdict undetermined. On other
+  versions or without the array, any non-null restriction does so.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
