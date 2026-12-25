@@ -210,6 +210,26 @@ func TestPlanChecksumAndWriteRead(t *testing.T) {
 	}
 }
 
+func TestPlanChecksumIgnoresRepositoryFieldsForPlainTrials(t *testing.T) {
+	// A trial without repository cases keeps its plan checksum: the
+	// Images field stays empty and omits from the canonical form.
+	resolved := resolvedDirect(t, mustTrial(t, baseTrialJSON))
+	plan, err := NewPlan(resolved, "dev")
+	if err != nil {
+		t.Fatalf("NewPlan: %v", err)
+	}
+	if plan.Images != nil || len(plan.Repositories) != 0 {
+		t.Fatalf("plain plan carries repository state: %+v", plan)
+	}
+	data, err := CanonicalJSON(plan, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "images") || strings.Contains(string(data), "sandbox") {
+		t.Fatalf("canonical plan carries repository fields:\n%s", data)
+	}
+}
+
 func TestNewPlanDistinctTokens(t *testing.T) {
 	resolved := resolvedDirect(t, mustTrial(t, baseTrialJSON))
 	a, _ := NewPlan(resolved, "dev")

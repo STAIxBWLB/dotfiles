@@ -1117,6 +1117,45 @@ tokens over the case's wall time. Synthetic trials ship in
 `docs/examples/ai-eval/trial-cold.json`, `trial-warm.json`, and
 `trial-load.json`.
 
+### Repository cases
+
+A repository case (`kind: repository`, check `function`, `patch`, or
+`build`) scores an edit against a local Git repository. The trial
+carries a `sandbox` object naming the container runtime (`docker` or
+`podman`) and the memory, work, CPU and PID limits every repository
+case runs under; a trial with a repository case requires it, and a
+trial without one refuses it. The case names the repository by an
+absolute local path (only the `source` label is stored), full
+40-hex `base` and `reference` commit IDs, `edit_paths` and
+`check_paths` as relative single files that share no path, a
+`context_paths` list, an image given as `name@sha256:<digest>` or
+`sha256:<id>` (a tag alone is refused), a `command`, a
+`build_command` for `build` cases, and a positive
+`timeout_seconds` per command run.
+
+`plan` reads the commits' Git objects directly, never a working
+tree, hook or filter, and resolves each image to its local ID and
+platform; it starts no container and never pulls. The plan output
+shows each case's label, both commits, image ID, commands and each
+context file with its size, and says the context files are sent to
+the endpoint with the prompt. `run PLAN-FILE --controls` takes the
+run-ID lock, removes containers an earlier controls run left, and
+runs the before and reference controls of every repository case in
+fresh disposable containers: no network, no host mount or device,
+a non-root user, a read-only root file system and one writable
+in-memory directory, with the sandbox limits applied and no host
+environment passed. `before` takes base with `check_paths` from
+reference and must fail; `reference` adds `edit_paths` from
+reference and must pass. For `build` cases the build runs in one
+container and the command in a fresh one, so a build cannot rewrite
+the check files that judge it. A bad control sends nothing, stores
+nothing and exits 1; only the end of its output (at most 20 lines
+and 4 KiB) is shown in the report. `run --send` refuses a plan with
+repository cases until the send path for them lands; `run --close`
+on such a plan removes only containers carrying the plan's label,
+with or without a journal. A repository example ships in
+`docs/examples/ai-eval/trial-repository.json`.
+
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 
 ### Record a model selection

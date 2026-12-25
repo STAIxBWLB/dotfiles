@@ -484,6 +484,33 @@ func (s Store) CloseRun(plan Plan) error {
 	if err := s.checkHome(); err != nil {
 		return err
 	}
+	if hasRepositoryCases(plan.Trial) {
+		// Repository plans send nothing in 4a, so --close only
+		// removes containers carrying the plan's label. It works
+		// without a journal and stores nothing.
+		if err := s.makePrivateDir(filepath.Join(s.dir, journalDir)); err != nil {
+			return err
+		}
+		if err := checkLock(s.runLockDir(id)); err != nil {
+			return err
+		}
+		release, err := privateLock(s.runLockDir(id), "another trial with this run id is running")
+		if err != nil {
+			if errors.Is(err, fileutil.ErrLockHeld) {
+				return fmt.Errorf("run %s is still running. Wait for it to finish before closing", id)
+			}
+			return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
+		}
+		defer release()
+		failed, err := newRuntimeRunner(plan.Trial.Sandbox.Runtime).removeByLabel(context.Background(), plan.Checksum)
+		if err != nil {
+			return err
+		}
+		if failed {
+			return fmt.Errorf("cannot remove containers with label %s=%s. Run dot ai eval run %s --close again", labelKey, plan.Checksum, plan.ProvenanceName)
+		}
+		return nil
+	}
 	none := fmt.Errorf("no journal for run %s. Nothing to close", id)
 	if _, err := os.Lstat(s.journalPath(id)); os.IsNotExist(err) {
 		return none

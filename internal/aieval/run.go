@@ -186,6 +186,12 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 	if err := CheckPlanEligible(home, plan, opts); err != nil {
 		return err
 	}
+	if hasRepositoryCases(plan.Trial) {
+		// 4a sends no model request for repository cases: controls
+		// gate the cases, and the send path for them lands in 4b.
+		// Refuse before the key is read or a journal is written.
+		return errors.New("run --send does not send repository cases yet. Run dot ai eval run --controls first; sending repository cases lands with part 4b")
+	}
 	key := ""
 	if plan.KeyEnv != "" {
 		key = os.Getenv(plan.KeyEnv)

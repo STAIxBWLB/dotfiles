@@ -36,6 +36,7 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 		Args: cobra.ExactArgs(1), RunE: runAIEvalRun,
 	}
 	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
+	run.Flags().Bool("controls", false, "run the repository cases' controls in disposable containers, sending nothing")
 	run.Flags().Bool("keep-private", false, "store prompts and outputs with the run")
 	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending")
 	run.Flags().Bool("json", false, "emit a JSON report")
@@ -113,7 +114,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	return nil
+	return aieval.PrintRepositoryPlan(w, plan)
 }
 
 func setText(set bool) string {
@@ -128,12 +129,13 @@ func setText(set bool) string {
 // requests. --close finalizes an interrupted run from its journal.
 func runAIEvalRun(cmd *cobra.Command, args []string) error {
 	send, _ := cmd.Flags().GetBool("send")
+	controls, _ := cmd.Flags().GetBool("controls")
 	closeRun, _ := cmd.Flags().GetBool("close")
-	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && (send || closeRun) {
-		return errors.New("--dry-run does not apply to ai eval run --send or --close. Omit --dry-run")
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && (send || controls || closeRun) {
+		return errors.New("--dry-run does not apply to ai eval run --send, --controls or --close. Omit --dry-run")
 	}
-	if send && closeRun {
-		return errors.New("--send and --close are mutually exclusive. Use one")
+	if send && closeRun || send && controls || controls && closeRun {
+		return errors.New("--send, --controls and --close are mutually exclusive. Use one")
 	}
 	home := homeFromCmd(cmd)
 	if !filepath.IsAbs(home) {
@@ -154,6 +156,9 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 		}
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "closed run %s from its journal\n", plan.Trial.ID)
 		return err
+	}
+	if controls {
+		return aieval.RunControls(cmd.Context(), home, plan, runOptions(cmd))
 	}
 	if !send {
 		if err := aieval.CheckPlanEligible(home, plan, runOptions(cmd)); err != nil {

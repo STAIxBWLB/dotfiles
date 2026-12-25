@@ -1,11 +1,13 @@
 package aieval
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,6 +38,15 @@ type Plan struct {
 	KeyEnv      string `json:"key_env,omitempty"`
 	AllowHTTP   bool   `json:"allow_http,omitempty"`
 	Trial       Trial  `json:"trial"`
+	// Images holds the resolved image ID and platform of each
+	// repository case, keyed by case ID. A trial without repository
+	// cases leaves it empty, so its checksum is unchanged.
+	Images map[string]ResolvedImage `json:"images,omitempty"`
+
+	// Repositories holds the plan-time repository check results for
+	// the plan output. It is not serialized: the plan file binds the
+	// trial and the images, and the checks re-run at run time.
+	Repositories []PlanRepositoryInfo `json:"-"`
 
 	// ProvenanceName records the plan file's base name for the stored
 	// run's provenance; it is set at load time, never serialized.
@@ -49,6 +60,15 @@ type Plan struct {
 // keeps every request's first line unique, so a cold trial cannot share
 // a prompt prefix with another request.
 func NewPlan(resolved ResolvedTrial, harnessVersion string) (Plan, error) {
+	return NewPlanWithRuntime(context.Background(), resolved, harnessVersion, nil)
+}
+
+// NewPlanWithRuntime is NewPlan with an explicit container runtime.
+// Repository cases are checked against the Git objects and each image
+// is resolved to its ID and platform before the plan is written; a
+// trial without repository cases keeps the plain NewPlan behavior and
+// its checksum.
+func NewPlanWithRuntime(ctx context.Context, resolved ResolvedTrial, harnessVersion string, runner containerRunner) (Plan, error) {
 	if harnessVersion == "" {
 		return Plan{}, errors.New("harness version is missing. Run dot from a built binary")
 	}
@@ -69,12 +89,101 @@ func NewPlan(resolved ResolvedTrial, harnessVersion string) (Plan, error) {
 		AllowHTTP:   resolved.Endpoint.AllowHTTP,
 		Trial:       resolved.Trial,
 	}
+	if hasRepositoryCases(resolved.Trial) {
+		if runner == nil {
+			runner = newRuntimeRunner(resolved.Sandbox.Runtime)
+		}
+		if err := runner.checkLocal(ctx); err != nil {
+			return Plan{}, err
+		}
+		infos, err := planRepositoryChecks(ctx, resolved.Trial)
+		if err != nil {
+			return Plan{}, err
+		}
+		plan.Repositories = infos
+		for _, info := range infos {
+			resolvedImage, err := runner.inspectImage(ctx, info.Image)
+			if err != nil {
+				return Plan{}, err
+			}
+			if plan.Images == nil {
+				plan.Images = map[string]ResolvedImage{}
+			}
+			plan.Images[info.ID] = resolvedImage
+		}
+	}
 	checksum, err := plan.checksum()
 	if err != nil {
 		return Plan{}, err
 	}
 	plan.Checksum = checksum
 	return plan, nil
+}
+
+// ResolvedImage is the image ID and platform the plan resolved for a
+// repository case. run refuses a plan whose image name now leads to
+// another ID.
+type ResolvedImage struct {
+	ID       string `json:"id"`
+	Platform string `json:"platform"`
+}
+
+// PlanRepositoryInfo is what the plan output shows per repository
+// case: label, commits, image, commands and each context file with
+// its size.
+type PlanRepositoryInfo struct {
+	ID           string
+	Source       string
+	Base         string
+	Reference    string
+	Image        string
+	Command      []string
+	BuildCommand []string
+	Context      []PlanContextFile
+}
+
+type PlanContextFile struct {
+	Path string
+	Size int64
+}
+
+// PrintRepositoryPlan writes the per-case repository lines of the
+// plan output: label, both commits, the image ID, the commands, and
+// each context file with its size, and says these files are sent to
+// the endpoint.
+func PrintRepositoryPlan(w io.Writer, plan Plan) error {
+	for _, info := range plan.Repositories {
+		if _, err := fmt.Fprintf(w, "  repository %s %s base %s reference %s image %s\n",
+			info.ID, info.Source, info.Base, info.Reference, plan.Images[info.ID].ID); err != nil {
+			return err
+		}
+		if len(info.BuildCommand) > 0 {
+			if _, err := fmt.Fprintf(w, "    build %s\n", strings.Join(info.BuildCommand, " ")); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintf(w, "    command %s\n", strings.Join(info.Command, " ")); err != nil {
+			return err
+		}
+		for _, file := range info.Context {
+			if _, err := fmt.Fprintf(w, "    context %s %d bytes\n", file.Path, file.Size); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintln(w, "    context files are sent to the endpoint with the prompt"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hasRepositoryCases(t Trial) bool {
+	for _, c := range t.Cases {
+		if c.Kind == "repository" {
+			return true
+		}
+	}
+	return false
 }
 
 // checksum covers every field except the checksum itself, so editing a
