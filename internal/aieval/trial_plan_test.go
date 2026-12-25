@@ -47,11 +47,11 @@ func TestDecodeTrialAcceptsBase(t *testing.T) {
 
 func TestDecodeTrialRefusals(t *testing.T) {
 	cases := map[string]func(*testing.T, string) string{
-		"warm refused": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"cold"`, `"warm"`, 1)
+		"load without counts": func(_ *testing.T, s string) string {
+			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load", "check": "load"`, 1)
 		},
-		"load refused": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load"`, 1)
+		"load concurrency above requests": func(_ *testing.T, s string) string {
+			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load", "check": "load", "requests": 2, "concurrency": 3`, 1)
 		},
 		"unknown field": func(_ *testing.T, s string) string {
 			return strings.Replace(s, `"id": "trial-1"`, `"id": "trial-1", "bogus": 1`, 1)
@@ -100,6 +100,28 @@ func TestDecodeTrialRefusals(t *testing.T) {
 				t.Fatalf("DecodeTrial accepted %s", name)
 			}
 		})
+	}
+}
+
+func TestDecodeTrialLoadAndWarmBudgets(t *testing.T) {
+	load := strings.Replace(baseTrialJSON, `"kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]`,
+		`"kind": "load", "check": "load", "category": "load", "prompt": "Say hello", "requests": 4, "concurrency": 2`, 1)
+	trial := mustTrial(t, load)
+	if got := trial.Requests(); got != 4 {
+		t.Fatalf("cold load Requests() = %d, want 4", got)
+	}
+	if got := trial.TokenBudget(); got != 256 {
+		t.Fatalf("cold load TokenBudget() = %d, want 256", got)
+	}
+	warm := strings.Replace(load, `"cold"`, `"warm"`, 1)
+	trial = mustTrial(t, warm)
+	if got := trial.Requests(); got != 5 {
+		t.Fatalf("warm load Requests() = %d, want 5 with the warm-up", got)
+	}
+	warmService := strings.Replace(baseTrialJSON, `"cold"`, `"warm"`, 1)
+	trial = mustTrial(t, warmService)
+	if got := trial.Requests(); got != 2 {
+		t.Fatalf("warm service Requests() = %d, want 2 with the warm-up", got)
 	}
 }
 

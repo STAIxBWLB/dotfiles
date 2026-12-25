@@ -1,0 +1,27 @@
+{
+  "schema": "dot.ai.eval.trial/v1",
+  "id": "load-smoke",
+  "cache_state": "cold",
+  "endpoint": {
+    "url": "http://127.0.0.1:9000/v1",
+    "key_env": "LOCAL_EVAL_KEY"
+  },
+  "model": "served-model",
+  "accept_served": ["served-model"],
+  "max_output_tokens": 128,
+  "request_timeout_seconds": 30,
+  "total_timeout_seconds": 120,
+  "config": {
+    "revision": "example-revision",
+    "quantization": "Q4_K_M"
+  },
+  "cases": [
+    {
+      "id": "burst-hello",
+      "kind": "load", "check": "load", "category": "load",
+      "prompt": "Reply with the word hello.",
+      "requests": 12,
+      "concurrency": 4
+    }
+  ]
+}

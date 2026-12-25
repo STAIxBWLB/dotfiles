@@ -1,0 +1,1 @@
+{"schema":"dot.ai.eval.plan.summary/v1","id":"golden-run","route":"direct","url":"http://127.0.0.1:9/v1","model":"golden/model","harness_version":"dev (test)","requests":4,"token_budget":256,"checksum":"@CHECKSUM@","key_set":false}

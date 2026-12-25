@@ -172,6 +172,147 @@ func storedCase(t *testing.T, home, id, caseID string) Case {
 	return Case{}
 }
 
+func loadTrial(t *testing.T, baseURL, id string, cache string, casesJSON string) Trial {
+	t.Helper()
+	data := `{
+  "schema": "dot.ai.eval.trial/v1",
+  "id": "` + id + `",
+  "cache_state": "` + cache + `",
+  "endpoint": {"url": "` + baseURL + `/v1"},
+  "model": "served-model",
+  "accept_served": ["served-model"],
+  "max_output_tokens": 64,
+  "request_timeout_seconds": 5,
+  "total_timeout_seconds": 30,
+  "cases": [` + casesJSON + `]
+}`
+	return mustTrial(t, data)
+}
+
+func TestRunLoadBoundedPass(t *testing.T) {
+	home := t.TempDir()
+	var mu sync.Mutex
+	active, peak := 0, 0
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		mu.Lock()
+		active++
+		if active > peak {
+			peak = active
+		}
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":6,"concurrency":2}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-load", "l1")
+	if c.Status != "pass" || c.Kind != "load" || c.Requests == nil || *c.Requests != 6 || c.FailedRequests == nil || *c.FailedRequests != 0 ||
+		c.Concurrency == nil || *c.Concurrency != 2 || c.FirstOutputSeconds == nil || c.LatencySeconds == nil || c.OutputTokensPerSecond == nil {
+		t.Fatalf("l1 = %+v", c)
+	}
+	if peak > 2 {
+		t.Fatalf("server saw %d concurrent requests, concurrency 2", peak)
+	}
+	if m.count() != 6 {
+		t.Fatalf("server saw %d requests, want 6", m.count())
+	}
+}
+
+func TestRunLoadPartialFailure(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(&mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		if n == 2 {
+			return 503, nil, `{"model":"served-model","error":"busy"}`
+		}
+		return 200, nil, streamReply(
+			`{"model":"served-model","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"model":"served-model","choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`,
+		)
+	}})
+	defer srv.Close()
+	cases := `{"id":"l1","kind":"load","check":"load","category":"load","prompt":"p","requests":3,"concurrency":3}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-load-partial", "cold", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-load-partial", "l1")
+	if c.Status != "fail" || c.FailedRequests == nil || *c.FailedRequests != 1 || c.LatencySeconds == nil {
+		t.Fatalf("l1 = %+v", c)
+	}
+}
+
+func TestRunWarmService(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		return 200, nil, chatReplyJSON("served-model", "hello there", "stop", 10, 3)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm", "warm", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-warm", "w1")
+	if c.Status != "pass" || c.Requests == nil || *c.Requests != 1 {
+		t.Fatalf("warm-up must not enter the row: %+v", c)
+	}
+	if m.count() != 2 {
+		t.Fatalf("server saw %d requests, want 2 (warm-up plus measured)", m.count())
+	}
+}
+
+func TestRunWarmFailureStopsCase(t *testing.T) {
+	home := t.TempDir()
+	m := &mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		if n == 1 {
+			return 503, nil, `{"model":"served-model","error":"busy"}`
+		}
+		return 200, nil, chatReplyJSON("served-model", "hello there", "stop", 10, 3)
+	}}
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	cases := `{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm-fail", "warm", cases)), RunOptions{}); err != nil {
+		t.Fatalf("RunPlan: %v", err)
+	}
+	c := storedCase(t, home, "run-warm-fail", "w1")
+	if c.Status != "error" || c.FailureType != "http-503" {
+		t.Fatalf("w1 = %+v", c)
+	}
+	if m.count() != 1 {
+		t.Fatalf("measured request must not be sent: %d requests", m.count())
+	}
+}
+
+func TestRunWarmIdentityStop(t *testing.T) {
+	home := t.TempDir()
+	srv := httptest.NewServer(&mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {
+		return 200, nil, chatReplyJSON("other-model", "hello", "stop", 10, 3)
+	}})
+	defer srv.Close()
+	cases := `{"id":"w1","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]},` +
+		`{"id":"w2","kind":"service","check":"text","category":"text","prompt":"p","expect_contains":["hello"]}`
+	if err := runPlan(t, home, planFor(t, loadTrial(t, srv.URL, "run-warm-stop", "warm", cases)), RunOptions{}); err == nil {
+		t.Fatal("identity stop must fail the run")
+	}
+	c := storedCase(t, home, "run-warm-stop", "w1")
+	if c.Status != "error" || c.FailureType != "served-not-accepted" {
+		t.Fatalf("w1 = %+v", c)
+	}
+	if c := storedCase(t, home, "run-warm-stop", "w2"); c.Status != "missing" {
+		t.Fatalf("w2 = %+v", c)
+	}
+}
+
 func TestRunTextPassAndFail(t *testing.T) {
 	home := t.TempDir()
 	srv := httptest.NewServer(&mock{respond: func(n int, _ recordedRequest) (int, http.Header, string) {

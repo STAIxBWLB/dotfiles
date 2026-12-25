@@ -13,6 +13,16 @@ import (
 // executeCase runs one trial case. The second return value reports a
 // served-identity stop: the trial must not send further requests.
 func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, caseEnd) {
+	if tc.Kind == "load" {
+		return e.executeLoad(ctx, tc)
+	}
+	if e.plan.Trial.CacheState == "warm" {
+		// One warm-up with the same text as the measured request. Its
+		// reply is judged for served identity only and never stored.
+		if warm := e.warmUp(ctx, tc); warm != nil {
+			return e.warmUpFailure(tc, warm)
+		}
+	}
 	switch tc.Check {
 	case "text":
 		return e.runTextLike(ctx, tc, false)
@@ -29,6 +39,9 @@ func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, caseEnd
 }
 
 func (e *executor) coldPrefix(caseID string, round int) string {
+	if e.plan.Trial.CacheState == "warm" {
+		return "warm-" + caseID
+	}
 	return fmt.Sprintf("cold-%s-%s-%d", e.plan.RandomToken, caseID, round)
 }
 
