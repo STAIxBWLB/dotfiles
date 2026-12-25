@@ -3,11 +3,17 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
@@ -118,5 +124,229 @@ func TestRecommendJudgmentIsData(t *testing.T) {
 	var r aiprofiles.Recommendation
 	if err != nil || json.Unmarshal([]byte(out), &r) != nil || r.Recommended != "lab-a" || !r.Candidates[0].Judgment.Truncated || r.Candidates[0].Judgment.Reason != string([]rune(reason)[:500]) {
 		t.Fatal(out, err)
+	}
+}
+
+const recommendTokenFixture = "oma_synthetic_recommend_value"
+
+// recommendGateway answers the health and routes reads and records every request.
+type recommendGateway struct {
+	*httptest.Server
+	mu    sync.Mutex
+	seen  []string
+	reply func(w http.ResponseWriter, r *http.Request) bool // true when it answered
+}
+
+func newRecommendGateway(t *testing.T, models, combos string, reply func(http.ResponseWriter, *http.Request) bool) *recommendGateway {
+	t.Helper()
+	g := &recommendGateway{reply: reply}
+	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.seen = append(g.seen, r.Method+" "+r.URL.Path)
+		g.mu.Unlock()
+		if health := r.URL.Path == "/api/monitoring/health"; health == (r.Header.Get("Authorization") != "") {
+			t.Errorf("wrong credentials on %s", r.URL.Path)
+		}
+		if g.reply != nil && g.reply(w, r) {
+			return
+		}
+		body := map[string]string{
+			"/api/monitoring/health": `{"status":"healthy"}`,
+			"/api/provider-nodes":    `{"nodes":[],"total":0}`,
+			"/api/providers":         `{"connections":[]}`,
+			"/api/combos":            `{"combos":` + combos + `}`,
+			"/api/models":            `{"models":` + models + `}`,
+			"/api/provider-models":   `{"models":[]}`,
+		}[r.URL.Path]
+		if body == "" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(g.Close)
+	return g
+}
+
+func (g *recommendGateway) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.seen)
+}
+
+// recommendRefreshFixture stores lab-a with one route on each gateway. A
+// gateway is its name and the YAML lines of its entry.
+func recommendRefreshFixture(t *testing.T, gateways [][2]string) (home string, run func(...string) (string, error)) {
+	t.Helper()
+	home, root := goldenProfilesInputFixture(t)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("SYNTHETIC_RECOMMEND_TOKEN", recommendTokenFixture)
+	t.Setenv("SYNTHETIC_EMPTY_TOKEN", "")
+	var routes []string
+	cfg := "ai:\n  gateways:\n"
+	for _, g := range gateways {
+		routes = append(routes, fmt.Sprintf(`{"gateway":%q,"model":"lab/request-a","fallback":"none"}`, g[0]))
+		cfg += "    " + g[0] + ":\n      version: 3.8.55\n      " + strings.ReplaceAll(g[1], "\n", "\n      ") + "\n"
+	}
+	data, err := os.ReadFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, root, strings.Replace(string(data), `"id":"lab-a"`, `"id":"lab-a","routes":[`+strings.Join(routes, ",")+`]`, 1))
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), cfg)
+	if _, err := aiprofiles.NewCatalog(home).Import(root, false); err != nil {
+		t.Fatal(err)
+	}
+	return home, func(flags ...string) (string, error) {
+		out, errOut, err := runDotForTest(append([]string{"--home", home, "ai", "models", "recommend", "--task", "coding", "--as-of", "2026-01-03"}, flags...)...)
+		if strings.Contains(out+errOut+fmt.Sprint(err), recommendTokenFixture) {
+			t.Error("the token was printed")
+		}
+		return out, err
+	}
+}
+
+func TestRecommendRefresh(t *testing.T) {
+	old := recommendRefreshLimit
+	t.Cleanup(func() { recommendRefreshLimit = old })
+	recommendRefreshLimit = 4 * time.Second
+
+	const listed = `[{"provider":"lab","model":"request-a","fullModel":"lab/request-a"}]`
+	const token = "\ntoken_env: SYNTHETIC_RECOMMEND_TOKEN"
+	path := func(p string, answer func(http.ResponseWriter)) func(http.ResponseWriter, *http.Request) bool {
+		return func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != p {
+				return false
+			}
+			answer(w)
+			return true
+		}
+	}
+	status := func(code int, body string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) { w.WriteHeader(code); _, _ = w.Write([]byte(body)) }
+	}
+	slow := func(_ http.ResponseWriter, r *http.Request) bool {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+		return true
+	}
+	yes, no := true, false
+	closed := newRecommendGateway(t, "[]", "[]", nil)
+	closed.Close()
+	refused := newRecommendGateway(t, listed, "[]", nil)
+	cases := []struct {
+		name, entry     string
+		gateway         *recommendGateway
+		health, listing string
+		listed          *bool
+		detail          string
+		quiet           bool // no request at all
+	}{
+		{"a-lists", token, newRecommendGateway(t, listed, "[]", nil), "healthy", "read", &yes, "", false},
+		{"b-lists-other", token, newRecommendGateway(t, `[{"provider":"lab","model":"other","fullModel":"lab/other"}]`, "[]", nil), "healthy", "read", &no, "", false},
+		{"c-combo", token, newRecommendGateway(t, "[]", `[{"id":"c1","name":"lab/request-a","models":[]}]`, nil), "healthy", "read", &yes, "", false},
+		{"d-unhealthy", token, newRecommendGateway(t, listed, "[]", path("/api/monitoring/health", status(503, `{"status":"degraded"}`))), "unhealthy", "read", &yes, "", false},
+		{"e-no-token", "", newRecommendGateway(t, listed, "[]", nil), "healthy", "no-token", nil, "ai.gateways.e-no-token.token_env", false},
+		{"f-empty-token", "\ntoken_env: SYNTHETIC_EMPTY_TOKEN", newRecommendGateway(t, listed, "[]", nil), "not-checked", "failed", nil, "SYNTHETIC_EMPTY_TOKEN", true},
+		{"g-refused", token, refused, "not-checked", "failed", nil, "ai.gateways.g-refused.allow_http", true},
+		{"h-unauthorized", token, newRecommendGateway(t, listed, "[]", path("/api/combos", status(401, "synthetic private body"))), "healthy", "failed", nil, "HTTP 401. Check that SYNTHETIC_RECOMMEND_TOKEN", false},
+		{"i-closed", token, closed, "not-checked", "failed", nil, "ai.gateways.i-closed.url", true},
+		{"j-odd", token, newRecommendGateway(t, `"synthetic private body"`, "[]", path("/api/monitoring/health", status(200, "synthetic private body"))), "not-checked", "failed", nil, "ai.gateways.j-odd.url", false},
+		{"k-slow", token, newRecommendGateway(t, listed, "[]", slow), "not-checked", "failed", nil, "time limit", false},
+		{"l-after-slow", token, newRecommendGateway(t, listed, "[]", nil), "healthy", "read", &yes, "", false},
+	}
+	var gateways [][2]string
+	for _, c := range cases {
+		url := c.gateway.URL
+		if c.gateway == refused {
+			// A name outside loopback. The transport check comes before any lookup.
+			url = "http://gateway.invalid"
+		}
+		gateways = append(gateways, [2]string{c.name, "url: " + url + "/v1" + c.entry})
+	}
+	home, run := recommendRefreshFixture(t, gateways)
+	before := snapshotTree(t, home)
+	plain, plainErr := run("--json")
+	for _, c := range cases {
+		if got := c.gateway.requests(); len(got) != 0 {
+			t.Fatalf("%s got %v without --refresh", c.name, got)
+		}
+	}
+	start := time.Now()
+	out, err := run("--refresh", "--json")
+	if took := time.Since(start); took > recommendRefreshLimit+2*time.Second {
+		t.Errorf("took %s", took)
+	}
+	if fmt.Sprint(err) != fmt.Sprint(plainErr) {
+		t.Fatalf("exit changed from %v to %v", plainErr, err)
+	}
+	var want, got aiprofiles.Recommendation
+	if json.Unmarshal([]byte(plain), &want) != nil || json.Unmarshal([]byte(out), &got) != nil {
+		t.Fatal(plain, out)
+	}
+	if want.AvailabilitySource != "not-checked" || want.Availability != nil || got.AvailabilitySource != "gateway-listing" || len(got.Availability) != len(cases) {
+		t.Fatalf("availability: %s", out)
+	}
+	allowed := []string{"GET /api/monitoring/health", "GET /api/provider-nodes", "GET /api/providers", "GET /api/combos", "GET /api/models", "GET /api/provider-models"}
+	for i, c := range cases {
+		a := got.Availability[i]
+		models := []aiprofiles.ModelAvailability{{Model: "lab/request-a", Listed: c.listed}}
+		if a.Gateway != c.name || a.Health != c.health || a.Listing != c.listing || !reflect.DeepEqual(a.Models, models) ||
+			(a.Detail == "") != (c.detail == "") || !strings.Contains(a.Detail, c.detail) {
+			t.Errorf("%s: %+v", c.name, a)
+		}
+		if at, err := time.Parse(time.RFC3339, a.CheckedAt); err != nil || at.Location() != time.UTC {
+			t.Errorf("%s: checked_at %q", c.name, a.CheckedAt)
+		}
+		seen := c.gateway.requests()
+		if (len(seen) == 0) != c.quiet {
+			t.Errorf("%s: requests %v", c.name, seen)
+		}
+		for _, r := range seen {
+			if !slices.Contains(allowed, r) {
+				t.Errorf("%s: request %s", c.name, r)
+			}
+		}
+	}
+	got.AvailabilitySource, got.Availability = want.AvailabilitySource, nil
+	if !reflect.DeepEqual(want, got) {
+		t.Error("--refresh changed the stored answer")
+	}
+	text, err := run("--refresh")
+	if fmt.Sprint(err) != fmt.Sprint(plainErr) {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"gateway a-lists: health healthy, listing read", "model lab/request-a: listed", "model lab/request-a: not listed", "model lab/request-a: listing unknown", "Listed does not mean that the model answers. Run dot ai models --probe"} {
+		if !strings.Contains(text, line) {
+			t.Errorf("missing %q in %s", line, text)
+		}
+	}
+	if strings.Contains(text, "Current health was not checked") || strings.Contains(text, "[shown altered]") {
+		t.Error(text)
+	}
+	for _, c := range cases {
+		if host := strings.TrimPrefix(c.gateway.URL, "http://"); strings.Contains(out+text, host) {
+			t.Errorf("%s: the address was printed", c.name)
+		}
+	}
+	if strings.Contains(out+text, "gateway.invalid") || strings.Contains(out+text, "synthetic private body") {
+		t.Error("an address or response body was printed")
+	}
+	if snapshotTree(t, home) != before {
+		t.Error("--refresh changed home")
+	}
+}
+
+func TestRecommendRefreshWithoutCandidate(t *testing.T) {
+	g := newRecommendGateway(t, "[]", "[]", nil)
+	_, run := recommendRefreshFixture(t, [][2]string{{"lab", "url: " + g.URL + "/v1"}})
+	out, err := run("--refresh", "--json", "--input-modality", "text", "--input-modality", "audio")
+	var exit *ExitCodeError
+	if !errors.As(err, &exit) || exit.Code != 1 || !strings.Contains(out, `"availability":[]`) || len(g.requests()) != 0 {
+		t.Fatal(out, err, g.requests())
 	}
 }

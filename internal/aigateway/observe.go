@@ -38,6 +38,7 @@ func (m *Manager) comboEnvironment(ctx context.Context, t Target, routes Routes,
 		served[id] = true
 	}
 	env := comboEnv{
+		conns:        routes.conns,
 		hidden:       hidden,
 		hiddenReason: hiddenReason,
 		listed:       func(model string) bool { return served[model] },

@@ -45,5 +45,7 @@ dot ai eval status
 
 `run` without `--send` previews what the plan would send and exits 0.
 `run --send` makes the requests, stores the run, and removes the journal.
-An interrupted run stays visible in `status`; finish it with
+After Ctrl-C the run is normally stored too, and its unfinished cases count
+as missing; read it with `dot ai eval show <run-id>`. Only a run that `status`
+still lists has a journal left; finish that one with
 `dot ai eval run <plan> --close`, which sends nothing.

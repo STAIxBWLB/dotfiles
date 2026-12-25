@@ -16,8 +16,9 @@ import (
 // cache history, while the provider's circuit breaker is closed, taking the
 // combo as one OmniRoute accepts (spec #699). Only a plain priority combo is
 // judged: stored strategy priority, no settings key outside neutralSettings,
-// and every models entry a plain provider/model step with no schedule. Any other shape is
-// undetermined by presence; tier ordering, nested combos, execute mode and
+// except for a complete tier chain on listed rows. Every step must be a plain
+// provider/model step with no schedule. Any other shape is
+// undetermined by presence; partial tier chains, nested combos, execute mode and
 // schedules are not ported (#723). Each rule cites the 3.8.55 npm package
 // source (open-sse/ and src/ ship as TypeScript).
 
@@ -35,6 +36,7 @@ const (
 // comboStep is one plain model step (src/lib/combos/steps.ts
 // normalizeComboStep for a model step).
 type comboStep struct {
+	pins     []string
 	id       string
 	model    string // provider/model
 	provider string
@@ -54,6 +56,7 @@ type comboFirst struct {
 
 // comboEnv is what combo resolution reads besides the combo rows.
 type comboEnv struct {
+	conns []connection
 	// hidden is the hidden-model list by provider key as stored, nil when it
 	// could not be read; hiddenReason then says why.
 	hidden       map[string]int
@@ -133,6 +136,32 @@ func firstNonEmpty(vs ...string) string {
 	return ""
 }
 
+// Only the pinned release's listed rows have known restriction semantics.
+func stepPins(row map[string]any, listed bool) ([]string, string) {
+	var pins []string
+	if v := row["connectionId"]; v != nil {
+		id, ok := v.(string)
+		if !listed || !ok || strings.TrimSpace(id) == "" {
+			return nil, "a step with connectionId"
+		}
+		pins = []string{id}
+	}
+	if v := row["allowedConnectionIds"]; v != nil {
+		ids, ok := v.([]any)
+		if !listed || !ok || len(ids) > 0 && len(pins) > 0 {
+			return nil, "a step with allowedConnectionIds"
+		}
+		for _, item := range ids {
+			id, ok := item.(string)
+			if !ok || strings.TrimSpace(id) == "" {
+				return nil, "a step with invalid allowedConnectionIds"
+			}
+			pins = append(pins, id)
+		}
+	}
+	return pins, ""
+}
+
 // plainStep reads one models entry as a plain model step, or says what it
 // is instead. Presence decides, never validity: a schedule key of any value,
 // a combo reference, a provider wildcard or an unknown shape is not plain.
@@ -148,6 +177,7 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		}
 	}
 	var raw, provider, id string
+	var pins []string
 	switch v := entry.(type) {
 	case string:
 		raw = strings.TrimSpace(v)
@@ -164,12 +194,10 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 		default:
 			return nil, "a step doctor does not recognize"
 		}
-		// Pins are cut by presence (spec #699): any non-null value, even an
-		// empty string or list, makes the combo undetermined.
-		for _, key := range []string{"connectionId", "allowedConnectionIds"} {
-			if val, has := v[key]; has && val != nil {
-				return nil, "a step with " + key
-			}
+		var why string
+		pins, why = stepPins(v, listed)
+		if why != "" {
+			return nil, why
 		}
 		raw = trimmed(v, "model")
 		// Doctor picks no precedence between two provider fields.
@@ -203,7 +231,7 @@ func plainStep(entry any, comboName string, index int, comboNames map[string]boo
 	if p, m, ok := strings.Cut(model, "/"); !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(m) == "" {
 		return nil, "a step doctor does not recognize (" + model + " lacks a provider or a model part)"
 	}
-	step := &comboStep{id: id, model: model, provider: provider}
+	step := &comboStep{id: id, model: model, provider: provider, pins: pins}
 	if m, ok := entry.(map[string]any); ok {
 		step.explicit = firstNonEmpty(trimmed(m, "providerId"), trimmed(m, "provider"))
 	}
@@ -291,6 +319,50 @@ func settingsReason(obj any, where string, defaults bool) string {
 	return ""
 }
 
+// tierSteps follows comboStructure.ts getCompositeTierStepOrder only when
+// the chain exhausts the tiers and steps. Otherwise the release can append
+// entries in stored key order, which the decoded map does not preserve.
+func tierSteps(raw any, steps []comboStep) ([]comboStep, string) {
+	const why = "its config sets compositeTiers without a complete fallback chain over every tier and step"
+	cfg, ok := raw.(map[string]any)
+	if raw == nil || ok && len(cfg) == 0 {
+		return steps, ""
+	}
+	tiers, ok := cfg["tiers"].(map[string]any)
+	if !ok || len(cfg) != 2 || len(tiers) != len(steps) || len(tiers) == 0 {
+		return nil, why
+	}
+	remaining := make(map[string]comboStep, len(steps))
+	for _, step := range steps {
+		remaining[step.id] = step
+	}
+	ordered := make([]comboStep, 0, len(steps))
+	name := str(cfg, "defaultTier")
+	for {
+		tier, _ := tiers[name].(map[string]any)
+		id := str(tier, "stepId")
+		step, found := remaining[id]
+		if name == "" || name != strings.TrimSpace(name) || id == "" || id != strings.TrimSpace(id) || !found {
+			return nil, why
+		}
+		// Consuming a step also rejects cycles and shared step IDs.
+		delete(remaining, id)
+		ordered = append(ordered, step)
+		fallback, has := tier["fallbackTier"]
+		if len(tier) > 2 || len(tier) == 2 && !has {
+			return nil, why
+		}
+		if fallback == nil {
+			break
+		}
+		name = str(tier, "fallbackTier")
+	}
+	if len(ordered) != len(steps) {
+		return nil, why
+	}
+	return ordered, ""
+}
+
 // shortKey caps a displayed settings key so a very long unknown key cannot
 // bloat every repeated reason. The cut stays on a rune boundary.
 func shortKey(key string) string {
@@ -308,14 +380,20 @@ func shortKey(key string) string {
 	return key[:cut] + "..."
 }
 
-func comboSettingsReason(c Combo, env comboEnv) string {
+func comboSettingsReason(c Combo, env comboEnv, tiersChecked bool) string {
 	// comboSetup.ts:96 normalizeRoutingStrategy(combo.strategy || "priority"):
 	// a missing, null or empty strategy is priority. Only the exact stored
 	// string priority is judged; doctor ports no other normalization.
 	if raw, has := c.raw["strategy"]; has && raw != nil && raw != "" && raw != "priority" {
 		return fmt.Sprintf("its strategy %v is not priority", raw)
 	}
-	if why := settingsReason(c.raw["config"], "its config", false); why != "" {
+	config := c.raw["config"]
+	if cfg, ok := config.(map[string]any); tiersChecked && ok && cfg["compositeTiers"] != nil {
+		rest := maps.Clone(cfg)
+		delete(rest, "compositeTiers")
+		config = rest
+	}
+	if why := settingsReason(config, "its config", false); why != "" {
 		return why
 	}
 	if env.comboDefaultsReason != "" {
@@ -366,7 +444,7 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	marks, listed := c.raw["hiddenMembers"].([]any)
 	listed = listed && env.release == providerAliasRelease
 	if !listed {
-		if reason := comboSettingsReason(c, env); reason != "" {
+		if reason := comboSettingsReason(c, env, false); reason != "" {
 			return undetermined(reason)
 		}
 	}
@@ -395,6 +473,11 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		}
 		empty := len(steps) == 0
 		var reason string
+		cfg, _ := c.raw["config"].(map[string]any)
+		steps, reason = tierSteps(cfg["compositeTiers"], steps)
+		if reason != "" {
+			return undetermined(reason)
+		}
 		steps, reason = listedChatSteps(steps, marks)
 		if reason != "" {
 			return undetermined(reason)
@@ -412,7 +495,7 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 			}
 			return comboFirst{outcome: comboRejected, reason: "rejected by OmniRoute because " + why + ". Add a visible chat step in the dashboard"}
 		}
-		if reason := comboSettingsReason(c, env); reason != "" {
+		if reason := comboSettingsReason(c, env, true); reason != "" {
 			return undetermined(reason)
 		}
 	} else if len(steps) == 0 {
@@ -422,6 +505,16 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	provider, why := stepProvider(first, env)
 	if why != "" {
 		return undetermined(why)
+	}
+	for _, id := range first.pins {
+		if id == "noauth" || strings.HasPrefix(id, "env:") || strings.Contains(id, "|fp|") {
+			return undetermined("its first step uses a synthetic connection ID")
+		}
+		for _, c := range env.conns {
+			if c.ID == id && c.Provider != provider {
+				return undetermined("a first-step connection belongs to another provider")
+			}
+		}
 	}
 	if env.hidden == nil {
 		return undetermined(env.hiddenReason)
@@ -585,7 +678,7 @@ func hiddenUnder(step comboStep, env comboEnv) (string, bool, bool) {
 const testsNext = "See the tests finding for the next step"
 
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release it skips steps marked hidden for chat. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release with listed chat marks it follows composite tiers only when the fallback chain covers every tier and step exactly once, then skips steps marked hidden for chat. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
 
 // hiddenModels reads GET /api/provider-models hiddenModelsByProvider, built
 // by getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,
@@ -656,53 +749,68 @@ func (m *Manager) judgeCombos(ctx context.Context, t Target, routes Routes, conn
 			add("combo", c.label(), "first target undetermined: "+r.reason, false)
 			continue
 		}
-		provider := r.provider
-		var bad, unsettled, judged, spent []string
-		for _, conn := range conns {
-			// Every connection of the provider is judged; pinned steps are
-			// undetermined by presence (spec #699).
-			if conn.Provider != provider {
-				continue
-			}
-			judged = append(judged, conn.ID)
-			// Without a settled result the combo's health is not established,
-			// also for a connection the test inventory did not have.
-			f := fresh[conn.ID]
-			if fresh != nil && f != "failed" && f != "ok" && conn.Active && !conn.Malformed {
-				unsettled = append(unsettled, conn.ID)
-			}
-			switch v := conn.judge(f); {
-			case v.health == healthOutOfCredits:
-				spent = append(spent, conn.ID)
-			case v.reason == reasonMalformed:
-				bad = append(bad, conn.ID+" has no boolean isActive")
-			case v.reason == reasonInactive:
-				bad = append(bad, conn.ID+" is inactive")
-			case v.reason == reasonTest:
-				bad = append(bad, conn.ID+" failed its fresh test")
-			case v.health == healthFailing:
-				bad = append(bad, conn.ID+" has stored status "+conn.Test)
-			}
+		detail, fails := judgeFirst(r, conns, fresh, next)
+		add("combo", c.label(), detail, fails)
+	}
+}
+
+func judgeFirst(r comboFirst, conns []connection, fresh map[string]string, next string) (detail string, fails bool) {
+	provider := r.provider
+	var bad, unsettled, judged, spent []string
+	for _, conn := range conns {
+		if conn.Provider != provider || len(r.step.pins) > 0 && !slices.Contains(r.step.pins, conn.ID) {
+			continue
 		}
-		first := "first target " + r.step.model + " (step " + r.step.id + ")"
-		if len(spent) > 0 {
-			first += ", out of credits on connection " + strings.Join(spent, ", ")
+		judged = append(judged, conn.ID)
+		// Without a settled result the combo's health is not established,
+		// also for a connection the test inventory did not have.
+		f := fresh[conn.ID]
+		if fresh != nil && f != "failed" && f != "ok" && conn.Active && !conn.Malformed {
+			unsettled = append(unsettled, conn.ID)
 		}
-		switch {
-		case len(judged) == 0:
-			detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
-			if next == testsNext {
-				detail += ". " + testsNext
-			}
-			add("combo", c.label(), detail, true)
-		case len(bad) > 0:
-			add("combo", c.label(), first+": connection "+strings.Join(bad, ", connection ")+". "+next, true)
-		case len(unsettled) > 0:
-			add("combo", c.label(), first+": the fresh tests did not establish the health of connection "+strings.Join(unsettled, ", ")+" (see the tests finding)", false)
-		case len(spent) > 0:
-			add("combo", c.label(), first+": no other problem with its connections", false)
-		default:
-			add("combo", c.label(), first+": no failing or inactive connection", false)
+		switch v := conn.judge(f); {
+		case v.health == healthOutOfCredits:
+			spent = append(spent, conn.ID)
+		case v.reason == reasonMalformed:
+			bad = append(bad, conn.ID+" has no boolean isActive")
+		case v.reason == reasonInactive:
+			bad = append(bad, conn.ID+" is inactive")
+		case v.reason == reasonTest:
+			bad = append(bad, conn.ID+" failed its fresh test")
+		case v.health == healthFailing:
+			bad = append(bad, conn.ID+" has stored status "+conn.Test)
 		}
+	}
+	first := "first target " + r.step.model
+	// A generated step ID can include a missing connection ID.
+	if len(r.step.pins) == 0 {
+		first += " (step " + r.step.id + ")"
+	}
+	if len(spent) > 0 {
+		first += ", out of credits on connection " + strings.Join(spent, ", ")
+	}
+	switch {
+	case len(judged) == 0 && len(r.step.pins) > 0:
+		return first + ": the connections the step is limited to are not in the gateway inventory under " + provider + ". Check the step in OmniRoute", true
+	case len(judged) == 0:
+		detail := first + " has no connection in the gateway inventory. Add a connection for " + provider + " in OmniRoute or change the combo"
+		if next == testsNext {
+			detail += ". " + testsNext
+		}
+		return detail, true
+	case len(bad) > 0 && len(r.step.pins) > 0 && len(bad) < len(judged):
+		detail = first + ": connection " + strings.Join(bad, ", connection ") + ". Another connection the step is limited to is not failing"
+		if len(unsettled) > 0 {
+			detail += ". The fresh tests did not establish the health of connection " + strings.Join(unsettled, ", ") + " (see the tests finding)"
+		}
+		return detail, false
+	case len(bad) > 0:
+		return first + ": connection " + strings.Join(bad, ", connection ") + ". " + next, true
+	case len(unsettled) > 0:
+		return first + ": the fresh tests did not establish the health of connection " + strings.Join(unsettled, ", ") + " (see the tests finding)", false
+	case len(spent) > 0:
+		return first + ": no other problem with its connections", false
+	default:
+		return first + ": no failing or inactive connection", false
 	}
 }

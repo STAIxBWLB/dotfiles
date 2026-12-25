@@ -588,3 +588,53 @@ func planArgsCase(t *testing.T, operation string) {
 
 func TestRemoteRunPlanArguments(t *testing.T)    { planArgsCase(t, "run") }
 func TestRemoteVerifyPlanArguments(t *testing.T) { planArgsCase(t, "verify") }
+
+func TestRemoteCorrelateFlag(t *testing.T) {
+	f := planCLIFixture(t)
+	for _, operation := range []string{"run", "verify"} {
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"--json", "--correlate", "bad value/x"}, "--correlate needs an ID"},
+			{[]string{"--json", "--correlate", ""}, "--correlate needs an ID"},
+			{[]string{"--json", "--correlate", strings.Repeat("a", 129)}, "--correlate needs an ID"},
+			{[]string{"--correlate", "ci-1"}, "--correlate requires --json"},
+			{[]string{"--json", "--plan", "--correlate", "ci-1"}, "neither launches the command"},
+			{[]string{"--json", "--dry-run", "--correlate", "ci-1"}, "neither launches the command"},
+		} {
+			args := append(append([]string{"remote", operation}, tc.args...), f.checkout, "--", "true")
+			_, _, err := runDotForTest(args...)
+			var usage *UsageError
+			if !errors.As(err, &usage) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%v: %v, want a usage error with %q", args, err, tc.want)
+			} else if strings.Contains(err.Error(), "bad value") {
+				t.Errorf("the error repeats the rejected ID: %v", err)
+			}
+		}
+	}
+}
+
+func TestRemoteEvidenceCommand(t *testing.T) {
+	newRemoteCLIFixture(t)
+	plan, handle := strings.Repeat("a", 64), strings.Repeat("b", 32)
+	for _, args := range [][]string{
+		{handle, "--operation", "run", "--expect-plan", plan},
+		{"--operation", "run", "--expect-plan", plan, "--", "true"},
+		{handle, "--operation", "run", "--expect-plan", plan, "--"},
+		{handle, "--operation", "job", "--expect-plan", plan, "--", "true"},
+		{handle, "--operation", "run", "--", "true"},
+		{handle, "--config", "other.yaml", "--operation", "run", "--expect-plan", plan, "--", "true"},
+	} {
+		_, _, err := runDotForTest(append([]string{"remote", "evidence"}, args...)...)
+		var usage *UsageError
+		if !errors.As(err, &usage) {
+			t.Errorf("%v: %v, want a usage error", args, err)
+		}
+	}
+	// No config names a host here, so an answer proves the check is offline.
+	_, _, err := runDotForTest("remote", "evidence", handle, "--operation", "run", "--expect-plan", plan, "--", "true")
+	if err == nil || ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "no remote evidence") {
+		t.Fatalf("unknown handle: %v", err)
+	}
+}

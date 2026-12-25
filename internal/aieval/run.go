@@ -221,7 +221,7 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 		return errors.Join(trialErr, err)
 	}
 	if err := printRunSummary(opts.Out, opts.JSON, summary); err != nil {
-		return errors.Join(trialErr, err)
+		return errors.Join(trialErr, fmt.Errorf("run %s is stored, but its summary cannot be written: %w. Do not send the plan again. Run dot ai eval show %s", summary.ID, err, summary.ID))
 	}
 	// Exit 0 when every case has a result and the run is stored; failed
 	// cases still count as results.

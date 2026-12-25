@@ -33,6 +33,8 @@ type LaunchOptions struct {
 	Expect  string
 	Receipt bool
 	Version string
+	// Correlate is the caller's ID for this launch. Empty keeps no evidence.
+	Correlate string
 }
 
 // LaunchPlan describes the resolved environment of one run or verify.
@@ -309,6 +311,7 @@ type launchAttempt struct {
 	receipt     LaunchReceipt
 	lost        bool
 	interrupted bool
+	evidence    *evidenceRecord
 }
 
 func startLaunch(operation string, options LaunchOptions) *launchAttempt {
@@ -387,4 +390,5 @@ func (a *launchAttempt) finish(ctx context.Context, d Deps, err error) {
 	if err == nil {
 		_, _ = d.errOut().Write(append(append([]byte{'\n'}, data...), '\n'))
 	}
+	a.finishEvidence(d, d.errOut())
 }

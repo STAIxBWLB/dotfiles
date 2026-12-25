@@ -601,9 +601,9 @@ problem. Both commands use stored connection results by default.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
   A `banned` status counts as failing.
-- Doctor judges a plain priority combo: strategy priority (or none), no
-  combo setting that could choose another first target, and every step a
-  plain provider/model step with no schedule. It takes the gateway's
+- Doctor judges priority combos with a supported configuration. Each step
+  must name a provider and model without a schedule. A missing strategy
+  defaults to priority. It takes the gateway's
   model list as naming the chat models it serves, and judges the combo for
   a fresh text chat request with no session, tags or cache history and with
   the provider healthy. It reads the first remaining step as written, a provider
@@ -619,8 +619,8 @@ problem. Both commands use stored connection results by default.
   affinity, task-aware ordering, request tags and reasoning routing rules.
 - Doctor reads the combo's `config` and the gateway's `comboDefaults`. It
   knows which settings do not choose the first target, such as retries and
-  timeouts. Any other setting leaves the combo undetermined, whatever its
-  value, and the report names it. Examples are `contextRequirements` and
+  timeouts. Unknown settings leave the combo undetermined, and the report
+  names them. Examples are `contextRequirements` and
   `evalRouting`. The settings the OmniRoute dashboard stores by default pass.
   `connectionAwareExpansion` turned on in the gateway settings leaves every
   combo undetermined.
@@ -634,6 +634,13 @@ problem. Both commands use stored connection results by default.
   On other releases or without the marks array, doctor checks only the
   original first step and requires no hidden entries under any provider
   that step could name. Empty combos then stay undetermined.
+- On 3.8.55 with `hiddenMembers`, doctor follows `config.compositeTiers`
+  from `defaultTier` through each `fallbackTier` before skipping hidden chat
+  steps. The chain must visit every tier and name each listed step exactly
+  once. A tier contains only `stepId` and an optional `fallbackTier`. A missing
+  or null fallback ends the chain. Names and IDs must be nonempty strings
+  without surrounding whitespace. Incomplete or cyclic chains, unknown step
+  IDs and nonempty tiers in `comboDefaults` leave the verdict undetermined.
 - Doctor requires the gateway to list the selected model. OmniRoute can
   skip a search or media model for chat without marking it hidden. Valid
   schedules stay undetermined because the active step depends on request
@@ -645,12 +652,22 @@ problem. Both commands use stored connection results by default.
   that provider's connection is failing or inactive, or when it has no
   connection. Any other combo is reported as undetermined, with the reason,
   and does not change the result: another strategy, a setting doctor does
-  not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
-  (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
+  not know, a nested combo, a provider wildcard, a schedule
+  or a step lacking a provider or
   model part anywhere in its steps, a selected step the gateway does not
   list or whose provider does not read as one id, gateway
   settings that could not be read, or a hidden-model list or model catalog
   that could not be read.
+- On 3.8.55 with a `hiddenMembers` array, doctor checks a first step with
+  `connectionId` or `allowedConnectionIds` against only those connections
+  under its provider. An empty list imposes no restriction. The combo fails
+  if none exist or all fail. One non-failing member suffices for a restricted
+  pool. Individual connection failures still appear in the gateway report.
+  Doctor fails a stored `error` or inactive pin even though the gateway can
+  select the former and retry a recoverable inactive connection once a minute.
+  Two nonempty restrictions, malformed values, synthetic IDs and first-step IDs
+  belonging to another provider leave the verdict undetermined. On other
+  versions or without the array, any non-null restriction does so.
 - Agent base URLs are checked against configured gateways, including
   `alt_urls`. An agent using the selected gateway must name a listed model
   or combo. The report flags unknown IDs.
@@ -795,6 +812,7 @@ ai:
 dot ai gateway provider add claude-credits --gateway personal --dry-run
 dot ai gateway provider add claude-credits --gateway personal
 dot ai gateway provider rotate claude-credits --gateway personal
+dot ai gateway provider remove claude-credits --gateway personal --dry-run
 ```
 
 - Each entry names one key source, never the key. The source holds only the
@@ -813,8 +831,34 @@ dot ai gateway provider rotate claude-credits --gateway personal
   `rotate` to test again. When OmniRoute skips the test, the key stays
   unverified. If an older failure is stored as well, `add` sets no `location`
   label.
-- To delete a connection, use the OmniRoute dashboard for now. The key stays
-  valid at the provider until you revoke it there.
+- Preview `provider remove <name>` with `--dry-run`. Omit that flag to
+  delete the named API-key connection. The configured provider narrows the
+  match. Without an entry, the name must identify one API-key connection
+  across Anthropic and OpenAI. Removal sends no key and needs no bind check.
+- OmniRoute renumbers the provider's remaining connections in priority
+  order, most recently updated first for ties. It deletes the connection's
+  proxy assignments and quota history and tries to delete stored model data.
+  Dot cannot verify that last cleanup.
+- In combo `models`, OmniRoute tries to prune the ID from
+  `allowedConnectionIds` when another ID remains. If that cleanup fails,
+  the connection is already gone and the command exits 1. A pin to the
+  deleted ID or a list containing only that ID leaves the step without a
+  connection.
+  Other endpoint routes keep even mixed lists. Dot ignores the `routes.chat`
+  mirror. Review retained IDs in the dashboard and edit those routes there.
+- For other IDs and pins, the plan and report show the name, provider,
+  on/off state (or unknown) and any stored test status across all providers.
+  They flag IDs missing from the gateway. Dot does not check whether these
+  connections can serve the step.
+- Dot snapshots the provider's connection metadata and affected steps,
+  then checks both again. Rerun if they changed. The gateway has no
+  conditional DELETE, so an edit after that check can still race deletion.
+  The snapshot contains no key. To restore a connection, register the key
+  again with `provider add` and check priorities and combo steps manually.
+- The key stays valid until you revoke it at the provider. Delete the entry
+  under `ai.gateways.<gateway>.providers` so doctor stops expecting it.
+  The shared location label stays in place. After removing the last
+  connection, check it with `dot ai models labels`.
 - `add` and `rotate` refuse when a connection they would change was edited
   after dot first read it. Rerun the command.
 - `add` refuses a key that another connection of the provider seems to hold.
@@ -1164,9 +1208,11 @@ To resolve an alias, find the profile in `dot ai models profiles list --json` th
 
 The recommendation is offline. `dot ai gateway routes` is not: it queries the management API of the gateway and needs its token. A recommendation names a gateway and a model ID to request there; it says nothing about whether that model answers now.
 
+Add `--refresh` to ask the gateways of the listed candidates after the stored answer is made. `availability_source` is then `gateway-listing`, and `availability` has one entry per gateway: `health` (`healthy`, `unhealthy` or `not-checked`), `listing` (`read`, `no-token` or `failed`), `detail` with the config key or variable to check when something was not read, and `models` with `listed` true or false for each requested model ID. `listed` is absent when the listing was not read: treat that as unknown, not as unlisted. The check never changes `recommended`, the order or the exit status, so skip an unlisted route yourself. `listed` does not mean that the model answers; `dot ai models --probe` tests that.
+
 ### Recommend a model for a task
 
-Run `dot ai models recommend --task coding --locality local --tools` to find profiles whose declared capabilities and routes meet all three requirements. The command reads the local catalog, accepted evaluation checksums for referenced runs and gateway names from the dot configuration. It writes nothing and never checks live health. Use the model ID printed beside the chosen gateway when making a request.
+Run `dot ai models recommend --task coding --locality local --tools` to find profiles whose declared capabilities and routes meet all three requirements. The command reads the local catalog, accepted evaluation checksums for referenced runs and gateway names from the dot configuration. It writes nothing and does not check live health unless you add `--refresh`. Use the model ID printed beside the chosen gateway when making a request.
 
 With the example profiles imported and a gateway named `lab` configured, try these two queries.
 
@@ -1182,3 +1228,5 @@ Repeat modality flags to require every named modality. Local use requires a rout
 Timing filters use the least favorable measured value within the age limit (90 days by default), restricted to the requested concurrency or higher. Timings never affect rank. Older judgments still count with a warning. Use `--as-of` to fix the reference day, otherwise today in UTC applies.
 
 The `dot.ai.models.recommend/v1` JSON report includes the catalog digest, usable routes, exclusions and evidence status. It lists five candidates by default (up to 20 with `--limit`), up to 20 exclusions and up to ten observations, limitations and evidence entries per item. Long reasons and limitation text are marked when cut at 500 characters. Exit status 1 means no eligible profile or a refused request.
+
+`--refresh` notes what the gateways of the listed candidates say now. For each one dot reads the anonymous health response and, with the management token from `token_env`, the nodes, combos and models that `dot ai gateway routes` reads. It sends no inference request, starts no process and writes nothing. A gateway that fails the transport or token check gets no request. All checks together take at most 30 seconds, and a gateway that fails or is slow does not stop the others. The recommendation, order and exit status stay those of the stored records. A listed model may still not answer; run `dot ai models --probe` as a separate step to test that.
