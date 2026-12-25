@@ -658,6 +658,16 @@ func TestOnPremCycleClosingStep(t *testing.T) {
 		{"models", `"models":["coding"]`, "Change the targets of combo inner first"},
 		{"route", `"models":["openai-compatible-chat-a/chat"],"routes":{"embeddings":{"models":[{"kind":"combo-ref","comboName":"coding"}]}}`, `Change route "embeddings" of combo inner first in the OmniRoute dashboard`},
 	} {
+		t.Run("direct-"+tc.name, func(t *testing.T) {
+			f := onpremFixture(t, `[]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"coding",`+tc.inner+`}]`, 0600)
+			findings := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			want := strings.Replace(tc.want, "inner", "coding", 1)
+			if len(findings) != 1 || !strings.Contains(findings[0].Detail, want) {
+				t.Fatalf("want %q in %+v", want, findings)
+			}
+		})
 		t.Run(tc.name, func(t *testing.T) {
 			f := onpremFixture(t, `[]`)
 			f.t.Entry.OnpremCombos = []string{"coding"}

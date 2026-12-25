@@ -108,7 +108,7 @@ func (j onpremJudge) checkCombo(c Combo, models []any, path []string) *stepProbl
 	}
 	for _, list := range lists {
 		if p := j.combo(c.Name, list.models, path); p != nil {
-			if p.route == "" && p.dependency == "" {
+			if p.route == "" && (p.dependency == "" || p.dependency == c.Name) {
 				p.route = list.route
 			}
 			return p
@@ -130,9 +130,9 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 			return problem
 		}
 		if ref := parsed.ref; ref != "" {
-			// Report the closing step here so checkCombo attaches its own route.
+			// A direct self-reference has no caller to name the containing combo.
 			if slices.Contains(path, ref) {
-				return &stepProblem{target: "combo:" + ref, why: "it refers back to itself"}
+				return &stepProblem{target: "combo:" + ref, why: "it refers back to itself", dependency: name}
 			}
 			if j.proven[ref] {
 				continue
