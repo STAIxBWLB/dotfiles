@@ -185,7 +185,7 @@ func (d Deps) pruneEvidence() error {
 	var failed error
 	for _, entry := range entries {
 		handle, isRecord := strings.CutSuffix(entry.Name(), ".json")
-		if !(isRecord && handlePattern.MatchString(handle)) && !strings.HasPrefix(entry.Name(), ".dot-write-") {
+		if (!isRecord || !handlePattern.MatchString(handle)) && !strings.HasPrefix(entry.Name(), ".dot-write-") {
 			continue
 		}
 		info, err := entry.Info()
