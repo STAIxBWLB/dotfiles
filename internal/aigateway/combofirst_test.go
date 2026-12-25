@@ -792,23 +792,27 @@ func TestNestedComboScope(t *testing.T) {
 	for _, tc := range []struct {
 		name, outer, inner, defaults string
 		want                         comboFirstOutcome
+		reason                       string
 	}{
-		{"pin", parent, child, "flatten", comboResolved},
-		{"null", parent, child, "", comboResolved},
-		{"defaults execute", parent, child, "execute", comboUndetermined},
-		{"wrong release", parent, child, "", comboUndetermined},
-		{"no parent marks", strings.Replace(parent, `"hiddenMembers":[],`, "", 1), child, "", comboUndetermined},
-		{"no child marks", parent, strings.Replace(child, `"hiddenMembers":[],`, "", 1), "", comboUndetermined},
-		{"duplicate child", parent, child + "," + child, "", comboUndetermined},
-		{"self", strings.Replace(parent, "inner", "outer", 1), child, "", comboUndetermined},
-		{"marked ref", strings.Replace(parent, "[]", `[{"endpoint":"chat","stepId":"r"}]`, 1), child, "", comboUndetermined},
-		{"child ID also marked on a parent model", `{"name":"outer","hiddenMembers":[{"endpoint":"chat","stepId":"s"}],"models":[{"id":"s","kind":"model","model":"openai/old"},` + ref + `]}`, child, "", comboResolved},
-		{"empty child", parent, hidden, "", comboRejected},
-		{"other route", strings.Replace(parent, `"models"`, `"routes":{"embeddings":[]},"models"`, 1), hidden, "", comboUndetermined},
-		{"unknown child setting", parent, strings.Replace(child, `"models"`, `"config":{"unknown":true},"models"`, 1), "", comboUndetermined},
-		{"invalid child models", parent, `{"name":"inner","hiddenMembers":[],"models":false}`, "", comboUndetermined},
-		{"scheduled", strings.Replace(parent, `"comboName"`, `"schedule":null,"comboName"`, 1), child, "", comboUndetermined},
-		{"invalid later child", strings.Replace(parent, ref, `{"id":"m","kind":"model","model":"openai/m"},`+ref, 1), strings.Replace(child, `"kind":"model"`, `"kind":"provider-wildcard"`, 1), "", comboUndetermined},
+		{"pin", parent, child, "flatten", comboResolved, ""},
+		{"null", parent, child, "", comboResolved, ""},
+		{"defaults execute", parent, child, "execute", comboUndetermined, `nested combo "inner"`},
+		{"wrong release", parent, child, "", comboUndetermined, ""},
+		{"no parent marks", strings.Replace(parent, `"hiddenMembers":[],`, "", 1), child, "", comboUndetermined, ""},
+		{"no child marks", parent, strings.Replace(child, `"hiddenMembers":[],`, "", 1), "", comboUndetermined, `nested combo "inner" lacks hiddenMembers`},
+		{"duplicate child", parent, child + "," + child, "", comboUndetermined, `nested combo "inner" is ambiguous`},
+		{"self", strings.Replace(parent, "inner", "outer", 1), child, "", comboUndetermined, `nested combo "outer"`},
+		{"marked ref", strings.Replace(parent, "[]", `[{"endpoint":"chat","stepId":"r"}]`, 1), child, "", comboUndetermined, `nested combo "inner"`},
+		{"child ID also marked on a parent model", `{"name":"outer","hiddenMembers":[{"endpoint":"chat","stepId":"s"}],"models":[{"id":"s","kind":"model","model":"openai/old"},` + ref + `]}`, child, "", comboResolved, ""},
+		{"hidden child", parent, hidden, "", comboRejected, `nested combo "inner" contributes no visible chat step`},
+		{"empty child", parent, `{"name":"inner","hiddenMembers":[],"models":[]}`, "", comboRejected, `nested combo "inner" contributes no visible chat step`},
+		{"missing child", parent, `{"name":"different"}`, "", comboUndetermined, `nested combo "inner" is missing`},
+		{"duplicate child steps", parent, `{"name":"inner","hiddenMembers":[],"models":[{"id":"a","kind":"model","model":"openai/m"},{"id":"a","kind":"model","model":"openai/n"}]}`, "", comboUndetermined, `nested combo "inner" has invalid chat steps: two listed steps have the same ID`},
+		{"other route", strings.Replace(parent, `"models"`, `"routes":{"embeddings":[]},"models"`, 1), hidden, "", comboUndetermined, ""},
+		{"unknown child setting", parent, strings.Replace(child, `"models"`, `"config":{"unknown":true},"models"`, 1), "", comboUndetermined, `nested combo "inner"`},
+		{"invalid child models", parent, `{"name":"inner","hiddenMembers":[],"models":false}`, "", comboUndetermined, `nested combo "inner" has no models list`},
+		{"scheduled", strings.Replace(parent, `"comboName"`, `"schedule":null,"comboName"`, 1), child, "", comboUndetermined, `nested combo "inner"`},
+		{"invalid later child", strings.Replace(parent, ref, `{"id":"m","kind":"model","model":"openai/m"},`+ref, 1), strings.Replace(child, `"kind":"model"`, `"kind":"provider-wildcard"`, 1), "", comboUndetermined, `nested combo "inner"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var rows []map[string]any
@@ -829,7 +833,7 @@ func TestNestedComboScope(t *testing.T) {
 			}
 			env.comboDefaultsReason = settingsReason(map[string]any{"nestedComboMode": mode}, "defaults", true)
 			got := resolveComboFirst(all[0], all, env)
-			if got.outcome != tc.want {
+			if got.outcome != tc.want || !strings.Contains(got.reason, tc.reason) || tc.name == "empty child" && strings.Contains(got.reason, "hidden") {
 				t.Fatalf("%+v", got)
 			}
 			if tc.want == comboResolved {

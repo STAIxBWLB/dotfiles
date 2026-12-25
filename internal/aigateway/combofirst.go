@@ -443,35 +443,48 @@ func listedChatSteps(steps []comboStep, marks []any) ([]comboStep, string) {
 // level only. The child owns its step IDs and marks. A second reference
 // fails plainStep, so no recursive traversal or cycle recovery is needed.
 func childSteps(name string, parent Combo, all []Combo, env comboEnv) ([]comboStep, string) {
-	if name == "" || name == parent.Name {
-		return nil, "a nested combo reference is empty or names its parent"
+	if name == "" {
+		return nil, "has no child name. Set comboName on the reference"
+	}
+	if name == parent.Name {
+		return nil, "references itself. Choose a different child"
 	}
 	var child Combo
 	for _, c := range all {
 		if c.Name == name {
 			if child.raw != nil {
-				return nil, "a nested combo name is ambiguous"
+				return nil, "is ambiguous. Give the matching combos distinct names"
 			}
 			child = c
 		}
 	}
+	if child.raw == nil {
+		return nil, "is missing. Check the reference in the parent combo"
+	}
 	marks, listed := child.raw["hiddenMembers"].([]any)
+	if !listed {
+		return nil, "lacks hiddenMembers. Check the child listing in the gateway"
+	}
 	models, ok := child.raw["models"].([]any)
-	if !listed || !ok {
-		return nil, "a nested combo is missing or lacks listed steps or hiddenMembers"
+	if !ok {
+		return nil, "has no models list. Check the child steps in the dashboard"
 	}
 	if why := comboSettingsReason(child, env, false); why != "" {
-		return nil, "a nested combo cannot be judged because " + why
+		return nil, "cannot be judged because " + why
 	}
 	var steps []comboStep
 	for i, entry := range models {
 		step, what := plainStep(entry, child.Name, i, nil, true)
 		if step == nil {
-			return nil, "a nested combo includes " + what
+			return nil, "includes " + what
 		}
 		steps = append(steps, *step)
 	}
-	return listedChatSteps(steps, marks)
+	visible, why := listedChatSteps(steps, marks)
+	if why != "" {
+		return nil, "has invalid chat steps: " + why
+	}
+	return visible, ""
 }
 
 // resolveComboFirst uses the pinned release's chat marks when available.
@@ -498,26 +511,38 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	var steps []comboStep
 	// Keep the reference ID until parent marks have been checked. Only
 	// the first visible step of each child can become the first target.
-	children := map[string]comboStep{}
+	type childTarget struct {
+		label string
+		first comboStep
+	}
+	children := map[string]childTarget{}
+	var emptyChild string
 	for i, entry := range anyList(c.raw["models"]) {
 		if row, ok := entry.(map[string]any); listed && ok && row["kind"] == "combo-ref" {
 			id := str(row, "id")
+			name := str(row, "comboName")
+			label := fmt.Sprintf("nested combo %q", name)
+			if name == "" {
+				label = fmt.Sprintf("nested combo reference at step %d", i+1)
+			}
 			if _, scheduled := row["schedule"]; scheduled || trimmed(row, "id") == "" || row["connectionId"] != nil || row["allowedConnectionIds"] != nil {
-				return undetermined("a nested combo step lacks an ID or has a schedule or connection restriction")
+				return undetermined(label + " step lacks an ID or has a schedule or connection restriction")
 			}
 			// With a reference, even a complete tier chain is outside the contract.
 			if why := comboSettingsReason(c, env, false); why != "" {
-				return undetermined("a nested combo cannot be flattened because " + why)
+				return undetermined(label + " cannot be flattened in the parent combo: " + why)
 			}
-			visible, why := childSteps(str(row, "comboName"), c, all, env)
+			visible, why := childSteps(name, c, all, env)
 			if why != "" {
-				return undetermined(why)
+				return undetermined(label + " " + why)
 			}
 			var first comboStep
 			if len(visible) > 0 {
 				first = visible[0]
+			} else if emptyChild == "" {
+				emptyChild = label
 			}
-			children[id] = first
+			children[id] = childTarget{label, first}
 			steps = append(steps, comboStep{id: id})
 			continue
 		}
@@ -543,8 +568,8 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		}
 		for _, mark := range marks {
 			row, _ := mark.(map[string]any)
-			if _, ref := children[str(row, "stepId")]; ref {
-				return undetermined("a hidden member names a nested combo step")
+			if child, ref := children[str(row, "stepId")]; ref {
+				return undetermined("a hidden member names the reference to " + child.label)
 			}
 		}
 		steps, reason = listedChatSteps(steps, marks)
@@ -556,7 +581,7 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		if len(children) > 0 {
 			for i, step := range steps {
 				if child, ref := children[step.id]; ref {
-					steps[i] = child
+					steps[i] = child.first
 				}
 			}
 			steps = slices.DeleteFunc(steps, func(s comboStep) bool { return s.model == "" })
@@ -569,7 +594,9 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 				}
 			}
 			why := "all chat steps are hidden"
-			if empty {
+			if emptyChild != "" {
+				why = emptyChild + " contributes no visible chat step"
+			} else if empty {
 				why = "it has no chat steps"
 			}
 			return comboFirst{outcome: comboRejected, reason: "rejected by OmniRoute because " + why + ". Add a visible chat step in the dashboard"}
