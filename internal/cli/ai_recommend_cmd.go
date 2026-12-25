@@ -119,8 +119,14 @@ Exit 1 if no profile qualifies or the request is refused.`,
 				msg := "no eligible model profile. Check the exclusions and requested filters"
 				if len(profiles) == 0 {
 					msg = "empty catalog. Run dot ai models profiles import FILE"
-				} else if report.Decision != nil {
-					msg = "no profile selected by the current decision qualifies. Check dot ai eval decisions show " + report.Decision.ID + ", the exclusions and the requested filters"
+				}
+				if report.Decision != nil {
+					scoped := "no profile selected by the current decision " + report.Decision.ID + " qualifies"
+					if len(profiles) == 0 {
+						msg = scoped + ": " + msg
+					} else {
+						msg = scoped + ". Check dot ai eval decisions show " + report.Decision.ID + ", the exclusions and the requested filters"
+					}
 				}
 				return &ExitCodeError{Code: 1, Err: errors.New(msg)}
 			}
@@ -155,25 +161,11 @@ Exit 1 if no profile qualifies or the request is refused.`,
 // opened only when --scope is given; a historical decision never counts,
 // and the three refusals stay separate.
 func scopedChoice(cmd *cobra.Command, f aiprofiles.Filters, reported []aiprofiles.ProfileReport) (aiprofiles.ScopeChoice, aiprofiles.DecisionReference, error) {
-	rep, err := (aidecisions.Store{Home: homeFromCmd(cmd)}).List()
+	entry, err := currentDecision(aidecisions.Store{Home: homeFromCmd(cmd)}, f.Scope)
 	if err != nil {
-		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, errors.New("cannot read the decision store. Check decisions list and the store permissions")
+		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, err
 	}
-	var entry *aidecisions.Entry
-	for i := range rep.Decisions {
-		if rep.Decisions[i].Scope == f.Scope && rep.Decisions[i].Current && !rep.Decisions[i].Historical {
-			entry = &rep.Decisions[i]
-			break
-		}
-	}
-	if entry == nil {
-		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, fmt.Errorf("no current decision for scope %s. Record one with dot ai eval select", f.Scope)
-	}
-	shown, err := (aidecisions.Store{Home: homeFromCmd(cmd)}).Show(entry.ID)
-	if err != nil || len(shown.Decisions) == 0 || shown.Decisions[0].Decision == nil {
-		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, errors.New("cannot read the current decision. Check decisions show and the store permissions")
-	}
-	for _, choice := range shown.Decisions[0].Decision.Choices {
+	for _, choice := range entry.Decision.Choices {
 		if choice.Task != f.Task {
 			continue
 		}
@@ -194,6 +186,36 @@ func scopedChoice(cmd *cobra.Command, f aiprofiles.Filters, reported []aiprofile
 		return scoped, aiprofiles.DecisionReferenceFor(entry.ID, entry.Scope, entry.Checksum, entry.DecidedAt, scoped, reported), nil
 	}
 	return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, fmt.Errorf("current decision %s has no choice for task %s. Record a new decision for the task", entry.ID, f.Task)
+}
+
+type decisionReader interface {
+	List() (aidecisions.Report, error)
+	Show(id string) (aidecisions.Report, error)
+}
+
+// currentDecision finds the current decision of a scope and reads its choices.
+// These are two reads of the store, so the second must show the same decision.
+func currentDecision(store decisionReader, scope string) (aidecisions.Entry, error) {
+	list, err := store.List()
+	if err != nil {
+		return aidecisions.Entry{}, errors.New("cannot read the decision store. Check decisions list and the store permissions")
+	}
+	i := slices.IndexFunc(list.Decisions, func(e aidecisions.Entry) bool {
+		return e.Scope == scope && e.Current && !e.Historical
+	})
+	if i < 0 {
+		return aidecisions.Entry{}, fmt.Errorf("no current decision for scope %s. Record one with dot ai eval select", scope)
+	}
+	found := list.Decisions[i]
+	shown, err := store.Show(found.ID)
+	if err != nil || len(shown.Decisions) == 0 || shown.Decisions[0].Decision == nil {
+		return aidecisions.Entry{}, errors.New("cannot read the current decision. Check decisions show and the store permissions")
+	}
+	entry := shown.Decisions[0]
+	if !entry.Current || entry.Historical || entry.Scope != scope || entry.Checksum != found.Checksum {
+		return aidecisions.Entry{}, errors.New("the decision store changed while it was read. Run the command again")
+	}
+	return entry, nil
 }
 
 // refreshAvailability asks each gateway in the routes of the listed candidates

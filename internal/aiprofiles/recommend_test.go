@@ -321,9 +321,7 @@ func TestRecommendScopedChangedAndSuperseded(t *testing.T) {
 	b2.Supersedes = "b"
 	r = scopedFixture(t, f, ScopeChoice{Primary: scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"})}, b, b2)
 	if r.SupersededLeftOut != 1 || r.Recommended != "" || !slices.Contains(r.Alternatives, "b2") ||
-		!slices.ContainsFunc(r.Excluded, func(e Exclusion) bool {
-			return e.ID == "b" && slices.ContainsFunc(e.Reasons, func(x Reason) bool { return x.Code == "superseded" })
-		}) {
+		r.CandidatesTotal != 1 || r.ExcludedTotal != 0 || len(r.Excluded) != 0 {
 		t.Fatal("superseded selection stays out, no successor followed", r)
 	}
 }
@@ -423,8 +421,8 @@ func TestRecommendScopedChangedCountsBeforeSuperseded(t *testing.T) {
 		t.Error("decisions show reports changed first, got", got)
 	}
 	r := scopedFixture(t, requestFixture(), choice, a, next)
-	if got := excludedCodes(r, "a"); !slices.Equal(got, []string{"changed-since-decision", "superseded"}) || r.Recommended != "" {
-		t.Error(got, r.Recommended)
+	if r.SupersededLeftOut != 1 || r.ExcludedTotal != 0 || r.Recommended != "" {
+		t.Error("a superseded profile counts once", r)
 	}
 }
 

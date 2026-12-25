@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
@@ -109,14 +110,55 @@ func TestRecommendScopeSupersededSelection(t *testing.T) {
 	}
 	text, err := run("--scope", "team")
 	var exit *ExitCodeError
-	if !errors.As(err, &exit) || exit.Code != 1 || !strings.Contains(err.Error(), "no profile selected by the current decision qualifies") || !strings.Contains(err.Error(), "decisions show team-v1") {
+	if !errors.As(err, &exit) || exit.Code != 1 || !strings.Contains(err.Error(), "no profile selected by the current decision team-v1 qualifies") || !strings.Contains(err.Error(), "decisions show team-v1") {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text, "Excluded: 20 of 21") || !strings.Contains(text, "status superseded\n    Record a new decision that names the current profile.\n") {
+	if !strings.Contains(text, "Excluded: 20 of 20") || !strings.Contains(text, "status superseded\n    Record a new decision that names the current profile.\n") {
 		t.Fatal(text)
 	}
 	if !strings.Contains(text, "Alternatives: example-model-a-gpu") {
 		t.Fatal("eligible alternatives must stay listed", text)
+	}
+}
+
+func TestRecommendScopeWithEmptyCatalog(t *testing.T) {
+	home, run := scopedRecommendFixture(t)
+	if err := os.Remove(filepath.Join(home, ".local/share/dotfiles/ai/model-profiles.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run("--scope", "team")
+	if err == nil || !strings.Contains(err.Error(), "current decision team-v1 qualifies") || !strings.Contains(err.Error(), "profiles import FILE") || !strings.Contains(out, "status missing") {
+		t.Fatal(out, err)
+	}
+}
+
+// changingStore answers Show from another state than List.
+type changingStore struct{ listed, shown aidecisions.Entry }
+
+func (s changingStore) List() (aidecisions.Report, error) {
+	return aidecisions.Report{Decisions: []aidecisions.Entry{s.listed}}, nil
+}
+
+func (s changingStore) Show(string) (aidecisions.Report, error) {
+	return aidecisions.Report{Decisions: []aidecisions.Entry{s.shown}}, nil
+}
+
+func TestCurrentDecisionRefusesAChangedStore(t *testing.T) {
+	entry := aidecisions.Entry{ID: "team-v1", Scope: "team", Checksum: "one", Current: true, Decision: &aidecisions.Decision{}}
+	if got, err := currentDecision(changingStore{entry, entry}, "team"); err != nil || got.ID != "team-v1" {
+		t.Fatal(got, err)
+	}
+	for name, change := range map[string]func(*aidecisions.Entry){
+		"replaced":       func(e *aidecisions.Entry) { e.Current = false },
+		"historical":     func(e *aidecisions.Entry) { e.Historical = true },
+		"other scope":    func(e *aidecisions.Entry) { e.Scope = "other" },
+		"other contents": func(e *aidecisions.Entry) { e.Checksum = "two" },
+	} {
+		shown := entry
+		change(&shown)
+		if _, err := currentDecision(changingStore{entry, shown}, "team"); err == nil || !strings.Contains(err.Error(), "Run the command again") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

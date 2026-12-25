@@ -229,7 +229,7 @@ func scopedStatus(p ProfileReport, ok bool, checksum string) string {
 	return "current"
 }
 
-// decisionReasons says why the decision itself keeps a profile out.
+// decisionReasons says why the decision itself keeps a current profile out.
 func (choice *ScopeChoice) decisionReasons(p ProfileReport) []Reason {
 	if choice == nil {
 		return nil
@@ -241,15 +241,10 @@ func (choice *ScopeChoice) decisionReasons(p ProfileReport) []Reason {
 	if !ok {
 		return nil
 	}
-	const detail = "The decision selected this profile, but it is not current. Record a new decision that names the current profile"
-	var out []Reason
-	if status := scopedStatus(p, true, s.ProfileChecksum); status != "current" && status != "superseded" {
-		out = append(out, Reason{Code: "changed-since-decision", Detail: detail})
+	if scopedStatus(p, true, s.ProfileChecksum) == "current" {
+		return nil
 	}
-	if !p.Current {
-		out = append(out, Reason{Code: "superseded", Detail: detail})
-	}
-	return out
+	return []Reason{{Code: "changed-since-decision", Detail: "The decision selected this profile, but it is not current. Record a new decision that names the current profile"}}
 }
 
 func (choice *ScopeChoice) selection(id string) (ScopeSelection, bool) {
@@ -279,13 +274,8 @@ func recommend(profiles []ProfileReport, gateways []string, f Filters, choice *S
 		catalog[i] = p.Profile
 		catalog[i].Provenance = nil
 		if !p.Current {
+			// Also when the decision selects it: DecisionReference has its status.
 			r.SupersededLeftOut++
-			// Only a selected profile is worth a row when it is superseded.
-			if choice != nil {
-				if _, ok := choice.selection(p.ID); ok {
-					r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: choice.decisionReasons(p)})
-				}
-			}
 			continue
 		}
 		c, ok := selectCandidate(p, gateways, f, cutoff, choice)
