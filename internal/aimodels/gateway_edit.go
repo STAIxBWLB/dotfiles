@@ -375,6 +375,10 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 	return nil
 }
 
+// ErrOpenCodeModel lets callers report a declaration failure without
+// disclosing the layer path or provider-specific config pointers.
+var ErrOpenCodeModel = errors.New("would reference an undeclared or mismatched OpenCode model")
+
 func (r *gatewayConfigReader) openCodeModels(layer openCodeLayer, providers map[string]opencodeProvider) error {
 	for _, id := range slices.Sorted(maps.Keys(layer.providers)) {
 		provider := providers[id]
@@ -408,7 +412,7 @@ func (r *gatewayConfigReader) openCodeModels(layer openCodeLayer, providers map[
 		next, declared := provider.Models[r.request.New]
 		if !declared || (next.ID != "" && next.ID != r.request.New && next.ID != r.request.Old) {
 			entry := configPointer([]string{"provider", id, "models", r.request.New})
-			return fmt.Errorf("%s %s would reference an undeclared or mismatched OpenCode model at %s. Configure that entry before retrying", layer.path, configPointer(ref.path), entry)
+			return fmt.Errorf("%s %s %w at %s. Configure that entry before retrying", layer.path, configPointer(ref.path), ErrOpenCodeModel, entry)
 		}
 		r.edits = append(r.edits, configValueEdit{path, field, id + "/" + r.request.New})
 	}

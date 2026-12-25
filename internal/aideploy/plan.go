@@ -2,6 +2,7 @@ package aideploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -198,7 +199,7 @@ func (st *planState) binding(b binding) {
 					st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. "+firstReason(combo.Reason))
 				}
 			case "undetermined":
-				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+": "+firstReason(firstDetail(report, b.Combo)))
+				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+": "+firstReason(firstDetail(report, b.Combo))+". Inspect the combo with dot ai gateway doctor, correct the routing settings and rerun promote")
 			case "not-read":
 				// The gateway read failed; already blocked above.
 			}
@@ -316,7 +317,11 @@ func (st *planState) clientModel(b binding, c Check) {
 		GatewayURL: cl.url, Agent: c.Name,
 	})
 	if err != nil {
-		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" cannot be planned. Check its config with dot ai models")
+		message := "client " + c.Name + " cannot be planned. Check its config with dot ai models"
+		if errors.Is(err, aimodels.ErrOpenCodeModel) {
+			message = "client " + c.Name + " " + aimodels.ErrOpenCodeModel.Error() + " (" + publicName(want) + "). Configure that entry under the selected provider, then rerun promote"
+		}
+		st.blocker("refused", b.Gateway, c.Name, message)
 		return
 	}
 	files := plan.EditedFiles()

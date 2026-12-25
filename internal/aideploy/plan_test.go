@@ -459,7 +459,9 @@ func TestPromoteUndetermined(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "undetermined" && b.Gateway == "west" }) {
+	if !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool {
+		return b.Code == "undetermined" && b.Gateway == "west" && strings.Contains(b.Message, "dot ai gateway doctor") && strings.Contains(b.Message, "rerun promote")
+	}) {
 		t.Fatalf("blockers: %+v", p.Blockers)
 	}
 }
@@ -731,6 +733,21 @@ func TestPromoteGatewayDisappearsDuringPlanning(t *testing.T) {
 	for _, blocker := range st.plan.Blockers {
 		if blocker.Code != "refused" || strings.Contains(blocker.Message, "://") {
 			t.Fatalf("unsafe refusal %+v", blocker)
+		}
+	}
+}
+
+func TestPromoteOpenCodeRefusal(t *testing.T) {
+	s, id, file, _ := promoteFixture(t, true)
+	writeAgentConfig(t, s.Home, "deployment-opencode", strings.Replace(mustRead(t, file), "qwen", "opencode", 1))
+	opts := planOpts(s.Home, id, filepath.Join(s.Home, "deployment-opencode"))
+	for _, models := range []string{`{}`, `{"fast":{"id":"different"}}`} {
+		writeAgentConfig(t, s.Home, ".config/opencode/opencode.json", fmt.Sprintf(`{"model":"lab/old","provider":{"lab":{"options":{"baseURL":%q},"models":%s}}}`, s.Gateways.Entries["east"].URL, models))
+		p, err := s.PlanPromotion(t.Context(), opts)
+		if err != nil || p.Result != "blocked" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool {
+			return b.Code == "refused" && b.Object == "opencode" && strings.Contains(b.Message, "undeclared or mismatched OpenCode model") && strings.Contains(b.Message, "fast") && strings.Contains(b.Message, "Configure") && !strings.Contains(b.Message, s.Home) && !strings.Contains(b.Message, "://")
+		}) {
+			t.Fatalf("blockers: %+v, %v", p.Blockers, err)
 		}
 	}
 }
