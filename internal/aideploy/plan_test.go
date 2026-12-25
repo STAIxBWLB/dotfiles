@@ -36,6 +36,10 @@ type promoteFake struct {
 	manual     map[string][]map[string]any
 	server     *httptest.Server
 	applying   atomic.Bool
+	writes     atomic.Int32
+	failure    atomic.Value // string
+	afterWrite func()
+	onCommit   func()
 }
 
 func (f *promoteFake) start(t *testing.T) string {
@@ -43,7 +47,27 @@ func (f *promoteFake) start(t *testing.T) string {
 	f.manual = map[string][]map[string]any{}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Only the explicit writer phase of the round trip permits mutations.
-		if f.applying.Load() {
+		if f.applying.Load() && r.Method != http.MethodGet {
+			f.writes.Add(1)
+			if f.afterWrite != nil {
+				f.afterWrite()
+			}
+			switch f.failure.Load() {
+			case "forbidden":
+				http.Error(w, "oma_private", http.StatusForbidden)
+				return
+			case "refused":
+				w.WriteHeader(400)
+				return
+			case "uncertain":
+				w.WriteHeader(500)
+				return
+			case "differs":
+				fmt.Fprint(w, "{}")
+				return
+			case "applied":
+				w.WriteHeader(500)
+			}
 			switch r.Method + " " + r.URL.Path {
 			case "POST /api/provider-models":
 				var req struct {
@@ -63,6 +87,9 @@ func (f *promoteFake) start(t *testing.T) string {
 					t.Error(err)
 				}
 				f.comboSteps = req.Models
+				if f.onCommit != nil {
+					f.onCommit()
+				}
 				fmt.Fprint(w, `{}`)
 				return
 			}
@@ -617,16 +644,8 @@ func TestPromoteNothingToDo(t *testing.T) {
 }
 
 func TestPromoteWriterRoundTrip(t *testing.T) {
-	s, id, file, fakes := promoteFixture(t, false)
-	opts := planOpts(s.Home, id, file)
-	east, west := s.Gateways.Entries["east"].URL, s.Gateways.Entries["west"].URL
-	fakes["east"].models = []string{"east/other"}
-	fakes["west"].models = []string{"west/old", "west/model"}
-	fakes["west"].comboSteps = []any{"west/old", "west/model"}
-	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"old"},"modelProviders":{"openai":[{"id":"old","baseUrl":%q}]}}`, east))
-	// A matching secondary provider must not hide a skipped active default.
-	writeAgentConfig(t, s.Home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"active":{"baseUrl":%q,"models":[{"id":"old"}]},"second":{"baseUrl":%q,"models":[{"id":"old"}]}}}`, west+"/", west))
-	writeAgentConfig(t, s.Home, ".pi/agent/settings.json", `{"defaultProvider":"active","defaultModel":"old"}`)
+	s, opts, fakes := applyFixture(t)
+	id, file := opts.Decision, opts.Deployment
 	p, err := s.PlanPromotion(t.Context(), opts)
 	if err != nil || p.Result != "ready" || len(p.Operations) != 4 {
 		t.Fatalf("%+v %v", p, err)
