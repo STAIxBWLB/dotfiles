@@ -1,6 +1,6 @@
 ## dot ai models profiles
 
-Import, set, list, show and export host-local model profiles
+Import, set, convert, list, show and export model profiles
 
 ### Synopsis
 
@@ -30,6 +30,7 @@ offline and read no agent configuration.
 ### SEE ALSO
 
 * [dot ai models](dot_ai_models.md)	 - Compare configured models with the last observed backends
+* [dot ai models profiles convert](dot_ai_models_profiles_convert.md)	 - Convert a judgments CSV into a dot.ai.profiles/v1 file
 * [dot ai models profiles export](dot_ai_models_profiles_export.md)	 - Export deterministic dot.ai.profiles/v1 JSON
 * [dot ai models profiles import](dot_ai_models_profiles_import.md)	 - Import a dot.ai.profiles/v1 JSON file
 * [dot ai models profiles list](dot_ai_models_profiles_list.md)	 - List catalog profiles in ID order

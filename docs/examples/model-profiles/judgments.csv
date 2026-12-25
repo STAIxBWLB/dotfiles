@@ -1,0 +1,4 @@
+name,task,fit,reason,date,reference,run,checksum
+example-model-a-gpu0,coding,preferred,Passed the synthetic coding trial on the first device.,2026-01-04,Example note: first device trial.,,
+example-model-a-gpu1,review,suitable,Example judgment recorded for illustration only.,2026-01-04,,,
+model-a,bug-fix,limited,Example judgment recorded for illustration only.,2026-01-04,,,
