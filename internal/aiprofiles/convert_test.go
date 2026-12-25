@@ -134,6 +134,31 @@ func TestConvertResolutionOrder(t *testing.T) {
 	if report.Profiles[0].Supersedes != "new" || report.Profiles[1].Supersedes != "lab-a" || report.Profiles[2].Supersedes != "other" {
 		t.Fatalf("resolution %+v", report.Profiles)
 	}
+
+	// One name with several matches: ID before alias before model.
+	c = convertCatalog(t,
+		Profile{ID: "id-alias", Model: "lab/one", Variant: convertVariant("gpu0")},
+		Profile{ID: "id-model", Model: "lab/two", Variant: convertVariant("gpu0")},
+		Profile{ID: "by-alias", Model: "lab/three", Aliases: []string{"id-alias", "alias-model"}, Variant: convertVariant("gpu0")},
+		Profile{ID: "by-id-model", Model: "id-model", Variant: convertVariant("gpu0")},
+		Profile{ID: "by-alias-model", Model: "alias-model", Variant: convertVariant("gpu0")},
+	)
+	for name, want := range map[string]string{"id-alias": "id-alias", "id-model": "id-model", "alias-model": "by-alias"} {
+		report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\n"+name+",review,suitable,ok,2026-01-03\n"), "-x", "", false)
+		if err != nil || len(report.Profiles) != 1 || report.Profiles[0].Supersedes != want {
+			t.Errorf("%s: %+v %v, want %s", name, report.Profiles, err, want)
+		}
+	}
+}
+
+func TestConvertRowsWithNULStayDistinct(t *testing.T) {
+	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
+	report, err := c.Convert(convertCSV(t, "name,task,fit,date,reason,reference\n"+
+		"lab-a,review,suitable,2026-01-03,a\x00b,c\n"+
+		"lab-a,review,suitable,2026-01-03,a,b\x00c\n"), "-x", "", false)
+	if err != nil || report.Converted != 2 || report.Unresolved != 0 {
+		t.Fatalf("report %+v %v", report, err)
+	}
 }
 
 func TestConvertSupersededVariant(t *testing.T) {

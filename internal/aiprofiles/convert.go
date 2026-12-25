@@ -113,7 +113,7 @@ func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertRepor
 	seenRows := map[string]bool{}
 	for i, rec := range records {
 		row := i + 1
-		key := strings.Join(rec.values, "\x00")
+		key := fmt.Sprintf("%q", rec.values) // A cell can hold any separator.
 		if seenRows[key] {
 			result.Unresolved++
 			result.Details = append(result.Details, ConvertDetail{Row: row, Outcome: "unresolved", Code: "repeated-row", Name: rec.get("name")})
