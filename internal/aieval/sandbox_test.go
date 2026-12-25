@@ -82,7 +82,7 @@ create)
   echo "$id" ;;
 start)
   c=$root/containers/$4
-  touch "$c/started"
+  echo $$ > "$c/started"
   [ -f "$root/start-fails" ] && { echo "cannot start $root" >&2; exit 1; }
   echo '{"Status":"running","Running":true,"OOMKilled":false,"ExitCode":0}' > "$c/state"
   cd "$c/work" || exit 1
@@ -95,6 +95,8 @@ start)
   echo '{"Status":"exited","Running":false,"OOMKilled":'$oom',"ExitCode":'$rc'}' > "$c/state"
   exit "$rc" ;;
 kill)
+  # Docker waits until the output is taken.
+  kill -0 "$(cat "$root/containers/$2/started")" 2>/dev/null && { touch "$root/kill-waits"; exit 1; }
   echo '{"Status":"exited","Running":false,"OOMKilled":false,"ExitCode":137}' > "$root/containers/$2/state" ;;
 ps)
   [ -f "$root/ps-hangs" ] && exec sleep 60
@@ -470,6 +472,26 @@ func TestIncompleteArchiveIsNoResult(t *testing.T) {
 	}
 }
 
+// One byte more than allowed shows that there is too much. The rest stays unread.
+func TestOutputAboveTheBudgetIsNotRead(t *testing.T) {
+	from, to, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = from.Close() }()
+	if _, err := to.Write(make([]byte, 1000)); err != nil {
+		t.Fatal(err)
+	}
+	_ = to.Close()
+	budget := &outputBudget{left: 10, over: make(chan struct{})}
+	var got bytes.Buffer
+	budget.copy(&got, from)
+	rest, err := io.ReadAll(from)
+	if err != nil || got.Len() != 10 || len(rest) != 989 {
+		t.Errorf("read %d, left %d, %v", got.Len(), len(rest), err)
+	}
+}
+
 // Both streams are read at once from one budget.
 func TestOutputBudget(t *testing.T) {
 	const limit = 100_000
@@ -553,6 +575,9 @@ func TestControlsEndAtTheirLimits(t *testing.T) {
 			lines := strings.Split(after, "\n")
 			if len(lines) < 3 || !strings.Contains(lines[1], " kill ") || !strings.Contains(lines[2], " container inspect") {
 				t.Errorf("calls after the start = %q", lines)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "kill-waits")); err == nil {
+				t.Error("kill had to wait for the client")
 			}
 		})
 	}

@@ -504,7 +504,7 @@ func (c *dockerClient) attach(ctx context.Context, id string, spec containerSpec
 	seen, output := &reports{token: hex.EncodeToString(raw), found: map[string]string{}}, &tailWriter{}
 	budget := &outputBudget{left: maxOutput, over: make(chan struct{})}
 
-	// The client goes on until the container has been stopped.
+	// An interrupt does not end the client, the code below does.
 	client, detach := context.WithCancel(context.WithoutCancel(ctx))
 	defer detach()
 	cmd := c.command(client, "start", "--attach", "--interactive", id)
@@ -567,11 +567,12 @@ func (c *dockerClient) attach(ctx context.Context, id string, spec containerSpec
 	select {
 	case <-ended:
 	default:
-		// First of all the container stops. When it has ended by itself, this
-		// fails, and the state says so.
-		_, _ = c.call(client, "kill", id)
+		// The client goes first: docker confirms the end of a container only
+		// after its output is taken, and nobody reads it any more. When the
+		// container has ended by itself, kill fails, and the state says so.
 		detach()
 		<-ended
+		_, _ = c.call(context.WithoutCancel(ctx), "kill", id)
 	}
 	cancel()
 	// The client is gone, so what it wrote is there. Something that it left
