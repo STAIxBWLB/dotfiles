@@ -15,8 +15,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
-// PlanOptions carries the inputs a promotion plan is built from. Only
-// dry-run planning exists in part 3a: nothing here applies a change.
+// PlanOptions carries the inputs a promotion plan is built from. The same inputs are used for confirmation.
 type PlanOptions struct {
 	Decision   string
 	Deployment string
@@ -39,6 +38,10 @@ type PromotionOperation struct {
 	Skipped []string `json:"skipped,omitempty"`
 	Detail  string   `json:"detail,omitempty"`
 	digests []string
+	// Private writer inputs from the replan. Never serialize these.
+	node, model string
+	combo       map[string]any
+	edits       aimodels.GatewayEditPlan
 }
 
 type PromotionBlocker struct {
@@ -339,7 +342,8 @@ func (st *planState) modelAdd(b binding, model string) {
 		st.plannerRefusal(b.Gateway, model, err)
 		return
 	}
-	op.digests = []string{digest(map[string]any{"node": row, "manual_models": models})}
+	op.node, op.model = node, bare
+	op.digests = []string{nodeDigest(row, models)}
 	st.seen[nodeKey] = true
 	st.plan.Operations = append(st.plan.Operations, op)
 }
@@ -390,6 +394,7 @@ func (st *planState) comboSet(b binding) {
 		st.plannerRefusal(b.Gateway, b.Combo, err)
 		return
 	}
+	op.combo = raw
 	op.digests = []string{digest(raw)}
 	st.plan.Operations = append(st.plan.Operations, op)
 }
@@ -420,6 +425,7 @@ func (st *planState) clientModel(b binding, c Check) {
 		return
 	}
 	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{publicName(cl.model)}, After: []string{want}}
+	op.edits = plan
 	for _, f := range files {
 		op.Files = append(op.Files, fileLabel(st.opts.Models.Home, f.File))
 		op.digests = append(op.digests, aieval.FileDigest(f.Before))

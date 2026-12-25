@@ -341,6 +341,11 @@ type Options struct {
 }
 
 func (s Store) Adopt(ctx context.Context, id, file string, opts Options) (out Report, err error) {
+	return s.adopt(ctx, id, file, opts, false)
+}
+
+// A promotion must still compare the applied state if the receipt store is damaged.
+func (s Store) adopt(ctx context.Context, id, file string, opts Options, comparisonOnly bool) (out Report, err error) {
 	observe, dryRun := opts.Observe, opts.DryRun
 	out = Report{Schema: "dot.ai.adoption/v1", DryRun: dryRun, Outcome: "refused", Unbound: []string{}, Unmanaged: []string{}}
 	defer func() {
@@ -379,8 +384,10 @@ func (s Store) Adopt(ctx context.Context, id, file string, opts Options) (out Re
 	}
 	// Refuse a damaged store before contacting any gateway. A writer reads
 	// again under lock, after the comparison.
-	if _, err = s.Adoptions(""); err != nil {
-		return out, err
+	if !comparisonOnly {
+		if _, err = s.Adoptions(""); err != nil {
+			return out, err
+		}
 	}
 	receipt := &Receipt{Kind: "adoption", Decision: id, DecisionChecksum: decision.Checksum, DeploymentChecksum: sum, Scope: d.Scope, Started: start, Requests: "not-sent"}
 	out.Receipt = receipt

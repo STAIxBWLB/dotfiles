@@ -1,6 +1,7 @@
 package aimodels
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -33,6 +34,25 @@ func readGatewayFixture(t *testing.T, file string) string {
 	return string(data)
 }
 
+func TestEditedFileReadBack(t *testing.T) {
+	home := t.TempDir()
+	file := EditedFile{File: filepath.Join(home, "settings.json")}
+	if _, ok := file.ReadBack(); ok {
+		t.Fatal("missing file reported as readable")
+	}
+	if _, ok := (EditedFile{File: home}).ReadBack(); ok {
+		t.Fatal("directory reported as readable")
+	}
+	writeGatewayFixture(t, home, "settings.json", strings.Repeat("a", (4<<20)+1))
+	if _, ok := file.ReadBack(); ok {
+		t.Fatal("oversized file reported as readable")
+	}
+	writeGatewayFixture(t, home, "settings.json", "")
+	if data, ok := file.ReadBack(); !ok || len(data) != 0 {
+		t.Fatal("empty file must be distinguishable from a failed read")
+	}
+}
+
 func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	home := t.TempDir()
 	files := map[string]string{
@@ -59,12 +79,23 @@ func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 			t.Fatalf("planning changed %s", file)
 		}
 	}
+	edits := plan.EditedFiles()
+	for _, edit := range edits {
+		if data, ok := edit.ReadBack(); !ok || !bytes.Equal(data, edit.Before) {
+			t.Fatalf("unexpected input for %s", edit.File)
+		}
+	}
 	results, err := ApplyGatewayEdits(ctx, plan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(results) != len(files) {
 		t.Fatalf("got %d edits, want %d: %v", len(results), len(files), plan.Fields)
+	}
+	for _, edit := range edits {
+		if data, ok := edit.ReadBack(); !ok || !bytes.Equal(data, edit.After) {
+			t.Fatalf("writer diverged from plan for %s", edit.File)
+		}
 	}
 	for _, result := range results {
 		rel, _ := filepath.Rel(home, result.File)
