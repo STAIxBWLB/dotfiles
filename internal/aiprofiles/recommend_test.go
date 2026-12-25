@@ -214,6 +214,145 @@ func TestRecommendCaveats(t *testing.T) {
 	}
 }
 
+func scopedFixture(t *testing.T, f Filters, choice ScopeChoice, ps ...Profile) Recommendation {
+	t.Helper()
+	r, err := RecommendScoped(ReportWithEvidence(ps, nil, false), []string{"lab", "other"}, f, choice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func scopedSelection(t *testing.T, p Profile, routes ...ScopeRoute) ScopeSelection {
+	t.Helper()
+	d, err := ProfileDigest(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ScopeSelection{Profile: p.ID, ProfileChecksum: d, Routes: routes}
+}
+
+func TestRecommendScopedDecisionBeatsRoles(t *testing.T) {
+	f := requestFixture()
+	a, b := candidateFixture("a"), candidateFixture("b")
+	a.Roles = []Role{{Task: "coding", Role: "primary"}}
+	b.Roles = []Role{{Task: "coding", Role: "primary"}}
+	choice := ScopeChoice{Primary: scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"}), Fallbacks: []ScopeSelection{scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})}}
+	r := scopedFixture(t, f, choice, a, b)
+	if r.Recommended != "b" || !slices.Equal(r.FallbackOrder, []string{"a"}) {
+		t.Fatalf("decision must win: %+v", r)
+	}
+	byID := map[string]Candidate{}
+	for _, c := range r.Candidates {
+		byID[c.ID] = c
+	}
+	if slices.Contains(byID["b"].Caveats, "role-differs") || !slices.Contains(byID["a"].Caveats, "role-differs") {
+		t.Fatalf("role-differs caveats: %+v", r.Candidates)
+	}
+}
+
+func TestRecommendScopedFilteredPrimaryFallsBack(t *testing.T) {
+	f := requestFixture()
+	f.Tools = true
+	a, b := candidateFixture("a"), candidateFixture("b")
+	a.Declared = &Declared{Tools: new(false)}
+	b.Declared = &Declared{Tools: new(true)}
+	choice := ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"}), Fallbacks: []ScopeSelection{scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"})}}
+	r := scopedFixture(t, f, choice, a, b)
+	if r.Recommended != "b" {
+		t.Fatalf("first eligible fallback: %+v", r)
+	}
+}
+
+func TestRecommendScopedRestrictedRoute(t *testing.T) {
+	f := requestFixture()
+	a, b := candidateFixture("a"), candidateFixture("b")
+	a.Routes = []Route{{Gateway: "lab", Model: "request", Fallback: "none", Restricted: true}}
+	b.Routes = []Route{{Gateway: "lab", Model: "request", Fallback: "none"}}
+	choice := ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"}), Fallbacks: []ScopeSelection{scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"})}}
+	r := scopedFixture(t, f, choice, a, b)
+	if r.Recommended != "b" {
+		t.Fatalf("restricted route must not rescue the primary: %+v", r)
+	}
+}
+
+func TestRecommendScopedRouteRestrictionAndRejection(t *testing.T) {
+	f := requestFixture()
+	a, b, c := candidateFixture("a"), candidateFixture("b"), candidateFixture("c")
+	a.Routes = []Route{{Gateway: "lab", Model: "request", Fallback: "none"}, {Gateway: "other", Model: "elsewhere", Fallback: "none"}}
+	choice := ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"}), Rejected: []string{"b"}}
+	r := scopedFixture(t, f, choice, a, b, c)
+	var first *Candidate
+	for i := range r.Candidates {
+		if r.Candidates[i].ID == "a" {
+			first = &r.Candidates[i]
+		}
+	}
+	if first == nil || len(first.Routes) != 1 || first.Routes[0].Gateway != "lab" {
+		t.Fatalf("only decision routes offered: %+v", r.Candidates)
+	}
+	if !slices.ContainsFunc(first.Reasons, func(x Reason) bool {
+		return x.Code == "not-met" && x.Filter == "scope" && x.Route != nil && x.Route.Model == "elsewhere"
+	}) {
+		t.Fatal("scope route reason missing", r.Candidates[0].Reasons)
+	}
+	if !slices.ContainsFunc(r.Excluded, func(e Exclusion) bool {
+		return e.ID == "b" && slices.ContainsFunc(e.Reasons, func(x Reason) bool { return x.Code == "rejected" })
+	}) {
+		t.Fatal("rejected reason missing", r.Excluded)
+	}
+	if !slices.Contains(r.Alternatives, "c") {
+		t.Fatal("unselected eligible profile is an alternative", r.Alternatives)
+	}
+}
+
+func TestRecommendScopedChangedAndSuperseded(t *testing.T) {
+	f := requestFixture()
+	a, b := candidateFixture("a"), candidateFixture("b")
+	changed := scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})
+	a.Judgments[0].Reason = "edited after the decision"
+	r := scopedFixture(t, f, ScopeChoice{Primary: changed, Fallbacks: []ScopeSelection{scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"})}}, a, b)
+	if !slices.ContainsFunc(r.Excluded, func(e Exclusion) bool {
+		return e.ID == "a" && slices.ContainsFunc(e.Reasons, func(x Reason) bool { return x.Code == "changed-since-decision" })
+	}) {
+		t.Fatal("changed-since-decision", r.Excluded)
+	}
+	b2 := candidateFixture("b2")
+	b2.Supersedes = "b"
+	r = scopedFixture(t, f, ScopeChoice{Primary: scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"})}, b, b2)
+	if r.SupersededLeftOut != 1 || r.Recommended != "" || !slices.Contains(r.Alternatives, "b2") ||
+		!slices.ContainsFunc(r.Excluded, func(e Exclusion) bool {
+			return e.ID == "b" && slices.ContainsFunc(e.Reasons, func(x Reason) bool { return x.Code == "superseded" })
+		}) {
+		t.Fatal("superseded selection stays out, no successor followed", r)
+	}
+}
+
+func TestRecommendScopedNoneSelectedEligible(t *testing.T) {
+	f := requestFixture()
+	f.Tools = true
+	a, b := candidateFixture("a"), candidateFixture("b")
+	a.Declared = &Declared{Tools: new(false)}
+	b.Declared = &Declared{Tools: new(true)}
+	r := scopedFixture(t, f, ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})}, a, b)
+	if r.Recommended != "" || !slices.Contains(r.Alternatives, "b") {
+		t.Fatal("no selected eligible, alternative remains", r)
+	}
+}
+
+func TestRecommendScopedDecisionReference(t *testing.T) {
+	a, b := candidateFixture("a"), candidateFixture("b")
+	choice := ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"}), Fallbacks: []ScopeSelection{scopedSelection(t, b, ScopeRoute{Gateway: "lab", Model: "request"})}}
+	ref := DecisionReferenceFor("dec-1", "team", "sha256:abc", "2026-01-01T00:00:00Z", choice, ReportWithEvidence([]Profile{a, b}, nil, false))
+	if ref.ID != "dec-1" || len(ref.Selected) != 2 || ref.Selected[0].Role != "primary" || ref.Selected[1].Role != "fallback" || ref.Selected[1].Order == nil || *ref.Selected[1].Order != 1 || ref.Selected[0].Status != "current" {
+		t.Fatalf("reference: %+v", ref)
+	}
+	gone := DecisionReferenceFor("dec-1", "team", "sha256:abc", "2026-01-01T00:00:00Z", ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})}, nil)
+	if gone.Selected[0].Status != "missing" {
+		t.Fatal(gone)
+	}
+}
+
 func TestRecommendExcludedBound(t *testing.T) {
 	var ps []Profile
 	for i := 21; i >= 0; i-- {

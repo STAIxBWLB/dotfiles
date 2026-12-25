@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 	"github.com/STAIxBWLB/dotfiles/internal/config"
@@ -37,6 +38,8 @@ With --refresh it then asks the gateways of the listed candidates for their
 health and listed models. That adds notes and never changes the recommendation
 or order.
 A listed model may still not answer. Use dot ai models --probe to test that.
+With --scope the current decision of that scope takes the place of stored
+roles for the whole answer; without --scope the decision store is not read.
 Exit 1 if no profile qualifies or the request is refused.`,
 		Example: "dot ai models recommend --task coding --locality local --tools",
 		Args:    cobra.NoArgs,
@@ -71,9 +74,23 @@ Exit 1 if no profile qualifies or the request is refused.`,
 			if err != nil {
 				return err
 			}
-			report, err := aiprofiles.Recommend(profilesWithEvidence(cmd, aiprofiles.Report(profiles)), slices.Collect(maps.Keys(settings.Entries)), f)
-			if err != nil {
-				return err
+			reported := profilesWithEvidence(cmd, aiprofiles.Report(profiles))
+			var report aiprofiles.Recommendation
+			if f.Scope != "" {
+				choice, ref, err := scopedChoice(cmd, f, reported)
+				if err != nil {
+					return err
+				}
+				report, err = aiprofiles.RecommendScoped(reported, slices.Collect(maps.Keys(settings.Entries)), f, choice)
+				if err != nil {
+					return err
+				}
+				report.Decision = &ref
+			} else {
+				report, err = aiprofiles.Recommend(reported, slices.Collect(maps.Keys(settings.Entries)), f)
+				if err != nil {
+					return err
+				}
 			}
 			if refresh {
 				if err := refreshAvailability(cmd, settings, &report); err != nil {
@@ -115,9 +132,56 @@ Exit 1 if no profile qualifies or the request is refused.`,
 	flags.IntVar(&f.MaxAge, "max-age", 90, "maximum age in days for measurements used by filters")
 	flags.StringVar(&f.AsOf, "as-of", "", "reference date YYYY-MM-DD (default today in UTC)")
 	flags.IntVar(&f.Limit, "limit", 5, "maximum candidates to list (1-20)")
+	flags.StringVar(&f.Scope, "scope", "", "use the current decision of this scope instead of stored roles")
 	flags.BoolVar(&refresh, "refresh", false, "ask the gateways of the listed candidates for health and listed models")
 	flags.BoolVar(&asJSON, "json", false, "emit a dot.ai.models.recommend/v1 JSON report")
 	return cmd
+}
+
+// scopedChoice loads the current decision of the requested scope and
+// converts its choice for the task into plain data. The decision store is
+// opened only when --scope is given; a historical decision never counts,
+// and the three refusals stay separate.
+func scopedChoice(cmd *cobra.Command, f aiprofiles.Filters, reported []aiprofiles.ProfileReport) (aiprofiles.ScopeChoice, aiprofiles.DecisionReference, error) {
+	rep, err := (aidecisions.Store{Home: homeFromCmd(cmd)}).List()
+	if err != nil {
+		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, errors.New("cannot read the decision store. Check decisions list and the store permissions")
+	}
+	var entry *aidecisions.Entry
+	for i := range rep.Decisions {
+		if rep.Decisions[i].Scope == f.Scope && rep.Decisions[i].Current && !rep.Decisions[i].Historical {
+			entry = &rep.Decisions[i]
+			break
+		}
+	}
+	if entry == nil {
+		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, fmt.Errorf("no current decision for scope %s. Record one with dot ai eval select", f.Scope)
+	}
+	shown, err := (aidecisions.Store{Home: homeFromCmd(cmd)}).Show(entry.ID)
+	if err != nil || len(shown.Decisions) == 0 || shown.Decisions[0].Decision == nil {
+		return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, errors.New("cannot read the current decision. Check decisions show and the store permissions")
+	}
+	for _, choice := range shown.Decisions[0].Decision.Choices {
+		if choice.Task != f.Task {
+			continue
+		}
+		convert := func(s aidecisions.Selection) aiprofiles.ScopeSelection {
+			out := aiprofiles.ScopeSelection{Profile: s.Profile, ProfileChecksum: s.ProfileChecksum}
+			for _, r := range s.Routes {
+				out.Routes = append(out.Routes, aiprofiles.ScopeRoute{Gateway: r.Gateway, Model: r.Model})
+			}
+			return out
+		}
+		scoped := aiprofiles.ScopeChoice{Primary: convert(choice.Primary)}
+		for _, fb := range choice.Fallbacks {
+			scoped.Fallbacks = append(scoped.Fallbacks, convert(fb))
+		}
+		for _, r := range choice.Rejected {
+			scoped.Rejected = append(scoped.Rejected, r.Profile)
+		}
+		return scoped, aiprofiles.DecisionReferenceFor(entry.ID, entry.Scope, entry.Checksum, entry.DecidedAt, scoped, reported), nil
+	}
+	return aiprofiles.ScopeChoice{}, aiprofiles.DecisionReference{}, fmt.Errorf("current decision %s has no choice for task %s. Record a new decision for the task", entry.ID, f.Task)
 }
 
 // refreshAvailability asks each gateway in the routes of the listed candidates
@@ -191,6 +255,12 @@ func printRecommendation(w io.Writer, r aiprofiles.Recommendation) error {
 		return err
 	}
 	fmt.Fprintf(&b, "Recommended: %s\n", evalCell(r.Recommended))
+	if r.Decision != nil {
+		fmt.Fprintf(&b, "Decision: %s scope %s checksum %s decided %s\n", evalCell(r.Decision.ID), evalCell(r.Decision.Scope), evalCell(r.Decision.Checksum), evalCell(r.Decision.DecidedAt))
+		for _, s := range r.Decision.Selected {
+			fmt.Fprintf(&b, "  %s role %s order %s status %s\n", evalCell(s.Profile), evalCell(s.Role), intPtrText(s.Order), evalCell(s.Status))
+		}
+	}
 	if r.CandidatesTotal+r.ExcludedTotal+r.SupersededLeftOut == 0 {
 		b.WriteString("Empty catalog. Run dot ai models profiles import FILE.\n")
 	}

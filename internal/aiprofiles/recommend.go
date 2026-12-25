@@ -12,6 +12,7 @@ import (
 )
 
 type Filters struct {
+	Scope           string   `json:"scope,omitempty"`
 	Task            string   `json:"task"`
 	Tools           bool     `json:"tools,omitempty"`
 	Streaming       bool     `json:"streaming,omitempty"`
@@ -40,6 +41,7 @@ type Recommendation struct {
 	// Availability is nil unless the caller asked the gateways. It never
 	// changes the answer.
 	Availability      []GatewayAvailability `json:"availability,omitzero"`
+	Decision          *DecisionReference    `json:"decision,omitempty"`
 	Recommended       string                `json:"recommended,omitempty"`
 	FallbackOrder     []string              `json:"fallback_order"`
 	Alternatives      []string              `json:"alternatives"`
@@ -48,6 +50,47 @@ type Recommendation struct {
 	Excluded          []Exclusion           `json:"excluded"`
 	ExcludedTotal     int                   `json:"excluded_total"`
 	SupersededLeftOut int                   `json:"superseded_left_out"`
+}
+
+// ScopeRoute is one gateway and model a decision selected for a profile.
+type ScopeRoute struct {
+	Gateway string `json:"gateway"`
+	Model   string `json:"model"`
+}
+
+// ScopeSelection is one decision selection, as plain data: a profile,
+// its checksum at decision time and the routes the decision names.
+type ScopeSelection struct {
+	Profile         string
+	ProfileChecksum string
+	Routes          []ScopeRoute
+}
+
+// ScopeChoice is one task choice of a decision: a primary, fallbacks in
+// order and rejected profile IDs.
+type ScopeChoice struct {
+	Primary   ScopeSelection
+	Fallbacks []ScopeSelection
+	Rejected  []string
+}
+
+// DecisionReference is the decision metadata a scoped report carries.
+// Reason texts are not included; they belong to decisions show.
+type DecisionReference struct {
+	ID        string             `json:"id"`
+	Scope     string             `json:"scope"`
+	Checksum  string             `json:"checksum"`
+	DecidedAt string             `json:"decided_at"`
+	Selected  []DecisionSelected `json:"selected"`
+}
+
+// DecisionSelected is one selection of the task, in decision order, with
+// the profile status at report time.
+type DecisionSelected struct {
+	Profile string `json:"profile"`
+	Role    string `json:"role"`
+	Order   *int64 `json:"order,omitempty"`
+	Status  string `json:"status"`
 }
 
 // GatewayAvailability is what one gateway answered at CheckedAt.
@@ -151,6 +194,42 @@ func (f Filters) validate(gateways []string) (time.Time, error) {
 
 // Recommend uses only the supplied snapshot. Rank before applying the display limit.
 func Recommend(profiles []ProfileReport, gateways []string, f Filters) (Recommendation, error) {
+	return recommend(profiles, gateways, f, nil)
+}
+
+// RecommendScoped answers from a decision choice instead of stored roles.
+// The decision supplies roles, routes and rejections for the whole answer;
+// roles never mix with it. Only selected profiles can be recommended, and
+// only over the decision's routes.
+func RecommendScoped(profiles []ProfileReport, gateways []string, f Filters, choice ScopeChoice) (Recommendation, error) {
+	return recommend(profiles, gateways, f, &choice)
+}
+
+// scopedStatus is the #708 profile status of a selection: superseded when
+// the catalog has a successor, changed when the content digest differs
+// from the decision's, missing when the ID is absent, unreadable when the
+// digest cannot be computed, unverified without a decision checksum.
+func scopedStatus(p ProfileReport, ok bool, checksum string) string {
+	switch {
+	case !ok:
+		return "missing"
+	case !p.Current:
+		return "superseded"
+	case checksum == "":
+		return "unverified"
+	default:
+		d, err := ProfileDigest(p.Profile)
+		if err != nil {
+			return "unreadable"
+		}
+		if d != checksum {
+			return "changed"
+		}
+		return "current"
+	}
+}
+
+func recommend(profiles []ProfileReport, gateways []string, f Filters, choice *ScopeChoice) (Recommendation, error) {
 	r := Recommendation{
 		Schema: "dot.ai.models.recommend/v1", AsOf: f.AsOf, MaxAge: f.MaxAge,
 		Request: f, AvailabilitySource: "not-checked",
@@ -163,15 +242,50 @@ func Recommend(profiles []ProfileReport, gateways []string, f Filters) (Recommen
 	}
 	// No supported calendar date is farther than four million days away.
 	cutoff := day.AddDate(0, 0, -min(f.MaxAge, 4000000))
+	var sel map[string]ScopeSelection
+	var rejected map[string]bool
+	if choice != nil {
+		sel = map[string]ScopeSelection{}
+		if choice.Primary.Profile != "" {
+			sel[choice.Primary.Profile] = choice.Primary
+		}
+		for _, fb := range choice.Fallbacks {
+			if _, dup := sel[fb.Profile]; dup {
+				continue
+			}
+			sel[fb.Profile] = fb
+		}
+		rejected = map[string]bool{}
+		for _, id := range choice.Rejected {
+			rejected[id] = true
+		}
+	}
 	catalog := make([]Profile, len(profiles))
 	for i, p := range profiles {
 		catalog[i] = p.Profile
 		catalog[i].Provenance = nil
 		if !p.Current {
 			r.SupersededLeftOut++
+			if choice != nil && slices.ContainsFunc([]string{choice.Primary.Profile}, func(id string) bool { return id == p.ID }) || choice != nil && slices.ContainsFunc(choice.Fallbacks, func(fb ScopeSelection) bool { return fb.Profile == p.ID }) {
+				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: "superseded", Detail: "The decision selected this profile, but it is not current. Record a new decision that names the current profile"}}})
+			}
 			continue
 		}
-		c, ok := selectCandidate(p, gateways, f, cutoff)
+		if choice != nil {
+			if rejected[p.ID] {
+				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: "rejected", Detail: "The decision rejected this profile. Record a new decision to select it again"}}})
+				continue
+			}
+			if s, ok := sel[p.ID]; ok && scopedStatus(p, true, s.ProfileChecksum) != "current" {
+				code := "changed-since-decision"
+				if !p.Current {
+					code = "superseded"
+				}
+				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: code, Detail: "The decision selected this profile, but it is not current. Record a new decision that names the current profile"}}})
+				continue
+			}
+		}
+		c, ok := selectCandidate(p, gateways, f, cutoff, choice)
 		if ok {
 			r.Candidates = append(r.Candidates, c)
 		} else {
@@ -204,9 +318,17 @@ func Recommend(profiles []ProfileReport, gateways []string, f Filters) (Recommen
 		}
 	}
 	r.Candidates = r.Candidates[:min(f.Limit, len(r.Candidates))]
-	for i, c := range r.Candidates {
+	// With a decision only selected profiles are recommended or listed as
+	// fallback; the rest are alternatives. Without one the first candidate
+	// is recommended and fallbacks are followed as before.
+	for i := range r.Candidates {
+		c := r.Candidates[i]
 		switch {
-		case i == 0:
+		case choice == nil && i == 0:
+			r.Recommended = c.ID
+		case choice != nil && r.Recommended == "" && (c.Role == "primary" || c.Role == "fallback"):
+			// The first eligible selection is recommended, even when the
+			// decision's primary was filtered out.
 			r.Recommended = c.ID
 		case c.Role == "fallback" && !f.NoFallback:
 			r.FallbackOrder = append(r.FallbackOrder, c.ID)
@@ -241,15 +363,41 @@ func (c *Candidate) warn(code string) {
 	}
 }
 
-func selectCandidate(p ProfileReport, gateways []string, f Filters, cutoff time.Time) (Candidate, bool) {
+func selectCandidate(p ProfileReport, gateways []string, f Filters, cutoff time.Time, choice *ScopeChoice) (Candidate, bool) {
 	c := Candidate{
 		Exclusion: Exclusion{ID: p.ID, Model: p.Model},
 		Aliases:   append([]string{}, p.Aliases...), Provenance: p.Provenance,
 		Caveats: []string{}, Observations: []SelectedObservation{}, Limitations: []SelectedLimitation{},
 	}
-	for _, r := range p.Roles {
-		if r.Task == f.Task {
-			c.Role, c.Order = r.Role, r.Order
+	if choice != nil {
+		// The decision replaces roles. A stored role that differs from
+		// the decision's gets the caveat, never the role.
+		stored := Role{}
+		for _, r := range p.Roles {
+			if r.Task == f.Task {
+				stored = r
+			}
+		}
+		if choice.Primary.Profile == p.ID {
+			c.Role = "primary"
+		} else {
+			for i, fb := range choice.Fallbacks {
+				if fb.Profile == p.ID {
+					c.Role = "fallback"
+					order := int64(i + 1)
+					c.Order = &order
+					break
+				}
+			}
+		}
+		if stored.Role != "" && (stored.Role != c.Role || stored.Role == "fallback" && c.Role == "fallback" && (stored.Order == nil || c.Order == nil || *stored.Order != *c.Order)) {
+			c.warn("role-differs")
+		}
+	} else {
+		for _, r := range p.Roles {
+			if r.Task == f.Task {
+				c.Role, c.Order = r.Role, r.Order
+			}
 		}
 	}
 	if len(p.SupersedesUnresolved) > 0 {
@@ -339,6 +487,28 @@ func selectCandidate(p ProfileReport, gateways []string, f Filters, cutoff time.
 			c.Routes = append(c.Routes, route)
 		}
 	}
+	if choice != nil && c.Role != "" {
+		// A selected profile is offered only over the decision's routes.
+		// Other routes stay out with the scope filter, however usable.
+		allowed := map[string]bool{}
+		for _, s := range append([]ScopeSelection{choice.Primary}, choice.Fallbacks...) {
+			if s.Profile != p.ID {
+				continue
+			}
+			for _, r := range s.Routes {
+				allowed[r.Gateway+"\x00"+r.Model] = true
+			}
+		}
+		kept := c.Routes[:0]
+		for _, route := range c.Routes {
+			if allowed[route.Gateway+"\x00"+route.Model] {
+				kept = append(kept, route)
+			} else {
+				c.check("scope", true, false, "The decision does not select this route", &route)
+			}
+		}
+		c.Routes = kept
+	}
 	if len(c.Routes) == 0 {
 		c.Reasons = append(c.Reasons, Reason{Code: "no-route", Detail: "No usable route"})
 	}
@@ -353,6 +523,29 @@ func (c *Candidate) check(filter string, known, met bool, detail string, route *
 		code = "not-met"
 	}
 	c.Reasons = append(c.Reasons, Reason{Code: code, Filter: filter, Route: route, Detail: detail})
+}
+
+// DecisionReferenceFor builds the report's decision block from plain
+// choice data and the catalog reports, so the command layer never needs
+// a decision-specific type here.
+func DecisionReferenceFor(id, scope, checksum, decidedAt string, choice ScopeChoice, profiles []ProfileReport) DecisionReference {
+	byID := make(map[string]ProfileReport, len(profiles))
+	for _, p := range profiles {
+		byID[p.ID] = p
+	}
+	status := func(s ScopeSelection) string {
+		p, ok := byID[s.Profile]
+		return scopedStatus(p, ok, s.ProfileChecksum)
+	}
+	ref := DecisionReference{ID: id, Scope: scope, Checksum: checksum, DecidedAt: decidedAt, Selected: []DecisionSelected{}}
+	if choice.Primary.Profile != "" {
+		ref.Selected = append(ref.Selected, DecisionSelected{Profile: choice.Primary.Profile, Role: "primary", Status: status(choice.Primary)})
+	}
+	for i, fb := range choice.Fallbacks {
+		order := int64(i + 1)
+		ref.Selected = append(ref.Selected, DecisionSelected{Profile: fb.Profile, Role: "fallback", Order: &order, Status: status(fb)})
+	}
+	return ref
 }
 
 func (c *Candidate) item(date, asOf string, cutoff time.Time, evidence *[]EvidenceReport, text *string) ItemStatus {

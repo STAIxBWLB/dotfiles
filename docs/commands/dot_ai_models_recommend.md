@@ -11,6 +11,8 @@ With --refresh it then asks the gateways of the listed candidates for their
 health and listed models. That adds notes and never changes the recommendation
 or order.
 A listed model may still not answer. Use dot ai models --probe to test that.
+With --scope the current decision of that scope takes the place of stored
+roles for the whole answer; without --scope the decision store is not read.
 Exit 1 if no profile qualifies or the request is refused.
 
 ```
@@ -42,6 +44,7 @@ dot ai models recommend --task coding --locality local --tools
       --no-fallback[=true|false]        require routes without fallback and omit fallback order
       --output-modality stringArray     require an output modality (text, image, audio or video, repeatable)
       --refresh[=true|false]            ask the gateways of the listed candidates for health and listed models
+      --scope string                    use the current decision of this scope instead of stored roles
       --streaming[=true|false]          require declared streaming support
       --task string                     required task (coding, bug-fix, review, long-context or general)
       --tools[=true|false]              require declared tool support

@@ -18,6 +18,126 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
+// scopedRecommendFixture imports the example catalog, adds routes to both
+// profiles, and records one decision per scope: team picks gpu0, other
+// picks gpu1. Stored roles disagree on purpose: gpu1 carries the primary
+// role in the catalog, so a scoped answer must show the decision's choice.
+func scopedRecommendFixture(t *testing.T) (home string, run func(...string) (string, error)) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", t.TempDir())
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", "../../docs/examples/model-profiles/profiles.json"); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "ai:\n  gateways:\n    lab:\n      url: https://lab.invalid/v1\n      version: 3.8.55\n")
+	record := func(id, scope, primary string) {
+		path := filepath.Join(t.TempDir(), "decision.json")
+		model := "example/model-a-" + strings.TrimPrefix(primary, "example-model-a-")
+		writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"`+id+`","scope":"`+scope+`","decided_at":"2026-01-03T00:00:00Z","reason":"Synthetic scope decision.","choices":[{"task":"coding","primary":{"profile":"`+primary+`","routes":[{"gateway":"lab","model":"`+model+`"}]},"exceptions":[{"profile":"`+primary+`","code":"no-evidence","reason":"Synthetic trial without stored runs."}]}]}`)
+		if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("team-v1", "team", "example-model-a-gpu0")
+	record("other-v1", "other", "example-model-a-gpu1")
+	return home, func(flags ...string) (string, error) {
+		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "models", "recommend", "--task", "coding", "--as-of", "2026-01-03"}, flags...)...)
+		return out, err
+	}
+}
+
+func TestRecommendScope(t *testing.T) {
+	home, run := scopedRecommendFixture(t)
+	before := snapshotTree(t, home)
+	plain, err := run("--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unscoped aiprofiles.Recommendation
+	if json.Unmarshal([]byte(plain), &unscoped) != nil || unscoped.Decision != nil || unscoped.Recommended != "example-model-a-gpu0" {
+		t.Fatal(plain)
+	}
+	team, err := run("--scope", "team", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var teamReport aiprofiles.Recommendation
+	if json.Unmarshal([]byte(team), &teamReport) != nil || teamReport.Decision == nil || teamReport.Decision.ID != "team-v1" || teamReport.Decision.Scope != "team" || teamReport.Decision.Selected[0].Status != "current" || teamReport.Recommended != "example-model-a-gpu0" {
+		t.Fatal(team)
+	}
+	other, err := run("--scope", "other", "--json")
+	var otherReport aiprofiles.Recommendation
+	if err != nil || json.Unmarshal([]byte(other), &otherReport) != nil || otherReport.Decision == nil || otherReport.Decision.ID != "other-v1" || otherReport.Recommended != "example-model-a-gpu1" {
+		t.Fatal(other)
+	}
+	text, err := run("--scope", "team")
+	if err != nil || !strings.Contains(text, "Decision: team-v1 scope team") || !strings.Contains(text, "example-model-a-gpu0 role primary") {
+		t.Fatal(text, err)
+	}
+	if _, err := run("--scope", "absent"); err == nil || !strings.Contains(fmt.Sprint(err), "no current decision for scope absent") {
+		t.Fatal("missing scope must refuse", err)
+	}
+	if snapshotTree(t, home) != before {
+		t.Fatal("scoped recommend changed home")
+	}
+}
+
+func TestRecommendNoScopeIgnoresUnreadableDecisionStore(t *testing.T) {
+	// Corrupt the decision store: a call without --scope must not read it.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", t.TempDir())
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", "../../docs/examples/model-profiles/profiles.json"); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "ai:\n  gateways:\n    lab:\n      url: https://lab.invalid/v1\n      version: 3.8.55\n")
+	store := filepath.Join(home, ".local/share/dotfiles/ai/decisions.json")
+	writeCLITestFile(t, store, "{bad json")
+	out, _, err := runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--as-of", "2026-01-03", "--json")
+	if err != nil {
+		t.Fatal("no-scope must not read the decision store", err, out)
+	}
+	var r aiprofiles.Recommendation
+	if json.Unmarshal([]byte(out), &r) != nil || r.Decision != nil || r.Recommended == "" {
+		t.Fatal(out)
+	}
+}
+
+func TestRecommendScopeRefusals(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", t.TempDir())
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", "../../docs/examples/model-profiles/profiles.json"); err != nil {
+		t.Fatal(err)
+	}
+	// Historical only: never counts as a current decision.
+	path := filepath.Join(t.TempDir(), "decision.json")
+	writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"old-v1","scope":"old","decided_at":"2026-01-03T00:00:00Z","reason":"Historical.","choices":[{"task":"coding","primary":{"profile":"example-model-a-gpu0","routes":[{"gateway":"lab","model":"example/model-a-gpu0"}]},"exceptions":[{"profile":"example-model-a-gpu0","code":"no-evidence","reason":"Synthetic trial without stored runs."}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", path, "--historical"); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--scope", "old", "--as-of", "2026-01-03")
+	if err == nil || !strings.Contains(fmt.Sprint(err), "no current decision for scope old") {
+		t.Fatal(out, err)
+	}
+	// A current decision without a choice for the task.
+	writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"review-v1","scope":"review","decided_at":"2026-01-03T00:00:00Z","reason":"Review only.","choices":[{"task":"review","primary":{"profile":"example-model-a-gpu0","routes":[{"gateway":"lab","model":"example/model-a-gpu0"}]},"exceptions":[{"profile":"example-model-a-gpu0","code":"no-evidence","reason":"Synthetic trial without stored runs."}]}]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", path); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--scope", "review", "--as-of", "2026-01-03")
+	if err == nil || !strings.Contains(fmt.Sprint(err), "has no choice for task coding") {
+		t.Fatal(out, err)
+	}
+}
+
 func goldenRecommendFixture(t *testing.T) (home, root string) {
 	t.Helper()
 	home, root = goldenProfilesInputFixture(t)
