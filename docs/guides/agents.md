@@ -1113,7 +1113,10 @@ case that failure without sending the measured requests. A `load` case sends
 `requests` streamed requests bounded by `concurrency` and stores one row:
 `pass` only when every request completes, with median first-output and
 latency over successful requests and throughput from all reported output
-tokens over the case's wall time. Synthetic trials ship in
+tokens over the case's wall time. With `--keep-private`, dot keeps the
+redacted prompt for load cases and cases whose warm-up failed. A load row
+summarizes multiple requests, so dot stores no individual load replies.
+Warm-up replies are also excluded. Synthetic trials ship in
 `docs/examples/ai-eval/trial-cold.json`, `trial-warm.json`, and
 `trial-load.json`.
 

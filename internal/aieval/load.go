@@ -30,7 +30,15 @@ func (e *executor) warmUpFailure(tc TrialCase, warm *replyOutcome) (Case, caseEn
 	if warm.interrupted && !warm.stop {
 		return missingCase(tc), end
 	}
-	return Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category, Status: "error", FailureType: warm.failureType}, end
+	c := Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category, Status: "error", FailureType: warm.failureType}
+	if e.keepPrivate {
+		prompt := tc.Prompt
+		if tc.Check == "retrieval" {
+			prompt = retrievalPrompt(tc)
+		}
+		c.Private = &Private{Prompt: e.redact(prompt)}
+	}
+	return c, end
 }
 
 // executeLoad sends the case's requests bounded by its concurrency,
@@ -40,7 +48,7 @@ func (e *executor) warmUpFailure(tc TrialCase, warm *replyOutcome) (Case, caseEn
 func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd) {
 	start := time.Now()
 	c := Case{ID: tc.ID, Kind: tc.Kind, Category: tc.Category,
-		Requests: ptrInt64(*tc.Requests), Concurrency: ptrInt64(*tc.Concurrency)}
+		Concurrency: ptrInt64(*tc.Concurrency)}
 	var end caseEnd
 	var next int
 	var firsts, latencies []decimal
@@ -57,7 +65,7 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 	claim := func() (int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		if end.stop || end.interrupted || next == int(*tc.Requests) || ctx.Err() != nil {
+		if e.saveErr != nil || end.stop || end.interrupted || next == int(*tc.Requests) || ctx.Err() != nil {
 			return 0, false
 		}
 		next++
@@ -109,6 +117,14 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 		}()
 	}
 	wg.Wait()
+	if e.saveErr != nil {
+		return missingCase(tc), end
+	}
+	c.Requests = ptrInt64(int64(next))
+	c.FailedRequests = ptrInt64(failed)
+	if e.keepPrivate {
+		c.Private = &Private{Prompt: e.redact(tc.Prompt)}
+	}
 	if next < int(*tc.Requests) && !end.stop {
 		end.interrupted = true
 	}
@@ -122,7 +138,6 @@ func (e *executor) executeLoad(ctx context.Context, tc TrialCase) (Case, caseEnd
 		c.CachedTokens = ptrInt64(cached)
 	}
 	c.WallSeconds = ptrDecimal(decimal(time.Since(start).Seconds()))
-	c.FailedRequests = ptrInt64(failed)
 	if failed == 0 {
 		c.Status = "pass"
 	} else {

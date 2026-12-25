@@ -22,7 +22,7 @@ dot ai eval run trial.plan.json --close
       --controls[=true|false]       run the controls of the repository cases in disposable local containers, sending and storing nothing
   -h, --help[=true|false]           help for run
       --json[=true|false]           emit a JSON report
-      --keep-private[=true|false]   store prompts and outputs with the run
+      --keep-private[=true|false]   store prompts and service outputs privately, excluding load and warm-up replies
       --send[=true|false]           send the plan's requests to the endpoint
 ```
 

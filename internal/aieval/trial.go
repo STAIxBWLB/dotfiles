@@ -296,11 +296,11 @@ func (c *TrialConfig) validate() error {
 
 func (c TrialCase) validate() error {
 	if c.Kind == "load" {
+		if c.Check != "load" || c.Category != "load" {
+			return errors.New("invalid load check or category. Set both check and category to load")
+		}
 		if c.Prompt == "" || c.Requests == nil || *c.Requests < 1 || c.Concurrency == nil || *c.Concurrency < 1 || *c.Concurrency > *c.Requests {
 			return errors.New("load cases need prompt, a positive requests count and a concurrency between 1 and requests")
-		}
-		if c.Check != c.Category {
-			return errors.New("case check must equal category. Set category to the check name")
 		}
 		return nil
 	}
@@ -311,7 +311,7 @@ func (c TrialCase) validate() error {
 		return c.Repository.validate(c.Check)
 	}
 	if c.Kind != "service" {
-		return errors.New("invalid case kind. Service cases use kind service or load with prompt, requests and concurrency; repository cases use kind repository")
+		return errors.New("invalid case kind. Use service for service checks, load for load trials or repository for repository cases")
 	}
 	if c.Check != c.Category {
 		return errors.New("case check must equal category. Set category to the check name")

@@ -38,7 +38,7 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 	}
 	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
 	run.Flags().Bool("controls", false, "run the controls of the repository cases in disposable local containers, sending and storing nothing")
-	run.Flags().Bool("keep-private", false, "store prompts and outputs with the run")
+	run.Flags().Bool("keep-private", false, "store prompts and service outputs privately, excluding load and warm-up replies")
 	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending; for repository cases, remove its containers")
 	run.Flags().Bool("json", false, "emit a JSON report")
 
