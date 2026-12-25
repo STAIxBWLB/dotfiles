@@ -351,7 +351,7 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 				for _, use := range state.Memory {
 					total := totals[phase][use.Device]
 					if total > math.MaxInt64-*use.Bytes {
-						mem.Status, mem.Reason = "blocked", "memory sum overflows"
+						mem.Status, mem.Reason = "blocked", "memory sum overflows. Reduce the declared memory allocations and rerun the dry run"
 						continue
 					}
 					totals[phase][use.Device] = total + *use.Bytes
@@ -471,20 +471,38 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 			}
 		}
 	}
-	// An exclusive change stops the old instance first. Only an unchanged
-	// running service can carry a bound route through that gap.
+	// Classify by gateway and model. The strongest evidence wins across
+	// replicas, regardless of their order. Undeclared routes are untouched.
 	if facts.Transition == "exclusive" {
-		interruption := find("interruption")
-		continuous := map[servingRoute]bool{}
+		type continuity uint8
+		const (
+			undeclared continuity = iota
+			notRunning
+			interrupted
+			continuous
+		)
+		routes := make(map[servingRoute]continuity)
 		for _, svc := range facts.Services {
-			if svc.Before.State == "running" && !changed[svc.Service] {
-				for _, r := range svc.Routes {
-					continuous[r] = true
+			state := notRunning
+			if svc.Before.State == "running" {
+				state = interrupted
+				if !changed[svc.Service] {
+					state = continuous
 				}
 			}
+			for _, route := range svc.Routes {
+				routes[route] = max(routes[route], state)
+			}
 		}
+		interruption := find("interruption")
 		for _, b := range bindings {
-			if len(b.routes) == 0 || slices.ContainsFunc(b.routes, func(model string) bool { return continuous[servingRoute{Gateway: b.Gateway, Model: model}] }) {
+			if len(b.routes) == 0 || routes[servingRoute{Gateway: b.Gateway, Model: b.routes[0]}] != interrupted {
+				continue
+			}
+			if slices.ContainsFunc(b.routes[1:], func(model string) bool {
+				state := routes[servingRoute{Gateway: b.Gateway, Model: model}]
+				return state == undeclared || state == continuous
+			}) {
 				continue
 			}
 			interruption.Status = "blocked"
