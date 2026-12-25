@@ -601,9 +601,9 @@ problem. Both commands use stored connection results by default.
 - An inactive connection or a failing connection status fails doctor. The
   report shows the stored status and when the connection was last tested.
   A `banned` status counts as failing.
-- Doctor judges a plain priority combo: strategy priority (or none), no
-  combo setting that could choose another first target, and every step a
-  plain provider/model step with no schedule. It takes the gateway's
+- Doctor judges priority combos with a supported configuration. Each step
+  must name a provider and model without a schedule. A missing strategy
+  defaults to priority. It takes the gateway's
   model list as naming the chat models it serves, and judges the combo for
   a fresh text chat request with no session, tags or cache history and with
   the provider healthy. It reads the first remaining step as written, a provider
@@ -619,8 +619,8 @@ problem. Both commands use stored connection results by default.
   affinity, task-aware ordering, request tags and reasoning routing rules.
 - Doctor reads the combo's `config` and the gateway's `comboDefaults`. It
   knows which settings do not choose the first target, such as retries and
-  timeouts. Any other setting leaves the combo undetermined, whatever its
-  value, and the report names it. Examples are `contextRequirements` and
+  timeouts. Unknown settings leave the combo undetermined, and the report
+  names them. Examples are `contextRequirements` and
   `evalRouting`. The settings the OmniRoute dashboard stores by default pass.
   `connectionAwareExpansion` turned on in the gateway settings leaves every
   combo undetermined.
@@ -634,6 +634,13 @@ problem. Both commands use stored connection results by default.
   On other releases or without the marks array, doctor checks only the
   original first step and requires no hidden entries under any provider
   that step could name. Empty combos then stay undetermined.
+- On 3.8.55 with `hiddenMembers`, doctor follows `config.compositeTiers`
+  from `defaultTier` through each `fallbackTier` before skipping hidden chat
+  steps. The chain must visit every tier and name each listed step exactly
+  once. A tier contains only `stepId` and an optional `fallbackTier`. A missing
+  or null fallback ends the chain. Names and IDs must be nonempty strings
+  without surrounding whitespace. Incomplete or cyclic chains, unknown step
+  IDs and nonempty tiers in `comboDefaults` leave the verdict undetermined.
 - Doctor requires the gateway to list the selected model. OmniRoute can
   skip a search or media model for chat without marking it hidden. Valid
   schedules stay undetermined because the active step depends on request
@@ -645,7 +652,7 @@ problem. Both commands use stored connection results by default.
   that provider's connection is failing or inactive, or when it has no
   connection. Any other combo is reported as undetermined, with the reason,
   and does not change the result: another strategy, a setting doctor does
-  not know, composite tiers, a nested combo, a provider wildcard, a schedule
+  not know, a nested combo, a provider wildcard, a schedule
   or a step lacking a provider or
   model part anywhere in its steps, a selected step the gateway does not
   list or whose provider does not read as one id, gateway
