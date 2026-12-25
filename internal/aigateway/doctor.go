@@ -51,20 +51,20 @@ type DoctorInput struct {
 // agentOnDefinedGateway reports whether an agent's base URL names a gateway in
 // ai.gateways or the selected one.
 func agentOnDefinedGateway(in DoctorInput, t Target, a AgentRoute) bool {
-	if onGateway(t.Entry, a.BaseURL) {
+	if OnGateway(t.Entry, a.BaseURL) {
 		return true
 	}
 	for _, g := range in.Gateways.Entries {
-		if onGateway(g, a.BaseURL) {
+		if OnGateway(g, a.BaseURL) {
 			return true
 		}
 	}
 	return false
 }
 
-// onGateway reports whether url is the gateway's primary URL or one of its
+// OnGateway reports whether url is the gateway's primary URL or one of its
 // alt_urls, which gateway use keeps as valid agent endpoints.
-func onGateway(g config.GatewayConfig, url string) bool {
+func OnGateway(g config.GatewayConfig, url string) bool {
 	return slices.ContainsFunc(memberURLs(g), func(u string) bool { return u != "" && normalURL(u) == normalURL(url) })
 }
 
@@ -100,11 +100,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 			}
 		}
 	}
-	v, err := m.api(ctx, t, http.MethodGet, "/api/settings", nil)
-	var settings map[string]any
-	if err == nil {
-		settings, err = object(v, "settings")
-	}
+	settings, err := m.comboSettings(ctx, t)
 	if err != nil {
 		add("bridges", "", "bridge settings could not be checked: "+err.Error(), true)
 	} else {
@@ -316,6 +312,12 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		// Combos survive only a catalog read failure (Routes keeps them).
 		m.judgeCombos(ctx, t, routes, conns, fresh, settings, err, add)
 	}
+	// The guard needs the nodes and combos only, not the model catalog.
+	if routes.combosRead {
+		out = append(out, onpremFindings(t.Entry, routes)...)
+	} else if len(t.Entry.OnpremCombos) > 0 && err != nil {
+		add("onprem", "", "onprem_combos could not be checked: "+err.Error(), true)
+	}
 	if err != nil {
 		add("routes", "", err.Error(), true)
 		// The base URL check needs only local config, so it still runs.
@@ -326,13 +328,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		}
 		return out
 	}
-	served := map[string]bool{}
-	for _, id := range routes.Models {
-		served[id] = true
-	}
-	for _, c := range routes.Combos {
-		served[c.Name] = true
-	}
+	served := routes.Listed()
 	urls := map[string]string{}
 	for name, g := range in.Gateways.Entries {
 		for _, u := range memberURLs(g) {
@@ -345,7 +341,7 @@ func (m *Manager) Checks(ctx context.Context, t Target, in DoctorInput) []Findin
 		_, ok := urls[normalURL(a.BaseURL)]
 		// Compare with the selected gateway's URLs directly: two entries can
 		// share a URL, and the map keeps only one of their names.
-		onThis := onGateway(t.Entry, a.BaseURL)
+		onThis := OnGateway(t.Entry, a.BaseURL)
 		switch {
 		case !ok && !onThis:
 			add("agent", a.Agent, "base URL matches no gateway in ai.gateways. Point the agent at a defined gateway or add its gateway", true)

@@ -37,6 +37,9 @@ type Node struct {
 	// unknown marks a node with no well-formed active connection but one
 	// whose isActive is not a boolean: its routing state cannot be told.
 	unknown bool
+	// kind is the stored node type, "" when the gateway names none.
+	kind       string
+	lastTestID string
 }
 
 // Combo is one routing combo with its ordered targets.
@@ -61,7 +64,8 @@ type Routes struct {
 	aliases map[string]string
 	// conns is the connection inventory read with the nodes. It is kept even
 	// when a later route read fails, so doctor can still name connections.
-	conns []connection
+	conns      []connection
+	combosRead bool // Distinguish an empty inventory from an earlier read failure.
 	// providers maps a listed provider/model ID to the catalog's provider
 	// ID, which can differ from the target prefix (friendli vs friendliai).
 	providers map[string]string
@@ -323,7 +327,7 @@ func str(row map[string]any, keys ...string) string {
 func nodeFrom(row map[string]any, conns []connection) Node {
 	n := Node{
 		ID: str(row, "id"), Name: str(row, "name"), Prefix: str(row, "prefix"),
-		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown",
+		BaseURL: redactURL(str(row, "baseUrl", "base_url")), LastTest: "unknown", kind: str(row, "type"),
 	}
 	for _, c := range conns {
 		if c.Provider != n.ID {
@@ -336,7 +340,7 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 		n.unknown = false
 	}
 	var latest time.Time
-	var latestID string
+
 	for _, c := range conns {
 		if c.Provider != n.ID || (n.Active && !c.Active) {
 			continue
@@ -345,8 +349,8 @@ func nodeFrom(row map[string]any, conns []connection) Node {
 		if err != nil || c.Test == "" {
 			continue
 		}
-		if n.LastTestedAt == "" || tested.After(latest) || (tested.Equal(latest) && c.ID < latestID) {
-			latest, latestID = tested, c.ID
+		if n.LastTestedAt == "" || tested.After(latest) || (tested.Equal(latest) && c.ID < n.lastTestID) {
+			latest, n.lastTestID = tested, c.ID
 			n.LastTest, n.LastTestedAt = c.Test, c.Tested
 			checked, err := time.Parse(time.RFC3339Nano, c.Checked)
 			n.HealthCheckedAt = ""
@@ -419,6 +423,11 @@ func (m *Manager) nodeRows(ctx context.Context, t Target) ([]map[string]any, err
 		rows, err := collection(v, "provider nodes", "nodes")
 		if err != nil {
 			return nil, err
+		}
+		for _, row := range rows {
+			if str(row, "id") == "" {
+				return nil, errors.New("gateway returned a provider node without an id. Check the gateway version and retry")
+			}
 		}
 		all = append(all, rows...)
 		// A bare array has no total; a two-value assertion keeps it from
@@ -539,9 +548,7 @@ func (m *Manager) nodesWithConns(ctx context.Context, t Target) ([]Node, []conne
 	}
 	var nodes []Node
 	for _, row := range rows {
-		if n := nodeFrom(row, conns); n.ID != "" {
-			nodes = append(nodes, n)
-		}
+		nodes = append(nodes, nodeFrom(row, conns))
 	}
 	return nodes, conns, nil
 }
@@ -557,9 +564,12 @@ func (m *Manager) combos(ctx context.Context, t Target) ([]Combo, error) {
 	}
 	var combos []Combo
 	for _, row := range rows {
-		if c := comboFrom(row); c.ID != "" {
-			combos = append(combos, c)
+		c := comboFrom(row)
+		if c.ID == "" {
+			// Dropping it would hide its steps from the on-premises guard.
+			return nil, errors.New("gateway returned a combo without an id. Check the gateway version and retry")
 		}
+		combos = append(combos, c)
 	}
 	return combos, nil
 }
@@ -651,14 +661,15 @@ func (m *Manager) Routes(ctx context.Context, t Target) (Routes, error) {
 	if err != nil {
 		return r, err
 	}
-	// Combos read before a catalog failure are kept for the caller.
+	// Nodes and combos read before a catalog failure are kept for the caller.
+	r.Nodes = append(r.Nodes, nodes...)
 	r.Combos = append(r.Combos, combos...)
+	r.combosRead = true
 	models, aliases, providers, owners, err := m.servedModels(ctx, t, nodes)
 	if err != nil {
 		return r, err
 	}
 	r.aliases, r.providers, r.owners = aliases, providers, owners
-	r.Nodes = append(r.Nodes, nodes...)
 	r.Models = append(r.Models, models...)
 	return r, nil
 }

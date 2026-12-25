@@ -257,16 +257,24 @@ Dot-owned state trees:
   the command text and its output never reach the report, its JSON, the
   state or a log. The command never edits agent configs, or writes or
   backs up the map, env files or OpenCode key file.
-- `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records and
-  quarantine data outside the backup and sync sets, with owner-only files
-  and directories. Only `dot ai eval import` writes the store. Dry runs,
-  show, compare and export leave it untouched. Export writes only its explicit
-  `--output` file when supplied and omits private case content by default.
+- `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records,
+  run journals, and quarantine data outside the backup and sync sets, with
+  owner-only files and directories. `dot ai eval import` and `dot ai eval
+  run --send` (and its `--close` recovery) write the store. Dry runs,
+  plan, status, show, compare and export leave it untouched. Export writes
+  only its explicit `--output` file when supplied and omits private case
+  content by default.
 - `dot ai eval select` locks and atomically replaces
   `~/.local/share/dotfiles/ai/decisions.json` (0600), outside backup and sync.
   The transient lock is `.decisions.lock` in that directory. Dry runs and
   `decisions list` and `decisions show` create nothing. These commands never
   change a profile, service, gateway or client.
+- `dot ai eval adopt` appends dated receipts by atomically replacing
+  `~/.local/share/dotfiles/ai/adoptions.json` (0600) under the transient
+  `.adoptions.lock` in that directory, outside backup and sync. It reads
+  gateway management data with GET and discovers agent settings without
+  executing key commands. It changes no configuration or decision.
+  `--dry-run` writes nothing. `adoptions` reads only local receipts.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only
   `dot ai models profiles import` and `dot ai models profiles set` write

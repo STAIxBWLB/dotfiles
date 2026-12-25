@@ -3,7 +3,7 @@
 // The parent (generate.mjs) owns the environment, version check and
 // output; this file only drives the release entry point.
 // Input (env SCENARIO_JSON): the scenario object from the scenario file.
-// Output (stdout): {"dispatch": {...}} | {"rejection": {status, errorCode}}
+// Output contains the listed rows and either dispatch or rejection.
 const { handleComboChat } = await import(
   "@omniroute/open-sse/services/combo.ts"
 );
@@ -34,6 +34,29 @@ for (const [provider, models] of catalogs) {
   await replaceSyncedAvailableModelsForConnection(provider, connection.id, Array.from(models, id => ({ id, name: id })));
 }
 
+// Raw rows let the release normalize legacy and invalid steps on read.
+const { getDbInstance } = await import("@/lib/db/core.ts");
+const { getCombos } = await import("@/lib/db/combos.ts");
+const { setModelIsHidden } = await import("@/lib/db/models.ts");
+const { getHiddenChatModels } = await import("@/lib/hiddenChatModels.ts");
+const { withHiddenComboMembers } = await import("@/lib/combos/hiddenComboMembers.ts");
+const insert = getDbInstance().prepare(
+  "INSERT INTO combos (id, name, data, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+);
+const stamp = new Date(scenario.scheduleTime ?? 0).toISOString();
+for (const [index, row] of [scenario.combo, ...(scenario.allCombos ?? [])].entries()) {
+  insert.run(row.id ?? row.name, row.name, JSON.stringify(row), index, stamp, stamp);
+}
+for (const [provider, models] of Object.entries(scenario.hiddenModelsByProvider ?? {})) {
+  for (const model of models as string[]) setModelIsHidden(provider, model, true);
+}
+const allCombos = await getCombos();
+const combo = allCombos.find(row => row.name === scenario.combo.name);
+if (!combo) throw new Error("Stored combo missing");
+const listed = (await withHiddenComboMembers(allCombos)).map(
+  ({ createdAt, updatedAt, ...row }) => row
+);
+
 async function isModelAvailable(model: string) {
   const info = await getComboPreflightModelInfo(model);
   if (!info) return false;
@@ -46,7 +69,7 @@ let first: any = null;
 const resp = await handleComboChat(
   {
     body: { model: scenario.combo.name, messages: [{ role: "user", content: "hi" }] },
-    combo: scenario.combo,
+    combo,
     handleSingleModel: async (_body: any, modelStr: string, target?: any) => {
       if (!first) {
         first = {
@@ -65,24 +88,22 @@ const resp = await handleComboChat(
     isModelAvailable,
     log,
     settings: scenario.settings ?? {},
-    allCombos: scenario.allCombos ?? [],
-    hiddenModelsByProvider: new Map(
-      Object.entries(scenario.hiddenModelsByProvider ?? {}).map(([k, v]) => [k, new Set(v as string[])]),
-    ),
+    allCombos,
+    hiddenModelsByProvider: await getHiddenChatModels(),
   },
   scenario.scheduleTime,
 );
 
 if (first) {
-  process.stdout.write(JSON.stringify({ dispatch: first }) + "\n");
+  process.stdout.write(JSON.stringify({ listed, dispatch: first }) + "\n");
 } else if (resp.status >= 400) {
   let errorCode: string | null = null;
   try {
     const parsed = JSON.parse(await resp.text());
     errorCode = parsed?.error?.code ?? parsed?.code ?? null;
   } catch {}
-  process.stdout.write(JSON.stringify({ rejection: { status: resp.status, errorCode } }) + "\n");
+  process.stdout.write(JSON.stringify({ listed, rejection: { status: resp.status, errorCode } }) + "\n");
 } else {
-  process.stdout.write(JSON.stringify({ rejection: { status: resp.status, errorCode: null } }) + "\n");
+  process.stdout.write(JSON.stringify({ listed, rejection: { status: resp.status, errorCode: null } }) + "\n");
 }
 process.exit(0);
