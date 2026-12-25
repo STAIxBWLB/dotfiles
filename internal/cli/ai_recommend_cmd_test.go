@@ -159,13 +159,23 @@ func TestRecommendScopeRefreshOnlyDecisionGateways(t *testing.T) {
 	t.Setenv("SYNTHETIC_RECOMMEND_TOKEN", recommendTokenFixture)
 	lab := newRecommendGateway(t, `[{"provider":"lab","model":"example/model-a-gpu0","fullModel":"example/model-a-gpu0"}]`, "[]", nil)
 	other := newRecommendGateway(t, `[{"provider":"other","model":"example/model-a-gpu0","fullModel":"example/model-a-gpu0"}]`, "[]", nil)
-	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", "../../docs/examples/model-profiles/profiles.json"); err != nil {
+	// Give gpu0 a usable route on both gateways. The decision names only lab.
+	data, err := os.ReadFile("../../docs/examples/model-profiles/profiles.json")
+	if err != nil {
 		t.Fatal(err)
 	}
-	// Give gpu0 a route on both gateways; the decision names only lab.
+	const labRoute = `{"gateway": "lab", "model": "example/model-a-gpu0", "fallback": "none"}`
+	if strings.Count(string(data), labRoute) != 1 {
+		t.Fatal("the example no longer has the route this test extends")
+	}
+	profiles := filepath.Join(t.TempDir(), "profiles.json")
+	writeCLITestFile(t, profiles, strings.Replace(string(data), labRoute, labRoute+`, {"gateway": "other", "model": "example/model-a-gpu0", "fallback": "none"}`, 1))
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", profiles); err != nil {
+		t.Fatal(err)
+	}
 	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "ai:\n  gateways:\n    lab:\n      url: "+lab.URL+"/v1\n      token_env: SYNTHETIC_RECOMMEND_TOKEN\n      version: 3.8.55\n    other:\n      url: "+other.URL+"/v1\n      token_env: SYNTHETIC_RECOMMEND_TOKEN\n      version: 3.8.55\n")
 	path := filepath.Join(t.TempDir(), "decision.json")
-	writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"team-v1","scope":"team","decided_at":"2026-01-03T00:00:00Z","reason":"Synthetic.","choices":[{"task":"coding","primary":{"profile":"example-model-a-gpu0","routes":[{"gateway":"lab","model":"example/model-a-gpu0"}]},"exceptions":[{"profile":"example-model-a-gpu0","code":"no-evidence","reason":"Synthetic trial without stored runs."}]}]}`)
+	writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"team-v1","scope":"team","decided_at":"2026-01-03T00:00:00Z","reason":"Synthetic.","choices":[{"task":"coding","primary":{"profile":"example-model-a-gpu0","routes":[{"gateway":"lab","model":"example/model-a-gpu0"}]},"exceptions":[{"profile":"example-model-a-gpu0","code":"no-evidence","reason":"Synthetic trial without stored runs."}],"rejected":[{"profile":"example-model-a-gpu1","reason":"Synthetic rejection."}]}]}`)
 	if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", path); err != nil {
 		t.Fatal(err)
 	}
@@ -176,6 +186,15 @@ func TestRecommendScopeRefreshOnlyDecisionGateways(t *testing.T) {
 	}
 	if len(lab.requests()) == 0 || len(other.requests()) != 0 {
 		t.Fatalf("only the decision gateway may be asked: lab %v other %v", lab.requests(), other.requests())
+	}
+	if !slices.ContainsFunc(r.Excluded, func(e aiprofiles.Exclusion) bool {
+		return e.ID == "example-model-a-gpu1" && len(e.Reasons) == 1 && e.Reasons[0].Code == "rejected" && strings.Contains(e.Reasons[0].Detail, "team-v1")
+	}) {
+		t.Fatal("the rejection must name the decision", out)
+	}
+	// Without the scope the second route is usable, so its gateway is asked.
+	if out, _, err := runDotForTest("--home", home, "ai", "models", "recommend", "--task", "coding", "--refresh", "--as-of", "2026-01-03", "--json"); err != nil || len(other.requests()) == 0 {
+		t.Fatal("the other gateway must be usable without --scope", out, err)
 	}
 }
 
