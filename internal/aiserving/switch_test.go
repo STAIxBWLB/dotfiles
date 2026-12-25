@@ -1009,6 +1009,131 @@ func TestRestartedInstanceIsNotTouched(t *testing.T) {
 	})
 }
 
+// Whichever reading is the first to show the generation of a start, with its
+// state or without, that generation counts. The process ends at the next
+// journal write, and somebody else restarts the instance: it is not touched.
+func TestFirstReadingOfAStartCounts(t *testing.T) {
+	t.Parallel()
+	const (
+		afterStart = "after the start"
+		inSwitch   = "in the switch"
+		inRestore  = "in the restore"
+		inRecover  = "in Recover"
+	)
+	type start struct {
+		mode   string
+		number int // of the start: the new instance, or the old one put back
+	}
+	starts := []start{{side, 1}, {exclusive, 1}, {fresh, 1}, {exclusive, 2}}
+	for _, st := range starts {
+		for _, reading := range []string{afterStart, inSwitch, inRestore, inRecover} {
+			if st.number == 2 && (reading == inSwitch || reading == inRestore) {
+				continue // A restore that does not see its own start ends there.
+			}
+			for _, known := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/start %d/%s/state known=%v", st.mode, st.number, reading, known), func(t *testing.T) {
+					f := setup(t, st.mode, false)
+					name := "chat"
+					if st.mode == side {
+						name = "chat-2"
+					}
+					var started, running, shown bool
+					count, readings := 0, 0
+					f.change.Run = func(context.Context) error {
+						running = true
+						return nil
+					}
+					f.After = func(_ int, r servingtest.Received) {
+						if r.Kind != aiserving.KindStart {
+							return
+						}
+						if count++; count == st.number {
+							started = true
+							if reading == inRecover {
+								panic(errDied)
+							}
+						}
+					}
+					f.OnInspect = func(_ int, h *host) error {
+						if !started || shown {
+							return nil
+						}
+						readings++
+						if reading == inRestore && readings == 1 {
+							return errors.New(servingtest.Secret)
+						}
+						if reading == inSwitch && !running {
+							return nil // It shows the start as well, but nothing is wrong yet.
+						}
+						shown = true
+						if !known {
+							onService(name, func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} })(h)
+						}
+						return nil
+					}
+					working := f.rt
+					f.rt = aiserving.OnSave(f.rt, func() {
+						if shown {
+							panic(errDied)
+						}
+					})
+					died := dies(func() { _, _ = f.do(t.Context()) })
+					if reading == inRecover {
+						died = died && dies(func() { _, _ = f.recover() })
+					}
+					if !died || !shown {
+						t.Fatalf("died = %v, shown = %v, %q", died, shown, f.changes())
+					}
+					f.rt, f.After, f.OnInspect = working, nil, nil
+					f.Edit(onService(name, func(s *service) { s.Generation = aiserving.Known("restarted-1") }))
+					now, sent := f.Host(), len(f.Received())
+					for range 2 {
+						if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired {
+							t.Errorf("recover = %+v, %v", result, err)
+						}
+					}
+					if len(f.Received()) != sent || !reflect.DeepEqual(now, f.Host()) {
+						t.Errorf("changes = %q, chat = %+v", f.changes(), f.Host().Services[name])
+					}
+				})
+			}
+		}
+	}
+}
+
+// The policy is confirmed once and lost before the last reading.
+func TestLostRestartPolicyIsNotKept(t *testing.T) {
+	t.Parallel()
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			f := setup(t, mode, true)
+			name, readings, set := "chat", 0, false
+			if mode == side {
+				name = "chat-2"
+			}
+			f.After = func(_ int, r servingtest.Received) {
+				set = set || r.Kind == aiserving.KindRestart && r.Policy == "unless-stopped"
+			}
+			f.OnInspect = func(_ int, h *host) error {
+				if !set {
+					return nil
+				}
+				if readings++; readings == 2 {
+					lost := onService(name, func(s *service) { s.Restart = known("no") })
+					f.Edit(lost)
+					lost(h)
+				}
+				return nil
+			}
+			result, err := f.do(t.Context())
+			if step, ok := errors.AsType[*aiserving.StepError](err); !ok || step.Step != aiserving.StepKeep || result.State != aiserving.StateRestored {
+				t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+			}
+			f.asBefore(t)
+		})
+	}
+}
+
 // The name of the old instance is taken again while the new one gets its
 // restart policy, the last change of a side-by-side switch.
 func TestOldNameTakenAgainIsNotKept(t *testing.T) {

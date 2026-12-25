@@ -57,16 +57,18 @@ func (e *Entry) owner(h HostState, name string) (owner, ServiceState) {
 	return ownerForeign, s
 }
 
-// settleStarts records the generation of each start whose result was not
-// certain and whose instance now runs. From then on only that one is ours.
+// settleStarts records the generation that a reading shows for a start without
+// one. From then on only that instance is ours. The state does not matter here:
+// it may be unknown in the only reading that shows this generation.
 func (e *Entry) settleStarts(h HostState) {
 	for i := range e.Operations {
 		op := &e.Operations[i]
 		if op.Kind != KindStart || op.Generation != "" {
 			continue
 		}
-		if whose, s := e.owner(h, op.Service); (whose == ownerOld || whose == ownerNew) && is(s.Op, op.ID) {
-			op.Generation = s.Generation.v
+		s := h.service(op.Service)
+		if generation, ok := text(s.Generation); ok && is(s.Op, op.ID) {
+			op.Generation = generation
 		}
 	}
 }

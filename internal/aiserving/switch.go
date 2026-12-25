@@ -83,7 +83,7 @@ func (c Change) validate() error {
 			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no IP address or credential")
 		}
 		if i > 0 && names[label] {
-			return errors.New("a service is named twice in one switch")
+			return errors.New("a service is named twice in one switch. The service, the second name and all others must differ. Remove the repeated name or choose a free second name")
 		}
 		names[label] = i > 0
 	}
@@ -297,6 +297,9 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	if h, err = s.inspect(ctx); err == nil {
 		err = steady(h, false)
 	}
+	if err == nil {
+		err = must(h.Services[name].Restart, c.Restart, ReasonChanged, name, "restart policy")
+	}
 	if err == nil && beside {
 		err = s.entry.retired(h)
 	}
@@ -425,6 +428,9 @@ func (s *session) inspect(ctx context.Context) (HostState, error) {
 	if err != nil || !h.wellFormed() {
 		return HostState{}, errRuntime
 	}
+	// Every reading comes through here, so none can show the generation of a
+	// start without it being kept. The next journal write has it.
+	s.entry.settleStarts(h)
 	return h, nil
 }
 
@@ -458,12 +464,10 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	op.Seen = SeenUnknown
 	h, failed := s.inspect(ctx)
 	if failed == nil {
+		op = s.entry.Operations[len(s.entry.Operations)-1] // With the generation of a start.
 		op.Seen = s.entry.sees(h, op)
 		switch op.Seen {
 		case SeenPlanned:
-			if op.Kind == KindStart {
-				op.Generation = h.Services[op.Service].Generation.v
-			}
 		case SeenBefore:
 			if failed = ended(ctx, limited); failed == nil {
 				failed = errNotDone
