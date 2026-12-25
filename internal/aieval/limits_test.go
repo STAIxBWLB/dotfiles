@@ -268,9 +268,10 @@ func TestManyModelNamesTakeLinearTime(t *testing.T) {
 			fmt.Fprintf(&body, `{"model":"%06x"}`, i)
 			trial.AcceptServed = append(trial.AcceptServed, fmt.Sprintf("%06x", i))
 		}
-		ex := &executor{plan: Plan{Trial: trial}}
 		var best time.Duration
 		for i := range 3 {
+			// A new executor each time: it builds the accepted set once.
+			ex := &executor{plan: Plan{Trial: trial}}
 			start := time.Now()
 			if out := ex.decide(rawReply{status: 200, data: []byte(body.String())}, false); out.stop || out.failureType != "invalid-reply" {
 				t.Fatalf("outcome = %+v", out)
