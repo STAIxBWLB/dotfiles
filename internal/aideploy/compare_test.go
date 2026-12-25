@@ -183,12 +183,12 @@ func TestAdoptTwoGateways(t *testing.T) {
 	file := func(n int) string {
 		return write("deployment", marshal(deployment{Schema: "dot.ai.deployment/v1", Scope: d.Scope, Bindings: bindings[:n]}))
 	}
-	r, err := s.Adopt(t.Context(), d.ID, file(2), false, false)
+	r, err := s.Adopt(t.Context(), d.ID, file(2), Options{})
 	if err != nil || r.Outcome != "adopted" || len(r.Receipt.Checks) != 8 {
 		t.Fatalf("adoption: %s %v", marshal(r), err)
 	}
 	saved := r.Receipt.ID
-	r, err = s.Adopt(t.Context(), d.ID, file(4), false, false)
+	r, err = s.Adopt(t.Context(), d.ID, file(4), Options{})
 	if err != nil || r.Outcome != "not-adopted" || r.Receipt.Result != "unknown" || strings.Contains(marshal(r), "secret-response") {
 		t.Fatalf("failed reads: %s %v", marshal(r), err)
 	}
@@ -203,10 +203,10 @@ func TestAdoptTwoGateways(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := ds.Show(d.ID)
-	if _, err = s.Adopt(t.Context(), d.ID, file(2), false, false); err == nil {
+	if _, err = s.Adopt(t.Context(), d.ID, file(2), Options{}); err == nil {
 		t.Fatal("historical adoption")
 	}
-	r, err = s.Adopt(t.Context(), d.ID, file(2), true, false)
+	r, err = s.Adopt(t.Context(), d.ID, file(2), Options{Observe: true})
 	after, _ := ds.Show(d.ID)
 	if err != nil || r.Outcome != "observed" || !strings.Contains(marshal(r), "no-route") || marshal(before) != marshal(after) {
 		t.Fatal(err, r)
@@ -218,7 +218,7 @@ func TestAdoptTwoGateways(t *testing.T) {
 	if err = os.Remove(filepath.Join(home, ".local/share/dotfiles/ai/model-profiles.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Adopt(t.Context(), "coding-v1", file(2), false, true); err == nil {
+	if _, err = s.Adopt(t.Context(), "coding-v1", file(2), Options{DryRun: true}); err == nil {
 		t.Fatal("missing profile adopted")
 	}
 }

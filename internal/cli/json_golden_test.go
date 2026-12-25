@@ -117,6 +117,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval import", args: []string{"ai", "eval", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenEvalInputFixture},
 		{surface: "ai eval show", args: []string{"ai", "eval", "show", "fixture-run", "--json"}, fixture: goldenEvalStoreFixture},
 		{surface: "ai eval adopt", args: []string{"ai", "eval", "adopt", "coding-v1", "--deployment", "@ROOT@", "--dry-run", "--json"}, fixture: adoptionFixture},
+		{surface: "ai eval adopt", variant: "send", args: []string{"ai", "eval", "adopt", "coding-v1", "--deployment", "@ROOT@", "--send", "--json"}, fixture: func(t *testing.T) (string, string) { return adoptionSendFixture(t, "example/model-a") }},
 		{surface: "ai eval adoptions", args: []string{"ai", "eval", "adoptions", "--json"}, fixture: receiptFixture},
 		{surface: "ai eval select", args: []string{"ai", "eval", "select", "@ROOT@", "--dry-run", "--json"}, fixture: decisionFixture},
 		{surface: "ai eval decisions list", args: []string{"ai", "eval", "decisions", "list", "--json"}, fixture: storedDecisionFixture},

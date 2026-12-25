@@ -600,7 +600,7 @@ func TestPromoteWriterRoundTrip(t *testing.T) {
 			t.Fatalf("%s: %v", op.Kind, err)
 		}
 	}
-	report, err := s.Adopt(t.Context(), id, file, false, true)
+	report, err := s.Adopt(t.Context(), id, file, Options{DryRun: true})
 	if err != nil || report.Receipt == nil || report.Receipt.Result != "match" {
 		t.Fatalf("adopt: %+v %v", report, err)
 	}
