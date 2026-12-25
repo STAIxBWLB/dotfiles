@@ -2,6 +2,7 @@ package aigateway
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -720,6 +721,62 @@ func TestListedPinHealth(t *testing.T) {
 		detail, fail := judgeFirst(r, conns, fresh, "retry")
 		if fail != tc.fail || !strings.Contains(detail, tc.want) || !strings.Contains(detail, "down is inactive") || strings.Contains(detail, "outside") {
 			t.Errorf("%s: %s", tc.want, detail)
+		}
+	}
+}
+
+func TestCompositeTierChain(t *testing.T) {
+	const chain = `{"defaultTier":"start","tiers":{"end":{"stepId":"a"},"start":{"stepId":"b","fallbackTier":"end"}}}`
+	const models = `"models":[{"kind":"model","id":"a","model":"g1/qwen"},{"kind":"model","id":"b","model":"g2/qwen"}]`
+	const marks = `,"hiddenMembers":[]`
+	config := `"config":{"compositeTiers":` + chain + `}`
+	for _, tc := range []struct {
+		name, fields, version, defaults, want string
+		fails                                 bool
+	}{
+		{"ordered", config + "," + models + marks, providerAliasRelease, "", "g2/qwen", true},
+		{"hidden", config + "," + models + `,"hiddenMembers":[{"endpoint":"chat","stepId":"b"}]`, providerAliasRelease, "", "g1/qwen", false},
+		{"other release", config + "," + models + marks, "3.9.0", "", "undetermined", false},
+		{"no marks", config + "," + models, providerAliasRelease, "", "undetermined", false},
+		{"defaults", models + marks, providerAliasRelease, chain, "comboDefaults", false},
+		{"other setting", strings.Replace(config, `"compositeTiers"`, `"unknown":true,"compositeTiers"`, 1) + "," + models + marks, providerAliasRelease, "", "unknown", false},
+		{"nested", config + "," + strings.Replace(models, `"kind":"model"`, `"kind":"combo-ref"`, 1) + marks, providerAliasRelease, "", "nested", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := comboCase(t, `[{"id":"c","name":"x",`+tc.fields+`}]`, secondFails, func(dir string) {
+				put(t, filepath.Join(dir, "running-version"), tc.version, 0600)
+				if tc.defaults != "" {
+					put(t, filepath.Join(dir, "settings.json"), `{"comboDefaults":{"compositeTiers":`+tc.defaults+`}}`, 0600)
+				}
+			})
+			if x.Fails != tc.fails || !strings.Contains(x.Detail, tc.want) {
+				t.Fatalf("%+v", x)
+			}
+		})
+	}
+}
+
+func TestTierStepsInvalid(t *testing.T) {
+	for _, raw := range []string{
+		`false`, `[]`, `{"tiers":{"t":{"stepId":"a"}}}`,
+		`{"defaultTier":"t","tiers":[]}`,
+		`{"defaultTier":"t","tiers":{"t":null}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":""}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":2}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":"a","extra":null}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":"a","fallbackTier":""}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":"a","fallbackTier":2}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":"a","fallbackTier":"unknown"}}}`,
+		`{"defaultTier":" t","tiers":{" t":{"stepId":"a"}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":" a"}}}`,
+		`{"defaultTier":"t","tiers":{"t":{"stepId":"a","fallbackTier":"t"}}}`,
+	} {
+		var cfg any
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, why := tierSteps(cfg, []comboStep{{id: "a"}}); why == "" {
+			t.Errorf("accepted %s", raw)
 		}
 	}
 }

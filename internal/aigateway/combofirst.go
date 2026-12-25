@@ -16,8 +16,9 @@ import (
 // cache history, while the provider's circuit breaker is closed, taking the
 // combo as one OmniRoute accepts (spec #699). Only a plain priority combo is
 // judged: stored strategy priority, no settings key outside neutralSettings,
-// and every models entry a plain provider/model step with no schedule. Any other shape is
-// undetermined by presence; tier ordering, nested combos, execute mode and
+// except for a complete tier chain on listed rows. Every step must be a plain
+// provider/model step with no schedule. Any other shape is
+// undetermined by presence; partial tier chains, nested combos, execute mode and
 // schedules are not ported (#723). Each rule cites the 3.8.55 npm package
 // source (open-sse/ and src/ ship as TypeScript).
 
@@ -318,6 +319,50 @@ func settingsReason(obj any, where string, defaults bool) string {
 	return ""
 }
 
+// tierSteps follows comboStructure.ts getCompositeTierStepOrder only when
+// the chain exhausts the tiers and steps. Otherwise the release can append
+// entries in stored key order, which the decoded map does not preserve.
+func tierSteps(raw any, steps []comboStep) ([]comboStep, string) {
+	const why = "its config sets compositeTiers without a complete fallback chain over every tier and step"
+	cfg, ok := raw.(map[string]any)
+	if raw == nil || ok && len(cfg) == 0 {
+		return steps, ""
+	}
+	tiers, ok := cfg["tiers"].(map[string]any)
+	if !ok || len(cfg) != 2 || len(tiers) != len(steps) || len(tiers) == 0 {
+		return nil, why
+	}
+	remaining := make(map[string]comboStep, len(steps))
+	for _, step := range steps {
+		remaining[step.id] = step
+	}
+	ordered := make([]comboStep, 0, len(steps))
+	name := str(cfg, "defaultTier")
+	for {
+		tier, _ := tiers[name].(map[string]any)
+		id := str(tier, "stepId")
+		step, found := remaining[id]
+		if name == "" || name != strings.TrimSpace(name) || id == "" || id != strings.TrimSpace(id) || !found {
+			return nil, why
+		}
+		// Consuming a step also rejects cycles and shared step IDs.
+		delete(remaining, id)
+		ordered = append(ordered, step)
+		fallback, has := tier["fallbackTier"]
+		if len(tier) > 2 || len(tier) == 2 && !has {
+			return nil, why
+		}
+		if fallback == nil {
+			break
+		}
+		name = str(tier, "fallbackTier")
+	}
+	if len(ordered) != len(steps) {
+		return nil, why
+	}
+	return ordered, ""
+}
+
 // shortKey caps a displayed settings key so a very long unknown key cannot
 // bloat every repeated reason. The cut stays on a rune boundary.
 func shortKey(key string) string {
@@ -335,14 +380,20 @@ func shortKey(key string) string {
 	return key[:cut] + "..."
 }
 
-func comboSettingsReason(c Combo, env comboEnv) string {
+func comboSettingsReason(c Combo, env comboEnv, tiersChecked bool) string {
 	// comboSetup.ts:96 normalizeRoutingStrategy(combo.strategy || "priority"):
 	// a missing, null or empty strategy is priority. Only the exact stored
 	// string priority is judged; doctor ports no other normalization.
 	if raw, has := c.raw["strategy"]; has && raw != nil && raw != "" && raw != "priority" {
 		return fmt.Sprintf("its strategy %v is not priority", raw)
 	}
-	if why := settingsReason(c.raw["config"], "its config", false); why != "" {
+	config := c.raw["config"]
+	if cfg, ok := config.(map[string]any); tiersChecked && ok && cfg["compositeTiers"] != nil {
+		rest := maps.Clone(cfg)
+		delete(rest, "compositeTiers")
+		config = rest
+	}
+	if why := settingsReason(config, "its config", false); why != "" {
 		return why
 	}
 	if env.comboDefaultsReason != "" {
@@ -393,7 +444,7 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 	marks, listed := c.raw["hiddenMembers"].([]any)
 	listed = listed && env.release == providerAliasRelease
 	if !listed {
-		if reason := comboSettingsReason(c, env); reason != "" {
+		if reason := comboSettingsReason(c, env, false); reason != "" {
 			return undetermined(reason)
 		}
 	}
@@ -422,6 +473,11 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 		}
 		empty := len(steps) == 0
 		var reason string
+		cfg, _ := c.raw["config"].(map[string]any)
+		steps, reason = tierSteps(cfg["compositeTiers"], steps)
+		if reason != "" {
+			return undetermined(reason)
+		}
 		steps, reason = listedChatSteps(steps, marks)
 		if reason != "" {
 			return undetermined(reason)
@@ -439,7 +495,7 @@ func resolveComboFirst(c Combo, all []Combo, env comboEnv) comboFirst {
 			}
 			return comboFirst{outcome: comboRejected, reason: "rejected by OmniRoute because " + why + ". Add a visible chat step in the dashboard"}
 		}
-		if reason := comboSettingsReason(c, env); reason != "" {
+		if reason := comboSettingsReason(c, env, true); reason != "" {
 			return undetermined(reason)
 		}
 	} else if len(steps) == 0 {
@@ -622,7 +678,7 @@ func hiddenUnder(step comboStep, env comboEnv) (string, bool, bool) {
 const testsNext = "See the tests finding for the next step"
 
 // comboClaim is the request every combo verdict is about (spec #699).
-const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release it skips steps marked hidden for chat. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
+const comboClaim = "Combo verdicts are for a fresh text chat request with no session, no tags and no cache history, with the provider's circuit breaker closed. Doctor assumes the gateway lists its chat models. On the pinned release with listed chat marks it follows composite tiers only when the fallback chain covers every tier and step exactly once, then skips steps marked hidden for chat. It reads the first remaining step as written, a provider prefix and then a model (OmniRoute can read a model string another way that doctor does not check: as one model id from its own catalogs, a model alias or a retired provider, and then the provider judged is not the one that serves the request). What OmniRoute decides from the request, from runtime history or from routing rules kept outside the combo is outside them. Examples, not a full list: an open circuit breaker, connection cooldowns, model lockouts and quota cutoffs, the model availability pre-screen, the check that a target fits the request (tools, images, context and output size), session continuity, prompt-cache affinity, task-aware ordering, request tags and reasoning routing rules"
 
 // hiddenModels reads GET /api/provider-models hiddenModelsByProvider, built
 // by getHiddenModelsByProvider() (src/lib/db/models.ts) with modality chat,

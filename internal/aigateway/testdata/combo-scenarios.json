@@ -1423,5 +1423,437 @@
         "testStatus": "active"
       }
     ]
+  },
+  {
+    "name": "tiers-chain",
+    "shape": "judged",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "last": {
+              "stepId": "a",
+              "fallbackTier": null
+            },
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c",
+              "fallbackTier": "last"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "tiers-hidden",
+    "shape": "judged",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "last": {
+              "stepId": "a",
+              "fallbackTier": null
+            },
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c",
+              "fallbackTier": "last"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {
+      "claude": [
+        "sonnet"
+      ]
+    },
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "tiers-unreached",
+    "shape": "undetermined",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "last": {
+              "stepId": "a",
+              "fallbackTier": null
+            },
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "tiers-unassigned",
+    "shape": "undetermined",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "tiers-duplicate",
+    "shape": "undetermined",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "last": {
+              "stepId": "b",
+              "fallbackTier": null
+            },
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c",
+              "fallbackTier": "last"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "tiers-unknown",
+    "shape": "undetermined",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "last": {
+              "stepId": "missing",
+              "fallbackTier": null
+            },
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c",
+              "fallbackTier": "last"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
+  },
+  {
+    "name": "tiers-cycle",
+    "shape": "undetermined",
+    "combo": {
+      "name": "ct",
+      "strategy": "priority",
+      "models": [
+        {
+          "id": "a",
+          "model": "codex/gpt-5"
+        },
+        {
+          "id": "b",
+          "model": "claude/sonnet"
+        },
+        {
+          "id": "c",
+          "model": "ds/v4"
+        }
+      ],
+      "config": {
+        "compositeTiers": {
+          "defaultTier": "first",
+          "tiers": {
+            "last": {
+              "stepId": "a",
+              "fallbackTier": "first"
+            },
+            "first": {
+              "stepId": "b",
+              "fallbackTier": "middle"
+            },
+            "middle": {
+              "stepId": "c",
+              "fallbackTier": "last"
+            }
+          }
+        }
+      }
+    },
+    "allCombos": [],
+    "settings": {},
+    "hiddenModelsByProvider": {},
+    "listedModels": [
+      "codex/gpt-5",
+      "claude/sonnet",
+      "ds/v4"
+    ],
+    "catalogOwners": {
+      "codex/gpt-5": [
+        "codex"
+      ],
+      "claude/sonnet": [
+        "claude"
+      ],
+      "ds/v4": [
+        "deepseek"
+      ]
+    },
+    "nodes": [],
+    "scheduleTime": 1767225600000
   }
 ]
