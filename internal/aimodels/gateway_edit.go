@@ -24,6 +24,9 @@ type GatewayEditRequest struct {
 	LocationKeys                     []string
 	Gateway, GatewayURL, GatewayFile string
 	SwitchURLs                       map[string]bool // known URLs, true for gateways other than the target
+	// Agent limits a replace-model plan to one agent's configs. The
+	// location map and every other agent stay untouched.
+	Agent string
 }
 
 // GatewayField identifies a planned edit or a key reference to check. Values
@@ -98,6 +101,9 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 		}
 		var piProviders map[string]any
 		for _, item := range files {
+			if request.Agent != "" && item.agent != request.Agent {
+				continue
+			}
 			if request.Action != "replace-model" && item.agent == "pi" && item.name == "settings.json" {
 				continue
 			}
@@ -122,7 +128,7 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 			return plan, err
 		}
 	}
-	if request.Action != "use" {
+	if request.Action != "use" && request.Agent == "" {
 		if err := plan.locations(opts.LocationFile, request); err != nil {
 			return plan, err
 		}
@@ -264,8 +270,12 @@ func piModelURL(model map[string]any, providerURL string) string {
 	return providerURL
 }
 
+func normalEndpoint(endpoint string) string {
+	return strings.TrimRight(strings.TrimSpace(endpoint), "/")
+}
+
 func (r *gatewayConfigReader) usesGateway(endpoint string, path []string, field string) bool {
-	if endpoint != "" && endpoint == r.request.GatewayURL {
+	if endpoint != "" && (endpoint == r.request.GatewayURL || r.request.Agent != "" && normalEndpoint(endpoint) == normalEndpoint(r.request.GatewayURL)) {
 		return true
 	}
 	r.skipped = append(r.skipped, GatewaySkippedField{r.agent, r.path, configPointer(append(slices.Clone(path), field))})
@@ -321,6 +331,9 @@ func (p *GatewayEditPlan) add(path string, before, after []byte) error {
 }
 
 func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, request GatewayEditRequest) error {
+	if request.Agent != "" && request.Agent != "opencode" {
+		return nil
+	}
 	_, layers, err := openCodeProviderInventory(opts, getenv)
 	if err != nil {
 		return err
@@ -362,6 +375,10 @@ func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, req
 	return nil
 }
 
+// ErrOpenCodeModel lets callers report a declaration failure without
+// disclosing the layer path or provider-specific config pointers.
+var ErrOpenCodeModel = errors.New("would reference an undeclared or mismatched OpenCode model")
+
 func (r *gatewayConfigReader) openCodeModels(layer openCodeLayer, providers map[string]opencodeProvider) error {
 	for _, id := range slices.Sorted(maps.Keys(layer.providers)) {
 		provider := providers[id]
@@ -395,7 +412,7 @@ func (r *gatewayConfigReader) openCodeModels(layer openCodeLayer, providers map[
 		next, declared := provider.Models[r.request.New]
 		if !declared || (next.ID != "" && next.ID != r.request.New && next.ID != r.request.Old) {
 			entry := configPointer([]string{"provider", id, "models", r.request.New})
-			return fmt.Errorf("%s %s would reference an undeclared or mismatched OpenCode model at %s. Configure that entry before retrying", layer.path, configPointer(ref.path), entry)
+			return fmt.Errorf("%s %s %w at %s. Configure that entry before retrying", layer.path, configPointer(ref.path), ErrOpenCodeModel, entry)
 		}
 		r.edits = append(r.edits, configValueEdit{path, field, id + "/" + r.request.New})
 	}
@@ -541,6 +558,29 @@ func (p *GatewayEditPlan) gatewayURL(request GatewayEditRequest) error {
 	}
 	p.field(request.GatewayFile, path)
 	return p.add(request.GatewayFile, data, out.Bytes())
+}
+
+// EditedFile is one config file a plan would change, with the bytes it
+// read. Planning never writes.
+type EditedFile struct {
+	File   string
+	Before []byte
+	After  []byte
+}
+
+// ReadBack uses the same size and file type checks as the planner.
+func (f EditedFile) ReadBack() ([]byte, bool) {
+	data, present, err := readAgentFile(f.File)
+	return data, present && err == nil
+}
+
+// EditedFiles lists the files a plan would edit, in plan order.
+func (p GatewayEditPlan) EditedFiles() []EditedFile {
+	out := make([]EditedFile, 0, len(p.files))
+	for _, f := range p.files {
+		out = append(out, EditedFile{File: f.path, Before: f.before, After: f.after})
+	}
+	return out
 }
 
 func ApplyGatewayEdits(ctx context.Context, plan GatewayEditPlan) ([]GatewayFileChange, error) {

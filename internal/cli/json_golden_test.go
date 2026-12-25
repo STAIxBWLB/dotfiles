@@ -117,13 +117,22 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval import", args: []string{"ai", "eval", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenEvalInputFixture},
 		{surface: "ai eval show", args: []string{"ai", "eval", "show", "fixture-run", "--json"}, fixture: goldenEvalStoreFixture},
 		{surface: "ai eval adopt", args: []string{"ai", "eval", "adopt", "coding-v1", "--deployment", "@ROOT@", "--dry-run", "--json"}, fixture: adoptionFixture},
+		{surface: "ai eval adopt", variant: "send", args: []string{"ai", "eval", "adopt", "coding-v1", "--deployment", "@ROOT@", "--send", "--json"}, fixture: func(t *testing.T) (string, string) { return adoptionSendFixture(t, "example/model-a") }},
 		{surface: "ai eval adoptions", args: []string{"ai", "eval", "adoptions", "--json"}, fixture: receiptFixture},
 		{surface: "ai eval select", args: []string{"ai", "eval", "select", "@ROOT@", "--dry-run", "--json"}, fixture: decisionFixture},
 		{surface: "ai eval decisions list", args: []string{"ai", "eval", "decisions", "list", "--json"}, fixture: storedDecisionFixture},
 		{surface: "ai eval decisions show", args: []string{"ai", "eval", "decisions", "show", "coding-v1", "--json"}, fixture: storedDecisionFixture},
 		{surface: "ai eval compare", args: []string{"ai", "eval", "compare", "lab-cold", "lab-warm", "--json"}, fixture: goldenEvalCompareFixture},
 		{surface: "ai eval plan", args: []string{"ai", "eval", "plan", "@ROOT@", "--output", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalTrialFixture},
+		{surface: "ai eval plan", variant: "load-warm", args: []string{"ai", "eval", "plan", "@ROOT@", "--output", "@ROOT@-plan.json", "--json"}, fixture: func(t *testing.T) (string, string) {
+			home, root := goldenEvalLoadWarmFixture(t)
+			if err := os.Remove(root + "-plan.json"); err != nil {
+				t.Fatal(err)
+			}
+			return home, root
+		}},
 		{surface: "ai eval run", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalPlanFixture},
+		{surface: "ai eval run", variant: "load-warm", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalLoadWarmFixture},
 		{surface: "ai eval run", variant: "send", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--send", "--json"}, fixture: goldenEvalSendFixture},
 		{surface: "ai eval status", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalTrialFixture},
 		{surface: "ai eval status", variant: "interrupted", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalJournalFixture},
@@ -154,6 +163,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai gateway doctor", args: []string{"ai", "gateway", "doctor", "--json"}, wantExit: 1, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
+		{surface: "ai gateway promote", args: []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", "@ROOT@", "--dry-run", "--json"}, fixture: promoteFixtureCLI},
 		{surface: "ai gateway model add", args: []string{"ai", "gateway", "model", "add", "gpu1", "qwen", "--context", "4096", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},
@@ -639,6 +649,14 @@ func normalizeGolden(raw, home, root string) string {
 	// computed at import stay fully protected.
 	if strings.Contains(raw, `"dot.ai.eval.plan.summary/v1"`) || strings.Contains(raw, `"dot.ai.eval.preview/v1"`) {
 		raw = regexp.MustCompile(`"checksum":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"checksum":"@CHECKSUM@"`)
+	}
+	// The promote fingerprint binds the exact bytes of each client config
+	// file, which embed the httptest server's ephemeral port; it has no
+	// seed seam, so its value is not deterministic. Only promote
+	// documents carry a fingerprint, and the sha256: format stays
+	// protected by the regexp.
+	if strings.Contains(raw, `"dot.ai.gateway.promote/v1"`) {
+		raw = regexp.MustCompile(`"fingerprint":\s*"sha256:[a-f0-9]{64}"`).ReplaceAllString(raw, `"fingerprint":"@FINGERPRINT@"`)
 	}
 	return normalizeMachineNames(raw)
 }

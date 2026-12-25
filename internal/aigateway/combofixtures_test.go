@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +18,7 @@ import (
 // hand with the note in tools/combofixtures/README.md.
 
 type comboScenario struct {
+	Connections            []map[string]any
 	Name                   string              `json:"name"`
 	Shape                  string              `json:"shape"`
 	Combo                  map[string]any      `json:"combo"`
@@ -37,10 +40,15 @@ type comboFixtureDispatch struct {
 }
 
 type comboFixtureResult struct {
-	Listed    []map[string]any      `json:"listed"`
-	Name      string                `json:"name"`
-	Dispatch  *comboFixtureDispatch `json:"dispatch,omitempty"`
-	Rejection *struct {
+	Connections []struct {
+		ID, Provider, TestStatus string
+		IsActive                 bool
+	}
+	Credential *struct{ ConnectionID *string }
+	Listed     []map[string]any      `json:"listed"`
+	Name       string                `json:"name"`
+	Dispatch   *comboFixtureDispatch `json:"dispatch,omitempty"`
+	Rejection  *struct {
 		Status    int     `json:"status"`
 		ErrorCode *string `json:"errorCode"`
 	} `json:"rejection,omitempty"`
@@ -115,11 +123,26 @@ func TestComboFixturesMatchDoctor(t *testing.T) {
 				return s.CatalogOwners[model]
 			},
 		}
+		var inventory []connection
+		for _, c := range f.Connections {
+			inventory = append(inventory, connection{ID: c.ID, Provider: c.Provider, Active: c.IsActive, Test: c.TestStatus})
+		}
+		env.conns = inventory
 		got := resolveComboFirst(combo, all, env)
+		if s.Connections != nil && ((f.Credential == nil) == (f.Rejection == nil) || len(inventory) == 0 || (f.Dispatch == nil) != (f.Credential == nil)) {
+			t.Fatalf("%s: missing credential probe", s.Name)
+		}
 		switch s.Shape {
 		case "judged":
 			if got.outcome != comboResolved {
 				t.Errorf("%s: doctor undetermined (%s), fixture dispatches %s", s.Name, got.reason, describeFixture(f))
+				continue
+			}
+			if s.Name == "credential-banned" {
+				detail, fail := judgeFirst(got, inventory, nil, "retry")
+				if s.Connections == nil || f.Rejection == nil || f.Rejection.Status != 503 || f.Rejection.ErrorCode == nil || *f.Rejection.ErrorCode != "ALL_TARGETS_SKIPPED" || !fail || !strings.Contains(detail, "connection a has stored status banned") {
+					t.Errorf("%s: expected pre-dispatch rejection and failing pin, got %s", s.Name, detail)
+				}
 				continue
 			}
 			if f.Dispatch == nil {
@@ -132,6 +155,25 @@ func TestComboFixturesMatchDoctor(t *testing.T) {
 			if got.step.model != f.Dispatch.Model || got.step.id != f.Dispatch.StepID || got.step.provider != f.Dispatch.Provider {
 				t.Errorf("%s: doctor %s (step %s, provider %s), fixture %s (step %s, provider %s)",
 					s.Name, got.step.model, got.step.id, got.step.provider, f.Dispatch.Model, f.Dispatch.StepID, f.Dispatch.Provider)
+			}
+			if s.Name == "nested-pin" && (!slices.Equal(got.step.pins, f.Dispatch.AllowedConnectionIDs) || !slices.Equal(got.step.pins, []string{"a"})) {
+				t.Errorf("nested pin: doctor %v, release %v", got.step.pins, f.Dispatch.AllowedConnectionIDs)
+			}
+			if f.Credential != nil {
+				detail, fail := judgeFirst(got, inventory, nil, "retry")
+				selected := f.Credential.ConnectionID
+				exception := s.Name == "credential-inactive" || s.Name == "credential-error"
+				missing := s.Name == "credential-missing" || s.Name == "credential-missing-list"
+				if (selected == nil) != missing {
+					t.Errorf("%s: unexpected credential presence", s.Name)
+				}
+				if selected == nil {
+					if !fail || exception {
+						t.Errorf("%s: no credential, got %s", s.Name, detail)
+					}
+				} else if fail != exception || len(f.Dispatch.AllowedConnectionIDs) > 0 && !slices.Contains(f.Dispatch.AllowedConnectionIDs, *selected) {
+					t.Errorf("%s: selected %s, got %s", s.Name, *selected, detail)
+				}
 			}
 		case "rejected":
 			if got.outcome != comboRejected || f.Rejection == nil || f.Rejection.Status < 400 {

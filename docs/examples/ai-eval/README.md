@@ -34,6 +34,14 @@ limits, and one or more service cases: `text`, `stream`, `structured`,
 `tool`, or `retrieval`. A key is named by `key_env` only; its value is read
 at send time and never written into the trial, plan, or stored run.
 
+`trial-warm.json` is the same trial with `cache_state: warm`. Before each
+case's measured request the case sends one warm-up request with the same
+text; the warm-up is counted in the plan's request and token budget but its
+reply is not stored. `trial-load.json` uses a `load` case instead: `requests`
+streamed requests bounded by `concurrency`, stored as one row that passes
+only when every request completes. The plan counts the load case's requests
+(and a warm-up per case for a warm trial).
+
 Plan a trial first; planning sends nothing.
 
 ```bash

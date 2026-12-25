@@ -18,12 +18,19 @@ import (
 var adoptionNow = time.Now
 
 func addAdoptionCommands(group *cobra.Command) {
-	adopt := &cobra.Command{Use: "adopt <decision-id>", Short: "Compare a decision with the configured gateways and clients", Long: `Compare configuration only. Read gateway management data with GET and
-inspect local agent settings. No model requests are sent. A match records
-a dated receipt. An observation records any result without adopting it.`, Example: "dot ai eval adopt coding-v1 --deployment deployment.json --dry-run", Args: cobra.ExactArgs(1), RunE: runAdopt}
+	adopt := &cobra.Command{Use: "adopt <decision-id>", Short: "Compare a decision with the configured gateways and clients", Long: `Read gateway management data with GET and inspect local agent settings.
+Without --send only configuration is compared and no model request is sent.
+A match records a dated receipt. An observation records any result without
+adopting it.
+
+With --send, dot also asks each bound combo and each expected route once when
+everything else matches, and checks which model answered. Requests can cost
+money, and one is sent to each fallback too. The deployment file needs
+requests and served entries.`, Example: "dot ai eval adopt coding-v1 --deployment deployment.json --dry-run\n  dot ai eval adopt coding-v1 --deployment deployment.json --send", Args: cobra.ExactArgs(1), RunE: runAdopt}
 	adopt.Flags().String("deployment", "", "deployment JSON file (required)")
 	adopt.Flags().Bool("observe", false, "record an observation even for a historical decision or a mismatch")
 	adopt.Flags().Bool("dry-run", false, "compare without writing a receipt")
+	adopt.Flags().Bool("send", false, "send one model request per bound combo and expected route. Requests can cost money")
 	adopt.Flags().Bool("json", false, "emit a dot.ai.adoption/v1 report")
 	list := &cobra.Command{Use: "adoptions [decision-id]", Short: "List dated adoption and observation receipts offline", Args: cobra.MaximumNArgs(1), RunE: runAdoptions, Example: "dot ai eval adoptions coding-v1"}
 	list.Flags().Bool("json", false, "emit a dot.ai.adoptions/v1 report")
@@ -42,7 +49,14 @@ func runAdopt(cmd *cobra.Command, args []string) error {
 	file, _ := cmd.Flags().GetString("deployment")
 	observe, _ := cmd.Flags().GetBool("observe")
 	dry, _ := cmd.Flags().GetBool("dry-run")
-	r, err := store.Adopt(cmd.Context(), args[0], file, observe, dry)
+	send, _ := cmd.Flags().GetBool("send")
+	r, err := store.Adopt(cmd.Context(), args[0], file, aideploy.Options{Observe: observe, DryRun: dry, Send: send, Announce: func(names []string) {
+		// On stderr, so that the report on stdout stays one document.
+		fmt.Fprintf(cmd.ErrOrStderr(), "Sending %d model requests:\n", len(names))
+		for _, name := range names {
+			fmt.Fprintln(cmd.ErrOrStderr(), " ", evalCell(name))
+		}
+	}})
 	var text strings.Builder
 	if dry {
 		text.WriteString("Dry run. No receipt was written.\n")
@@ -67,6 +81,12 @@ func runAdopt(cmd *cobra.Command, args []string) error {
 		return errAdoptionOutput
 	}
 	if r.Outcome == "not-adopted" {
+		if r.Receipt.Requests == "sent" && r.Receipt.Result == "unknown" {
+			return errors.New("the served models could not be confirmed. Review the served checks and retry")
+		}
+		if r.Receipt.Requests == "sent" {
+			return errors.New("the served models did not match. Review the served checks and retry")
+		}
 		return errors.New("configuration did not match. Review the checks and retry")
 	}
 	return err
@@ -104,7 +124,11 @@ func writeAdoption(cmd *cobra.Command, report any, text *strings.Builder) error 
 
 func printReceipt(b *strings.Builder, r aideploy.Receipt) {
 	fmt.Fprintf(b, "%s %s %s (scope %s) %s\n", r.Kind, r.ID, r.Decision, r.Scope, r.Result)
-	fmt.Fprintf(b, "%s to %s UTC. Configuration only. Requests: %s\n", r.Started, r.Finished, r.Requests)
+	compared := "Configuration only."
+	if r.Requests == "sent" {
+		compared = "Configuration and served models."
+	}
+	fmt.Fprintf(b, "%s to %s UTC. %s Requests: %s\n", r.Started, r.Finished, compared, r.Requests)
 	for _, c := range r.Checks {
 		for _, v := range []string{c.Task, c.Gateway, c.Type, c.Name, c.Status, c.Code} {
 			if v != "" {

@@ -6,17 +6,34 @@ Check gateway routes, bridges and agent configs
 
 Check gateway connections, bridges and agent configs.
 
-Doctor shows each connection's current stored status with its last-tested
-time and fails on a failing or inactive connection. It sends no write to
-the gateway. A plain priority combo, taken as one OmniRoute accepts, is
-judged by its first step for a fresh text chat request: doctor fails when
-that step has a failing, inactive or missing connection. A combo of another
-shape, with a setting that could choose another first target, or whose first
-step the gateway does not list or has hidden models under its provider, is
-reported as undetermined and does not fail doctor. With
---test it first runs a connection test on every active connection, and
-OmniRoute writes each test result on the gateway; only --test reports a
-test as passed or failed.
+Doctor shows each connection's stored status and last test time. A failing
+or inactive connection fails doctor even if a combo can use another one.
+
+For a fresh text chat request, doctor checks the first target of a priority
+combo. On the pinned release with hiddenMembers, doctor follows composite
+tiers only if the fallback chain covers every tier and step exactly once.
+It then skips steps marked hidden for chat.
+
+In flatten mode doctor can follow one level of nested priority combos
+on that release. Both combos must list hiddenMembers and have no tiers.
+Each child contributes its own visible model steps. A hidden reference,
+execute mode or deeper nesting leaves the verdict undetermined.
+
+On that release with hiddenMembers, a connectionId pin or a nonempty
+allowedConnectionIds list limits the first visible step to those connections.
+The combo passes this check if at least one allowed connection exists under
+the target provider and is neither failing nor inactive. Connections outside
+the restriction cannot satisfy it. With both restrictions set, or with a
+restriction on another release or without hiddenMembers, the verdict is
+undetermined.
+
+An unrestricted first step fails if its provider has no connections or any
+connection is failing or inactive. Unsupported shapes are undetermined and
+do not fail doctor.
+
+By default doctor sends no writes. With --test it first tests every active
+connection and OmniRoute stores each result. Only --test reports a test
+as passed or failed.
 
 ```
 dot ai gateway doctor [flags]

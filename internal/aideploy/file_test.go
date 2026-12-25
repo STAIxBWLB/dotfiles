@@ -16,11 +16,12 @@ func TestReadDeployment(t *testing.T) {
 		t.Fatal("missing file")
 	}
 	const base = `{"schema":"dot.ai.deployment/v1","scope":"lab","bindings":[{"task":"coding","gateway":"g","combo":"x"}]`
-	for _, suffix := range []string{`,"scope":"lab"}`, `,"requests":[]}`, `,"served":[]}`, `,"other":null}`, `}` + strings.Repeat(" ", 1<<20), `}`, `}` + "{}"} {
+	const send = `,"requests":[{"gateway":"g","key_env":"K","allow_http":true}],"served":[{"gateway":"g","model":"m","accept_served":["s"]}]}`
+	for _, suffix := range []string{`,"scope":"lab"}`, `,"requests":[{"gateway":"g","key":"x"}]}`, `,"served":[{"gateway":"g","name":"x"}]}`, `,"served":{}}`, `,"other":null}`, `}` + strings.Repeat(" ", 1<<20), `}`, send, `}` + "{}"} {
 		if err := os.WriteFile(f, []byte(base+suffix), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readDeployment(f); (err == nil) != (suffix == "}") {
+		if _, err := readDeployment(f); (err == nil) != (suffix == "}" || suffix == send) {
 			t.Errorf("unexpected decode, length %d", len(suffix))
 		}
 	}

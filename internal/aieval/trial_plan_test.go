@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -47,11 +48,11 @@ func TestDecodeTrialAcceptsBase(t *testing.T) {
 
 func TestDecodeTrialRefusals(t *testing.T) {
 	cases := map[string]func(*testing.T, string) string{
-		"warm refused": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"cold"`, `"warm"`, 1)
+		"load without counts": func(_ *testing.T, s string) string {
+			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load", "check": "load"`, 1)
 		},
-		"load refused": func(_ *testing.T, s string) string {
-			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load"`, 1)
+		"load concurrency above requests": func(_ *testing.T, s string) string {
+			return strings.Replace(s, `"kind": "service", "check": "text"`, `"kind": "load", "check": "load", "requests": 2, "concurrency": 3`, 1)
 		},
 		"unknown field": func(_ *testing.T, s string) string {
 			return strings.Replace(s, `"id": "trial-1"`, `"id": "trial-1", "bogus": 1`, 1)
@@ -100,6 +101,28 @@ func TestDecodeTrialRefusals(t *testing.T) {
 				t.Fatalf("DecodeTrial accepted %s", name)
 			}
 		})
+	}
+}
+
+func TestDecodeTrialLoadAndWarmBudgets(t *testing.T) {
+	load := strings.Replace(baseTrialJSON, `"kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]`,
+		`"kind": "load", "check": "load", "category": "load", "prompt": "Say hello", "requests": 4, "concurrency": 2`, 1)
+	trial := mustTrial(t, load)
+	if got := trial.Requests(); got != 4 {
+		t.Fatalf("cold load Requests() = %d, want 4", got)
+	}
+	if got := trial.TokenBudget(); got != 256 {
+		t.Fatalf("cold load TokenBudget() = %d, want 256", got)
+	}
+	warm := strings.Replace(load, `"cold"`, `"warm"`, 1)
+	trial = mustTrial(t, warm)
+	if got := trial.Requests(); got != 5 {
+		t.Fatalf("warm load Requests() = %d, want 5 with the warm-up", got)
+	}
+	warmService := strings.Replace(baseTrialJSON, `"cold"`, `"warm"`, 1)
+	trial = mustTrial(t, warmService)
+	if got := trial.Requests(); got != 2 {
+		t.Fatalf("warm service Requests() = %d, want 2 with the warm-up", got)
 	}
 }
 
@@ -233,5 +256,47 @@ func TestURLFromConfig(t *testing.T) {
 		if got := URLFromConfig(tc.in); got != tc.want {
 			t.Fatalf("URLFromConfig(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestLoadCheckGuidance(t *testing.T) {
+	trial := mustTrial(t, baseTrialJSON)
+	trial.Cases = []TrialCase{{ID: "l", Kind: "load", Prompt: "hello", Requests: ptrInt64(1), Concurrency: ptrInt64(1)}}
+	load := &trial.Cases[0]
+	decode := func() error {
+		data, err := json.Marshal(trial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = DecodeTrial(data)
+		return err
+	}
+	for _, tc := range []struct{ check, category string }{{"", ""}, {"", "load"}, {"text", "text"}, {"load", "other"}} {
+		load.Check, load.Category = tc.check, tc.category
+		if err := decode(); err == nil || !strings.Contains(err.Error(), "check and category to load") {
+			t.Errorf("check=%q category=%q: %v", tc.check, tc.category, err)
+		}
+	}
+	load.Kind = "unknown"
+	if err := decode(); err == nil || !strings.Contains(err.Error(), "service for service checks or load for load trials") {
+		t.Fatalf("kind guidance: %v", err)
+	}
+}
+
+func TestWarmExampleMatchesCold(t *testing.T) {
+	read := func(cache string) Trial {
+		data, err := os.ReadFile("../../docs/examples/ai-eval/trial-" + cache + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mustTrial(t, string(data))
+	}
+	cold, warm := read("cold"), read("warm")
+	if warm.CacheState != "warm" || warm.ID == cold.ID {
+		t.Fatal("expected distinct warm trial")
+	}
+	warm.ID, warm.CacheState = cold.ID, cold.CacheState
+	if !reflect.DeepEqual(warm, cold) {
+		t.Fatal("warm example differs from cold trial")
 	}
 }

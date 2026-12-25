@@ -1,0 +1,13 @@
+{
+  "schema": "dot.ai.deployment/v1",
+  "scope": "example",
+  "bindings": [
+    {"task": "coding", "gateway": "lab", "clients": ["pi"]}
+  ],
+  "requests": [
+    {"gateway": "lab", "key_env": "LAB_INFERENCE_KEY"}
+  ],
+  "served": [
+    {"gateway": "lab", "model": "example/model-a-gpu0", "accept_served": ["example/model-a"]}
+  ]
+}

@@ -156,6 +156,9 @@ func (g *providerGateway) serve(w http.ResponseWriter, r *http.Request) {
 				emit(map[string]any{"valid": true})
 			}
 		}
+	case isConn && r.Method == "DELETE":
+		g.conns = slices.DeleteFunc(g.conns, func(row map[string]any) bool { return row["id"] == id })
+		emit(map[string]any{"message": "ok"})
 	case isConn && r.Method == "PATCH":
 		emit(map[string]any{"connection": map[string]any{"id": id}})
 	default:
@@ -208,6 +211,10 @@ func TestAIGatewayProviderLifecycleKeepsKeyOut(t *testing.T) {
 	}
 	g.echo = 0
 	step(false, "rotate", "openai-credits")
+	step(false, "remove", "openai-credits")
+	if len(g.conns) != 0 {
+		t.Fatal("remove must delete the connection")
+	}
 	all := printed.String() + strings.Join(g.seen, "\n")
 	for path, content := range treeOf(t, home) {
 		if filepath.Base(path) != "provider.key" {
@@ -471,5 +478,90 @@ func TestAIGatewayDoctorCreditExitCode(t *testing.T) {
 				t.Fatal("the gateway's error text was printed")
 			}
 		})
+	}
+}
+
+func TestAIGatewayProviderRemoveCleanup(t *testing.T) {
+	g := newProviderGateway(t, t.TempDir(), "")
+	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}}
+	g.combos = []any{map[string]any{"id": "x", "name": "coding", "models": []any{map[string]any{"id": "first", "allowedConnectionIds": []string{"a", "b"}}}}}
+	out, err := providerRun("remove", "openai-credits")
+	if ErrorExitCode(err) != 1 {
+		t.Fatalf("%v %s", err, out)
+	}
+	for _, want := range []string{"coding", "chat step 1", "gone", "dashboard", "backups"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s: %s", want, out)
+		}
+	}
+}
+
+func TestAIGatewayProviderRemoveRoute(t *testing.T) {
+	home := t.TempDir()
+	g := newProviderGateway(t, home, "")
+	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}, {"id": "b", "name": "peer\nname", "testStatus": "stored\tstatus", "lastError": "private-error", "provider": "openai", "isActive": true, "authType": "apikey", "priority": 1}}
+	if err := json.Unmarshal([]byte(`[{"id":"x","name":"coding","models":[],"routes":{"embeddings":{"models":[{"id":"both","allowedConnectionIds":["a","b"]},{"id":"only","allowedConnectionIds":["a"]}]},"chat":{"models":[{"id":"mirror","connectionId":"a"}]}}}]`), &g.combos); err != nil {
+		t.Fatal(err)
+	}
+	before := treeOf(t, home)
+	for _, dry := range []bool{true, false} {
+		args := []string{"remove", "openai-credits"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := providerRun(args...)
+		if err != nil || strings.Contains(out, "mirror") || strings.Contains(out, "private-error") {
+			t.Fatalf("%s %v", out, err)
+		}
+		for _, want := range []string{"embeddings step 1", "embeddings step 2", "b (peer name, openai, on, testStatus stored status)", "without a connection", "dashboard"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %s: %s", want, out)
+			}
+		}
+		if dry && (len(g.writes()) != 0 || !maps.Equal(before, treeOf(t, home))) {
+			t.Fatal("dry run wrote state")
+		}
+	}
+}
+
+func TestAIGatewayProviderRemoveLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		peer, want  bool
+	}{
+		{"absent", "", false, false}, {"unrelated", "anthropic", false, false}, {"shared", "openai", true, false}, {"last", "openai", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			g := newProviderGateway(t, home, "")
+			g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}}
+			if tc.peer {
+				g.conns = append(g.conns, map[string]any{"id": "b", "name": "peer", "provider": "openai", "priority": 1})
+			}
+			file := filepath.Join(home, ".config", "dotfiles", "ai-locations.yaml")
+			data := "locations:\n  " + tc.label + ": Lab\n"
+			if tc.label != "" {
+				writeCLITestFile(t, file, data)
+			}
+			out, err := providerRun("remove", "openai-credits")
+			if err != nil || strings.Contains(out, "dot ai models labels") != tc.want {
+				t.Errorf("%v %s", err, out)
+			}
+			got, err := os.ReadFile(file)
+			if tc.label == "" && !os.IsNotExist(err) || tc.label != "" && string(got) != data {
+				t.Fatal("removal changed labels")
+			}
+		})
+	}
+}
+
+func TestAIGatewayProviderRemoveControlID(t *testing.T) {
+	g := newProviderGateway(t, t.TempDir(), "")
+	g.conns = []map[string]any{{"id": "a", "name": "openai-credits", "provider": "openai", "authType": "apikey"}}
+	id := "first\nline" + string(rune(27)) + "[31m"
+	g.combos = []any{map[string]any{"id": "x", "name": "coding\ncombo", "models": []any{map[string]any{"id": id, "allowedConnectionIds": []string{"a", "b"}}}}}
+	out, err := providerRun("remove", "openai-credits")
+	if ErrorExitCode(err) != 1 || strings.Contains(out, "first") || strings.Contains(out, "coding\ncombo") || !strings.Contains(err.Error(), "coding combo chat step 1") {
+		t.Fatal("expected sanitized cleanup error")
 	}
 }

@@ -1,0 +1,260 @@
+package aideploy
+
+import (
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
+	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
+	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
+)
+
+type Promotion struct {
+	ID                 string             `json:"id"`
+	Decision           string             `json:"decision"`
+	DecisionChecksum   string             `json:"decision_checksum"`
+	DeploymentChecksum string             `json:"deployment_checksum"`
+	Fingerprint        string             `json:"fingerprint"`
+	State              string             `json:"state"`
+	Started            string             `json:"started_at"`
+	Finished           string             `json:"finished_at"`
+	Operations         []JournalOperation `json:"operations"`
+	Requests           string             `json:"requests"`
+	Checks             []Check            `json:"checks"`
+	Receipt            string             `json:"receipt"`
+	RolledBack         string             `json:"rolled_back_at"`
+	Note               string             `json:"note,omitempty"`
+}
+
+type JournalOperation struct {
+	Kind     string               `json:"kind"`
+	Gateway  string               `json:"gateway"`
+	Object   string               `json:"object"`
+	Status   string               `json:"status"`
+	Seen     string               `json:"seen"`
+	Before   string               `json:"before"`
+	After    string               `json:"after"`
+	Snapshot string               `json:"snapshot,omitempty"`
+	Note     string               `json:"note,omitempty"`
+	Targets  []string             `json:"targets"`
+	Previous []string             `json:"previous,omitempty"`
+	Node     string               `json:"node,omitempty"`
+	Model    string               `json:"model,omitempty"`
+	Context  int                  `json:"context_tokens,omitempty"`
+	Steps    aigateway.ComboProof `json:"steps,omitempty"`
+	Files    []JournalFile        `json:"files,omitempty"`
+}
+
+// JournalFile identifies a config without storing its directory.
+type JournalFile struct {
+	Name       string `json:"name"`
+	PathDigest string `json:"path_digest"`
+	Before     string `json:"before"`
+	After      string `json:"after"`
+	Backup     string `json:"backup,omitempty"`
+}
+
+func (s Store) timestamp() string {
+	now := s.Now
+	if now == nil {
+		now = time.Now
+	}
+	return now().UTC().Format(time.RFC3339Nano)
+}
+
+func (p Promotion) identifier() string {
+	return digest([]string{p.Decision, p.Fingerprint, p.Started})
+}
+
+func pending(plan PromotionPlan, start string) Promotion {
+	p := Promotion{
+		Decision: plan.Decision, DecisionChecksum: plan.DecisionChecksum,
+		DeploymentChecksum: plan.DeploymentChecksum, Fingerprint: plan.Fingerprint,
+		State: "pending", Started: start, Requests: "not-sent", Checks: []Check{},
+	}
+	p.ID = p.identifier()
+	for _, op := range plan.Operations {
+		j := JournalOperation{Kind: op.Kind, Gateway: op.Gateway, Object: op.Object, Status: "waiting", Previous: op.Before, Targets: op.After, Before: op.digests[0]}
+		switch op.Kind {
+		case "model-add":
+			j.Node, j.Model, j.Context = op.node, op.model, op.Context
+		case "combo-set":
+			j.Before = digest(op.combo["models"])
+			j.Steps = aigateway.PlannedSteps(op.combo, op.After)
+		case "client-model":
+			var after []string
+			for _, f := range op.edits.EditedFiles() {
+				file := JournalFile{Name: filepath.Base(f.File), PathDigest: digest(f.File), Before: aieval.FileDigest(f.Before), After: aieval.FileDigest(f.After)}
+				j.Files = append(j.Files, file)
+				after = append(after, file.After)
+			}
+			j.Before, j.After = digest(op.digests), digest(after)
+		}
+		p.Operations = append(p.Operations, j)
+	}
+	return p
+}
+
+type journal struct {
+	Promotions []Promotion `json:"promotions"`
+	Checksum   string      `json:"checksum"`
+}
+
+var errJournal = errors.New("cannot read or update the promotion journal. Check space and restore a valid owner-only promotions.json (0600) before retrying")
+
+func (p Promotion) valid() bool {
+	if p.ID != p.identifier() || !aiprofiles.ValidID(p.Decision) || publicName(p.Decision) != p.Decision ||
+		!aiprofiles.ValidChecksum(p.Fingerprint) || !aiprofiles.ValidChecksum(p.DecisionChecksum) ||
+		!aiprofiles.ValidChecksum(p.DeploymentChecksum) || len(p.Operations) == 0 || p.Requests != "not-sent" ||
+		p.Checks == nil || len(p.Checks) != 0 || p.Note != "" || p.RolledBack != "" {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, p.Started); err != nil {
+		return false
+	}
+	switch p.State {
+	case "pending":
+		if p.Finished != "" {
+			return false
+		}
+	case "applied", "degraded":
+		if _, err := time.Parse(time.RFC3339Nano, p.Finished); err != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	if p.Receipt != "" && (p.State != "applied" || !aiprofiles.ValidChecksum(p.Receipt)) {
+		return false
+	}
+	// At most one operation can have been started without finishing.
+	waiting := false
+	for _, op := range p.Operations {
+		if !op.valid() || waiting && op.Status != "waiting" || p.State == "applied" && op.Status != "done" {
+			return false
+		}
+		waiting = op.Status != "done"
+	}
+	return true
+}
+
+func validBase(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name && publicName(name) == name
+}
+
+func (op JournalOperation) valid() bool {
+	if !aiprofiles.ValidChecksum(op.Before) || len(op.Targets) == 0 || op.Snapshot != "" && !validBase(op.Snapshot) {
+		return false
+	}
+	switch op.Status {
+	case "waiting":
+		if op.Seen != "" {
+			return false
+		}
+	case "started":
+		if !slices.Contains([]string{"", "before", "other", "not-read"}, op.Seen) {
+			return false
+		}
+	case "done":
+		if op.Seen != "after" || !aiprofiles.ValidChecksum(op.After) {
+			return false
+		}
+	default:
+		return false
+	}
+	names := append([]string{op.Gateway, op.Object}, op.Targets...)
+	for _, name := range append(names, op.Previous...) {
+		if publicName(name) != name {
+			return false
+		}
+	}
+	switch op.Kind {
+	case "model-add":
+		return publicName(op.Node) == op.Node && publicName(op.Model) == op.Model
+	case "combo-set":
+		return len(op.Steps) == len(op.Targets)
+	case "client-model":
+		for _, f := range op.Files {
+			if !validBase(f.Name) || f.Backup != "" && !validBase(f.Backup) || !aiprofiles.ValidChecksum(f.PathDigest) ||
+				!aiprofiles.ValidChecksum(f.Before) || !aiprofiles.ValidChecksum(f.After) {
+				return false
+			}
+		}
+		return len(op.Files) > 0
+	}
+	return false
+}
+
+func (s Store) readJournal() (journal, error) {
+	dir, err := aiprofiles.NewCatalog(s.Home).StateDir(false)
+	if err != nil {
+		return journal{}, errJournal
+	}
+	path := filepath.Join(dir, "promotions.json")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return journal{Promotions: []Promotion{}}, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return journal{}, errJournal
+	}
+	data, err := os.ReadFile(path)
+	var doc journal
+	if err != nil || !strict(data, &doc) || doc.Promotions == nil || doc.Checksum != digest(doc.Promotions) {
+		return journal{}, errJournal
+	}
+	seen := map[string]bool{}
+	for _, p := range doc.Promotions {
+		if seen[p.ID] || !p.valid() {
+			return journal{}, errJournal
+		}
+		seen[p.ID] = true
+	}
+	return doc, nil
+}
+
+// save runs under the host change lock. Never replace a damaged or
+// externally changed journal, even midway through a promotion.
+func (doc *journal) save(s Store) error {
+	current, err := s.readJournal()
+	if err != nil || current.Checksum != doc.Checksum {
+		return errJournal
+	}
+	dir, err := aiprofiles.NewCatalog(s.Home).StateDir(true)
+	if err != nil {
+		return errJournal
+	}
+	doc.Checksum = digest(doc.Promotions)
+	data, err := aieval.CanonicalJSON(doc, true)
+	if err != nil || dotexec.NewRunner(false, slog.New(slog.DiscardHandler)).WriteFileAtomic(filepath.Join(dir, "promotions.json"), data, 0600) != nil {
+		return errJournal
+	}
+	return nil
+}
+
+// Promotions lists the local journal without acquiring or creating a lock.
+func (s Store) Promotions(id string) ([]Promotion, error) {
+	doc, err := s.readJournal()
+	if err != nil {
+		return nil, err
+	}
+	rows := slices.DeleteFunc(doc.Promotions, func(p Promotion) bool { return id != "" && id != p.ID })
+	for i := range rows {
+		if rows[i].State == "pending" {
+			rows[i].Note = "running or interrupted"
+		}
+	}
+	slices.Reverse(rows)
+	slices.SortStableFunc(rows, func(a, b Promotion) int {
+		x, _ := time.Parse(time.RFC3339Nano, a.Started)
+		y, _ := time.Parse(time.RFC3339Nano, b.Started)
+		return y.Compare(x)
+	})
+	return rows, nil
+}

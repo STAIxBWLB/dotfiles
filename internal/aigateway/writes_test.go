@@ -12,10 +12,10 @@ import (
 func TestModelAddValidatesBareProviderModelID(t *testing.T) {
 	const vendor = "vendor/model+"
 	bare := vendor + strings.Repeat("m", 240-len(vendor))
-	for _, arg := range []string{bare, "g1/" + bare} {
+	for _, arg := range []string{bare, "g1/" + bare, "g1/g1/" + bare} {
 		f := newRouteFixture(t, "linux")
 		preview, err := f.m.ModelAdd(t.Context(), f.t, "gpu1", arg, 0, true)
-		if err != nil || len(preview.Plan) != 1 || !strings.Contains(preview.Plan[0], "model="+bare+" ") {
+		if err != nil || preview.ModelID != bare || len(preview.Plan) != 1 || !strings.Contains(preview.Plan[0], "model="+bare+" ") {
 			t.Fatalf("preview did not use the bare ID: %v", err)
 		}
 		if _, err := f.m.ModelAdd(t.Context(), f.t, "gpu1", arg, 0, false); err != nil {
@@ -129,4 +129,26 @@ func TestNodeURLMixedRetestClearsHealthTime(t *testing.T) {
 		t.Fatalf("mixed test: %s, %v", write.Test, err)
 	}
 	assertRetestedHealthTime(t, write)
+}
+
+func TestComboProof(t *testing.T) {
+	targets := []string{"node/model", "node/other"}
+	raw := func(steps ...any) map[string]any { return map[string]any{"models": steps} }
+	old := raw(map[string]any{"model": "node/model", "connectionId": "a"}, "node/other")
+	proof := PlannedSteps(old, targets)
+	for _, tc := range []struct {
+		name string
+		row  map[string]any
+		want bool
+	}{
+		{"extra", raw(map[string]any{"model": "node/model", "connectionId": "a", "id": "new"}, map[string]any{"model": "node/other"}), true},
+		{"changed", raw(map[string]any{"model": "node/model", "connectionId": "b"}, "node/other"), false},
+		{"missing", raw("node/model", "node/other"), false},
+		{"target", raw(map[string]any{"model": "node/model", "connectionId": "a"}, "node/wrong"), false},
+		{"truncated", raw("node/model"), false},
+	} {
+		if proof.Matches(tc.row, targets) != tc.want {
+			t.Error(tc.name)
+		}
+	}
 }

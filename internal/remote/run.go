@@ -105,6 +105,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	if err := cfg.RefuseRoots(path, resolveExisting(opts.Home)); err != nil {
 		return err
 	}
+	if err := d.refuseEvidenceSource(path); err != nil {
+		return err
+	}
 	rel, err := cfg.Rel(path)
 	if err != nil {
 		return err
@@ -112,6 +115,12 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	expect, err := readPlanExpectation(opts.Launch.Expect)
 	if err != nil {
 		return err
+	}
+	// Resolving a plan below already asks the host, so the record comes first.
+	if !opts.DryRun {
+		if err := attempt.correlate(d, opts.Launch.Correlate, opts.Command); err != nil {
+			return err
+		}
 	}
 	var candidate poolCandidate
 	if len(pool) > 0 && expect.id == "" && (opts.DryRun || opts.Launch.Plan) {

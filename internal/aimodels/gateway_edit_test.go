@@ -1,6 +1,7 @@
 package aimodels
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -33,6 +34,25 @@ func readGatewayFixture(t *testing.T, file string) string {
 	return string(data)
 }
 
+func TestEditedFileReadBack(t *testing.T) {
+	home := t.TempDir()
+	file := EditedFile{File: filepath.Join(home, "settings.json")}
+	if _, ok := file.ReadBack(); ok {
+		t.Fatal("missing file reported as readable")
+	}
+	if _, ok := (EditedFile{File: home}).ReadBack(); ok {
+		t.Fatal("directory reported as readable")
+	}
+	writeGatewayFixture(t, home, "settings.json", strings.Repeat("a", (4<<20)+1))
+	if _, ok := file.ReadBack(); ok {
+		t.Fatal("oversized file reported as readable")
+	}
+	writeGatewayFixture(t, home, "settings.json", "")
+	if data, ok := file.ReadBack(); !ok || len(data) != 0 {
+		t.Fatal("empty file must be distinguishable from a failed read")
+	}
+}
+
 func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	home := t.TempDir()
 	files := map[string]string{
@@ -59,12 +79,23 @@ func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 			t.Fatalf("planning changed %s", file)
 		}
 	}
+	edits := plan.EditedFiles()
+	for _, edit := range edits {
+		if data, ok := edit.ReadBack(); !ok || !bytes.Equal(data, edit.Before) {
+			t.Fatalf("unexpected input for %s", edit.File)
+		}
+	}
 	results, err := ApplyGatewayEdits(ctx, plan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(results) != len(files) {
 		t.Fatalf("got %d edits, want %d: %v", len(results), len(files), plan.Fields)
+	}
+	for _, edit := range edits {
+		if data, ok := edit.ReadBack(); !ok || !bytes.Equal(data, edit.After) {
+			t.Fatalf("writer diverged from plan for %s", edit.File)
+		}
 	}
 	for _, result := range results {
 		rel, _ := filepath.Rel(home, result.File)
@@ -81,6 +112,42 @@ func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	loc := readGatewayFixture(t, opts.LocationFile)
 	if !strings.Contains(loc, "Lab") || !strings.Contains(loc, "New name") {
 		t.Fatalf("location/display-name move did not apply: %s", loc)
+	}
+}
+
+// With the agent filter, only that agent's config is planned; other agents
+// and the location map are untouched.
+func TestGatewayReplaceModelAgentFilter(t *testing.T) {
+	home := t.TempDir()
+	loc := filepath.Join(home, ".config/dotfiles/ai-locations.yaml")
+	for file, original := range map[string]string{
+		".pi/agent/settings.json":            `{"defaultProvider":"g","defaultModel":"g/old"}`,
+		".pi/agent/models.json":              `{"providers":{"g":{"baseUrl":"https://old.example/v1","models":[{"id":"g/old"}]}}}`,
+		".qwen/settings.json":                `{"model":{"name":"g/old"},"modelProviders":{"openai":[{"id":"g/old","baseUrl":"https://old.example/v1","apiKey":"fixture-secret"}]}}`,
+		".jcode/config.toml":                 "[provider]\ndefault_provider = 'g'\ndefault_model = 'g/old'\n[providers.g]\nbase_url = 'https://old.example/v1'\ndefault_model = 'g/old'\n[[providers.g.models]]\nid = 'g/old'\n",
+		".config/dotfiles/ai-locations.yaml": "locations:\n  g/old:\n    location: Lab\n",
+	} {
+		writeGatewayFixture(t, home, file, original)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: loc},
+		func(string) string { return "" }, GatewayEditRequest{
+			Action: "replace-model", Old: "g/old", New: "g/new", GatewayURL: gatewayModelFixtureURL, Agent: "jcode",
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := plan.EditedFiles()
+	if len(files) != 1 || files[0].File != filepath.Join(home, ".jcode/config.toml") {
+		t.Fatalf("edited files = %+v, want only the jcode config", files)
+	}
+	if !slices.ContainsFunc(plan.Fields, func(f GatewayField) bool { return f.File == files[0].File }) {
+		t.Fatalf("no fields for the planned file: %+v", plan.Fields)
+	}
+	if len(plan.Skipped) != 0 {
+		t.Fatalf("filtered-out agents produced skips: %+v", plan.Skipped)
+	}
+	if loc := readGatewayFixture(t, loc); !strings.Contains(loc, "g/old") {
+		t.Fatalf("location map changed during planning: %s", loc)
 	}
 }
 
@@ -604,5 +671,14 @@ func TestGatewayReplacementLeavesOpenCodeMarkdownDiagnosticsIntact(t *testing.T)
 		if !slices.ContainsFunc(report.Warnings, func(warning error) bool { return strings.Contains(warning.Error(), file) }) {
 			t.Errorf("OpenCode should still report the invalid Markdown scan at %s", file)
 		}
+	}
+}
+
+func TestGatewayUnfilteredEndpointIsExact(t *testing.T) {
+	home := t.TempDir()
+	writeGatewayFixture(t, home, ".qwen/settings.json", `{"model":{"name":"g/old","baseUrl":"https://old.example/v1/"}}`)
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home}, func(string) string { return "" }, GatewayEditRequest{Action: "replace-model", Old: "g/old", New: "g/new", GatewayURL: "https://old.example/v1"})
+	if err != nil || len(plan.EditedFiles()) != 0 || len(plan.Skipped) == 0 {
+		t.Fatalf("plan %+v, %v", plan, err)
 	}
 }

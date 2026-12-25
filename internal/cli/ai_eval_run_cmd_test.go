@@ -66,6 +66,24 @@ func goldenEvalSendFixture(t *testing.T) (home, root string) {
 	return home, root
 }
 
+// goldenEvalLoadWarmFixture plans a warm load trial against a fixed
+// endpoint, so the plan and preview goldens show the load case and its
+// warm-up request in the counts.
+func goldenEvalLoadWarmFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	trial := strings.Replace(goldenTrialJSON, `"cold"`, `"warm"`, 1)
+	trial = strings.Replace(trial, `{"id": "echo", "kind": "service", "check": "text", "category": "text", "prompt": "Say hello", "expect_contains": ["hello"]}`,
+		`{"id": "burst", "kind": "load", "check": "load", "category": "load", "prompt": "Say hello", "requests": 3, "concurrency": 2}`, 1)
+	root = filepath.Join(t.TempDir(), "trial.json")
+	writeCLITestFile(t, root, trial)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json"); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
 // goldenEvalJournalFixture leaves the journal of a trial whose process is gone.
 func goldenEvalJournalFixture(t *testing.T) (home, root string) {
 	t.Helper()

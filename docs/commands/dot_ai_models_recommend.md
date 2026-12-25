@@ -6,8 +6,16 @@ Recommend a model from stored profiles for a task
 
 Filter current profiles by task, capabilities and configured routes.
 Rank by task role, fit, judgment specificity, date and profile ID.
-This reads local records only. It does not check current health.
-Exit 1 if no profile qualifies or the request is refused.
+Without --refresh this reads local records only and does not check health.
+With --refresh it then asks the gateways of the listed candidates for their
+health and listed models. That adds notes and never changes the recommendation
+or order.
+A listed model may still not answer. Use dot ai models --probe to test that.
+With --scope the current decision of that scope takes the place of stored
+roles for the whole answer; without --scope the decision store is not read.
+Exit 1 if no profile qualifies, with --scope if none of the profiles selected
+by the decision does, or if the request is refused. Only a refusal prints no
+report.
 
 ```
 dot ai models recommend --task <task> [flags]
@@ -37,6 +45,8 @@ dot ai models recommend --task coding --locality local --tools
       --min-output-rate float           minimum measured output tokens per second
       --no-fallback[=true|false]        require routes without fallback and omit fallback order
       --output-modality stringArray     require an output modality (text, image, audio or video, repeatable)
+      --refresh[=true|false]            ask the gateways of the listed candidates for health and listed models
+      --scope string                    use the current decision of this scope instead of stored roles
       --streaming[=true|false]          require declared streaming support
       --task string                     required task (coding, bug-fix, review, long-context or general)
       --tools[=true|false]              require declared tool support

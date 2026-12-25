@@ -22,6 +22,9 @@ type deployment struct {
 	Schema   string    `json:"schema"`
 	Scope    string    `json:"scope"`
 	Bindings []binding `json:"bindings"`
+	// Used only with --send.
+	Requests []requestEntry `json:"requests,omitempty"`
+	Served   []servedEntry  `json:"served,omitempty"`
 }
 
 type binding struct {
@@ -107,7 +110,7 @@ func (d deployment) prepare(dec aidecisions.Decision, gateways config.GatewaysCo
 			}
 			if j == 0 && len(b.routes) == 0 {
 				if !observe {
-					return nil, errors.New("primary has no route on the bound gateway. Change the binding or use --observe")
+					return nil, &eligibilityError{"primary has no route on the bound gateway", "Change the binding or use --observe", "Choose a gateway with a primary route in --deployment and rerun promote"}
 				}
 				break
 			}

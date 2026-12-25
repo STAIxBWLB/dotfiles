@@ -10,7 +10,7 @@ const { handleComboChat } = await import(
 
 const scenario = JSON.parse(process.env.SCENARIO_JSON);
 const { createProviderNode } = await import("@/lib/db/providers/nodes.ts");
-const { createProviderConnection } = await import("@/lib/db/providers.ts");
+const { createProviderConnection, getProviderConnections } = await import("@/lib/db/providers.ts");
 const { replaceSyncedAvailableModelsForConnection } = await import("@/lib/db/models.ts");
 const { parseModel } = await import("@omniroute/open-sse/services/model.ts");
 const { getComboPreflightModelInfo } = await import("@/sse/handlers/chat/comboPreflightModelInfo.ts");
@@ -29,13 +29,30 @@ for (const address of scenario.listedModels) {
     catalogs.get(provider)!.add(model);
   }
 }
+const { getDbInstance } = await import("@/lib/db/core.ts");
+async function seed(id: string, data: Record<string, unknown>) {
+  const row = await createProviderConnection({
+    ...data, name: id, authType: "apikey", apiKey: "fixture-" + id,
+  });
+  getDbInstance().prepare("UPDATE provider_connections SET id = ? WHERE id = ?").run(id, row.id);
+}
+
+for (const { id, provider, isActive, testStatus } of scenario.connections ?? []) {
+  await seed(id, { provider, isActive, testStatus });
+}
 for (const [provider, models] of catalogs) {
-  const connection = await createProviderConnection({ provider, name: "fixture", isActive: true });
-  await replaceSyncedAvailableModelsForConnection(provider, connection.id, Array.from(models, id => ({ id, name: id })));
+  let id;
+  if (scenario.connections) {
+    id = "catalog-" + provider;
+    await seed(id, { provider, isActive: true, testStatus: "active" });
+  } else {
+    id = (await createProviderConnection({ provider, name: "fixture", isActive: true })).id;
+  }
+  await replaceSyncedAvailableModelsForConnection(provider, id, Array.from(models, id => ({ id, name: id })));
 }
 
 // Raw rows let the release normalize legacy and invalid steps on read.
-const { getDbInstance } = await import("@/lib/db/core.ts");
+
 const { getCombos } = await import("@/lib/db/combos.ts");
 const { setModelIsHidden } = await import("@/lib/db/models.ts");
 const { getHiddenChatModels } = await import("@/lib/hiddenChatModels.ts");
@@ -94,16 +111,31 @@ const resp = await handleComboChat(
   scenario.scheduleTime,
 );
 
+const result: any = { listed };
+if (scenario.connections) {
+  result.connections = (await getProviderConnections()).map(({ id, provider, isActive, testStatus }) =>
+      ({ id, provider, isActive, testStatus })).sort((a, b) => a.id.localeCompare(b.id));
+}
 if (first) {
-  process.stdout.write(JSON.stringify({ listed, dispatch: first }) + "\n");
-} else if (resp.status >= 400) {
+  result.dispatch = first;
+  if (scenario.connections) {
+    const { resolveConnectionRestrictions, resolveScopedConnectionRestrictions } = await import("@/sse/services/connectionRestrictions.ts");
+    const { selectChatCredentials } = await import("@/sse/handlers/chatCredentialSelection.ts");
+    const restrictions = resolveConnectionRestrictions(null, first, true);
+    const { allowedConnections, sources } = await resolveScopedConnectionRestrictions(restrictions, null, undefined);
+    const selected = await selectChatCredentials({
+      provider: first.provider, model: parseModel(first.model).model, excluded: new Set(),
+      forcedConnectionId: first.connectionId, allowedConnections, options: { connectionRestrictionSources: sources },
+    });
+    result.credential = { connectionId: selected?.connectionId ?? null };
+  }
+} else {
   let errorCode: string | null = null;
   try {
     const parsed = JSON.parse(await resp.text());
     errorCode = parsed?.error?.code ?? parsed?.code ?? null;
   } catch {}
-  process.stdout.write(JSON.stringify({ listed, rejection: { status: resp.status, errorCode } }) + "\n");
-} else {
-  process.stdout.write(JSON.stringify({ listed, rejection: { status: resp.status, errorCode: null } }) + "\n");
+  result.rejection = { status: resp.status, errorCode };
 }
+process.stdout.write(JSON.stringify(result) + "\n");
 process.exit(0);

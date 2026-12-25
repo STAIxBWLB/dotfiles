@@ -286,6 +286,18 @@ func TestPrintRunSummaryJSONCachedCases(t *testing.T) {
 	if len(cached) != 1 || cached[0] != "c1" {
 		t.Fatalf("cached_cases = %v", doc["cached_cases"])
 	}
+	// In a warm trial cached tokens are expected, not contamination.
+	buf.Reset()
+	if err := printRunSummary(&buf, true, RunSummary{ID: "r1", Counts: map[string]int{"pass": 1}, Cases: 1, Cached: []string{"c1"}, CacheState: "warm"}); err != nil {
+		t.Fatal(err)
+	}
+	doc = map[string]any{}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("summary = %s err=%v", buf.String(), err)
+	}
+	if _, ok := doc["cached_cases"]; ok {
+		t.Fatalf("warm summary must omit cached_cases: %s", buf.String())
+	}
 }
 
 func TestCheckPlanEligiblePreviewGuards(t *testing.T) {

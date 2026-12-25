@@ -1,6 +1,7 @@
 package aigateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -518,6 +519,378 @@ func (m *Manager) ProviderRotate(ctx context.Context, t Target, name string, sta
 	}
 	err = m.verifyProvider(ctx, t, id, name, p.Provider, key, &res)
 	return res, err
+}
+
+// removalStep records only routing metadata. Keep the complete step in
+// memory for the second read, never in a snapshot or a diagnostic.
+type removalStep struct {
+	ComboID      string   `json:"combo_id"`
+	Combo        string   `json:"combo"`
+	Endpoint     string   `json:"endpoint"`
+	Index        int      `json:"step"`
+	Kind         string   `json:"kind,omitempty"`
+	ModelPattern string   `json:"modelPattern,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	Pin          string   `json:"connectionId,omitempty"`
+	Allowed      []string `json:"allowedConnectionIds,omitempty"`
+	raw          map[string]any
+}
+
+// display returns a copy for snapshots and diagnostics only. A provider
+// prefix can hide a URL from url.Parse, and wildcard normalization can
+// split the scheme from the rest of the URL at the first slash.
+func (s removalStep) display() removalStep {
+	const omitted = "(omitted: URL)"
+	if strings.Contains(s.Model, "://") {
+		s.Model = omitted
+	}
+	if strings.Contains(s.Provider+"/"+s.ModelPattern, "://") {
+		s.Provider = ""
+		s.ModelPattern = omitted
+	}
+	return s
+}
+
+func (s removalStep) label() string {
+	s = s.display()
+	label := fmt.Sprintf("combo %s %s step %d", redact(s.Combo), redact(s.Endpoint), s.Index)
+	if s.ModelPattern != "" {
+		pattern := s.ModelPattern
+		if s.Provider != "" {
+			pattern = s.Provider + "/" + pattern
+		}
+		label += fmt.Sprintf(" (%s %s)", redact(s.Kind), pattern)
+	}
+	return label
+}
+
+func (s removalStep) mixed(id string) bool {
+	return slices.Contains(s.Allowed, id) && slices.ContainsFunc(s.Allowed, func(v string) bool { return v != id })
+}
+
+func removalText(value string) string {
+	if strings.Contains(value, "://") {
+		return redactURL(value)
+	}
+	return value
+}
+
+// The inventory describes stored facts only. Routing eligibility depends on
+// the request and is decided by the gateway.
+func removalInventory(rows []map[string]any) map[string]string {
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		id := str(row, "id")
+		state := "unknown"
+		if on, ok := row["isActive"].(bool); ok {
+			state = "off"
+			if on {
+				state = "on"
+			}
+		}
+		fields := []string{firstNonEmpty(removalText(str(row, "name")), "-"), firstNonEmpty(removalText(str(row, "provider")), "-"), state}
+		if test := str(row, "testStatus"); test != "" {
+			fields = append(fields, "testStatus "+removalText(test))
+		}
+		out[id] = removalText(id) + " (" + strings.Join(fields, ", ") + ")"
+	}
+	return out
+}
+
+func (s removalStep) facts(deleted string, inventory map[string]string) string {
+	describe := func(id string) string {
+		if text, ok := inventory[id]; ok {
+			return text
+		}
+		return removalText(id) + " (not on the gateway)"
+	}
+	var facts, others []string
+	for _, id := range s.Allowed {
+		if id != deleted {
+			others = append(others, describe(id))
+		}
+	}
+	if s.Pin == deleted {
+		return "The step pins the deleted ID and is without a connection."
+	}
+	if len(s.Allowed) == 0 && s.Pin == "" {
+		return "The step is unrestricted."
+	}
+	if len(others) == 0 && slices.Contains(s.Allowed, deleted) {
+		facts = append(facts, "The step is without a connection")
+	} else if len(others) > 0 {
+		facts = append(facts, "Other IDs: "+strings.Join(others, ", "))
+	}
+	if s.Pin != "" {
+		facts = append(facts, "The step pins "+describe(s.Pin))
+	}
+	if len(others) > 0 || s.Pin != "" {
+		facts = append(facts, "dot does not check whether these connections can serve the step")
+	}
+	return strings.Join(facts, ". ") + "."
+}
+
+func (s removalStep) retained(deleted string, inventory map[string]string) string {
+	return s.label() + ": the gateway keeps the deleted ID here. " + s.facts(deleted, inventory) + " Edit it in the OmniRoute dashboard"
+}
+
+// Use a shape the snapshot redactor walks. The original steps, including
+// their raw fields, stay intact for the comparison before DELETE.
+func removalMetadata(steps []removalStep) []map[string]any {
+	out := make([]map[string]any, 0, len(steps))
+	for _, step := range steps {
+		step = step.display()
+		row := map[string]any{"combo_id": step.ComboID, "combo": step.Combo, "endpoint": step.Endpoint, "step": step.Index}
+		for key, value := range map[string]string{"kind": step.Kind, "modelPattern": step.ModelPattern, "model": step.Model, "provider": step.Provider, "connectionId": step.Pin} {
+			if value != "" {
+				row[key] = value
+			}
+		}
+		if len(step.Allowed) > 0 {
+			ids := make([]any, len(step.Allowed))
+			for i, id := range step.Allowed {
+				ids[i] = id
+			}
+			row["allowedConnectionIds"] = ids
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// removalSteps includes every route except the chat mirror. Keep the order
+// of steps within a route, independent of the gateway's combo list order.
+func (m *Manager) removalSteps(ctx context.Context, t Target, id string, planned []removalStep) ([]removalStep, error) {
+	combos, err := m.combos(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(combos, func(a, b Combo) int { return strings.Compare(a.ID, b.ID) })
+	// A step ID can encode a previous URL. Use it only to find the
+	// read-back position of a cleaned step, never as a display name.
+	cleaned := map[[2]string]bool{}
+	for _, step := range planned {
+		if key := str(step.raw, "id"); key != "" && step.Endpoint == "chat" && step.mixed(id) {
+			cleaned[[2]string{step.ComboID, key}] = true
+		}
+	}
+	out := []removalStep{}
+	for _, c := range combos {
+		models, ok := c.raw["models"].([]any)
+		routes, valid := c.raw["routes"].(map[string]any)
+		if !ok || (!valid && c.raw["routes"] != nil) {
+			return nil, fmt.Errorf("cannot read steps of combo %s. Check the OmniRoute dashboard and retry", redact(c.label()))
+		}
+		lists := map[string][]any{"chat": models}
+		for endpoint, route := range routes {
+			if endpoint == "chat" {
+				continue
+			}
+			row, _ := route.(map[string]any)
+			steps, ok := row["models"].([]any)
+			if !ok || endpoint == "" {
+				return nil, fmt.Errorf("cannot read a route of combo %s. Check the OmniRoute dashboard and retry", redact(c.label()))
+			}
+			lists[endpoint] = steps
+		}
+		for _, endpoint := range slices.Sorted(maps.Keys(lists)) {
+			for index, raw := range lists[endpoint] {
+				row, _ := raw.(map[string]any)
+				pin := str(row, "connectionId")
+				var allowed []string
+				for _, v := range anyList(row["allowedConnectionIds"]) {
+					if key, ok := v.(string); ok {
+						allowed = append(allowed, key)
+					}
+				}
+				if pin == id || slices.Contains(allowed, id) || (endpoint == "chat" && cleaned[[2]string{c.ID, str(row, "id")}]) {
+					step := removalStep{
+						ComboID: c.ID, Combo: c.label(), Endpoint: endpoint, Index: index + 1,
+						Kind: str(row, "kind"), Model: str(row, "model"),
+						Provider: str(row, "providerId", "provider"), ModelPattern: str(row, "modelPattern"),
+						Pin: pin, Allowed: allowed, raw: row,
+					}
+					out = append(out, step)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// The gateway assigns consecutive priorities without touching updatedAt.
+// Preserve its input order for ties on both SQL sort keys.
+func removalPriorities(rows []map[string]any, id string) (map[string]float64, []string) {
+	peers := slices.DeleteFunc(slices.Clone(rows), func(r map[string]any) bool { return str(r, "id") == id })
+	slices.SortStableFunc(peers, func(a, b map[string]any) int {
+		x, xok := a["priority"].(float64)
+		y, yok := b["priority"].(float64)
+		if xok != yok {
+			if xok {
+				return 1
+			}
+			return -1
+		}
+		if x != y {
+			return cmp.Compare(x, y)
+		}
+		return strings.Compare(str(b, "updatedAt", "updated_at"), str(a, "updatedAt", "updated_at"))
+	})
+	expected := map[string]float64{}
+	var plan []string
+	for i, row := range peers {
+		key := str(row, "id")
+		expected[key] = float64(i + 1)
+		if row["priority"] != expected[key] {
+			plan = append(plan, fmt.Sprintf("%s priority %v to %d", redact(firstNonEmpty(str(row, "name"), key)), redact(row["priority"]), i+1))
+		}
+	}
+	return expected, plan
+}
+
+// ProviderRemove prints the reviewed plan before sending a DELETE. Removal
+// sends no provider key and does not require a local listener.
+func (m *Manager) ProviderRemove(ctx context.Context, t Target, name string, dryRun bool, show func(string)) (WriteResult, error) {
+	res := WriteResult{Change: "provider-remove-" + name, DryRun: dryRun}
+	if !validName(name) {
+		return res, errors.New("invalid provider name. Use a name shown by dot ai gateway routes")
+	}
+	entry, configured := t.Entry.Providers[name]
+	if configured {
+		if !isCloudProvider(entry.Provider) {
+			return res, errors.New("unsupported provider. Manage this connection in the OmniRoute dashboard")
+		}
+	}
+	rows, err := m.connectionRows(ctx, t)
+	if err != nil {
+		return res, err
+	}
+	row, err := removalTarget(rows, name, entry.Provider)
+	if err != nil {
+		return res, err
+	}
+	id, provider := str(row, "id"), str(row, "provider")
+	before := providerRows(rows, provider)
+	steps, err := m.removalSteps(ctx, t, id, nil)
+	if err != nil {
+		return res, err
+	}
+	priorities, changes := removalPriorities(before, id)
+	path := "/api/providers/" + url.PathEscape(id)
+	res.Plan = append([]string{"DELETE " + path}, changes...)
+	inventory := removalInventory(rows)
+	for _, step := range steps {
+		if step.Endpoint == "chat" && step.mixed(id) {
+			res.Plan = append(res.Plan, step.label()+": remove "+id+" from allowedConnectionIds and keep the other IDs. "+step.facts(id, inventory))
+			continue
+		}
+		res.Plan = append(res.Plan, step.retained(id, inventory))
+	}
+	res.Plan = append(res.Plan, "The gateway deletes proxy assignments and quota history and attempts to delete stored model data. The key stays valid at the provider.")
+	if dryRun {
+		return res, nil
+	}
+	if err = m.checkProviderScope(ctx, t); err != nil {
+		return res, err
+	}
+	if show != nil {
+		for _, line := range res.Plan {
+			show(line)
+		}
+	}
+	res.Snapshot, err = m.snapshot(t, res.Change, map[string]any{"connections": providerMetadata(before), "steps": removalMetadata(steps)})
+	if err != nil {
+		return res, err
+	}
+	current, err := m.connectionRows(ctx, t)
+	if err != nil {
+		return res, err
+	}
+	latest, err := m.removalSteps(ctx, t, id, nil)
+	if err != nil {
+		return res, err
+	}
+	if !sameProviderRows(before, providerRows(current, provider)) || !reflect.DeepEqual(steps, latest) {
+		return res, errors.New("provider connections or affected combo steps changed. Nothing was deleted. Rerun the command to review the current state")
+	}
+	if _, err = m.api(ctx, t, http.MethodDelete, path, nil); err != nil {
+		return res, fmt.Errorf("could not confirm deletion of %s: %w. Check dot ai gateway routes before retrying. Snapshot %s holds metadata only", name, err, res.Snapshot)
+	}
+	after, err := m.connectionRows(ctx, t)
+	if err != nil {
+		return res, fmt.Errorf("could not read connections after DELETE: %w. Check dot ai gateway routes. Snapshot %s", err, res.Snapshot)
+	}
+	if slices.ContainsFunc(after, func(r map[string]any) bool { return str(r, "id") == id }) {
+		return res, fmt.Errorf("provider %s is still on the gateway after the delete request. Check it with dot ai gateway routes and retry. Snapshot %s holds its metadata", name, res.Snapshot)
+	}
+	res.Notes = append(res.Notes, "The connection is gone. The key was not revoked at the provider.")
+	if configured {
+		res.Notes = append(res.Notes, "Remove ai.gateways."+t.Name+".providers."+name+" from the config before running doctor.")
+	}
+	peers := providerRows(after, provider)
+	if len(peers) == 0 {
+		res.LastProvider = provider
+	}
+	for _, peer := range peers {
+		key := str(peer, "id")
+		if expected, ok := priorities[key]; !ok || peer["priority"] != expected {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s has unexpected priority %v. Check the order in the OmniRoute dashboard", redact(firstNonEmpty(str(peer, "name"), key)), redact(peer["priority"])))
+		}
+	}
+	remaining, err := m.removalSteps(ctx, t, id, steps)
+	if err != nil {
+		return res, fmt.Errorf("the connection is gone but dot could not read combos: %w. Check the OmniRoute dashboard. Snapshot %s", err, res.Snapshot)
+	}
+	inventory = removalInventory(after)
+	var failed []string
+	for _, step := range remaining {
+		if step.Pin != id && !slices.Contains(step.Allowed, id) {
+			res.Notes = append(res.Notes, step.label()+": the gateway removed the ID from allowedConnectionIds. "+step.facts(id, inventory))
+			continue
+		}
+		if step.Endpoint == "chat" && step.mixed(id) {
+			failed = append(failed, step.label())
+			res.Notes = append(res.Notes, step.label()+": "+step.facts(id, inventory))
+			continue
+		}
+		res.Notes = append(res.Notes, step.retained(id, inventory))
+	}
+	if len(failed) > 0 {
+		return res, fmt.Errorf("the connection is gone but the gateway did not finish cleanup of %s. Edit the affected steps in the OmniRoute dashboard. Snapshot %s", strings.Join(failed, ", "), res.Snapshot)
+	}
+	return res, nil
+}
+
+// removalTarget finds the one API-key connection to delete. A config entry
+// limits the search to its provider; without an entry, provider is empty.
+func removalTarget(rows []map[string]any, name, provider string) (map[string]any, error) {
+	var found map[string]any
+	other := ""
+	for _, row := range rows {
+		id := str(row, "provider")
+		if str(row, "name") != name || !isCloudProvider(id) || str(row, "authType", "auth_type") != "apikey" {
+			continue
+		}
+		if provider != "" && id != provider {
+			other = id
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("more than one API-key connection named %s. Rename one in the OmniRoute dashboard and retry", name)
+		}
+		found = row
+	}
+	if found == nil && provider != "" {
+		if other != "" {
+			return nil, fmt.Errorf("the config entry providers.%s limits the search to the provider %s, and the gateway's API-key connection of that name belongs to the provider %s. If you mean that connection, correct the provider of the entry and retry", name, provider, other)
+		}
+		return nil, fmt.Errorf("no API-key connection of the provider %s matches %s, and the config entry providers.%s limits the search to that provider. Check the provider and name with dot ai gateway routes", provider, name, name)
+	}
+	if found == nil {
+		return nil, fmt.Errorf("no Anthropic or OpenAI API-key connection matches %s. Check the provider and name with dot ai gateway routes", name)
+	}
+	return found, validID("connection", str(found, "id"))
 }
 
 // otherProvider returns the provider that holds a connection name, when no

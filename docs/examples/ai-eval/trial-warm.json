@@ -1,0 +1,46 @@
+{
+  "schema": "dot.ai.eval.trial/v1",
+  "id": "warm-smoke",
+  "cache_state": "warm",
+  "endpoint": {
+    "url": "http://127.0.0.1:9000/v1",
+    "key_env": "LOCAL_EVAL_KEY"
+  },
+  "model": "served-model",
+  "accept_served": [
+    "served-model"
+  ],
+  "max_output_tokens": 128,
+  "request_timeout_seconds": 30,
+  "total_timeout_seconds": 120,
+  "config": {
+    "revision": "example-revision",
+    "quantization": "Q4_K_M"
+  },
+  "cases": [
+    {
+      "id": "text-hello",
+      "kind": "service", "check": "text", "category": "text",
+      "prompt": "Reply with the word hello.",
+      "expect_contains": [
+        "hello"
+      ]
+    },
+    {
+      "id": "json-shape",
+      "kind": "service", "check": "structured", "category": "structured",
+      "prompt": "Reply with one JSON object holding ok set to true.",
+      "expect_json": {
+        "ok": true
+      }
+    },
+    {
+      "id": "stream-hello",
+      "kind": "service", "check": "stream", "category": "stream",
+      "prompt": "Reply with the word hello, streamed.",
+      "expect_contains": [
+        "hello"
+      ]
+    }
+  ]
+}
