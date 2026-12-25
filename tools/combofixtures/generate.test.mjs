@@ -27,7 +27,16 @@ function generate(t, source, args = [], version = "3.8.55", prefix = "combo-test
     "open-sse/services/model.ts": 'export const parseModel = () => ({ model: "listed" });',
     "src/lib/db/providers/nodes.ts": "export function createProviderNode(node) { globalThis.nodeID = node.id; }",
     "src/lib/db/providers.ts": "export function createProviderConnection({ provider }) { return { id: provider }; }",
+    "src/lib/db/core.ts": `
+      export const getDbInstance = () => ({ prepare: () => ({
+        run(id, name, data) { globalThis.row = { ...JSON.parse(data), id, createdAt: "ignored" }; }
+      }) });
+    `,
+    "src/lib/db/combos.ts": "export const getCombos = () => [globalThis.row];",
+    "src/lib/hiddenChatModels.ts": "export const getHiddenChatModels = () => globalThis.hidden;",
+    "src/lib/combos/hiddenComboMembers.ts": "export const withHiddenComboMembers = rows => rows.map(row => ({ ...row, hiddenMembers: [] }));",
     "src/lib/db/models.ts": `
+      export function setModelIsHidden(provider, model) { globalThis.hidden = new Map([[provider, new Set([model])]]); }
       import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -56,7 +65,9 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { createServer } from "node:net";
     import "@/lib/db/providers/nodes";
-    export async function handleComboChat({ isModelAvailable, handleSingleModel }) {
+    export async function handleComboChat({ isModelAvailable, handleSingleModel, combo, hiddenModelsByProvider }) {
+      assert.equal(combo.id, "sample");
+      assert.ok(hiddenModelsByProvider.get("lab").has("other"));
       assert.equal(await isModelAvailable("lab/missing"), "model_not_in_catalog");
       assert.equal(await isModelAvailable("lab/listed"), true);
       assert.equal(await isModelAvailable("lab/registry-fallback"), true);
@@ -66,7 +77,7 @@ import { createServer } from "node:net";
   `);
   writeFileSync(path.join(root, "scenarios.json"), JSON.stringify([
     {
-      name: "example", combo: { name: "sample" },
+      name: "example", hiddenModelsByProvider: { lab: ["other"] }, combo: { name: "sample" },
       nodes: [{ id: "example-node", prefix: "lab", name: "Example" }],
       listedModels: ["lab/listed"], catalogOwners: { "lab/listed": ["example-node"] },
     },
@@ -117,6 +128,7 @@ test("the staged probe reports catalog misses and dispatches listed models", t =
   assert.equal(child.status, 0, child.stderr);
   const fixture = JSON.parse(output);
   assert.equal(fixture.scenarios.length, 1);
+  assert.deepEqual(fixture.scenarios[0].listed, [{ id: "sample", name: "sample", hiddenMembers: [] }]);
   assert.equal(fixture.scenarios[0].dispatch.model, "lab/listed");
 });
 

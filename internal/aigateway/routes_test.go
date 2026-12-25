@@ -133,6 +133,10 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				return
 			}
 			emit(map[string]any{"nodes": nodes[min(offset, end):end], "total": len(nodes)})
+			if next, err := os.ReadFile(filepath.Join(dir, "nodes-next.json")); err == nil {
+				os.Remove(filepath.Join(dir, "nodes-next.json"))
+				os.WriteFile(filepath.Join(dir, "nodes.json"), next, 0600)
+			}
 		case r.Method == "PUT" && strings.HasPrefix(path, "/api/provider-nodes/"):
 			// 3.8.53 replaces these fields and requires name and prefix.
 			if body["name"] == nil || body["prefix"] == nil {
@@ -348,6 +352,11 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 				}
 			}
 			emit(map[string]any{"combos": combos})
+			// "combos-next.json" is another writer's edit after this read.
+			if next, err := os.ReadFile(filepath.Join(dir, "combos-next.json")); err == nil {
+				os.Remove(filepath.Join(dir, "combos-next.json"))
+				os.WriteFile(filepath.Join(dir, "combos.json"), next, 0600)
+			}
 		case r.Method == "GET" && (path == "/api/system/version" || path == "/api/monitoring/health"):
 			// 3.8.55 refuses a scoped token on /api/system/version;
 			// "system-version-refused" mimics that.
@@ -425,6 +434,12 @@ func fakeGateway(t *testing.T, dir string) *httptest.Server {
 			}
 			// Not JSON, with a marker: the probe must not read or print it.
 			fmt.Fprint(w, "TOKEN-LIST-MARKER not json")
+		case r.Method == "GET" && path == "/api/models/alias":
+			if _, err := os.Stat(filepath.Join(dir, "aliases.json")); err != nil {
+				emit(map[string]any{"aliases": map[string]any{}})
+				return
+			}
+			emit(map[string]any{"aliases": read("aliases.json")})
 		case r.Method == "GET" && path == "/api/settings":
 			if raw, err := os.ReadFile(filepath.Join(dir, "settings-raw")); err == nil {
 				if len(raw) == 0 {

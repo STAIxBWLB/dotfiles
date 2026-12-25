@@ -226,6 +226,41 @@ func TestAIGatewayLifecycleIgnoresAgentGatewayChoice(t *testing.T) {
 	check("Would install gateway other", "install", "--dry-run")
 }
 
+func TestAIGatewayDoctorListedCombos(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("PATH", bin+":/bin:/usr/bin")
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	url := installFakeGateway(t, bin)
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"), `ai:
+  gateways:
+    default: lab
+    lab:
+      url: `+url+`/v1
+      token_env: OMNIROUTE_LAB_TOKEN
+      version: 3.8.53
+`)
+	writeCLITestFile(t, filepath.Join(bin, "listed-version"), "")
+	for _, models := range []string{
+		`"models":[],"hiddenMembers":[]`,
+		`"models":[{"id":"a","kind":"model","model":"gpu1/qwen"}],"hiddenMembers":[{"endpoint":"chat","stepId":"a"}]`,
+	} {
+		for _, route := range []string{"", `,"routes":{"images":{"models":["gpu1/image"]}}`} {
+			writeCLITestFile(t, filepath.Join(bin, "guard-combos.json"), `{"combos":[{"id":"c","name":"coding",`+models+route+`}]}`)
+			out, diag, err := runDotForTest("ai", "gateway", "doctor")
+			if route == "" && (ErrorExitCode(err) != 1 || !strings.Contains(out+diag, "rejected by OmniRoute")) {
+				t.Errorf("no chat target must fail: %v %s%s", err, out, diag)
+			}
+			if route != "" && (err != nil || !strings.Contains(out+diag, "undetermined")) {
+				t.Errorf("non-chat route must stay undetermined: %v %s%s", err, out, diag)
+			}
+		}
+	}
+}
+
 func TestAIGatewayRoutesAndDoctorUseManagementHTTP(t *testing.T) {
 	home := t.TempDir()
 	bin := t.TempDir()
@@ -363,6 +398,10 @@ func installFakeGateway(t *testing.T, bin string) string {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
+			if _, err := os.Stat(filepath.Join(bin, "listed-version")); err == nil {
+				fmt.Fprint(w, `{"status":"healthy","version":"3.8.55"}`)
+				return
+			}
 			fmt.Fprint(w, `{"status":"healthy"}`)
 			return
 		}
@@ -401,8 +440,16 @@ func installFakeGateway(t *testing.T, bin string) string {
 				fmt.Fprint(w, `{"valid":true}`)
 			}
 		case "/api/combos":
+			if data, err := os.ReadFile(filepath.Join(bin, "guard-combos.json")); err == nil {
+				w.Write(data)
+				return
+			}
 			fmt.Fprint(w, `{"combos":[{"id":"c1","name":"coding","models":["g1/qwen"]}]}`)
 		case "/api/models":
+			if _, err := os.Stat(filepath.Join(bin, "catalog-down")); err == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			fmt.Fprint(w, `{"models":[{"provider":"gpu1","model":"qwen","fullModel":"gpu1/qwen","available":true}]}`)
 		case "/api/provider-models":
 			fmt.Fprint(w, `{"models":[],"hiddenModelsByProvider":{}}`)
@@ -428,7 +475,7 @@ func installFakeGateway(t *testing.T, bin string) string {
 	return server.URL
 }
 
-const skippedTestNote = "connection test coverage is incomplete. Skipped: leased (gateway skipped the test). Run dot ai gateway doctor --test --gateway lab"
+const skippedTestNote = "connection test coverage is incomplete. Skipped: leased (gateway skipped the test). Run dot ai gateway doctor --test --gateway lab with the same --gateway, --config and --home as this command"
 
 func TestAIGatewayNodeWriteReportsSkippedConnections(t *testing.T) {
 	for _, tc := range []struct {
@@ -458,7 +505,7 @@ func TestAIGatewayNodeWriteReportsSkippedConnections(t *testing.T) {
 				case "GET /api/provider-nodes":
 					fmt.Fprintf(w, `{"nodes":[{"id":"gpu1","name":"GPU 1","prefix":"g1","baseUrl":%q}],"total":1}`, nodeURL)
 				case "GET /api/providers":
-					fmt.Fprintf(w, `[{"id":"leased","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":%q}},
+					fmt.Fprintf(w, `[{"id":"leased","provider":"gpu1","isActive":true,"testStatus":"error","lastTested":"2026-01-02T00:00:00Z","lastHealthCheckAt":"2026-01-03T00:00:00Z","providerSpecificData":{"baseUrl":%q}},
 						{"id":"refused","provider":"gpu1","isActive":true,"providerSpecificData":{"baseUrl":%q}}]`, nodeURL, nodeURL)
 				case "GET /api/cli/tokens":
 					fmt.Fprint(w, `{"tokens":[]}`)
@@ -492,9 +539,17 @@ func TestAIGatewayNodeWriteReportsSkippedConnections(t *testing.T) {
 				t.Fatalf("the refused test must fail the command: %v", err)
 			}
 			if mode == "json" {
-				var report struct{ Notes []string }
+				var report struct {
+					Notes []string
+					After struct {
+						Checked string `json:"health_checked_at"`
+					}
+				}
 				if err := json.Unmarshal([]byte(out), &report); err != nil || !strings.Contains(strings.Join(report.Notes, "\n"), skippedTestNote) {
-					t.Fatalf("JSON must name the skipped connection: %v, %s", err, out)
+					t.Errorf("JSON must name the skipped connection: %v, %s", err, out)
+				}
+				if !tc.refused && report.After.Checked != "2026-01-03T00:00:00Z" {
+					t.Error("another connection passing cleared the skipped connection health check")
 				}
 			} else if !strings.Contains(out+diag, skippedTestNote) {
 				t.Fatalf("text must name the skipped connection: %s%s", out, diag)
@@ -855,6 +910,29 @@ func TestAIGatewayDoctorMarksUnreadableAgentConfigPathAltered(t *testing.T) {
 	for _, recovery := range []string{err.Error(), jsonErr.Error()} {
 		if strings.Contains(recovery, "it's a") || strings.Contains(recovery, "with tab") || strings.Contains(recovery, "settings.json") || !strings.Contains(recovery, "rerun dot ai gateway doctor with the same --gateway, --config and --home") {
 			t.Fatalf("the recovery command must name flags, never the path: %s", recovery)
+		}
+	}
+}
+
+func TestGatewayDoctorOnpremExit(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		for _, tc := range []struct{ name, step, want string }{{"coding", "openai/test", "cloud provider openai"}, {"coding", "bare", "not proven"}, {"missing", "bare", "no combo"}} {
+			t.Run(fmt.Sprintf("%s/%t", tc.want, down), func(t *testing.T) {
+				home, bin := t.TempDir(), t.TempDir()
+				t.Setenv("HOME", home)
+				t.Setenv("DOTFILES_HOME", home)
+				t.Setenv("PATH", bin+":/bin:/usr/bin")
+				url := installFakeGateway(t, bin)
+				writeCLITestFile(t, filepath.Join(bin, "guard-combos.json"), fmt.Sprintf(`{"combos":[{"id":"c1","name":"coding","models":[%q]}]}`, tc.step))
+				if down {
+					writeCLITestFile(t, filepath.Join(bin, "catalog-down"), "")
+				}
+				writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), fmt.Sprintf("ai:\n  gateways:\n    default: lab\n    lab:\n      url: %s/v1\n      token_env: OMNIROUTE_LAB_TOKEN\n      version: 3.8.53\n      onprem_combos: [%s]\n", url, tc.name))
+				out, diag, err := runDotForTest("--home", home, "ai", "gateway", "doctor")
+				if ErrorExitCode(err) != 1 || !strings.Contains(out+diag, tc.want) || !strings.Contains(out+diag, "onprem_combos") {
+					t.Errorf("missing policy failure for %s: %v %s", tc.name, err, out)
+				}
+			})
 		}
 	}
 }

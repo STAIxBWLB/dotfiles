@@ -61,6 +61,10 @@ threshold:
 override:
   - path: ^internal/admission$ # measured 73.0% on darwin at introduction; the two live-probe shell-out bodies (snapshotDarwin/snapshotLinux) stay fixture-bypassed and unhit by design
     threshold: 70
+  - path: ^internal/aidecisions$ # measured 92.0% with host-local fixtures at introduction
+    threshold: 91
+  - path: ^internal/aideploy$ # measured 92.6% with synthetic gateway and store fixtures at introduction
+    threshold: 90
   - path: ^internal/aieval$ # measured 85.7% with host-local fixtures at introduction
     threshold: 84
   - path: ^internal/aiprofiles$ # measured 69.1% with host-local fixtures at introduction

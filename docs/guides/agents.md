@@ -600,10 +600,10 @@ problem. Both commands use stored connection results by default.
   A `banned` status counts as failing.
 - Doctor judges a plain priority combo: strategy priority (or none), no
   combo setting that could choose another first target, and every step a
-  plain provider/model step with no schedule. It takes the combo as one OmniRoute accepts and the gateway's
+  plain provider/model step with no schedule. It takes the gateway's
   model list as naming the chat models it serves, and judges the combo for
   a fresh text chat request with no session, tags or cache history and with
-  the provider healthy. It reads the first step as written, a provider
+  the provider healthy. It reads the first remaining step as written, a provider
   prefix and then a model. OmniRoute can read a model string another way
   that doctor does not check (as one model id from its own catalogs, a
   model alias or a retired provider), and then the provider doctor judges
@@ -621,9 +621,20 @@ problem. Both commands use stored connection results by default.
   `evalRouting`. The settings the OmniRoute dashboard stores by default pass.
   `connectionAwareExpansion` turned on in the gateway settings leaves every
   combo undetermined.
-- Doctor looks at the first step only and never skips a step. It judges
-  that step when the gateway lists its model, the hidden-model list has no
-  entry under any provider id the step could have, and everything doctor
+- On OmniRoute 3.8.55, when the combo lists `hiddenMembers`, doctor uses the
+  listed step IDs and kinds. It checks every step's shape, skips steps marked
+  hidden for chat and judges the first one left. A chat mark without a
+  matching step ID leaves the result undetermined. The hidden-model list
+  must be readable because a read failure can leave all steps unmarked.
+  An empty combo or one with every step hidden fails doctor unless it has
+  a route for another endpoint, in which case the result is undetermined.
+  On other releases or without the marks array, doctor checks only the
+  original first step and requires no hidden entries under any provider
+  that step could name. Empty combos then stay undetermined.
+- Doctor requires the gateway to list the selected model. OmniRoute can
+  skip a search or media model for chat without marking it hidden. Valid
+  schedules stay undetermined because the active step depends on request
+  time. Doctor judges the step only when everything it
   reads names one provider for it: the prefix reads as exactly one node, one
   built-in provider id or one alias of a built-in id, the step's provider
   field (if any) is that prefix or that id, the model list names no other
@@ -633,9 +644,8 @@ problem. Both commands use stored connection results by default.
   and does not change the result: another strategy, a setting doctor does
   not know, composite tiers, a nested combo, a provider wildcard, a schedule, a pinned connection
   (`connectionId` or `allowedConnectionIds`) or a step lacking a provider or
-  model part anywhere in its steps, no
-  step at all, a first step the gateway does not list, has hidden entries
-  under its provider or whose provider does not read as one id, gateway
+  model part anywhere in its steps, a selected step the gateway does not
+  list or whose provider does not read as one id, gateway
   settings that could not be read, or a hidden-model list or model catalog
   that could not be read.
 - Agent base URLs are checked against configured gateways, including
@@ -662,7 +672,9 @@ before retrying a test with an unknown outcome. Any failing connection
 decides the combo, whether the failure is from a fresh test or stored. A
 combo whose first target has a connection without a settled result is
 reported as not established. A skipped test ignores that connection's stored
-status.
+status, with two exceptions. A stored `banned`, `expired` or `deactivated`
+still fails the connection and the combos that try it first. An Anthropic or
+OpenAI connection stored as out of credits is still reported for information.
 
 ### Inspect and change routes
 
@@ -695,10 +707,61 @@ admin-scoped token. A `partial` test result means at least one connection was
 skipped. The command exits 0 for partial coverage. Both `node set-url`
 and `replace-server --url` name skipped connections, explain why each was
 skipped and show the retest command for the selected gateway, for example
-`dot ai gateway doctor --test --gateway lab`. A refused test request exits
+`dot ai gateway doctor --test --gateway lab`. Use the same `--gateway`,
+`--config` and `--home` as the original command. A later health check stays
+in the report if the connection behind `last_test` skipped its retest,
+even if another connection passed. A refused test request exits
 nonzero and still names skipped connections. The node preview shows the URL in the
 form OmniRoute stores it. A concurrent edit after dot's pre-write comparison
 can be overwritten. Keep the snapshot for recovery.
+
+### Keep a combo on premises
+
+List combo names in `ai.gateways.<gateway>.onprem_combos`, for example
+`onprem_combos: [coding, fast]`. Use 1-100 ASCII letters, digits, internal
+spaces or `_ / . - [ ]`. Use `<node ID>/<model>` for each model step. Copy
+the ID from `dot ai gateway routes`. It must identify exactly one compatible
+node and cannot be another node's prefix. A provider field must give that
+same ID. A step may also refer to a combo whose steps meet the same rule.
+Use `combo:<name>` for a reference when the name contains a slash.
+
+OmniRoute generates IDs starting with `openai-compatible-chat-`,
+`openai-compatible-responses-`, `anthropic-compatible-` or
+`anthropic-compatible-cc-`, followed by one or more ASCII letters, digits,
+underscores, dots or hyphens. The guard requires lowercase beginnings.
+A prefix such as `jina-ai` can select a local node for chat and a cloud
+provider for embeddings. The guard refuses even ordinary node prefixes.
+In OmniRoute 3.8.55, embeddings find custom nodes only by prefix, so a
+node ID can fail there. Leave combos that need prefix-only endpoints
+out of this list and verify their routing separately.
+
+The guard checks `models` and every `routes.<endpoint>.models` list together,
+including unknown endpoints. Only `routes.chat` is ignored because it mirrors
+`models`. Every list in a referenced combo must also pass, even if the
+reference came from a different endpoint. Absent or null `routes` adds
+nothing. Malformed routes and empty step lists fail the check. `combo set`
+and replacements change only `models`. Change endpoint routes in the
+OmniRoute dashboard. When replacing a target shared by a combo and a
+nested combo, update the nested combo first.
+
+The guard requires trimmed printable ASCII.
+It refuses cloud targets, bare model IDs, aliases, wildcards, cycles,
+ambiguous IDs and connection pins outside the node. A prefix that also
+begins model IDs in OmniRoute's catalog still makes the separate
+first-target check inconclusive.
+
+`combo set` and replacements that change combo steps check the changed
+combo and protect indirect references before the snapshot and again before
+writing. `doctor` exits 1 for missing listed combos, cloud targets and
+unproven steps, even if the model catalog is unavailable. Changes in the
+dashboard bypass the write check. Run `doctor` afterwards.
+
+This check covers only combo steps in OmniRoute 3.8.55. It does not follow
+alias tables, wildcard expansion or `stripModelPrefix`. It leaves judge and
+handoff models, automatic candidate pools and gateway-wide modality bridges
+outside the policy. It does not judge a node's address either: a compatible
+node whose base URL points to a cloud service passes. Check each node's URL
+in `dot ai gateway routes` yourself.
 
 ### Cloud API-key providers
 
@@ -711,6 +774,7 @@ ai:
       url: http://127.0.0.1:20128/v1
       token_env: OMNIROUTE_PERSONAL_TOKEN
       version: 3.8.55
+      onprem_combos: [coding, fast]
       providers:
         claude-credits:
           provider: anthropic
@@ -947,7 +1011,100 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 `dot ai eval import` stores dot.ai.eval/v1 JSON or CSV evaluation runs locally. `dot ai eval show` lists accepted runs, and `dot ai eval export` writes deterministic JSON without private prompts, outputs, or patches unless `--include-private` is given. Quarantined records stay separate: they are listed only with `--quarantined`, and `export --quarantined` writes them without private content, refusing only records quarantined solely for a private checksum mismatch.
 
-`dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; a quarantined or unknown ID is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
+An ID is unique among accepted runs and, separately, among quarantined ones. A run that conflicts with the one stored under its ID on the same side makes `import` refuse the whole file. For an accepted run, that means different public content, or private content that differs from what is stored. Adding private content to an accepted run that has none, and importing the same run again without its private content, both work. The other side does not count: a corrected version of a quarantined run can be accepted under its original ID, and `compare` then uses the accepted run.
+
+Trials run against an endpoint that already serves models; `dot` starts,
+stops, and reconfigures nothing on the serving host. `dot ai eval plan
+TRIAL-FILE --output PLAN-FILE` resolves a `dot.ai.eval.trial/v1` trial into
+a reviewed plan (mode 0600) and sends nothing. It refuses an output path inside
+the evaluation store. The plan binds the resolved
+URL and route, the harness version, the request count, and a checksum over
+its content; `run` refuses a plan whose checksum, harness version, or
+resolved gateway URL no longer matches. `dot ai eval run PLAN-FILE` without
+`--send` previews what would be sent and exits 0; only `run --send` makes
+requests, to `POST <base>/chat/completions`, and stores the finished run as
+an accepted run. Cold trials keep every request's first line unique, so no
+two requests share a prompt prefix. Every model name a reply reports must be
+in `accept_served`, also in an HTTP error or a reply that was cut off, and a
+complete 2xx reply must report one. Otherwise the trial stops and its
+remaining cases are `missing`. An HTTP error or a cut-off reply without a
+name is an `error` of that case only. A case that an interrupt or the total
+timeout cuts short has no result, and the command exits 1. A key named by `key_env` is read from
+the environment at send time and goes only into the `Authorization` header;
+it is never written to the plan, journal, store, or output. Its value may hold
+only visible ASCII characters. A reply that repeats a JSON field or holds more
+than one choice is an `invalid-reply`. Replies are requested uncompressed;
+one that is compressed anyway is judged by the bytes that were sent, without
+unpacking it. `dot` trusts the endpoint to measure: it
+does not detect one that forges its model name, token counts or timing. When a
+finished run cannot be stored, its journal stays and `--close` stores it once
+the cause is fixed. `dot ai eval
+status` lists in-flight and interrupted runs from their journals; an
+interrupted run is finished without sending anything by `run PLAN-FILE
+--close`, with the plan file that started it. Until then `import` refuses
+another run under its ID; one whose totals disagree with its cases is
+quarantined as always, which does not take the ID. The `config` values of a trial are what the
+operator declares about the deployment: `dot` records them and does not
+verify them. Requests carry no temperature, so the server's default applies
+and results can differ between servers for that reason alone. Warm cache trials and load cases are not supported yet. A
+synthetic trial ships in `docs/examples/ai-eval/trial-cold.json`.
+
+`dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
+
+### Record a model selection
+
+A decision records the operator's choice for a scope. It grants no permission to change a route or deploy a model. The commands work offline and never check a running service. Keep host names and private details out of reasons because `show` prints them.
+
+Try the [sample decision](../examples/ai-decisions/decision.json) in an empty temporary home from the repository root.
+
+```sh
+home=$(mktemp -d)
+dot --home "$home" ai models profiles import docs/examples/model-profiles/profiles.json
+dot --home "$home" ai eval select docs/examples/ai-decisions/decision.json --dry-run
+dot --home "$home" ai eval select docs/examples/ai-decisions/decision.json
+dot --home "$home" ai eval decisions list
+dot --home "$home" ai eval decisions show coding-v1 --json
+```
+
+Write one UTF-8 `dot.ai.decision/v1` object of at most 1 MiB with a unique `id`, `scope`, UTC `decided_at`, `reason` and one choice per included task. Each choice identifies a primary and optional ordered fallbacks by current profile ID and lists the allowed gateway/model pairs. Record rejected profile IDs with reasons. Cite accepted runs in `evidence` by `run`. Dot fills in model, variant and checksums and checks supplied values. You judge whether a run tested the chosen profile and whether its results justify the choice. Explain each gap in `exceptions` with the profile, code and reason. Use `no-evidence` for no runs and `restricted-route` for a restricted route.
+
+A new ID with `supersedes` naming the current decision replaces the entire scope, including any tasks omitted from the new choice. Existing records remain immutable. Replaying identical input succeeds without rewriting the file. Use `--historical` for lookup-only records with older or missing references. They never become current and dot fills in nothing.
+
+All three commands accept `--json`. List omits reasons. Show includes the reusable input under `decisions[0].decision`. Save that object to select it in another home with matching profiles, runs and predecessor history. Review missing, superseded, changed, unverified or unreadable references before relying on the record. A refusal or storage failure exits 1.
+
+### Compare deployed settings with a decision
+
+Use [deployment.json](../examples/ai-decisions/deployment.json) with the example decision above.
+Adapt the gateway and client names to your host.
+
+```bash
+dot ai eval adopt coding-v1 --deployment deployment.json --dry-run
+dot ai eval adopt coding-v1 --deployment deployment.json
+dot ai eval adoptions coding-v1 --json
+```
+
+The deployment file is a strict `dot.ai.deployment/v1` JSON object up to 1 MiB.
+Use the decision's scope. Each binding names a task and gateway once per pair,
+plus a combo, clients, or both. For a combo, list the primary routes on that
+gateway first, then each fallback's routes in decision order. Clients must
+request that combo. Without a combo they must request the first primary
+route and cannot express a fallback order. Shared bindings must agree.
+
+Dot reads the management endpoints with each gateway's scoped token and
+checks local agent settings using the same discovery as `dot ai models`.
+Even a dry run makes those GET requests. Dot never tests a connection or
+runs an agent key command. A listing cannot establish which model would
+answer. Reads happen over an interval and may see changes during it.
+
+A current decision with current profiles and matching checks records an
+adoption and exits 0. A difference or an unknown check exits 1 and stores
+nothing. Review the reported codes, correct the configuration and retry.
+Unbound tasks and unmanaged clients or combos are informational.
+Use `--observe` to record any comparison, including a historical decision,
+as an observation. It exits 0 even for differences. Invalid inputs and
+storage failures exit 1. Add `--dry-run` to either mode to skip storage.
+Both commands support `--json`. The offline list shows newest receipts
+first. Each describes only what dot saw between its two timestamps.
 
 ## AI model profiles
 

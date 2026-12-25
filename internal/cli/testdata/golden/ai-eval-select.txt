@@ -1,0 +1,3 @@
+Dry run. No decision was written.
+Decision coding-v1 (scope example, historical false): already recorded
+Checksum: sha256:8dee58d30875ca0303d1624dd2f3d6f6187e2d0a47cb9580ec252c7b0c525ef5

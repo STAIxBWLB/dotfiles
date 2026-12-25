@@ -196,12 +196,13 @@ func (m *Manager) TestNode(ctx context.Context, t Target, id string, allowed []s
 	return result, err
 }
 
-func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []string) (string, []string, int, error) {
+func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []string) (string, []string, []string, error) {
 	conns, err := m.connections(ctx, t)
 	if err != nil {
-		return "unavailable", nil, 0, err
+		return "unavailable", nil, nil, err
 	}
-	tested, failed := 0, false
+	var tested []string
+	failed := false
 	reasons := make(map[string]string)
 	covered := make(map[string]bool, len(allowed))
 	for _, cid := range allowed {
@@ -246,11 +247,9 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 		v, _ := raw.(map[string]any)
 		outcome, _ := testOutcome(v)
 		switch outcome {
-		case "ok":
-			tested++
-		case "failed":
-			tested++
-			failed = true
+		case "ok", "failed":
+			tested = append(tested, c.ID)
+			failed = failed || outcome == "failed"
 		default:
 			if skippedByGateway, _ := v["skipped"].(bool); skippedByGateway {
 				reasons[c.ID] = "gateway skipped the test"
@@ -271,7 +270,7 @@ func (m *Manager) testNode(ctx context.Context, t Target, id string, allowed []s
 	switch {
 	case failed:
 		return "failed", skipped, tested, reqErr
-	case reqErr != nil || tested == 0:
+	case reqErr != nil || len(tested) == 0:
 		return "unavailable", skipped, tested, reqErr
 	case len(skipped) > 0:
 		return "partial", skipped, tested, nil
@@ -527,15 +526,15 @@ func (m *Manager) nodeWrite(ctx context.Context, t Target, id, change string, dr
 	// A failed test stays in res.Test; a refused test request still fails
 	// the command so automation sees a nonzero exit.
 	var skipped []string
-	var tested int
+	var tested []string
 	res.Test, skipped, tested, err = m.testNode(ctx, t, id, covered)
-	if tested > 0 {
+	if slices.Contains(tested, node.lastTestID) {
 		// The read-back preceded the fresh test. Preserve the original snapshot.
 		node.HealthCheckedAt = ""
 		res.After = node
 	}
 	if len(skipped) > 0 {
-		res.Notes = append(res.Notes, "connection test coverage is incomplete. Skipped: "+strings.Join(skipped, ", ")+". Run dot ai gateway doctor --test --gateway "+t.Name)
+		res.Notes = append(res.Notes, "connection test coverage is incomplete. Skipped: "+strings.Join(skipped, ", ")+". Run dot ai gateway doctor --test --gateway "+t.Name+" with the same --gateway, --config and --home as this command")
 	}
 	if err != nil {
 		return res, fmt.Errorf("node %s was updated (test result: %s), but a connection test could not run: %w. Snapshot %s holds the prior state", id, res.Test, err, res.Snapshot)
@@ -731,6 +730,9 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 			return res, errors.New("wildcard targets cannot be written through the 3.8.53 PATCH route. Edit this combo in the OmniRoute dashboard")
 		}
 	}
+	if err := m.onpremGuard(ctx, t, combos, combo, models); err != nil {
+		return res, err
+	}
 	res.Before, res.Plan = combo.Targets, []string{fmt.Sprintf("PATCH /api/combos/%s models=%s", combo.ID, strings.Join(targets, ","))}
 	if dryRun {
 		res.After = targets
@@ -747,6 +749,11 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 	}
 	if now, ok := comboByID(fresh, combo.ID); !ok || !reflect.DeepEqual(now.raw, combo.raw) {
 		return res, fmt.Errorf("combo %s changed while dot was preparing the update. Rerun the command to use its current steps", key)
+	}
+	// Another combo may have changed since the first check: one a target
+	// refers to, or an on-premises combo that now reaches this one.
+	if err := m.onpremGuard(ctx, t, fresh, combo, models); err != nil {
+		return res, err
 	}
 	if _, err := m.api(ctx, t, http.MethodPatch, "/api/combos/"+url.PathEscape(combo.ID), map[string]any{"models": models}); err != nil {
 		return res, mutationError(err, res.Snapshot)

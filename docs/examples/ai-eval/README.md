@@ -23,3 +23,27 @@ dot ai eval export --output history-export.json
 Export leaves private case content out by default. Use `--include-private`
 when you need to move that content through an owner-only output file.
 Select the separate quarantine set with `--quarantined` on show or export.
+
+## Trial examples
+
+`trial-cold.json` is a synthetic `dot.ai.eval.trial/v1` file for a cold
+service trial against an endpoint that already serves models. A trial names
+one endpoint (a configured gateway name or a URL ending in `/v1`), the model
+to request, the served model names accepted as answers, output and timeout
+limits, and one or more service cases: `text`, `stream`, `structured`,
+`tool`, or `retrieval`. A key is named by `key_env` only; its value is read
+at send time and never written into the trial, plan, or stored run.
+
+Plan a trial first; planning sends nothing.
+
+```bash
+dot ai eval plan docs/examples/ai-eval/trial-cold.json --output cold-smoke.plan.json
+dot ai eval run cold-smoke.plan.json
+dot ai eval run cold-smoke.plan.json --send
+dot ai eval status
+```
+
+`run` without `--send` previews what the plan would send and exits 0.
+`run --send` makes the requests, stores the run, and removes the journal.
+An interrupted run stays visible in `status`; finish it with
+`dot ai eval run <plan> --close`, which sends nothing.
