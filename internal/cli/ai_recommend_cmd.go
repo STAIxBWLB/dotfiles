@@ -40,7 +40,9 @@ or order.
 A listed model may still not answer. Use dot ai models --probe to test that.
 With --scope the current decision of that scope takes the place of stored
 roles for the whole answer; without --scope the decision store is not read.
-Exit 1 if no profile qualifies or the request is refused.`,
+Exit 1 if no profile qualifies, with --scope if none of the profiles selected
+by the decision does, or if the request is refused. Only a refusal prints no
+report.`,
 		Example: "dot ai models recommend --task coding --locality local --tools",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
