@@ -92,6 +92,44 @@ func TestRecommendScope(t *testing.T) {
 	}
 }
 
+func TestRecommendScopeSupersededSelection(t *testing.T) {
+	home, run := scopedRecommendFixture(t)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "set", "example-model-a-gpu0", "--new-id", "example-model-a-gpu0-v2", "--role", "task=coding,role=fallback,order=2"); err != nil {
+		t.Fatal(err)
+	}
+	// 20 excluded profiles sort before the selected one and fill the list.
+	var early []string
+	for i := range 20 {
+		early = append(early, fmt.Sprintf(`{"id":"a-%02d","model":"example/early-%02d"}`, i, i))
+	}
+	path := filepath.Join(t.TempDir(), "early.json")
+	writeCLITestFile(t, path, `{"schema":"dot.ai.profiles/v1","profiles":[`+strings.Join(early, ",")+`]}`)
+	if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "import", path); err != nil {
+		t.Fatal(err)
+	}
+	text, err := run("--scope", "team")
+	var exit *ExitCodeError
+	if !errors.As(err, &exit) || exit.Code != 1 || !strings.Contains(err.Error(), "no profile selected by the current decision qualifies") || !strings.Contains(err.Error(), "decisions show team-v1") {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "Excluded: 20 of 21") || !strings.Contains(text, "status superseded\n    Record a new decision that names the current profile.\n") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "Alternatives: example-model-a-gpu") {
+		t.Fatal("eligible alternatives must stay listed", text)
+	}
+}
+
+func TestRecommendScopeRefusesUnsafeValue(t *testing.T) {
+	_, run := scopedRecommendFixture(t)
+	for _, scope := range []string{"Bad Scope", "team\x1b[31m", "/private/synthetic"} {
+		out, err := run("--scope", scope)
+		if err == nil || !strings.Contains(err.Error(), "invalid value for --scope") || strings.Contains(out+err.Error(), scope) {
+			t.Errorf("%q: %s %v", scope, out, err)
+		}
+	}
+}
+
 func TestRecommendNoScopeIgnoresUnreadableDecisionStore(t *testing.T) {
 	// Corrupt the decision store: a call without --scope must not read it.
 	home := t.TempDir()

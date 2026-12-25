@@ -69,6 +69,10 @@ Exit 1 if no profile qualifies or the request is refused.`,
 			if flags.Changed("scope") && f.Scope == "" {
 				return errors.New("supply a scope name for --scope")
 			}
+			// Refuse what no decision can hold, without repeating the value.
+			if f.Scope != "" && (aiprofiles.CheckText("scope", f.Scope) != nil || !aiprofiles.ValidID(f.Scope)) {
+				return errors.New("invalid value for --scope. Use a scope from dot ai eval decisions list")
+			}
 			settings, err := gatewaySettingsForCmd(cmd)
 			if err != nil {
 				return err
@@ -115,6 +119,8 @@ Exit 1 if no profile qualifies or the request is refused.`,
 				msg := "no eligible model profile. Check the exclusions and requested filters"
 				if len(profiles) == 0 {
 					msg = "empty catalog. Run dot ai models profiles import FILE"
+				} else if report.Decision != nil {
+					msg = "no profile selected by the current decision qualifies. Check dot ai eval decisions show " + report.Decision.ID + ", the exclusions and the requested filters"
 				}
 				return &ExitCodeError{Code: 1, Err: errors.New(msg)}
 			}
@@ -265,6 +271,10 @@ func printRecommendation(w io.Writer, r aiprofiles.Recommendation) error {
 		fmt.Fprintf(&b, "Decision: %s scope %s checksum %s decided %s\n", evalCell(r.Decision.ID), evalCell(r.Decision.Scope), evalCell(r.Decision.Checksum), evalCell(r.Decision.DecidedAt))
 		for _, s := range r.Decision.Selected {
 			fmt.Fprintf(&b, "  %s role %s order %s status %s\n", evalCell(s.Profile), evalCell(s.Role), intPtrText(s.Order), evalCell(s.Status))
+			// Said here because the list of exclusions is cut at 20.
+			if s.Status != "current" {
+				b.WriteString("    Record a new decision that names the current profile.\n")
+			}
 		}
 	}
 	if r.CandidatesTotal+r.ExcludedTotal+r.SupersededLeftOut == 0 {

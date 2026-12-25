@@ -376,6 +376,67 @@ func TestRecommendScopedScopeReasonBesideGatewayFailure(t *testing.T) {
 	}
 }
 
+func excludedCodes(r Recommendation, id string) []string {
+	var out []string
+	for _, e := range r.Excluded {
+		if e.ID == id {
+			for _, reason := range e.Reasons {
+				out = append(out, strings.TrimSuffix(reason.Code+" "+reason.Filter, " "))
+			}
+		}
+	}
+	return out
+}
+
+func TestRecommendScopedExclusionsKeepEveryReason(t *testing.T) {
+	f := requestFixture()
+	f.Tools = true
+	f.Gateway = "other"
+	route := ScopeRoute{Gateway: "lab", Model: "request"}
+	a, b := candidateFixture("a"), candidateFixture("b")
+	changed := scopedSelection(t, a, route)
+	a.Judgments[0].Fit = "unsuitable"
+	r := scopedFixture(t, f, ScopeChoice{DecisionID: "dec-1", Primary: changed, Rejected: []string{"b"}}, a, b)
+	if got, want := excludedCodes(r, "a"), []string{"changed-since-decision", "unsuitable", "unknown tools", "not-met gateway", "no-route"}; !slices.Equal(got, want) {
+		t.Errorf("changed: %v, want %v", got, want)
+	}
+	if got, want := excludedCodes(r, "b"), []string{"rejected", "unknown tools", "not-met gateway", "no-route"}; !slices.Equal(got, want) {
+		t.Errorf("rejected: %v, want %v", got, want)
+	}
+	if len(r.Candidates) != 0 || r.Recommended != "" {
+		t.Error("a changed or rejected profile became a candidate", r)
+	}
+}
+
+func TestRecommendScopedChangedCountsBeforeSuperseded(t *testing.T) {
+	a, next := candidateFixture("a"), candidateFixture("a2")
+	next.Supersedes = "a"
+	choice := ScopeChoice{DecisionID: "dec-1", Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab", Model: "request"})}
+	status := func(ps ...Profile) string {
+		return DecisionReferenceFor("dec-1", "team", "", "", choice, ReportWithEvidence(ps, nil, false)).Selected[0].Status
+	}
+	if got := status(a, next); got != "superseded" {
+		t.Error(got)
+	}
+	a.Judgments[0].Reason = "edited after the decision"
+	if got := status(a, next); got != "changed" {
+		t.Error("decisions show reports changed first, got", got)
+	}
+	r := scopedFixture(t, requestFixture(), choice, a, next)
+	if got := excludedCodes(r, "a"); !slices.Equal(got, []string{"changed-since-decision", "superseded"}) || r.Recommended != "" {
+		t.Error(got, r.Recommended)
+	}
+}
+
+func TestRecommendScopedRoutesDoNotCollide(t *testing.T) {
+	a := candidateFixture("a")
+	a.Routes = []Route{{Gateway: "lab", Model: "x\x00y", Fallback: "none"}}
+	r := scopedFixture(t, requestFixture(), ScopeChoice{Primary: scopedSelection(t, a, ScopeRoute{Gateway: "lab\x00x", Model: "y"})}, a)
+	if r.Recommended != "" || !slices.Contains(excludedCodes(r, "a"), "not-met scope") {
+		t.Fatal("a route that the decision does not name was offered", r)
+	}
+}
+
 func TestRecommendExcludedBound(t *testing.T) {
 	var ps []Profile
 	for i := 21; i >= 0; i-- {

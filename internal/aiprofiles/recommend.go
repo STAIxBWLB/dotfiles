@@ -206,28 +206,59 @@ func RecommendScoped(profiles []ProfileReport, gateways []string, f Filters, cho
 	return recommend(profiles, gateways, f, &choice)
 }
 
-// scopedStatus is the #708 profile status of a selection: superseded when
-// the catalog has a successor, changed when the content digest differs
-// from the decision's, missing when the ID is absent, unreadable when the
-// digest cannot be computed, unverified without a decision checksum.
+// scopedStatus is the #708 profile status of a selection, checked in the
+// order of decisions show: missing when the ID is absent, unverified without
+// a decision checksum, unreadable when the digest cannot be computed, changed
+// when the digest differs, superseded when the catalog has a successor.
 func scopedStatus(p ProfileReport, ok bool, checksum string) string {
 	switch {
 	case !ok:
 		return "missing"
-	case !p.Current:
-		return "superseded"
 	case checksum == "":
 		return "unverified"
-	default:
-		d, err := ProfileDigest(p.Profile)
-		if err != nil {
-			return "unreadable"
-		}
-		if d != checksum {
-			return "changed"
-		}
-		return "current"
 	}
+	d, err := ProfileDigest(p.Profile)
+	switch {
+	case err != nil:
+		return "unreadable"
+	case d != checksum:
+		return "changed"
+	case !p.Current:
+		return "superseded"
+	}
+	return "current"
+}
+
+// decisionReasons says why the decision itself keeps a profile out.
+func (choice *ScopeChoice) decisionReasons(p ProfileReport) []Reason {
+	if choice == nil {
+		return nil
+	}
+	if slices.Contains(choice.Rejected, p.ID) {
+		return []Reason{{Code: "rejected", Detail: "Decision " + choice.DecisionID + " rejected this profile. Record a new decision to select it again"}}
+	}
+	s, ok := choice.selection(p.ID)
+	if !ok {
+		return nil
+	}
+	const detail = "The decision selected this profile, but it is not current. Record a new decision that names the current profile"
+	var out []Reason
+	if status := scopedStatus(p, true, s.ProfileChecksum); status != "current" && status != "superseded" {
+		out = append(out, Reason{Code: "changed-since-decision", Detail: detail})
+	}
+	if !p.Current {
+		out = append(out, Reason{Code: "superseded", Detail: detail})
+	}
+	return out
+}
+
+func (choice *ScopeChoice) selection(id string) (ScopeSelection, bool) {
+	for _, s := range append([]ScopeSelection{choice.Primary}, choice.Fallbacks...) {
+		if s.Profile == id {
+			return s, true
+		}
+	}
+	return ScopeSelection{}, false
 }
 
 func recommend(profiles []ProfileReport, gateways []string, f Filters, choice *ScopeChoice) (Recommendation, error) {
@@ -243,54 +274,27 @@ func recommend(profiles []ProfileReport, gateways []string, f Filters, choice *S
 	}
 	// No supported calendar date is farther than four million days away.
 	cutoff := day.AddDate(0, 0, -min(f.MaxAge, 4000000))
-	var sel map[string]ScopeSelection
-	var rejected map[string]bool
-	if choice != nil {
-		sel = map[string]ScopeSelection{}
-		if choice.Primary.Profile != "" {
-			sel[choice.Primary.Profile] = choice.Primary
-		}
-		for _, fb := range choice.Fallbacks {
-			if _, dup := sel[fb.Profile]; dup {
-				continue
-			}
-			sel[fb.Profile] = fb
-		}
-		rejected = map[string]bool{}
-		for _, id := range choice.Rejected {
-			rejected[id] = true
-		}
-	}
 	catalog := make([]Profile, len(profiles))
 	for i, p := range profiles {
 		catalog[i] = p.Profile
 		catalog[i].Provenance = nil
 		if !p.Current {
 			r.SupersededLeftOut++
-			if choice != nil && slices.ContainsFunc([]string{choice.Primary.Profile}, func(id string) bool { return id == p.ID }) || choice != nil && slices.ContainsFunc(choice.Fallbacks, func(fb ScopeSelection) bool { return fb.Profile == p.ID }) {
-				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: "superseded", Detail: "The decision selected this profile, but it is not current. Record a new decision that names the current profile"}}})
+			// Only a selected profile is worth a row when it is superseded.
+			if choice != nil {
+				if _, ok := choice.selection(p.ID); ok {
+					r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: choice.decisionReasons(p)})
+				}
 			}
 			continue
 		}
-		if choice != nil {
-			if rejected[p.ID] {
-				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: "rejected", Detail: "Decision " + choice.DecisionID + " rejected this profile. Record a new decision to select it again"}}})
-				continue
-			}
-			if s, ok := sel[p.ID]; ok && scopedStatus(p, true, s.ProfileChecksum) != "current" {
-				code := "changed-since-decision"
-				if !p.Current {
-					code = "superseded"
-				}
-				r.Excluded = append(r.Excluded, Exclusion{ID: p.ID, Model: p.Model, Reasons: []Reason{{Code: code, Detail: "The decision selected this profile, but it is not current. Record a new decision that names the current profile"}}})
-				continue
-			}
-		}
 		c, ok := selectCandidate(p, gateways, f, cutoff, choice)
-		if ok {
+		// The decision adds its reason to the ordinary ones, never replaces them.
+		own := choice.decisionReasons(p)
+		if ok && len(own) == 0 {
 			r.Candidates = append(r.Candidates, c)
 		} else {
-			c.Reasons = slices.DeleteFunc(c.Reasons, func(reason Reason) bool {
+			c.Reasons = slices.DeleteFunc(append(own, c.Reasons...), func(reason Reason) bool {
 				return reason.Code == "met" || reason.Code == "judgment"
 			})
 			r.Excluded = append(r.Excluded, c.Exclusion)
@@ -463,6 +467,13 @@ func selectCandidate(p ProfileReport, gateways []string, f Filters, cutoff time.
 		check("min-context", known, known && *p.Variant.ContextTokens >= *f.MinContext, "Declared context capacity")
 	}
 	c.measurements(p, f, cutoff, check)
+	allowed := map[ScopeRoute]bool{}
+	if choice != nil {
+		s, _ := choice.selection(p.ID)
+		for _, r := range s.Routes {
+			allowed[r] = true
+		}
+	}
 	for _, route := range p.Routes {
 		usable := true
 		require := func(filter string, known, met bool, detail string) {
@@ -488,16 +499,7 @@ func selectCandidate(p ProfileReport, gateways []string, f Filters, cutoff time.
 			// A selected profile is offered only over the decision's
 			// routes. Every unchosen route is reported here, even when
 			// another requirement already failed for it.
-			allowed := map[string]bool{}
-			for _, s := range append([]ScopeSelection{choice.Primary}, choice.Fallbacks...) {
-				if s.Profile != p.ID {
-					continue
-				}
-				for _, r := range s.Routes {
-					allowed[r.Gateway+"\x00"+r.Model] = true
-				}
-			}
-			if !allowed[route.Gateway+"\x00"+route.Model] {
+			if !allowed[ScopeRoute{Gateway: route.Gateway, Model: route.Model}] {
 				usable = false
 				c.check("scope", true, false, "The decision does not select this route", &route)
 			}
