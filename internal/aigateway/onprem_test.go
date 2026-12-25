@@ -652,3 +652,59 @@ func TestOnpremNodeIDDisjointFromRelease(t *testing.T) {
 		check(name)
 	}
 }
+
+func TestOnPremCycleClosingStep(t *testing.T) {
+	for _, tc := range []struct{ name, inner, want string }{
+		{"models", `"models":["coding"]`, "Change the targets of combo inner first"},
+		{"route", `"models":["openai-compatible-chat-a/chat"],"routes":{"embeddings":{"models":[{"kind":"combo-ref","comboName":"coding"}]}}`, `Change route "embeddings" of combo inner first in the OmniRoute dashboard`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := onpremFixture(t, `[]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"coding","models":[{"kind":"combo-ref","comboName":"inner"}]},{"id":"i","name":"inner",`+tc.inner+`}]`, 0600)
+			findings := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem")
+			_, err := f.m.ComboSet(t.Context(), f.t, "coding", []string{"combo:inner"}, false)
+			if err == nil || len(findings) != 1 || strings.Contains(f.requests(t), "PATCH") || stateFiles(t, f) != "" {
+				t.Fatalf("expected refusal before write: %v %+v", err, findings)
+			}
+			for _, msg := range []string{err.Error(), findings[0].Detail} {
+				if !strings.Contains(msg, tc.want) || !strings.Contains(msg, "refers back") {
+					t.Error(msg)
+				}
+			}
+		})
+	}
+}
+
+func TestOnPremUnrelatedModelErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, step  string
+		unrelatedOK bool
+	}{
+		{"wildcard", `{"kind":"model","modelPattern":"*","providerId":"openai"}`, true},
+		{"pin", `{"kind":"model","model":"inner","connectionId":42}`, true},
+		{"slash", `{"model":"openai/m","allowedConnectionIds":false}`, true},
+		{"provider", `{"model":"other","provider":"openai","connectionId":42}`, true},
+		{"provider ID", `{"model":"other","providerId":"openai","modelPattern":"*"}`, true},
+		{"reference", `{"kind":"combo-ref","comboName":"other","connectionId":42}`, false},
+		{"bare name", `{"model":" other "}`, false},
+		{"unknown kind", `{"kind":"unknown","model":"openai/m","provider":"openai"}`, false},
+		{"conflicting name", `{"model":"openai/m","comboName":"other"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := onpremFixture(t, `[]`)
+			f.t.Entry.OnpremCombos = []string{"coding"}
+			put(t, filepath.Join(f.dir, "combos.json"), `[{"id":"c","name":"coding","models":[`+tc.step+`,{"kind":"combo-ref","comboName":"inner"}]},{"id":"i","name":"inner","models":["openai-compatible-chat-a/local"]},{"id":"o","name":"other","models":["openai-compatible-chat-a/local"]}]`, 0600)
+			if findings := fails(f.m.Checks(t.Context(), f.t, DoctorInput{}), "onprem"); len(findings) != 1 {
+				t.Fatalf("doctor must still refuse: %+v", findings)
+			}
+			for _, name := range []string{"coding", "inner", "other"} {
+				_, err := f.m.ComboSet(t.Context(), f.t, name, []string{"openai/x"}, false)
+				allowed := name == "other" && tc.unrelatedOK
+				if (err == nil) != allowed || strings.Contains(f.requests(t), "PATCH") != allowed {
+					t.Fatalf("%s: allowed=%v, got %v", name, allowed, err)
+				}
+			}
+		})
+	}
+}
