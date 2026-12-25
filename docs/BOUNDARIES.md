@@ -274,6 +274,9 @@ Dot-owned state trees:
   `.adoptions.lock` in that directory, outside backup and sync. It reads
   gateway management data with GET and discovers agent settings without
   executing key commands. It changes no configuration or decision.
+  `--send` also sends one model request per bound combo and expected route
+  with the key from the variable that the deployment file names. No key,
+  variable name or reply text is stored.
   `--dry-run` writes nothing. `adoptions` reads only local receipts.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only

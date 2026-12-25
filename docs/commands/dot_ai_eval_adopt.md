@@ -4,9 +4,15 @@ Compare a decision with the configured gateways and clients
 
 ### Synopsis
 
-Compare configuration only. Read gateway management data with GET and
-inspect local agent settings. No model requests are sent. A match records
-a dated receipt. An observation records any result without adopting it.
+Read gateway management data with GET and inspect local agent settings.
+Without --send only configuration is compared and no model request is sent.
+A match records a dated receipt. An observation records any result without
+adopting it.
+
+With --send, dot also asks each bound combo and each expected route once when
+everything else matches, and checks which model answered. Requests can cost
+money, and one is sent to each fallback too. The deployment file needs
+requests and served entries.
 
 ```
 dot ai eval adopt <decision-id> [flags]
@@ -16,6 +22,7 @@ dot ai eval adopt <decision-id> [flags]
 
 ```
 dot ai eval adopt coding-v1 --deployment deployment.json --dry-run
+  dot ai eval adopt coding-v1 --deployment deployment.json --send
 ```
 
 ### Options
@@ -26,6 +33,7 @@ dot ai eval adopt coding-v1 --deployment deployment.json --dry-run
   -h, --help[=true|false]      help for adopt
       --json[=true|false]      emit a dot.ai.adoption/v1 report
       --observe[=true|false]   record an observation even for a historical decision or a mismatch
+      --send[=true|false]      send one model request per bound combo and expected route. Requests can cost money
 ```
 
 ### Options inherited from parent commands

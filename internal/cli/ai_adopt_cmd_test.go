@@ -19,6 +19,27 @@ func adoptionFixture(t *testing.T) (string, string) {
 
 func adoptionListing(t *testing.T, combos, models string) (string, string) {
 	t.Helper()
+	return adoptionGateway(t, combos, models, nil)
+}
+
+const adoptionKey = "synthetic-inference-key"
+
+// adoptionSendFixture answers inference requests with the served name.
+func adoptionSendFixture(t *testing.T, served string) (string, string) {
+	t.Helper()
+	t.Setenv("LAB_INFERENCE_KEY", adoptionKey)
+	home, _ := adoptionGateway(t, `{"combos":[]}`, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+adoptionKey {
+			t.Error("request without the key")
+		}
+		fmt.Fprintf(w, `{"model":%q,"choices":[{"finish_reason":"stop","message":{"content":"private-reply %s"}}]}`, served, adoptionKey)
+	})
+	return home, "../../docs/examples/ai-decisions/deployment-send.json"
+}
+
+// adoptionGateway is a fake gateway. Without infer it takes only GET.
+func adoptionGateway(t *testing.T, combos, models string, infer http.HandlerFunc) (string, string) {
+	t.Helper()
 	home, _ := storedDecisionFixture(t)
 	t.Setenv("DOTFILES_HOME", home)
 	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
@@ -29,6 +50,10 @@ func adoptionListing(t *testing.T, combos, models string) (string, string) {
 	t.Cleanup(func() { adoptionNow = old })
 	t.Setenv("FAKE_ADOPTION_TOKEN", "oma_synthetic_only")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if infer != nil && r.Method == "POST" && r.URL.Path == "/v1/chat/completions" {
+			infer(w, r)
+			return
+		}
 		if r.Method != "GET" {
 			t.Errorf("unexpected method %s", r.Method)
 		}
@@ -103,8 +128,9 @@ func TestAdoptionOutcomes(t *testing.T) {
 	if ErrorExitCode(err) != 1 || !strings.Contains(out, "not-adopted") || !strings.Contains(out, "no-token") || !maps.Equal(before, treeOf(t, home)) {
 		t.Fatalf("%s %v", out, err)
 	}
-	if _, _, err := runDotForTest(append(args, "--send")...); err == nil {
-		t.Fatal("--send registered")
+	out, _, err = runDotForTest(append(args, "--send")...)
+	if ErrorExitCode(err) != 1 || !strings.Contains(out, "refused") || !strings.Contains(out, "no requests entry") || !maps.Equal(before, treeOf(t, home)) {
+		t.Fatalf("send without entries: %s %v", out, err)
 	}
 	out, _, err = runDotForTest(append(args, "--observe")...)
 	if err != nil || !strings.Contains(out, "observed") {
@@ -123,6 +149,63 @@ func TestAdoptionOutcomes(t *testing.T) {
 	if ErrorExitCode(err) != 1 || !strings.Contains(out, "refused") {
 		t.Fatal(out, err)
 	}
+}
+
+func TestAdoptionSend(t *testing.T) {
+	args := func(home, file string, more ...string) []string {
+		return append([]string{"--home", home, "ai", "eval", "adopt", "coding-v1", "--deployment", file, "--send"}, more...)
+	}
+	private := func(t *testing.T, home string, texts ...string) {
+		t.Helper()
+		data, _ := os.ReadFile(filepath.Join(home, ".local/share/dotfiles/ai/adoptions.json"))
+		for _, bad := range []string{adoptionKey, "private-reply", "LAB_INFERENCE_KEY", "http:", home} {
+			if strings.Contains(strings.Join(texts, "")+string(data), bad) {
+				t.Errorf("%q is shown or stored", bad)
+			}
+		}
+	}
+	t.Run("match", func(t *testing.T) {
+		home, file := adoptionSendFixture(t, "example/model-a")
+		out, diag, err := runDotForTest(args(home, file)...)
+		if err != nil || !strings.Contains(diag, "Sending 1 model requests:\n  lab example/model-a-gpu0\n") {
+			t.Fatalf("%v %s", err, diag)
+		}
+		private(t, home, out, diag)
+		golden := filepath.Join(goldenDir, "ai-eval-adopt-send.txt")
+		if *goldenUpdate {
+			if err := os.WriteFile(golden, []byte(out), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if want, err := os.ReadFile(golden); err != nil || string(want) != out {
+			t.Errorf("%v\n%s", err, out)
+		}
+		if out, _, err := runDotForTest("--home", home, "ai", "eval", "adoptions", "--json"); err != nil || !strings.Contains(out, `"requests":"sent"`) {
+			t.Errorf("%s %v", out, err)
+		}
+	})
+	t.Run("other model", func(t *testing.T) {
+		home, file := adoptionSendFixture(t, "example/other")
+		before := treeOf(t, home)
+		out, diag, err := runDotForTest(args(home, file, "--json")...)
+		if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "served") || !strings.Contains(out, "served-not-accepted") || !maps.Equal(before, treeOf(t, home)) {
+			t.Fatalf("%s %v", out, err)
+		}
+		private(t, home, out, diag, err.Error())
+	})
+	t.Run("unset key", func(t *testing.T) {
+		home, file := adoptionSendFixture(t, "example/model-a")
+		t.Setenv("LAB_INFERENCE_KEY", "")
+		if out, _, err := runDotForTest(args(home, file, "--json")...); ErrorExitCode(err) != 1 || !strings.Contains(out, "refused") {
+			t.Fatalf("%s %v", out, err)
+		}
+	})
+	t.Run("dry run", func(t *testing.T) {
+		home, file := adoptionSendFixture(t, "example/model-a")
+		if out, _, err := runDotForTest(args(home, file, "--dry-run")...); ErrorExitCode(err) != 1 || !strings.Contains(out, "refused") {
+			t.Fatalf("%s %v", out, err)
+		}
+	})
 }
 
 // The listing rule shared with recommend accepts a combo name even

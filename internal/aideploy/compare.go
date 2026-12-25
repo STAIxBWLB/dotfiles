@@ -93,6 +93,9 @@ func status(code string) string {
 	case "no-token", "failed", "not-read", "ambiguous-target", "undetermined", "not-configured", "config-unreadable", "no-route":
 		return "unknown"
 	default:
+		if unknownServed(code) {
+			return "unknown"
+		}
 		return "differs"
 	}
 }
@@ -278,7 +281,18 @@ func (s Store) decision(id string, observe bool) (aidecisions.Entry, error) {
 	return e, nil
 }
 
-func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool) (out Report, err error) {
+// Options selects what Adopt does beside the comparison.
+type Options struct {
+	Observe bool
+	DryRun  bool
+	// Send asks each combo and route once when every other check matches.
+	Send bool
+	// Announce gets the gateway and name of each request before the first one.
+	Announce func(names []string)
+}
+
+func (s Store) Adopt(ctx context.Context, id, file string, opts Options) (out Report, err error) {
+	observe, dryRun := opts.Observe, opts.DryRun
 	out = Report{Schema: "dot.ai.adoption/v1", DryRun: dryRun, Outcome: "refused", Unbound: []string{}, Unmanaged: []string{}}
 	defer func() {
 		if err != nil {
@@ -286,6 +300,9 @@ func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool)
 			out.Outcome = "refused"
 		}
 	}()
+	if opts.Send && dryRun {
+		return out, errors.New("--send cannot be combined with --dry-run. Drop one of them")
+	}
 	now := s.Now
 	if now == nil {
 		now = time.Now
@@ -305,6 +322,12 @@ func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool)
 		return out, err
 	}
 	out.Unbound = unbound
+	var questions []question
+	if opts.Send {
+		if questions, err = d.questions(s); err != nil {
+			return out, err
+		}
+	}
 	// Refuse a damaged store before contacting any gateway. A writer reads
 	// again under lock, after the comparison.
 	if _, err = s.Adoptions(""); err != nil {
@@ -322,6 +345,19 @@ func (s Store) Adopt(ctx context.Context, id, file string, observe, dryRun bool)
 			receipt.Checks = append(receipt.Checks, Check{Type: "gateway", Gateway: b.Gateway, Status: status(g.code), Code: g.code})
 		}
 		b.check(&out, g, clients, s.Gateways.Entries[b.Gateway])
+	}
+	if len(questions) > 0 && result(receipt.Checks) == "match" {
+		if opts.Announce != nil {
+			names := make([]string, len(questions))
+			for i, q := range questions {
+				names[i] = q.gateway + " " + q.Model
+			}
+			opts.Announce(names)
+		}
+		if err = receipt.ask(ctx, questions); err != nil {
+			out.Receipt = nil
+			return out, err
+		}
 	}
 	receipt.Finished = now().UTC().Format(time.RFC3339Nano)
 	out.Unmanaged = d.unmanaged(decision.Decision.Choices, reads, clients, s.Gateways.Entries)

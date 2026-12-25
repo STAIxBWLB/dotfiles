@@ -1099,7 +1099,7 @@ Dot reads the management endpoints with each gateway's scoped token and
 checks local agent settings using the same discovery as `dot ai models`.
 Even a dry run makes those GET requests. Dot never tests a connection or
 runs an agent key command. A listing cannot establish which model would
-answer. Reads happen over an interval and may see changes during it.
+answer; `--send` asks. Reads happen over an interval and may see changes during it.
 
 A current decision with current profiles and matching checks records an
 adoption and exits 0. A difference or an unknown check exits 1 and stores
@@ -1110,6 +1110,42 @@ as an observation. It exits 0 even for differences. Invalid inputs and
 storage failures exit 1. Add `--dry-run` to either mode to skip storage.
 Both commands support `--json`. The offline list shows newest receipts
 first. Each describes only what dot saw between its two timestamps.
+
+#### Check which model answers
+
+```bash
+dot ai eval adopt coding-v1 --deployment deployment-send.json --send
+```
+
+With `--send`, dot sends one short request for each bound combo and each
+expected route when every other check matches. It prints the number and the
+names first. **Requests can cost money, and one goes to each fallback too.**
+Without a match elsewhere the report says `not-sent`. `--send` cannot be
+combined with `--dry-run`.
+
+Add two lists to the deployment file, as in
+[deployment-send.json](../examples/ai-decisions/deployment-send.json).
+Dot ignores them without `--send`.
+
+- `requests` has one entry per bound gateway. `key_env` names the variable
+  that holds the inference key; leave it out for a gateway without a key.
+  Plain HTTP to another host with a key needs `"allow_http": true`.
+- `served` has one entry per expected route. `accept_served` lists the names
+  that a reply for that route may report. Give the primary a name that no
+  fallback shares, or dot cannot tell them apart.
+
+| Code | Meaning |
+| --- | --- |
+| `served-fallback` | Only a later route of the combo has this name. The primary did not answer. |
+| `served-not-accepted` | The reply names a model that is not in `accept_served`. |
+| `ambiguous-served` | The primary and a fallback share the name. |
+| `served-unknown` | The reply names no model. |
+| `cached` | The reply reports cached tokens. |
+| `timeout`, `connection`, `http-<status>`, `reply-too-large`, `invalid-reply` | The request failed. |
+
+The first two differ and the others are unknown. None of them records an
+adoption. Dot does not judge, print or store the reply text. An interrupted
+call stores nothing, and running it again repeats all requests.
 
 ## AI model profiles
 
