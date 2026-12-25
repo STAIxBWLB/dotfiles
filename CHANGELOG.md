@@ -2,6 +2,31 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.104.0
+
+You can now run small test trials against a model endpoint with `dot ai eval run`, check that a gateway and its clients follow a recorded decision, delete a provider connection from a gateway, and prove later which command a `dot remote` launch ran.
+
+### New
+
+- `dot ai eval plan TRIAL-FILE --output PLAN-FILE` turns a trial file into a plan you can review, and `dot ai eval run PLAN-FILE --send` sends its requests to an endpoint that already serves models and stores the result. Nothing is sent without `--send`. A trial can check plain text, streaming, structured output, tool calls and retrieval, and it stops when the endpoint answers with a model you did not list. `dot ai eval status` lists interrupted runs, and `dot ai eval run PLAN-FILE --close` finishes one without sending anything. Warm-cache trials and load tests are not supported yet. A sample trial is in `docs/examples/ai-eval/trial-cold.json`. (#736, #762)
+- `dot ai eval adopt DECISION-ID --deployment FILE` compares a decision you recorded with the gateway combos and agent settings in place now. A full match is stored as a dated receipt; a difference exits 1, is reported and stores nothing. Add `--observe` to store the comparison whatever the result, or `--dry-run` to store nothing. `dot ai eval adoptions` lists the receipts. The gateways are only read, and no model is called. (#755)
+- `dot ai gateway provider remove NAME` deletes an Anthropic or OpenAI API-key connection from the gateway. Run it with `--dry-run` first to see which combo steps use the connection. The key itself stays valid until you revoke it at the provider, and `dot` cannot restore the connection for you: register the key again with `dot ai gateway provider add`. (#753)
+- `dot ai models recommend --refresh` also asks the gateways of the listed models whether they are healthy and list those models now. The recommendation itself does not change, and a listed model may still not answer; `dot ai models --probe` tests that. (#764)
+- `dot ai models profiles convert FILE --id-suffix SUFFIX --output NEW-FILE` turns a CSV table of your model judgments into a file for `dot ai models profiles import`. Rows that match no single profile are reported, not guessed, and no file is written until they are fixed. (#758, #767)
+- `dot remote run` and `dot remote verify` accept `--correlate ID` together with `--json`. They then keep a private record of the command on this machine and print a handle. `dot remote evidence HANDLE` checks later, without contacting the host, that this launch passed with the operation, plan and command you give it. Records are kept for 30 days. (#763)
+
+### Improved
+
+- With OmniRoute 3.8.55, `dot ai gateway doctor` skips combo steps that are hidden for chat and checks the first one that is left. It exits 1 when a combo has no steps, or only hidden ones, and no route for another kind of request. (#752)
+- With OmniRoute 3.8.55, `dot ai gateway doctor` checks a combo step that is limited to certain connections against those connections only. It reports a problem when none of them exists or works, even if another connection of the same provider is healthy. (#768)
+
+### Fixed
+
+- After a `dot` process died and left its lock behind, two runs that started together could both take the lock and work at the same time. Only one of them gets it now. (#756)
+- A scheduled run could end as if another run were active when `dot` was unable to read a lock left by a dead process. It now reports the error, names the lock and says what to do. (#759)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.103.0...v2.104.0
+
 ## v2.103.0
 
 `dot ai models recommend` picks models for a task from the profiles you keep, and `dot ai models profiles set` changes a profile without editing files by hand.
