@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +27,7 @@ func promoteFixtureCLI(t *testing.T) (string, string) {
 	adoptionNow = func() time.Time { return time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC) }
 	t.Cleanup(func() { adoptionNow = old })
 	t.Setenv("FAKE_PROMOTE_TOKEN", "oma_synthetic_only")
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("unexpected method %s", r.Method)
 		}
@@ -56,14 +55,6 @@ func promoteFixtureCLI(t *testing.T) (string, string) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	// A fixed listener port keeps the server URL, which the config files
-	// embed, out of the fingerprint so goldens stay stable.
-	listener, err := net.Listen("tcp", "127.0.0.1:20128")
-	if err != nil {
-		t.Skip("fixed gateway test port is in use")
-	}
-	server.Listener = listener
-	server.Start()
 	t.Cleanup(server.Close)
 	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "ai:\n  gateways:\n    default: lab\n    lab:\n      url: "+server.URL+"/v1\n      version: 3.8.55\n      token_env: FAKE_PROMOTE_TOKEN\n")
 	writeCLITestFile(t, filepath.Join(home, ".pi/agent/models.json"), fmt.Sprintf(`{"providers":{"lab":{"baseUrl":%q,"models":[{"id":"example/old"}]}}}`, server.URL+"/v1"))

@@ -304,7 +304,10 @@ func (st *planState) clientModel(b binding, c Check) error {
 	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{cl.model}, After: []string{want}}
 	for _, f := range files {
 		op.Files = append(op.Files, relativeToHome(st.opts.Models.Home, f.File))
-		op.digests = append(op.digests, digest(f.Before))
+		// Fingerprint the file with the gateway URL normalized away: the
+		// URL is an environment detail, not part of the plan, so a fixture
+		// on any port fingerprints the same.
+		op.digests = append(op.digests, digest(strings.ReplaceAll(string(f.Before), st.s.Gateways.Entries[b.Gateway].URL, "<gateway>")))
 	}
 	for _, skipped := range plan.Skipped {
 		op.Skipped = append(op.Skipped, relativeToHome(st.opts.Models.Home, skipped.File)+" "+skipped.Field)
