@@ -624,6 +624,7 @@ func TestRemoteEvidenceCommand(t *testing.T) {
 		{handle, "--operation", "run", "--expect-plan", plan, "--"},
 		{handle, "--operation", "job", "--expect-plan", plan, "--", "true"},
 		{handle, "--operation", "run", "--", "true"},
+		{handle, "--config", "other.yaml", "--operation", "run", "--expect-plan", plan, "--", "true"},
 	} {
 		_, _, err := runDotForTest(append([]string{"remote", "evidence"}, args...)...)
 		var usage *UsageError

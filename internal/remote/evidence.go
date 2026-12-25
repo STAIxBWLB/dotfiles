@@ -39,6 +39,8 @@ const (
 var (
 	correlationPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	handlePattern      = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	// evidenceTemp is the name WriteFileAtomic gives its temporary file.
+	evidenceTemp = regexp.MustCompile(`^\.dot-write-[0-9]+$`)
 )
 
 // ValidCorrelation reports whether id may be passed to --correlate.
@@ -185,7 +187,7 @@ func (d Deps) pruneEvidence() error {
 	var failed error
 	for _, entry := range entries {
 		handle, isRecord := strings.CutSuffix(entry.Name(), ".json")
-		if (!isRecord || !handlePattern.MatchString(handle)) && !strings.HasPrefix(entry.Name(), ".dot-write-") {
+		if (!isRecord || !handlePattern.MatchString(handle)) && !evidenceTemp.MatchString(entry.Name()) {
 			continue
 		}
 		info, err := entry.Info()

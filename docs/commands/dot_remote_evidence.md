@@ -7,7 +7,8 @@ Check that a launch passed with this plan and command
 Check the evidence that 'dot remote run' or 'dot remote verify' kept with
 --json --correlate ID. HANDLE is the handle of the dot.remote.correlation/v1
 line that launch printed. The check reads only this machine's state and never
-contacts a host.
+contacts a host. Evidence belongs to the user who launched, so --home does not
+select it, and --config is refused.
 
 It exits 0 only when the launch passed and its operation, plan and command are
 the ones given here. Another operation, plan or command exits 78 and names what

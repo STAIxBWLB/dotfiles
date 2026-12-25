@@ -466,14 +466,17 @@ func TestOldEvidenceIsDeletedByTheNextRecord(t *testing.T) {
 	}
 	stamp := time.Now().Add(-evidenceMaxAge - time.Hour)
 	other, leftover := filepath.Join(f.root, "remote-evidence", "notes.json"), filepath.Join(f.root, "remote-evidence", ".dot-write-1")
-	for _, name := range []string{other, leftover} {
+	lookalike := filepath.Join(f.root, "remote-evidence", ".dot-write-notes")
+	for _, name := range []string{other, lookalike, leftover} {
 		if err := errors.Join(os.WriteFile(name, nil, 0o600), os.Chtimes(name, stamp, stamp)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write()
-	if _, err := os.Stat(other); err != nil {
-		t.Errorf("a file dot did not write was deleted: %v", err)
+	for _, name := range []string{other, lookalike} {
+		if _, err := os.Stat(name); err != nil {
+			t.Errorf("a file dot did not write was deleted: %v", err)
+		}
 	}
 	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an old temporary file was kept: %v", err)

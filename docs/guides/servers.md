@@ -442,7 +442,9 @@ only this machine's state. Four things stay separate:
 plan and command. Another operation, plan or command exits **78** and names what
 differs. An unknown handle or any other state exits 1. Records are in
 `~/.local/state/dot/remote-evidence/` and are deleted after 30 days, when a new
-one is written. Dot writes the record before it contacts a host, and stops there
+one is written. They belong to the user who ran the launch: `--home` and
+`DOTFILES_HOME` select the host state but not the evidence, for the launch and
+for the check. Dot writes the record before it contacts a host, and stops there
 if it cannot. If it cannot update the record afterwards, it warns, leaves the
 line out and keeps the command's exit status. A launch refused by
 `--expect-plan` leaves a record that did not pass.
