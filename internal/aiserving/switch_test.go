@@ -1315,6 +1315,175 @@ func TestOldNameTakenAgainIsNotKept(t *testing.T) {
 }
 
 // Canceled while the intent is written: the change is not sent.
+// The old instance is gone, and somebody takes its name while the restore stops
+// the new one under the second name.
+func TestNameTakenDuringTheRestoreGetsNoStart(t *testing.T) {
+	t.Parallel()
+	foreign := instance("foreign-1", "old", 9000, 0)
+	foreign.Op = known("somebody")
+	unknown := foreign
+	unknown.Op = aiserving.Value[string]{}
+	for name, tc := range map[string]struct {
+		now  service
+		text string
+	}{
+		"foreign": {foreign, "not part of this switch"},
+		"unknown": {unknown, "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, side, true)
+			f.change.Run = func(context.Context) error {
+				f.Edit(onService("chat", func(s *service) { *s = service{State: known(aiserving.Stopped)} }))
+				return nil
+			}
+			f.After = func(_ int, r servingtest.Received) {
+				if r.Kind == aiserving.KindStop {
+					f.Edit(func(h *host) { h.Services["chat"] = tc.now })
+				}
+			}
+			want := []string{"start chat-2 new", "stop chat-2 started-1"}
+			result, err := f.do(t.Context())
+			step, ok := errors.AsType[*aiserving.StepError](result.Restore)
+			if !ok || step.Step != aiserving.StepStartOld || !strings.Contains(fmt.Sprint(err), tc.text) || result.State != aiserving.StateRecoveryRequired {
+				t.Errorf("result = %+v, %v", result, err)
+			}
+			for range 2 {
+				if result, err := f.recover(); err == nil || result.State != aiserving.StateRecoveryRequired {
+					t.Errorf("recover = %+v, %v", result, err)
+				}
+			}
+			if !slices.Equal(f.changes(), want) || !reflect.DeepEqual(f.Host().Services["chat"], tc.now) {
+				t.Errorf("changes = %q, chat = %+v", f.changes(), f.Host().Services["chat"])
+			}
+		})
+	}
+}
+
+// A single bad reading at any point between the end of the function and the
+// first change of the keep step must keep that change from being sent.
+func TestKeepStepBeginsWithASteadyReading(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(mode string) func(*host){
+		"neighbor": func(string) func(*host) { return onService("embed", func(s *service) { s.Healthy = known(false) }) },
+		"device":   func(string) func(*host) { return onDevice(func(d *aiserving.DeviceState) { d.Healthy = known(false) }) },
+		"new instance": func(mode string) func(*host) {
+			if mode == side {
+				return onService("chat-2", func(s *service) { s.Healthy = known(false) })
+			}
+			return onService("chat", func(s *service) { s.Healthy = known(false) })
+		},
+	} {
+		for _, mode := range modes {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				for at := 1; ; at++ {
+					f := setup(t, mode, true)
+					var returned atomic.Bool
+					f.change.Run = func(context.Context) error { returned.Store(true); return nil }
+					first := map[string]int{side: 1, exclusive: 3, fresh: 1}[mode] // the changes up to the start
+					readings, early := 0, false
+					f.OnInspect = func(_ int, h *host) error {
+						if !returned.Load() {
+							return nil
+						}
+						if readings++; readings == at {
+							early = len(f.Received()) == first
+							edit(mode)(h)
+						}
+						return nil
+					}
+					result, err := f.do(t.Context())
+					if !early {
+						if at < 3 {
+							t.Errorf("only %d readings before the first change", at-1)
+						}
+						return
+					}
+					if err == nil || result.State != aiserving.StateRestored {
+						t.Errorf("reading %d: result = %+v, %v", at, result, err)
+					}
+					for _, c := range f.changes()[first:] {
+						if c == "set-restart chat old-1 no" || strings.HasSuffix(c, " unless-stopped") {
+							t.Errorf("reading %d: changes = %q", at, f.changes())
+						}
+					}
+					f.asBefore(t)
+				}
+			})
+		}
+	}
+}
+
+func TestIdleWaitWatchesTheInstances(t *testing.T) {
+	t.Parallel()
+	busy := onService("chat", func(s *service) { s.Queued = known[int64](1) })
+	for name, tc := range map[string]struct {
+		mode  string
+		edit  func(*host)
+		state aiserving.EntryState
+		want  []string
+	}{
+		"old instance replaced": {exclusive, onService("chat", func(s *service) { s.Generation, s.Queued = known("other-1"), known[int64](0) }),
+			aiserving.StateRecoveryRequired, []string{"set-restart chat old-1 no"}},
+		"new instance fails": {side, func(h *host) {
+			onService("chat-2", func(s *service) { s.Healthy = known(false) })(h)
+			onService("chat", func(s *service) { s.Queued = known[int64](0) })(h)
+		}, aiserving.StateRestored, []string{"start chat-2 new", "set-restart chat old-1 no", "stop chat-2 started-1", "set-restart chat old-1 always"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, tc.mode, true)
+			f.After = func(_ int, r servingtest.Received) {
+				if r.Policy == aiserving.RestartNo {
+					f.Edit(busy) // An exclusive switch refuses a busy service at first.
+				}
+			}
+			waited := 0
+			f.OnInspect = func(_ int, h *host) error {
+				// The first reading after the change shows what became of it, the
+				// second one begins the wait.
+				if last := f.changes(); len(last) > 0 && last[len(last)-1] == "set-restart chat old-1 no" {
+					if waited++; waited == 3 {
+						f.Edit(tc.edit)
+						tc.edit(h)
+					}
+				}
+				return nil
+			}
+			result, err := f.do(t.Context())
+			step, ok := errors.AsType[*aiserving.StepError](err)
+			if !ok || step.Step != aiserving.StepIdle || errors.Is(err, aiserving.ErrLimit) || result.State != tc.state || !slices.Equal(f.changes(), tc.want) {
+				t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+			}
+		})
+	}
+}
+
+func TestOldNameTakenBeforeTheStart(t *testing.T) {
+	t.Parallel()
+	foreign := instance("foreign-1", "old", 9000, 0)
+	foreign.Op = known("somebody")
+	f := setup(t, exclusive, true)
+	after := 0
+	f.OnInspect = func(_ int, h *host) error {
+		// The first reading after the stop still shows the free name.
+		if len(f.Received()) == 2 {
+			if after++; after == 2 {
+				take := func(h *host) { h.Services["chat"] = foreign }
+				f.Edit(take)
+				take(h)
+			}
+		}
+		return nil
+	}
+	result, err := f.do(t.Context())
+	step, ok := errors.AsType[*aiserving.StepError](err)
+	if !ok || step.Step != aiserving.StepCheck || result.Ran || result.State != aiserving.StateRecoveryRequired {
+		t.Errorf("result = %+v, %v", result, err)
+	}
+	if len(f.Received()) != 2 || !reflect.DeepEqual(f.Host().Services["chat"], foreign) {
+		t.Errorf("changes = %q, chat = %+v", f.changes(), f.Host().Services["chat"])
+	}
+}
+
 func TestCanceledIntentIsNotSent(t *testing.T) {
 	each(t, func(t *testing.T, mode string, keep bool) {
 		for at := 2; ; at += 2 { // Write 1 is the entry, then two per change.

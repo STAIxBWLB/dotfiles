@@ -75,12 +75,27 @@ func (s *session) putBack(ctx context.Context) error {
 	if whose == ownerForeign {
 		return &StepError{StepRead, errForeign}
 	}
+	stopped := false
 	for _, name := range names {
 		if owned, instance := e.owner(h, name); owned == ownerNew {
+			stopped = true
 			op := Operation{Kind: KindStop, Service: name, Generation: instance.Generation.v}
 			if _, err := s.changeWithin(ctx, s.timing.Idle, StepStopNew, op); err != nil {
 				return err
 			}
+		}
+	}
+	if e.Before.State == Running && stopped {
+		// The reading from before the stop does not say who has the name now.
+		if h, err = s.inspect(ctx); err != nil {
+			return &StepError{StepStartOld, err}
+		}
+		switch whose, running = e.owner(h, e.Service); whose {
+		case ownerNone, ownerOld:
+		case ownerUnknown:
+			return &StepError{StepStartOld, &Refusal{ReasonUnknown, e.Service, "state, generation or operation"}}
+		default:
+			return &StepError{StepStartOld, errForeign}
 		}
 	}
 	generation := running.Generation.v
@@ -119,7 +134,7 @@ func (s *session) oldAsBefore(ctx context.Context, generation string) error {
 	}
 	// Whatever the policy is by now: who set it does not count.
 	if policy != e.Before.Restart {
-		if err := s.setRestart(ctx, ctx, StepPolicy, e.Service, generation, policy, e.Before.Restart); err != nil {
+		if err := s.setRestart(ctx, ctx, StepPolicy, e.Service, generation, policy, e.Before.Restart, nil); err != nil {
 			return err
 		}
 	}

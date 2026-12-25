@@ -234,7 +234,7 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	}
 	// 4. An exclusive switch stops the old instance first.
 	if was.State == Running && !beside {
-		if err := s.retire(ctx, func(HostState) error { return nil }); err != nil {
+		if err := s.retire(ctx, nil); err != nil {
 			return err
 		}
 	}
@@ -291,7 +291,13 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 			return err
 		}
 	}
-	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart); err != nil {
+	// The reading before the first change of this step must be steady too. With
+	// an old instance, that change was in retire.
+	var check func(HostState) error
+	if !beside {
+		check = func(h HostState) error { return steady(h, false) }
+	}
+	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, check); err != nil {
 		return err
 	}
 	if h, err = s.inspect(ctx); err == nil {
@@ -315,17 +321,20 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 }
 
 // retire takes the old instance down: restart policy "no", idle, stop. check
-// must hold for the reading that allows the stop.
+// must hold for the readings that allow the change of the policy and the stop.
+// It may be nil.
 func (s *session) retire(ctx context.Context, check func(HostState) error) error {
 	was, name := s.entry.Before, s.entry.Service
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Idle)
 	defer cancel()
-	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo); err != nil {
+	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo, check); err != nil {
 		return err
 	}
 	err := s.poll(ctx, limited, StepIdle, func(h HostState) (bool, error) {
-		if err := check(h); err != nil {
-			return false, err
+		if check != nil {
+			if err := check(h); err != nil {
+				return false, err
+			}
 		}
 		if err := same(h, name, was.Generation); err != nil {
 			return false, err
@@ -501,14 +510,18 @@ func (s *session) changeWithin(ctx context.Context, limit time.Duration, step St
 }
 
 // setRestart changes a restart policy that is still the previous one. Nothing
-// is sent once limited has ended, and the call has no more time than it.
-func (s *session) setRestart(ctx, limited context.Context, step Step, service, generation, previous, policy string) error {
+// is sent once limited has ended, and the call has no more time than it. check
+// must hold for the reading before the change, unless it is nil.
+func (s *session) setRestart(ctx, limited context.Context, step Step, service, generation, previous, policy string, check func(HostState) error) error {
 	h, err := s.inspect(limited)
 	if err == nil {
 		err = same(h, service, generation)
 	}
 	if err == nil {
 		err = must(h.Services[service].Restart, previous, ReasonChanged, service, "restart policy")
+	}
+	if err == nil && check != nil {
+		err = check(h)
 	}
 	if over := ended(ctx, limited); over != nil {
 		err = over

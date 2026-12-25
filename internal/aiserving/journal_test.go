@@ -455,6 +455,93 @@ func TestJournalPermissionsAreCheckedAtEachWrite(t *testing.T) {
 
 // The packages of the module, tests left out: none uses the switch, and the
 // switch uses none that could reach a runtime or the dot config.
+const emptyJournal = "{\n  \"schema\": \"dot.ai.serving.journal/v1\",\n  \"entries\": null\n}\n"
+
+// Whoever changes or removes the file during a switch: no write replaces it.
+func TestChangedJournalIsLeftAsItIs(t *testing.T) {
+	t.Parallel()
+	for name, drift := range map[string]func(path string, data []byte) error{
+		"truncated": func(path string, data []byte) error { return os.WriteFile(path, data[:len(data)/2], 0600) },
+		"another valid journal": func(path string, _ []byte) error {
+			return os.WriteFile(path, []byte(emptyJournal), 0600)
+		},
+		"removed": func(path string, _ []byte) error { return os.Remove(path) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, mode string, keep bool) {
+				// At 0 the function makes the change, else the call with that number.
+				for at := 0; ; at++ {
+					f := setup(t, mode, keep)
+					path := filepath.Join(f.rt.Dir, "serving.json")
+					sent, good, drifted := -1, "", ""
+					now := func() {
+						sent, good = len(f.Received()), f.journal(t)
+						if err := drift(path, []byte(good)); err != nil {
+							t.Error(err)
+						}
+						drifted = f.journal(t)
+					}
+					if at == 0 {
+						f.change.Run = func(context.Context) error { now(); return nil }
+					}
+					f.After = func(n int, _ servingtest.Received) {
+						if n == at {
+							now()
+						}
+					}
+					result, err := f.do(t.Context())
+					if sent < 0 { // The switch has fewer changes.
+						if at < 3 {
+							t.Errorf("only %d changes", at-1)
+						}
+						return
+					}
+					if !errors.Is(err, aiserving.ErrJournal) || result.State != aiserving.StateRecoveryRequired || len(f.Received()) != sent {
+						t.Errorf("at %d: result = %+v, %v, %d changes before, then %q", at, result, err, sent, f.changes())
+					}
+					if _, err := os.Lstat(path); f.journal(t) != drifted || os.IsNotExist(err) != (name == "removed") {
+						t.Errorf("at %d: the journal was written: %v, %s", at, err, f.journal(t))
+					}
+					f.After = nil
+					if err := os.WriteFile(path, []byte(good), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if result, err := f.recover(); err != nil || result.State != aiserving.StateRestored {
+						t.Errorf("at %d: recover = %+v, %v", at, result, err)
+					}
+					f.asBefore(t)
+				}
+			})
+		})
+	}
+	// Before the first write of a switch.
+	for name, there := range map[string]bool{"removed before the entry": true, "created before the entry": false} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, side, true)
+			path := filepath.Join(f.rt.Dir, "serving.json")
+			write := func() error { return os.WriteFile(path, []byte(emptyJournal), 0600) }
+			if there {
+				if err := write(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.OnInspect = func(int, *host) error {
+				if there {
+					return os.Remove(path)
+				}
+				return write()
+			}
+			result, err := f.do(t.Context())
+			if !errors.Is(err, aiserving.ErrJournal) || result.State != "" || len(f.Received()) != 0 {
+				t.Errorf("result = %+v, %v, %q", result, err, f.changes())
+			}
+			if want := map[bool]string{false: emptyJournal}[there]; f.journal(t) != want {
+				t.Errorf("journal = %s", f.journal(t))
+			}
+		})
+	}
+}
+
 func TestImports(t *testing.T) {
 	t.Parallel()
 	const module = "github.com/STAIxBWLB/dotfiles/"

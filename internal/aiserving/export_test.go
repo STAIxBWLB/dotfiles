@@ -7,7 +7,7 @@ import "path/filepath"
 // refuses would keep an operator from recovering.
 func OnSave(rt Runtime, saved func()) Runtime {
 	rt.saved = func() {
-		if _, err := readJournal(filepath.Join(rt.Dir, journalFile)); err != nil {
+		if _, _, err := readJournal(filepath.Join(rt.Dir, journalFile)); err != nil {
 			panic("the journal just written is refused")
 		}
 		if saved != nil {

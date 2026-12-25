@@ -29,7 +29,7 @@ var (
 	ErrUnsettled = errors.New("the last serving switch on this host is not settled. Recover it first")
 	// ErrJournal: the journal cannot be read or written. A file that is not
 	// valid is never rewritten.
-	ErrJournal = errors.New("the serving journal is not usable. It must be a valid file (mode 0600) in an existing directory (mode 0700), both must belong to you, and neither may be a link. Name the directory by its absolute path, without \"..\" or a slash at the end")
+	ErrJournal = errors.New("the serving journal is not usable. It must be a valid file (mode 0600) in an existing directory (mode 0700), both must belong to you, neither may be a link, and nothing else may change the file during a switch. Name the directory by its absolute path, without \"..\" or a slash at the end")
 )
 
 // EntryState is the state of the last switch on a host.
@@ -111,7 +111,9 @@ type journalDocument struct {
 type journal struct {
 	dir      string
 	document journalDocument
-	release  func()
+	// file is what this run last read or wrote, or nil without a file.
+	file    []byte
+	release func()
 }
 
 // openJournal takes the lock and reads the journal. The directory belongs to
@@ -137,12 +139,12 @@ func openJournal(dir string) (*journal, error) {
 	if err != nil {
 		return nil, ErrJournal
 	}
-	document, err := readJournal(filepath.Join(dir, journalFile))
+	document, file, err := readJournal(filepath.Join(dir, journalFile))
 	if err != nil {
 		release()
 		return nil, err
 	}
-	return &journal{dir: dir, document: document, release: release}, nil
+	return &journal{dir: dir, document: document, file: file, release: release}, nil
 }
 
 // journalOwner is who must own the directory and the file. Tests replace it.
@@ -173,25 +175,26 @@ func checkJournalFile(path string) (exists bool, err error) {
 	return true, nil
 }
 
-func readJournal(path string) (journalDocument, error) {
+// readJournal also returns the content of the file, or nil without a file.
+func readJournal(path string) (journalDocument, []byte, error) {
 	empty := journalDocument{Schema: journalSchema}
 	if exists, err := checkJournalFile(path); err != nil || !exists {
-		return empty, err
+		return empty, nil, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return empty, ErrJournal
+		return empty, nil, ErrJournal
 	}
 	var document journalDocument
 	if json.Unmarshal(data, &document) != nil || !document.valid() {
-		return empty, ErrJournal
+		return empty, nil, ErrJournal
 	}
 	// Only this package writes the file. Any other form, such as an unknown or
 	// repeated field, does not come back as the same bytes.
 	if again, err := document.encode(); err != nil || !bytes.Equal(again, data) {
-		return empty, ErrJournal
+		return empty, nil, ErrJournal
 	}
-	return document, nil
+	return document, data, nil
 }
 
 func (d journalDocument) encode() ([]byte, error) {
@@ -362,7 +365,8 @@ func (j *journal) find(host string) (Entry, bool) {
 // old or the new journal whole. This is the only write of the journal, and it
 // repeats the checks of the directory and the file: the writer keeps the mode
 // of the file it replaces, so a mode that changed meanwhile would stay and the
-// next recovery would refuse the journal.
+// next recovery would refuse the journal. A file that is gone, or that is not
+// the one this run last read or wrote, is left as it is.
 func (j *journal) save(e Entry) error {
 	next := journalDocument{Schema: journalSchema, Entries: slices.Clone(j.document.Entries)}
 	e.Operations = slices.Clone(e.Operations)
@@ -379,13 +383,22 @@ func (j *journal) save(e Entry) error {
 	if err := checkJournalDir(j.dir); err != nil {
 		return err
 	}
-	if _, err := checkJournalFile(path); err != nil {
+	exists, err := checkJournalFile(path)
+	if err != nil {
 		return err
+	}
+	if exists != (j.file != nil) {
+		return ErrJournal
+	}
+	if exists {
+		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, j.file) {
+			return ErrJournal
+		}
 	}
 	runner := dotexec.NewRunner(false, slog.New(slog.DiscardHandler))
 	if err := runner.WriteFileAtomic(path, data, 0o600); err != nil {
 		return ErrJournal
 	}
-	j.document = next
+	j.document, j.file = next, data
 	return nil
 }
