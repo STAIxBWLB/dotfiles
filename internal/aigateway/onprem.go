@@ -108,7 +108,7 @@ func (j onpremJudge) checkCombo(c Combo, models []any, path []string) *stepProbl
 	}
 	for _, list := range lists {
 		if p := j.combo(c.Name, list.models, path); p != nil {
-			if p.route == "" && p.dependency == "" {
+			if p.route == "" && (p.dependency == "" || p.dependency == c.Name) {
 				p.route = list.route
 			}
 			return p
@@ -120,9 +120,6 @@ func (j onpremJudge) checkCombo(c Combo, models []any, path []string) *stepProbl
 // combo judges the steps of the combo called name. path holds the combos that
 // led here: a cycle proves nothing, and neither does an empty combo.
 func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem {
-	if slices.Contains(path, name) {
-		return &stepProblem{target: "combo:" + name, why: "it refers back to itself"}
-	}
 	if len(steps) == 0 {
 		return &stepProblem{target: "combo:" + name, why: "it has no targets"}
 	}
@@ -133,6 +130,10 @@ func (j onpremJudge) combo(name string, steps []any, path []string) *stepProblem
 			return problem
 		}
 		if ref := parsed.ref; ref != "" {
+			// A direct self-reference has no caller to name the containing combo.
+			if slices.Contains(path, ref) {
+				return &stepProblem{target: "combo:" + ref, why: "it refers back to itself", dependency: name}
+			}
 			if j.proven[ref] {
 				continue
 			}
@@ -168,6 +169,7 @@ func plainOnpremValue(v any) bool {
 }
 
 type onpremStep struct {
+	modelOnly bool // even a malformed step of this shape cannot refer to a combo
 	ref       string
 	target    string
 	prefix    string
@@ -185,7 +187,7 @@ func readOnpremStep(step any, combos []Combo) (onpremStep, *stepProblem) {
 		if target == "" {
 			target = "of an unknown shape"
 		}
-		return onpremStep{}, &stepProblem{target: target, why: why}
+		return onpremStep{modelOnly: parsed.modelOnly}, &stepProblem{target: target, why: why}
 	}
 	const badText = "the step requires trimmed printable ASCII"
 	name, plain := step.(string)
@@ -194,6 +196,16 @@ func readOnpremStep(step any, combos []Combo) (onpremStep, *stepProblem) {
 		row, ok := step.(map[string]any)
 		if !ok {
 			return invalid("it is not a model or combo reference")
+		}
+		// Decide before parsing pins or wildcards. An empty or malformed
+		// provider alone does not rule out a bare combo reference.
+		if row["comboName"] == nil {
+			switch row["kind"] {
+			case "model":
+				parsed.modelOnly = true
+			case nil:
+				parsed.modelOnly = strings.Contains(str(row, "model"), "/") || plainOnpremValue(row["provider"]) || plainOnpremValue(row["providerId"])
+			}
 		}
 		for _, key := range []string{"provider", "providerId"} {
 			if v := row[key]; v != nil {
@@ -237,7 +249,7 @@ func readOnpremStep(step any, combos []Combo) (onpremStep, *stepProblem) {
 			}
 			name, _ = row["model"].(string)
 			// An object's slash implies a provider, even when kind is omitted.
-			canRefer = row["kind"] == nil && !strings.Contains(name, "/") && len(parsed.providers) == 0
+			canRefer = !parsed.modelOnly
 		default:
 			return invalid("the step kind is unknown")
 		}
@@ -401,6 +413,9 @@ func comboReaches(combos []Combo, from Combo, to string, seen map[string]bool) (
 			parsed, problem := readOnpremStep(step, combos)
 			name := parsed.ref
 			if problem != nil {
+				if parsed.modelOnly {
+					continue
+				}
 				problem.route = list.route
 				return false, problem
 			}
