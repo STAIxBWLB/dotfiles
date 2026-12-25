@@ -263,6 +263,9 @@ func (m *Manager) acquireChange(ctx context.Context) (func(), error) {
 	return func() { unlock(); release() }, nil
 }
 
+// LockChange serializes a promotion with other changes on this host.
+func (m *Manager) LockChange() (func(), error) { return m.lockChange() }
+
 // lockChange takes the exclusive lock of the gateway state directory. The
 // kernel drops it when the process ends, so the file may stay behind.
 func (m *Manager) lockChange() (func(), error) {

@@ -130,3 +130,25 @@ func TestNodeURLMixedRetestClearsHealthTime(t *testing.T) {
 	}
 	assertRetestedHealthTime(t, write)
 }
+
+func TestComboProof(t *testing.T) {
+	targets := []string{"node/model", "node/other"}
+	raw := func(steps ...any) map[string]any { return map[string]any{"models": steps} }
+	old := raw(map[string]any{"model": "node/model", "connectionId": "a"}, "node/other")
+	proof := PlannedSteps(old, targets)
+	for _, tc := range []struct {
+		name string
+		row  map[string]any
+		want bool
+	}{
+		{"extra", raw(map[string]any{"model": "node/model", "connectionId": "a", "id": "new"}, map[string]any{"model": "node/other"}), true},
+		{"changed", raw(map[string]any{"model": "node/model", "connectionId": "b"}, "node/other"), false},
+		{"missing", raw("node/model", "node/other"), false},
+		{"target", raw(map[string]any{"model": "node/model", "connectionId": "a"}, "node/wrong"), false},
+		{"truncated", raw("node/model"), false},
+	} {
+		if proof.Matches(tc.row, targets) != tc.want {
+			t.Error(tc.name)
+		}
+	}
+}

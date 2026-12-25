@@ -41,6 +41,8 @@ type WriteResult struct {
 	Notes []string `json:"notes,omitempty"`
 	// LastProvider names the provider whose last connection was removed.
 	LastProvider string `json:"-"`
+	// ReadModels is the actual models array from a successful read-back.
+	ReadModels any `json:"-"`
 	// Unsettled marks a provider key whose test was skipped while an older
 	// failing or exhausted status is stored.
 	Unsettled bool `json:"-"`
@@ -661,6 +663,14 @@ func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []
 	return m.comboSet(ctx, t, key, targets, dryRun, nil)
 }
 
+// ComboSetExpected applies the planned replacement only to the stored combo it saw.
+func (m *Manager) ComboSetExpected(ctx context.Context, t Target, key string, targets []string, expected map[string]any) (WriteResult, error) {
+	if expected == nil {
+		return WriteResult{}, errors.New("missing expected combo. Plan the replacement again")
+	}
+	return m.comboSet(ctx, t, key, targets, false, expected)
+}
+
 func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any) (WriteResult, error) {
 	res := WriteResult{Change: "combo-set-" + key, DryRun: dryRun}
 	if !validName(key) {
@@ -772,6 +782,7 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 	if !ok {
 		return res, &ReadBackError{res.Snapshot, "combo " + key, nil}
 	}
+	res.ReadModels = got.raw["models"]
 	res.After = got.Targets
 	if !slices.Equal(got.Targets, targets) || !stepsKept(models, anyList(got.raw["models"])) ||
 		!sameExcept(combo.raw, got.raw, "models", "routes", "updatedAt", "updated_at", "computed_context_length", "computedContextLength", "hiddenMembers") ||
@@ -995,6 +1006,7 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	if !found {
 		return res, &ReadBackError{res.Snapshot, "model " + model, nil}
 	}
+	res.ReadModels = after
 	res.After = model
 	return res, nil
 }
@@ -1092,3 +1104,56 @@ func (m *Manager) runningVersion(ctx context.Context, t Target) (string, error) 
 }
 
 var semverCore = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
+// ComboProof retains only field hashes for an interrupted combo write.
+// OmniRoute can add fields, so a digest of the outgoing array alone
+// cannot establish whether the planned steps survived.
+type ComboProof []map[string]string
+
+func fieldHash(v any) string {
+	b, _ := json.Marshal(v)
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func PlannedSteps(raw map[string]any, targets []string) ComboProof {
+	models := comboModels(raw["models"], targets)
+	proof := make(ComboProof, len(models))
+	for i, step := range models {
+		if fields, ok := step.(map[string]any); ok {
+			proof[i] = map[string]string{}
+			for k, v := range fields {
+				proof[i][fieldHash(k)] = fieldHash(v)
+			}
+		}
+	}
+	return proof
+}
+
+// Matches uses the same target and step checks as comboSet. Hash each
+// field separately so that stepsKept can still test a subset of fields.
+func (p ComboProof) Matches(raw map[string]any, targets []string) bool {
+	got := anyList(raw["models"])
+	if len(p) != len(got) || !slices.Equal(comboFrom(raw).Targets, targets) {
+		return false
+	}
+	sent, read := make([]any, len(p)), make([]any, len(p))
+	for i, fields := range p {
+		if fields == nil {
+			continue
+		}
+		row, ok := got[i].(map[string]any)
+		if !ok {
+			return false
+		}
+		want, have := map[string]any{}, map[string]any{}
+		for k, h := range fields {
+			want[k] = h
+			have[k] = fieldHash(nil)
+		}
+		for k, v := range row {
+			have[fieldHash(k)] = fieldHash(v)
+		}
+		sent[i], read[i] = want, have
+	}
+	return stepsKept(sent, read)
+}
