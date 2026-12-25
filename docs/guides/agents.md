@@ -1160,9 +1160,11 @@ To resolve an alias, find the profile in `dot ai models profiles list --json` th
 
 The recommendation is offline. `dot ai gateway routes` is not: it queries the management API of the gateway and needs its token. A recommendation names a gateway and a model ID to request there; it says nothing about whether that model answers now.
 
+Add `--refresh` to ask the gateways of the listed candidates after the stored answer is made. `availability_source` is then `gateway-listing`, and `availability` has one entry per gateway: `health` (`healthy`, `unhealthy` or `not-checked`), `listing` (`read`, `no-token` or `failed`), `detail` with the config key or variable to check when something was not read, and `models` with `listed` true or false for each requested model ID. `listed` is absent when the listing was not read: treat that as unknown, not as unlisted. The check never changes `recommended`, the order or the exit status, so skip an unlisted route yourself. `listed` does not mean that the model answers; `dot ai models --probe` tests that.
+
 ### Recommend a model for a task
 
-Run `dot ai models recommend --task coding --locality local --tools` to find profiles whose declared capabilities and routes meet all three requirements. The command reads the local catalog, accepted evaluation checksums for referenced runs and gateway names from the dot configuration. It writes nothing and never checks live health. Use the model ID printed beside the chosen gateway when making a request.
+Run `dot ai models recommend --task coding --locality local --tools` to find profiles whose declared capabilities and routes meet all three requirements. The command reads the local catalog, accepted evaluation checksums for referenced runs and gateway names from the dot configuration. It writes nothing and does not check live health unless you add `--refresh`. Use the model ID printed beside the chosen gateway when making a request.
 
 With the example profiles imported and a gateway named `lab` configured, try these two queries.
 
@@ -1178,3 +1180,5 @@ Repeat modality flags to require every named modality. Local use requires a rout
 Timing filters use the least favorable measured value within the age limit (90 days by default), restricted to the requested concurrency or higher. Timings never affect rank. Older judgments still count with a warning. Use `--as-of` to fix the reference day, otherwise today in UTC applies.
 
 The `dot.ai.models.recommend/v1` JSON report includes the catalog digest, usable routes, exclusions and evidence status. It lists five candidates by default (up to 20 with `--limit`), up to 20 exclusions and up to ten observations, limitations and evidence entries per item. Long reasons and limitation text are marked when cut at 500 characters. Exit status 1 means no eligible profile or a refused request.
+
+`--refresh` notes what the gateways of the listed candidates say now. For each one dot reads the anonymous health response and, with the management token from `token_env`, the nodes, combos and models that `dot ai gateway routes` reads. It sends no inference request, starts no process and writes nothing. A gateway that fails the transport or token check gets no request. All checks together take at most 30 seconds, and a gateway that fails or is slow does not stop the others. The recommendation, order and exit status stay those of the stored records. A listed model may still not answer; run `dot ai models --probe` as a separate step to test that.

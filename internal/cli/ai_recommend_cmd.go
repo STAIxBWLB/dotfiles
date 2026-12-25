@@ -1,31 +1,41 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
+
+// recommendRefreshLimit is the time that all gateway checks have together.
+var recommendRefreshLimit = 30 * time.Second
 
 func newAIRecommendCmd() *cobra.Command {
 	var f aiprofiles.Filters
 	var contextTokens, concurrency int64
 	var first, rate float64
-	var asJSON bool
+	var asJSON, refresh bool
 	cmd := &cobra.Command{
 		Use:   "recommend --task <task>",
 		Short: "Recommend a model from stored profiles for a task",
 		Long: `Filter current profiles by task, capabilities and configured routes.
 Rank by task role, fit, judgment specificity, date and profile ID.
-This reads local records only. It does not check current health.
+Without --refresh this reads local records only and does not check current health.
+With --refresh it then asks the gateways of the listed candidates for their health
+and listed models. That adds notes and never changes the recommendation or order.
+A listed model may still not answer. Use dot ai models --probe to test that.
 Exit 1 if no profile qualifies or the request is refused.`,
 		Example: "dot ai models recommend --task coding --locality local --tools",
 		Args:    cobra.NoArgs,
@@ -64,6 +74,11 @@ Exit 1 if no profile qualifies or the request is refused.`,
 			if err != nil {
 				return err
 			}
+			if refresh {
+				if err := refreshAvailability(cmd, settings, &report); err != nil {
+					return err
+				}
+			}
 			if asJSON {
 				err = json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 			} else {
@@ -99,8 +114,73 @@ Exit 1 if no profile qualifies or the request is refused.`,
 	flags.IntVar(&f.MaxAge, "max-age", 90, "maximum age in days for measurements used by filters")
 	flags.StringVar(&f.AsOf, "as-of", "", "reference date YYYY-MM-DD (default today in UTC)")
 	flags.IntVar(&f.Limit, "limit", 5, "maximum candidates to list (1-20)")
+	flags.BoolVar(&refresh, "refresh", false, "ask the gateways of the listed candidates for health and listed models")
 	flags.BoolVar(&asJSON, "json", false, "emit a dot.ai.models.recommend/v1 JSON report")
 	return cmd
+}
+
+// refreshAvailability asks each gateway in the routes of the listed candidates
+// and notes the answers in r. It changes nothing else in r.
+func refreshAvailability(cmd *cobra.Command, settings config.GatewaysConfig, r *aiprofiles.Recommendation) error {
+	requested := map[string][]string{}
+	for _, c := range r.Candidates {
+		for _, route := range c.Routes {
+			requested[route.Gateway] = append(requested[route.Gateway], route.Model)
+		}
+	}
+	names := slices.Sorted(maps.Keys(requested))
+	r.AvailabilitySource, r.Availability = "gateway-listing", []aiprofiles.GatewayAvailability{}
+	m := aigateway.New(homeFromCmd(cmd), runtime.GOOS, homeOverrideFrom(cmd) != "")
+	end := time.Now().Add(recommendRefreshLimit)
+	for i, name := range names {
+		// Share the time left, so that a slow gateway leaves some to the others.
+		ctx, cancel := context.WithTimeout(cmd.Context(), time.Until(end)/time.Duration(len(names)-i))
+		got := m.CheckAvailability(ctx, aigateway.Target{Name: name, Entry: settings.Entries[name]})
+		cancel()
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+		g := aiprofiles.GatewayAvailability{
+			Gateway: name, CheckedAt: time.Now().UTC().Format(time.RFC3339),
+			Health: got.Health, Listing: got.Listing, Detail: got.Detail,
+		}
+		slices.Sort(requested[name])
+		for _, model := range slices.Compact(requested[name]) {
+			answer := aiprofiles.ModelAvailability{Model: model}
+			if got.Listing == aigateway.ListingRead {
+				listed := got.Listed[model]
+				answer.Listed = &listed
+			}
+			g.Models = append(g.Models, answer)
+		}
+		r.Availability = append(r.Availability, g)
+	}
+	return nil
+}
+
+func availabilityText(list []aiprofiles.GatewayAvailability) string {
+	var b strings.Builder
+	b.WriteString("Gateway checks (notes only, the recommendation comes from stored records):\n")
+	if len(list) == 0 {
+		b.WriteString("  no candidate route to check\n")
+	}
+	for _, g := range list {
+		fmt.Fprintf(&b, "  gateway %s: health %s, listing %s, checked %s\n", evalCell(g.Gateway), g.Health, g.Listing, g.CheckedAt)
+		if g.Detail != "" {
+			fmt.Fprintf(&b, "    %s\n", evalCell(g.Detail))
+		}
+		for _, model := range g.Models {
+			state := "listing unknown"
+			if model.Listed != nil && *model.Listed {
+				state = "listed"
+			} else if model.Listed != nil {
+				state = "not listed"
+			}
+			fmt.Fprintf(&b, "    model %s: %s\n", evalCell(model.Model), state)
+		}
+	}
+	b.WriteString("  Listed does not mean that the model answers. Run dot ai models --probe to test that.\n")
+	return b.String()
 }
 
 func printRecommendation(w io.Writer, r aiprofiles.Recommendation) error {
@@ -113,7 +193,13 @@ func printRecommendation(w io.Writer, r aiprofiles.Recommendation) error {
 	if r.CandidatesTotal+r.ExcludedTotal+r.SupersededLeftOut == 0 {
 		b.WriteString("Empty catalog. Run dot ai models profiles import FILE.\n")
 	}
-	fmt.Fprintf(&b, "Current health was not checked. As of %s, maximum age %d days.\nRequest: %s\nCatalog: %s\n", r.AsOf, r.MaxAge, request, r.CatalogSHA256)
+	if r.Availability == nil {
+		b.WriteString("Current health was not checked. ")
+	}
+	fmt.Fprintf(&b, "As of %s, maximum age %d days.\nRequest: %s\nCatalog: %s\n", r.AsOf, r.MaxAge, request, r.CatalogSHA256)
+	if r.Availability != nil {
+		b.WriteString(availabilityText(r.Availability))
+	}
 	reasons := func(list []aiprofiles.Reason) {
 		for _, reason := range list {
 			fmt.Fprintf(&b, "  %s", reason.Code)

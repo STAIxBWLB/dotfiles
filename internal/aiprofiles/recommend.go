@@ -31,20 +31,40 @@ type Filters struct {
 }
 
 type Recommendation struct {
-	Schema             string      `json:"schema"`
-	AsOf               string      `json:"as_of"`
-	MaxAge             int         `json:"max_age_days"`
-	Request            Filters     `json:"request"`
-	CatalogSHA256      string      `json:"catalog_sha256"`
-	AvailabilitySource string      `json:"availability_source"`
-	Recommended        string      `json:"recommended,omitempty"`
-	FallbackOrder      []string    `json:"fallback_order"`
-	Alternatives       []string    `json:"alternatives"`
-	Candidates         []Candidate `json:"candidates"`
-	CandidatesTotal    int         `json:"candidates_total"`
-	Excluded           []Exclusion `json:"excluded"`
-	ExcludedTotal      int         `json:"excluded_total"`
-	SupersededLeftOut  int         `json:"superseded_left_out"`
+	Schema             string  `json:"schema"`
+	AsOf               string  `json:"as_of"`
+	MaxAge             int     `json:"max_age_days"`
+	Request            Filters `json:"request"`
+	CatalogSHA256      string  `json:"catalog_sha256"`
+	AvailabilitySource string  `json:"availability_source"`
+	// Availability is nil unless the caller asked the gateways. It never
+	// changes the answer.
+	Availability      []GatewayAvailability `json:"availability,omitzero"`
+	Recommended       string                `json:"recommended,omitempty"`
+	FallbackOrder     []string              `json:"fallback_order"`
+	Alternatives      []string              `json:"alternatives"`
+	Candidates        []Candidate           `json:"candidates"`
+	CandidatesTotal   int                   `json:"candidates_total"`
+	Excluded          []Exclusion           `json:"excluded"`
+	ExcludedTotal     int                   `json:"excluded_total"`
+	SupersededLeftOut int                   `json:"superseded_left_out"`
+}
+
+// GatewayAvailability is what one gateway answered at CheckedAt.
+type GatewayAvailability struct {
+	Gateway   string              `json:"gateway"`
+	CheckedAt string              `json:"checked_at"`
+	Health    string              `json:"health"`
+	Listing   string              `json:"listing"`
+	Detail    string              `json:"detail,omitempty"`
+	Models    []ModelAvailability `json:"models"`
+}
+
+// ModelAvailability says whether the gateway lists a model ID, or nothing when
+// the listing was not read. A listed model may still not answer.
+type ModelAvailability struct {
+	Model  string `json:"model"`
+	Listed *bool  `json:"listed,omitempty"`
 }
 
 type Reason struct {
