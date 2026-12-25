@@ -1507,18 +1507,62 @@ func TestProviderRemoveSiblingStatus(t *testing.T) {
 }
 
 func TestProviderRemovePrivateStep(t *testing.T) {
-	f, _ := providerFixture(t, removeRows)
-	model := "https://" + "fake-user" + "@" + "example.invalid/model?fake-query"
-	steps := strings.Replace(removeCombos, "anthropic/m", model, 1)
-	put(t, filepath.Join(f.dir, "combos.json"), steps, 0600)
-	put(t, filepath.Join(f.dir, "combos-next.json"), strings.Replace(steps, "fake-query", "changed", 1), 0600)
-	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
-	if err == nil || !strings.Contains(err.Error(), "Rerun") || strings.Contains(f.requests(t), "DELETE") {
-		t.Fatal("a query change must stop the delete")
+	target := "https://" + "fake-user" + "@" + "example.invalid/private-path?fake-query"
+	for _, tc := range []struct{ name, fields string }{
+		{"bare", `"model":"` + target + `"`},
+		{"prefixed", `"model":"openai/` + target + `"`},
+		{"pattern", `"kind":"provider-wildcard","providerId":"openai","modelPattern":"openai/` + target + `"`},
+		{"split", `"kind":"provider-wildcard","providerId":"https:","modelPattern":"` + strings.TrimPrefix(target, "https:/") + `"`},
+	} {
+		for _, endpoint := range []string{"chat", "embeddings"} {
+			t.Run(tc.name+"/"+endpoint, func(t *testing.T) {
+				step := `{"id":"mixed",` + tc.fields + `,"allowedConnectionIds":["a","b"]}`
+				body := `"models":[` + step + `]`
+				if endpoint != "chat" {
+					body = `"models":[],"routes":{"embeddings":{` + body + `}}`
+				}
+				steps := `[{"id":"x","name":"coding",` + body + `}]`
+				for _, drift := range []bool{true, false} {
+					f, _ := providerFixture(t, removeRows)
+					put(t, filepath.Join(f.dir, "combos.json"), steps, 0600)
+					if drift {
+						put(t, filepath.Join(f.dir, "combos-next.json"), strings.Replace(steps, "fake-query", "changed", 1), 0600)
+					} else {
+						put(t, filepath.Join(f.dir, "combos-after.json"), steps, 0600)
+					}
+					res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+					if drift {
+						if err == nil || !strings.Contains(err.Error(), "Rerun") || strings.Contains(f.requests(t), "DELETE") {
+							t.Fatal("query change must stop DELETE")
+						}
+					} else if (endpoint == "chat") != (err != nil) || err != nil && !strings.Contains(err.Error(), "did not finish cleanup") {
+						t.Fatal("unexpected read-back verdict")
+					}
+					snap := load(t, res.Snapshot)
+					output := strings.Join(res.Plan, " ") + strings.Join(res.Notes, " ") + fmt.Sprint(err)
+					for _, bad := range []string{"fake-user", "example.invalid", "private-path", "fake-query", "https:"} {
+						if strings.Contains(snap+output, bad) {
+							t.Error("exposed part of URL")
+						}
+					}
+					if !strings.Contains(snap, "(omitted: URL)") || strings.Contains(tc.fields, "modelPattern") && !strings.Contains(output, "(omitted: URL)") {
+						t.Error("missing omission marker")
+					}
+				}
+			})
+		}
 	}
-	snap := load(t, res.Snapshot)
-	if strings.Contains(snap, "fake-user") || strings.Contains(snap, "fake-query") || !strings.Contains(snap, "https://example.invalid/model") {
-		t.Error("expected only the sanitized step URL in the snapshot")
+}
+
+func TestProviderRemoveEmptiedList(t *testing.T) {
+	f, _ := providerFixture(t, removeRows)
+	put(t, filepath.Join(f.dir, "combos.json"), removeCombos, 0600)
+	put(t, filepath.Join(f.dir, "combos-after.json"), strings.Replace(removeCombos, `["a","b"]`, `[]`, 1), 0600)
+	res, err := f.m.ProviderRemove(t.Context(), f.t, "credits", false, nil)
+	if err != nil || !slices.ContainsFunc(res.Notes, func(note string) bool {
+		return strings.Contains(note, "chat step 1:") && strings.Contains(note, "unrestricted") && !strings.Contains(note, "without a connection")
+	}) {
+		t.Fatal("empty read-back list must be unrestricted")
 	}
 }
 

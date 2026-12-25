@@ -537,10 +537,30 @@ type removalStep struct {
 	raw          map[string]any
 }
 
+// display returns a copy for snapshots and diagnostics only. A provider
+// prefix can hide a URL from url.Parse, and wildcard normalization can
+// split the scheme from the rest of the URL at the first slash.
+func (s removalStep) display() removalStep {
+	const omitted = "(omitted: URL)"
+	if strings.Contains(s.Model, "://") {
+		s.Model = omitted
+	}
+	if strings.Contains(s.Provider+"/"+s.ModelPattern, "://") {
+		s.Provider = ""
+		s.ModelPattern = omitted
+	}
+	return s
+}
+
 func (s removalStep) label() string {
+	s = s.display()
 	label := fmt.Sprintf("combo %s %s step %d", redact(s.Combo), redact(s.Endpoint), s.Index)
 	if s.ModelPattern != "" {
-		label += fmt.Sprintf(" (%s %s/%s)", redact(s.Kind), redact(s.Provider), redact(s.ModelPattern))
+		pattern := s.ModelPattern
+		if s.Provider != "" {
+			pattern = s.Provider + "/" + pattern
+		}
+		label += fmt.Sprintf(" (%s %s)", redact(s.Kind), pattern)
 	}
 	return label
 }
@@ -594,9 +614,12 @@ func (s removalStep) facts(deleted string, inventory map[string]string) string {
 	if s.Pin == deleted {
 		return "The step pins the deleted ID and is without a connection."
 	}
-	if len(others) == 0 {
+	if len(s.Allowed) == 0 && s.Pin == "" {
+		return "The step is unrestricted."
+	}
+	if len(others) == 0 && slices.Contains(s.Allowed, deleted) {
 		facts = append(facts, "The step is without a connection")
-	} else {
+	} else if len(others) > 0 {
 		facts = append(facts, "Other IDs: "+strings.Join(others, ", "))
 	}
 	if s.Pin != "" {
@@ -617,6 +640,7 @@ func (s removalStep) retained(deleted string, inventory map[string]string) strin
 func removalMetadata(steps []removalStep) []map[string]any {
 	out := make([]map[string]any, 0, len(steps))
 	for _, step := range steps {
+		step = step.display()
 		row := map[string]any{"combo_id": step.ComboID, "combo": step.Combo, "endpoint": step.Endpoint, "step": step.Index}
 		for key, value := range map[string]string{"kind": step.Kind, "modelPattern": step.ModelPattern, "model": step.Model, "provider": step.Provider, "connectionId": step.Pin} {
 			if value != "" {
@@ -686,10 +710,6 @@ func (m *Manager) removalSteps(ctx context.Context, t Target, id string, planned
 						Kind: str(row, "kind"), Model: str(row, "model"),
 						Provider: str(row, "providerId", "provider"), ModelPattern: str(row, "modelPattern"),
 						Pin: pin, Allowed: allowed, raw: row,
-					}
-					// A wildcard URL can be split at its first slash.
-					if strings.HasSuffix(step.Provider, ":") && strings.HasPrefix(step.ModelPattern, "/") {
-						step.ModelPattern = ""
 					}
 					out = append(out, step)
 				}
