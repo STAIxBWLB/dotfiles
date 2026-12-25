@@ -9,6 +9,7 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
 
 // Serving is the operator's declared view of what runs where. It is
@@ -105,6 +106,9 @@ func (s *Serving) validateServing() error {
 		if !aiprofiles.ValidID(h.Host) || isAddress(h.Host) {
 			return errors.New("invalid serving host. Use a label, not an address")
 		}
+		if err := aiprofiles.CheckText("serving host", h.Host); err != nil {
+			return err
+		}
 		if hosts[h.Host] {
 			return errors.New("duplicate serving host. Name each host once")
 		}
@@ -114,6 +118,9 @@ func (s *Serving) validateServing() error {
 			d := &h.Devices[j]
 			if !aiprofiles.ValidID(d.Device) {
 				return errors.New("invalid serving device. Use a label")
+			}
+			if err := aiprofiles.CheckText("serving device", d.Device); err != nil {
+				return err
 			}
 			if devices[d.Device] {
 				return errors.New("duplicate serving device. Name each device on a host once")
@@ -136,6 +143,9 @@ func (s *Serving) validateServing() error {
 		if !aiprofiles.ValidID(svc.Service) {
 			return errors.New("invalid serving service. Use a label")
 		}
+		if err := aiprofiles.CheckText("serving service", svc.Service); err != nil {
+			return err
+		}
 		if services[svc.Service] {
 			return errors.New("duplicate serving service. Name each service once")
 		}
@@ -144,8 +154,11 @@ func (s *Serving) validateServing() error {
 			return errors.New("unknown serving host. Declare the host before its services")
 		}
 		for _, r := range svc.Routes {
-			if !aiprofiles.ValidID(r.Gateway) || !safeName(r.Model) {
+			if !config.ValidGatewayName(r.Gateway) || !safeName(r.Gateway) || !safeName(r.Model) {
 				return errors.New("invalid serving route. Use gateway and model names")
+			}
+			if err := aiprofiles.CheckText("serving route", r.Gateway); err != nil {
+				return err
 			}
 		}
 		for _, st := range []servingState{svc.Before, svc.After} {
@@ -301,6 +314,9 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 	}
 	// memory: side-by-side sums each service at the larger of
 	// before and after; exclusive checks each state separately.
+	// A device omitted from a supplied allocation list counts as
+	// unused; a running state with no allocation list at all is
+	// unknown, since the check cannot tell whether it allocates.
 	mem := find("memory")
 	for _, host := range facts.Hosts {
 		for _, d := range host.Devices {
@@ -310,23 +326,50 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 			}
 			for _, side := range states {
 				var total int64
-				overflow, missing, missingCapacity := false, false, false
-				seen := map[string]bool{}
+				overflow, missing := false, false
 				for _, svc := range facts.Services {
 					if svc.Host != host.Host {
 						continue
 					}
+					if side == "both" {
+						// Completeness is checked on each
+						// running state before the maxima
+						// hide an omitted allocation.
+						for _, st := range []servingState{svc.Before, svc.After} {
+							if st.State == "running" && len(st.Memory) == 0 {
+								missing = true
+							}
+						}
+						state := largerState(svc)
+						if state.State != "running" {
+							continue
+						}
+						for _, m := range state.Memory {
+							if m.Device != d.Device {
+								continue
+							}
+							if total > math.MaxInt64-*m.Bytes {
+								overflow = true
+								break
+							}
+							total += *m.Bytes
+						}
+						if overflow {
+							break
+						}
+						continue
+					}
 					state := svc.Before
-					switch side {
-					case "after":
+					if side == "after" {
 						state = svc.After
-					case "both":
-						state = largerState(svc)
 					}
 					if state.State != "running" {
 						continue
 					}
-					seen[svc.Service] = true
+					if len(state.Memory) == 0 {
+						missing = true
+						continue
+					}
 					for _, m := range state.Memory {
 						if m.Device != d.Device {
 							continue
@@ -341,29 +384,6 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 						break
 					}
 				}
-				if !overflow {
-					for _, svc := range facts.Services {
-						if svc.Host != host.Host || !seen[svc.Service] {
-							continue
-						}
-						state := svc.Before
-						switch side {
-						case "after":
-							state = svc.After
-						case "both":
-							state = largerState(svc)
-						}
-						if state.State != "running" {
-							continue
-						}
-						if !slices.ContainsFunc(state.Memory, func(m servingMemoryUse) bool { return m.Device == d.Device }) {
-							missing = true
-						}
-					}
-					if d.MemoryBytes == nil {
-						missingCapacity = true
-					}
-				}
 				if overflow {
 					mem.Status = "blocked"
 					mem.Reason = "memory sum overflows"
@@ -376,12 +396,10 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 					}
 					continue
 				}
-				if missing || missingCapacity {
-					if mem.Status != "blocked" {
-						mem.Status = "unknown"
-						if mem.Reason == "" {
-							mem.Reason = "a running service declares no memory for a device, or a device declares no capacity"
-						}
+				if missing && mem.Status != "blocked" {
+					mem.Status = "unknown"
+					if mem.Reason == "" {
+						mem.Reason = "a running service declares no memory allocations"
 					}
 				}
 			}
@@ -417,54 +435,49 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 	port := find("port")
 	// Side-by-side runs old and new together, so every running
 	// state of a service can clash with every running state of
-	// another. Exclusive runs one phase at a time, so only the
-	// after phase matters.
-	runningStates := func(svc servingService) []servingState {
-		if facts.Transition == "side-by-side" {
-			var out []servingState
-			for _, st := range []servingState{svc.Before, svc.After} {
-				if st.State == "running" {
-					out = append(out, st)
-				}
-			}
-			return out
+	// another. Exclusive runs one phase at a time, so the before
+	// and after groups are checked independently.
+	running := func(svc servingService, phase int) (servingState, bool) {
+		st := svc.Before
+		if phase == 1 {
+			st = svc.After
 		}
-		if svc.After.State == "running" {
-			return []servingState{svc.After}
-		}
-		return nil
+		return st, st.State == "running"
 	}
 	for _, svc := range facts.Services {
-		for _, st := range runningStates(svc) {
-			if st.Port == nil {
+		for phase := 0; phase < 2; phase++ {
+			st, ok := running(svc, phase)
+			if !ok || st.Port != nil {
+				continue
+			}
+			if port.Status != "blocked" {
 				port.Status = "unknown"
-				port.Reason = "a running service declares no port"
+				port.Reason = "a running service declares no port. Set port for each running service"
 			}
 		}
 	}
-	for i := 0; i < len(facts.Services); i++ {
-		for j := i + 1; j < len(facts.Services); j++ {
-			a, b := facts.Services[i], facts.Services[j]
-			if a.Host != b.Host {
-				continue
-			}
-			clash := false
-			for _, ast := range runningStates(a) {
-				for _, bst := range runningStates(b) {
-					if ast.Port != nil && bst.Port != nil && *ast.Port == *bst.Port {
-						clash = true
-					}
+	for _, pair := range [][2]int{{0, 1}, {0, 0}, {1, 1}} {
+		// Side-by-side clashes across phases; exclusive only
+		// within a phase.
+		if facts.Transition == "exclusive" && pair[0] != pair[1] {
+			continue
+		}
+		for i := 0; i < len(facts.Services); i++ {
+			for j := i + 1; j < len(facts.Services); j++ {
+				a, b := facts.Services[i], facts.Services[j]
+				if a.Host != b.Host {
+					continue
 				}
-			}
-			if clash {
-				port.Status = "blocked"
-				for _, svc := range []string{a.Service, b.Service} {
-					if !slices.Contains(port.Services, svc) {
-						port.Services = append(port.Services, svc)
-					}
-				}
-				if port.Reason == "" {
+				ast, aok := running(a, pair[0])
+				bst, bok := running(b, pair[1])
+				if aok && bok && ast.Port != nil && bst.Port != nil && *ast.Port == *bst.Port {
+					port.Status = "blocked"
 					port.Reason = "two services that run at the same time on one host declare the same port. Give each service its own port"
+					for _, svc := range []string{a.Service, b.Service} {
+						if !slices.Contains(port.Services, svc) {
+							port.Services = append(port.Services, svc)
+						}
+					}
 				}
 			}
 		}
@@ -531,39 +544,41 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 					wants = append(wants, v)
 				}
 			}
+			// A variant with no revision, quantization or
+			// context_tokens declares nothing comparable.
+			wants = slices.DeleteFunc(wants, func(w *aiprofiles.Variant) bool {
+				return w.Revision == "" && w.Quantization == "" && w.ContextTokens == nil
+			})
 			if len(wants) == 0 {
-				variant.Status = "unknown"
-				if variant.Reason == "" {
+				if variant.Status != "blocked" {
+					variant.Status = "unknown"
 					variant.Reason = "no selected profile declares a variant for the route"
 				}
 				continue
 			}
 			// A service matches a profile when every value that
 			// profile declares agrees with the service's supplied
-			// value and none is missing. The check blocks when
-			// the service matches no declaring profile, and is
-			// unknown when it matches none only because a value
-			// is missing.
-			matches := func(w *aiprofiles.Variant) (bool, bool) {
+			// value and none is missing.
+			matches := func(st servingState, w *aiprofiles.Variant) (bool, bool) {
 				missing := false
 				if w.Revision != "" {
-					if svc.After.Revision == "" {
+					if st.Revision == "" {
 						missing = true
-					} else if svc.After.Revision != w.Revision {
+					} else if st.Revision != w.Revision {
 						return false, false
 					}
 				}
 				if w.Quantization != "" {
-					if svc.After.Quantization == "" {
+					if st.Quantization == "" {
 						missing = true
-					} else if svc.After.Quantization != w.Quantization {
+					} else if st.Quantization != w.Quantization {
 						return false, false
 					}
 				}
 				if w.ContextTokens != nil {
-					if svc.After.ContextTokens == nil {
+					if st.ContextTokens == nil {
 						missing = true
-					} else if *svc.After.ContextTokens != *w.ContextTokens {
+					} else if *st.ContextTokens != *w.ContextTokens {
 						return false, false
 					}
 				}
@@ -571,7 +586,7 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 			}
 			matched, missingOnly := false, false
 			for _, w := range wants {
-				if ok, missing := matches(w); ok {
+				if ok, missing := matches(svc.After, w); ok {
 					matched = true
 				} else if missing {
 					missingOnly = true
@@ -581,18 +596,47 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 			case matched:
 			case missingOnly && variant.Status != "blocked":
 				variant.Status = "unknown"
-				if variant.Reason == "" {
-					variant.Reason = "a running service omits revision, quantization or context_tokens needed for the profile of the route"
-				}
+				variant.Reason = "a running service omits revision, quantization or context_tokens needed for the profile of the route"
 			default:
 				variant.Status = "blocked"
 				if !slices.Contains(variant.Services, svc.Service) {
 					variant.Services = append(variant.Services, svc.Service)
 				}
-				if variant.Reason == "" {
-					variant.Reason = "after values do not match the profile of the route. Set revision, quantization and context_tokens to the profile variant"
+				variant.Reason = "after values do not match the profile of the route. Set revision, quantization and context_tokens to the profile variant"
+			}
+		}
+	}
+	// Every selected profile of a route needs a service that
+	// runs after the change and matches its variant.
+	for _, r := range selected {
+		want := r.variant
+		if want == nil {
+			if profile := profileByID[r.profile]; profile != nil {
+				want = profile.Variant
+			}
+		}
+		if want == nil {
+			continue
+		}
+		if want.Revision == "" && want.Quantization == "" && want.ContextTokens == nil {
+			continue
+		}
+		covered := false
+		for _, svc := range facts.Services {
+			if svc.After.State != "running" {
+				continue
+			}
+			for _, sr := range svc.Routes {
+				if sr.Gateway == r.gateway && sr.Model == r.model {
+					if ok, _ := matchesVariant(svc.After, want); ok {
+						covered = true
+					}
 				}
 			}
+		}
+		if !covered && variant.Status != "blocked" {
+			variant.Status = "unknown"
+			variant.Reason = "no running service matches the variant of a selected profile"
 		}
 	}
 	// occupant: a service without a selected route changes.
@@ -627,13 +671,23 @@ func CheckServing(facts Serving, bindings []binding, decision aidecisions.Decisi
 			if len(b.routes) == 0 {
 				continue
 			}
-			if serviceRunningBefore(facts, b.Gateway, b.routes[0]) && serviceRunningAfter(facts, b.Gateway, b.routes[0]) {
-				continue
-			}
+			// One service must run before and after, answering
+			// the first route or a later one: two replicas
+			// covering different phases leave a gap.
 			staysUp := false
-			for _, later := range b.routes[1:] {
-				if serviceRunningBefore(facts, b.Gateway, later) && serviceRunningAfter(facts, b.Gateway, later) {
-					staysUp = true
+			for _, svc := range facts.Services {
+				if svc.Before.State != "running" || svc.After.State != "running" {
+					continue
+				}
+				for _, r := range svc.Routes {
+					if r.Gateway != b.Gateway {
+						continue
+					}
+					for _, route := range b.routes {
+						if r.Model == route {
+							staysUp = true
+						}
+					}
 				}
 			}
 			if !staysUp {
@@ -682,30 +736,32 @@ func largerState(svc servingService) servingState {
 	return out
 }
 
-func serviceRunningAfter(facts Serving, gateway, model string) bool {
-	return serviceRunning(facts, gateway, model, true)
-}
-
-func serviceRunningBefore(facts Serving, gateway, model string) bool {
-	return serviceRunning(facts, gateway, model, false)
-}
-
-func serviceRunning(facts Serving, gateway, model string, after bool) bool {
-	for _, svc := range facts.Services {
-		state := svc.Before
-		if after {
-			state = svc.After
-		}
-		if state.State != "running" {
-			continue
-		}
-		for _, r := range svc.Routes {
-			if r.Gateway == gateway && r.Model == model {
-				return true
-			}
+// matchesVariant reports whether st agrees with every value w
+// declares, and whether any declared value is missing on st.
+func matchesVariant(st servingState, w *aiprofiles.Variant) (bool, bool) {
+	missing := false
+	if w.Revision != "" {
+		if st.Revision == "" {
+			missing = true
+		} else if st.Revision != w.Revision {
+			return false, false
 		}
 	}
-	return false
+	if w.Quantization != "" {
+		if st.Quantization == "" {
+			missing = true
+		} else if st.Quantization != w.Quantization {
+			return false, false
+		}
+	}
+	if w.ContextTokens != nil {
+		if st.ContextTokens == nil {
+			missing = true
+		} else if *st.ContextTokens != *w.ContextTokens {
+			return false, false
+		}
+	}
+	return !missing, missing
 }
 
 func servingStateDiff(a, b servingState) []string {

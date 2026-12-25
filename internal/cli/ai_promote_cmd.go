@@ -105,6 +105,10 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		if len(plan.ServingChecksNotDone) > 0 {
 			fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
 		}
+	} else if plan.Serving == "unread" {
+		if len(plan.ServingChecksNotDone) > 0 {
+			fmt.Fprintf(&text, "Serving checks not done (%s). The deployment file was not read.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+		}
 	} else if plan.ServingReport != nil {
 		fmt.Fprintf(&text, "Serving transition %s (declared, not verified)\n", evalCell(plan.ServingReport.Transition))
 		for _, check := range plan.ServingReport.Checks {

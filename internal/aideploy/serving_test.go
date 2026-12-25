@@ -158,8 +158,10 @@ func TestCheckServingPort(t *testing.T) {
 	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "port"); c.Status != "blocked" {
 		t.Fatalf("port clash: %+v", c)
 	}
-	// Exclusive: svc-b stops first, so its before port does not clash.
+	// Exclusive: svc-b stops, so its port does not clash
+	// with svc-a's after state; its before port differs.
 	f.Transition = "exclusive"
+	f.Services[1].Before = servingState{State: "running", Port: ptr(8001)}
 	f.Services[1].After = servingState{State: "stopped"}
 	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "port"); c.Status != "ok" {
 		t.Fatalf("exclusive port: %+v", c)
@@ -379,5 +381,107 @@ func TestValidateServingRejectsBadShapes(t *testing.T) {
 	clean := servingBase()
 	if err := clean.validateServing(); err != nil {
 		t.Fatalf("clean shape rejected: %v", err)
+	}
+}
+
+func TestCheckServingInterruptionNeedsSameService(t *testing.T) {
+	// Exclusive: the old replica answers the primary before, a
+	// different replica answers it after. No one service spans
+	// the change, so the primary is interrupted.
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services[0].After = servingState{State: "absent"}
+	f.Services = append(f.Services, servingService{
+		Service: "svc-new", Host: "host-a",
+		Routes: []servingRoute{{Gateway: "east", Model: "east/model"}},
+		Before: servingState{State: "absent"},
+		After:  servingState{State: "running", Revision: "r1", Quantization: "q4", ContextTokens: ptr(8192), Port: ptr(8000)},
+	})
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "interruption"); c.Status != "blocked" {
+		t.Fatalf("different replicas: %+v", c)
+	}
+}
+
+func TestCheckServingMemoryOneStateOmittedSideBySide(t *testing.T) {
+	f := servingBase()
+	f.Services[0].Before.Memory = nil
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory"); c.Status != "unknown" {
+		t.Fatalf("one state omitted: %+v", c)
+	}
+}
+
+func TestCheckServingUnusedDeviceDoesNotBlock(t *testing.T) {
+	f := servingBase()
+	f.Hosts[0].Devices = append(f.Hosts[0].Devices, servingDevice{
+		Device: "gpu1", MemoryBytes: ptr(100), Allowed: boolPtr(false),
+	})
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "device"); c.Status != "ok" {
+		t.Fatalf("unused disabled device: %+v", c)
+	}
+}
+
+func TestCheckServingPortExclusiveBeforePhase(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services = append(f.Services, servingService{
+		Service: "svc-b", Host: "host-a",
+		Routes: []servingRoute{{Gateway: "east", Model: "east/model-fallback"}},
+		Before: servingState{State: "running", Port: ptr(8000)},
+		After:  servingState{State: "stopped"},
+	})
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "port"); c.Status != "blocked" {
+		t.Fatalf("before-phase clash: %+v", c)
+	}
+}
+
+func TestCheckServingVariantCoveragePerRoute(t *testing.T) {
+	// Two selected profiles share one route; the single service
+	// matches only the primary's variant.
+	d := servingDecision()
+	d.Choices[0].Fallbacks[0].Variant = &aiprofiles.Variant{Revision: "r2", Quantization: "q4", ContextTokens: ptr(8192)}
+	d.Choices[0].Fallbacks[0].Routes = []aidecisions.Route{{Gateway: "east", Model: "east/model"}}
+	if c := checkByName(t, CheckServing(servingBase(), servingBindings(), d, servingProfiles()), "variant"); c.Status == "ok" {
+		t.Fatalf("second profile's variant ignored: %+v", c)
+	}
+}
+
+func TestValidateServingLabelCredentialsAndGatewayCase(t *testing.T) {
+	f := servingBase()
+	f.Services[0].Service = "sk-abcdefghijklmnopqrstuvwx"
+	if err := f.validateServing(); err == nil {
+		t.Fatal("credential in service label accepted")
+	}
+	f = servingBase()
+	f.Hosts[0].Host = "https://user:secret@example.invalid"
+	f.Services[0].Host = "https://user:secret@example.invalid"
+	if err := f.validateServing(); err == nil {
+		t.Fatal("credential in host label accepted")
+	}
+	f = servingBase()
+	f.Services[0].Routes[0].Gateway = "Lab"
+	f.Services[0].Routes[0].Model = "Lab/model"
+	if err := f.validateServing(); err != nil {
+		t.Fatalf("uppercase gateway name rejected: %v", err)
+	}
+}
+
+func TestCheckServingVariantEmptyWantsKeepsBlocked(t *testing.T) {
+	// First service omits variant fields (unknown candidate);
+	// second contradicts a declared variant. Result must be
+	// blocked regardless of service order.
+	mk := func() Serving {
+		f := servingBase()
+		f.Services = append(f.Services, servingService{
+			Service: "svc-b", Host: "host-a",
+			Routes: []servingRoute{{Gateway: "east", Model: "east/model"}},
+			Before: servingState{State: "running", Port: ptr(8001)},
+			After:  servingState{State: "running", Revision: "r9", Port: ptr(8001)},
+		})
+		return f
+	}
+	for _, f := range []Serving{mk(), func() Serving { f := mk(); f.Services[0], f.Services[1] = f.Services[1], f.Services[0]; return f }()} {
+		if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "variant"); c.Status != "blocked" {
+			t.Fatalf("order-dependent variant: %+v", c)
+		}
 	}
 }
