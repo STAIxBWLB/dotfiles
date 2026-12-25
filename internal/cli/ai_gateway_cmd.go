@@ -40,6 +40,7 @@ func newAIGatewayCmd() *cobra.Command {
 	addAIGatewayProviderCmds(group)
 	addAIGatewayReplacementCmds(group)
 	addAIGatewayUseCmds(group)
+	group.AddCommand(newAIPromoteCmd())
 	return group
 }
 

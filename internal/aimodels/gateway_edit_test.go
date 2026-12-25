@@ -84,6 +84,40 @@ func TestGatewayReplaceModelThroughAllAgentWriters(t *testing.T) {
 	}
 }
 
+// With the agent filter, only that agent's config is planned; other agents
+// and the location map are untouched.
+func TestGatewayReplaceModelAgentFilter(t *testing.T) {
+	home := t.TempDir()
+	loc := filepath.Join(home, ".config/dotfiles/ai-locations.yaml")
+	for file, original := range map[string]string{
+		".qwen/settings.json":                `{"model":{"name":"g/old"},"modelProviders":{"openai":[{"id":"g/old","baseUrl":"https://old.example/v1","apiKey":"fixture-secret"}]}}`,
+		".jcode/config.toml":                 "[provider]\ndefault_provider = 'g'\ndefault_model = 'g/old'\n[providers.g]\nbase_url = 'https://old.example/v1'\ndefault_model = 'g/old'\n[[providers.g.models]]\nid = 'g/old'\n",
+		".config/dotfiles/ai-locations.yaml": "locations:\n  g/old:\n    location: Lab\n",
+	} {
+		writeGatewayFixture(t, home, file, original)
+	}
+	plan, err := PlanGatewayEdits(t.Context(), Options{Home: home, LocationFile: loc},
+		func(string) string { return "" }, GatewayEditRequest{
+			Action: "replace-model", Old: "g/old", New: "g/new", GatewayURL: gatewayModelFixtureURL, Agent: "jcode",
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := plan.EditedFiles()
+	if len(files) != 1 || files[0].File != filepath.Join(home, ".jcode/config.toml") {
+		t.Fatalf("edited files = %+v, want only the jcode config", files)
+	}
+	if !slices.ContainsFunc(plan.Fields, func(f GatewayField) bool { return f.File == files[0].File }) {
+		t.Fatalf("no fields for the planned file: %+v", plan.Fields)
+	}
+	if len(plan.Skipped) != 0 {
+		t.Fatalf("filtered-out agents produced skips: %+v", plan.Skipped)
+	}
+	if loc := readGatewayFixture(t, loc); !strings.Contains(loc, "g/old") {
+		t.Fatalf("location map changed during planning: %s", loc)
+	}
+}
+
 func TestGatewayReplaceModelSkipsRoutesOnOtherEndpoints(t *testing.T) {
 	home := t.TempDir()
 	fixtures := map[string]string{

@@ -1,0 +1,388 @@
+package aideploy
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
+	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
+	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
+)
+
+// PlanOptions carries the inputs a promotion plan is built from. Only
+// dry-run planning exists in part 3a: nothing here applies a change.
+type PlanOptions struct {
+	Decision   string
+	Deployment string
+	// Models supplies aimodels.Options for the client planners.
+	Models aimodels.Options
+	// Getenv reads environment variables, for agent home overrides.
+	Getenv func(string) string
+}
+
+type PromotionOperation struct {
+	Kind    string   `json:"kind"`
+	Gateway string   `json:"gateway"`
+	Object  string   `json:"object"`
+	Before  []string `json:"before,omitempty"`
+	After   []string `json:"after,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+	Context int      `json:"context_tokens,omitempty"`
+	Files   []string `json:"files,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+	Detail  string   `json:"detail,omitempty"`
+	digests []string
+}
+
+type PromotionBlocker struct {
+	Code    string `json:"code"`
+	Gateway string `json:"gateway,omitempty"`
+	Object  string `json:"object,omitempty"`
+	Message string `json:"message"`
+}
+
+type PromotionPlan struct {
+	Schema             string               `json:"schema"`
+	DryRun             bool                 `json:"dry_run"`
+	Decision           string               `json:"decision"`
+	DecisionChecksum   string               `json:"decision_checksum"`
+	DeploymentChecksum string               `json:"deployment_checksum"`
+	Result             string               `json:"result"`
+	Fingerprint        string               `json:"fingerprint,omitempty"`
+	Operations         []PromotionOperation `json:"operations"`
+	Blockers           []PromotionBlocker   `json:"blockers"`
+	Serving            string               `json:"serving"`
+	Unbound            []string             `json:"unbound"`
+	Unmanaged          []string             `json:"unmanaged"`
+	Reason             string               `json:"reason,omitempty"`
+}
+
+type planState struct {
+	ctx      context.Context
+	s        Store
+	opts     PlanOptions
+	decision aidecisions.Entry
+	dep      deployment
+	clients  map[string]client
+	reads    map[string]gatewayRead
+	plan     *PromotionPlan
+	// firstCheck remembers the first check of each kind per object, so a
+	// later check for the same object does not plan a second operation.
+	seen map[[2]string]bool
+}
+
+// PlanPromotion builds the read-only promotion plan for a decision and a
+// deployment file. It makes GET-only gateway reads and plans local edits
+// without writing anything.
+func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out PromotionPlan, err error) {
+	out = PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: opts.Decision, Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
+	defer func() {
+		if err != nil {
+			out.Result = "refused"
+			out.Reason = err.Error()
+		}
+	}()
+	decision, err := s.decision(opts.Decision, false)
+	if err != nil {
+		return out, err
+	}
+	out.DecisionChecksum = decision.Checksum
+	d, err := readDeployment(opts.Deployment)
+	if err != nil {
+		return out, err
+	}
+	out.DeploymentChecksum = digest(d)
+	unbound, err := d.prepare(*decision.Decision, s.Gateways, false)
+	if err != nil {
+		return out, err
+	}
+	out.Unbound = unbound
+	st := &planState{ctx: ctx, s: s, opts: opts, decision: decision, dep: d, plan: &out,
+		clients: s.clients(), reads: map[string]gatewayRead{}, seen: map[[2]string]bool{}}
+	for _, b := range d.Bindings {
+		if err := st.binding(b); err != nil {
+			return out, err
+		}
+	}
+	out.Unmanaged = d.unmanaged(decision.Decision.Choices, st.reads, st.clients, s.Gateways.Entries)
+	switch {
+	case len(out.Blockers) > 0:
+		out.Result = "blocked"
+	case len(out.Operations) > 0:
+		out.Result = "ready"
+	default:
+		out.Result = "nothing-to-do"
+	}
+	if out.Result == "ready" {
+		out.Fingerprint = st.fingerprint()
+	}
+	return out, nil
+}
+
+func (st *planState) gatewayRead(name string) gatewayRead {
+	if g, ok := st.reads[name]; ok {
+		return g
+	}
+	g := st.s.read(st.ctx, name)
+	st.reads[name] = g
+	return g
+}
+
+func (st *planState) target(name string) aigateway.Target {
+	t, err := st.s.Manager.ResolveGateway(st.s.Gateways, name)
+	if err != nil {
+		// Reachable only when a gateway read already failed; the read
+		// produced a blocker, so a zero target is safe here.
+		return aigateway.Target{}
+	}
+	return t
+}
+
+func (st *planState) blocker(code, gateway, object, message string) {
+	st.plan.Blockers = append(st.plan.Blockers, PromotionBlocker{Code: code, Gateway: gateway, Object: object, Message: message})
+}
+
+func (st *planState) binding(b binding) error {
+	g := st.gatewayRead(b.Gateway)
+	if g.code != "" {
+		// A gateway that cannot be read makes every check of its
+		// bindings unknown, hence a blocker.
+		st.blocker("not-read", b.Gateway, b.Combo, "gateway "+b.Gateway+" could not be read. Check the gateway, then rerun promote")
+		return nil
+	}
+	entry := st.s.Gateways.Entries[b.Gateway]
+	var report Report
+	report.Receipt = &Receipt{}
+	b.check(&report, g, st.clients, entry)
+	for _, c := range report.Receipt.Checks {
+		switch c.Type {
+		case "route":
+			if c.Code == "not-listed" {
+				if err := st.modelAdd(b, c.Name); err != nil {
+					return err
+				}
+			} else if c.Code != "" {
+				st.blocker(c.Code, b.Gateway, c.Name, fmt.Sprintf("route %s on gateway %s is %s. Check the gateway, then rerun promote", c.Name, b.Gateway, c.Code))
+			}
+		case "combo-targets":
+			switch c.Code {
+			case "missing-combo":
+				st.blocker("missing-combo", b.Gateway, b.Combo, "combo "+b.Combo+" does not exist on gateway "+b.Gateway+". dot has no combo creation; create it in OmniRoute, then rerun promote")
+			case "ambiguous-target":
+				st.blocker("ambiguous-target", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" has a step dot cannot read. Check the combo in gateway doctor")
+			case "missing-target", "extra-target", "other-order":
+				if err := st.comboSet(b, c); err != nil {
+					return err
+				}
+			case "not-read":
+				// The gateway read failed; already blocked above.
+			}
+		case "combo-first":
+			switch c.Code {
+			case "other-first":
+				st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. Check the combo in gateway doctor")
+			case "undetermined":
+				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+": "+firstReason(firstDetail(report, b.Combo)))
+			case "not-read":
+				// The gateway read failed; already blocked above.
+			}
+		case "client":
+			switch c.Code {
+			case "other-model":
+				if err := st.clientModel(b, c); err != nil {
+					return err
+				}
+			case "other-gateway":
+				st.blocker("other-gateway", b.Gateway, c.Name, "client "+c.Name+" is not on gateway "+b.Gateway+". Move it with dot ai gateway use")
+			case "no-fallback-order":
+				st.blocker("no-fallback-order", b.Gateway, c.Name, "client "+c.Name+" uses a fallback route with no combo, so its order cannot be checked. Bind a combo for task "+b.Task)
+			case "not-configured", "config-unreadable":
+				st.blocker(c.Code, b.Gateway, c.Name, "client "+c.Name+" cannot be planned. Check its config with dot ai models")
+			}
+		}
+	}
+	return nil
+}
+
+func firstDetail(r Report, combo string) string {
+	for _, d := range r.Details {
+		if strings.Contains(d, combo) {
+			_, reason, _ := strings.Cut(d, ": ")
+			return reason
+		}
+	}
+	return ""
+}
+
+func (st *planState) modelAdd(b binding, model string) error {
+	key := [2]string{"model-add", b.Gateway + "\x00" + model}
+	if st.seen[key] {
+		return nil
+	}
+	st.seen[key] = true
+	t := st.target(b.Gateway)
+	routes, err := st.s.Manager.Routes(st.ctx, t)
+	if err != nil {
+		st.blocker("refused", b.Gateway, model, "gateway "+b.Gateway+" could not be read for planning. Check the gateway, then rerun promote")
+		return nil
+	}
+	node, bare, ok := nodeFor(routes, model)
+	if !ok {
+		st.blocker("unknown-node", b.Gateway, model, "model "+model+" is not listed on gateway "+b.Gateway+" and no known node can add it. Check the gateway nodes, then rerun promote")
+		return nil
+	}
+	contextTokens := st.profileContext(b, model)
+	res, err := st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
+	if err != nil {
+		st.blocker("refused", b.Gateway, model, err.Error())
+		return nil
+	}
+	op := PromotionOperation{Kind: "model-add", Gateway: b.Gateway, Object: model, After: []string{model}, Context: contextTokens}
+	row, models, err := st.s.Manager.NodeState(st.ctx, t, node)
+	if err != nil {
+		st.blocker("refused", b.Gateway, model, err.Error())
+		return nil
+	}
+	op.digests = []string{digest(map[string]any{"node": row, "manual_models": models})}
+	_ = res
+	st.plan.Operations = append(st.plan.Operations, op)
+	return nil
+}
+
+func (st *planState) comboSet(b binding, c Check) error {
+	key := [2]string{"combo-set", b.Gateway + "\x00" + b.Combo}
+	if st.seen[key] {
+		return nil
+	}
+	st.seen[key] = true
+	t := st.target(b.Gateway)
+	res, err := st.s.Manager.ComboSet(st.ctx, t, b.Combo, b.routes, true)
+	if err != nil {
+		st.blocker("refused", b.Gateway, b.Combo, err.Error())
+		return nil
+	}
+	before, _ := res.Before.([]string)
+	op := PromotionOperation{Kind: "combo-set", Gateway: b.Gateway, Object: b.Combo, Before: before, After: b.routes}
+	for _, target := range before {
+		if !slices.Contains(b.routes, target) {
+			op.Removed = append(op.Removed, target)
+		}
+	}
+	raw, err := st.s.Manager.ComboRaw(st.ctx, t, b.Combo)
+	if err != nil {
+		st.blocker("refused", b.Gateway, b.Combo, err.Error())
+		return nil
+	}
+	op.digests = []string{digest(raw)}
+	st.plan.Operations = append(st.plan.Operations, op)
+	return nil
+}
+
+func (st *planState) clientModel(b binding, c Check) error {
+	key := [2]string{"client-model", c.Name}
+	if st.seen[key] {
+		return nil
+	}
+	st.seen[key] = true
+	cl := st.clients[c.Name]
+	want := b.model()
+	plan, err := aimodels.PlanGatewayEdits(st.ctx, st.opts.Models, st.getenv(), aimodels.GatewayEditRequest{
+		Action: "replace-model", Old: cl.model, New: want, Gateway: b.Gateway,
+		GatewayURL: st.s.Gateways.Entries[b.Gateway].URL, Agent: c.Name,
+	})
+	if err != nil {
+		st.blocker("refused", b.Gateway, c.Name, err.Error())
+		return nil
+	}
+	files := plan.EditedFiles()
+	if len(files) == 0 {
+		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+cl.model+" but no config file is planned. Check its config with dot ai models")
+		return nil
+	}
+	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{cl.model}, After: []string{want}}
+	for _, f := range files {
+		op.Files = append(op.Files, relativeToHome(st.opts.Models.Home, f.File))
+		op.digests = append(op.digests, digest(f.Before))
+	}
+	for _, skipped := range plan.Skipped {
+		op.Skipped = append(op.Skipped, relativeToHome(st.opts.Models.Home, skipped.File)+" "+skipped.Field)
+	}
+	st.plan.Operations = append(st.plan.Operations, op)
+	return nil
+}
+
+// relativeToHome names a config file the way a reader sees it: relative
+// to the agent home when it lives there, else the name as planned.
+func relativeToHome(home, file string) string {
+	if home != "" && strings.HasPrefix(file, home+"/") {
+		return strings.TrimPrefix(file, home+"/")
+	}
+	return file
+}
+
+func (st *planState) getenv() func(string) string {
+	if st.opts.Getenv != nil {
+		return st.opts.Getenv
+	}
+	if st.s.Getenv != nil {
+		return st.s.Getenv
+	}
+	return nil
+}
+
+// profileContext returns variant.context_tokens of the selection that
+// carries the model, when the profile declares it.
+func (st *planState) profileContext(b binding, model string) int {
+	for _, choice := range st.decision.Decision.Choices {
+		if choice.Task != b.Task {
+			continue
+		}
+		for _, sel := range append([]aidecisions.Selection{choice.Primary}, choice.Fallbacks...) {
+			for _, route := range sel.Routes {
+				if route.Gateway == b.Gateway && route.Model == model && sel.Variant != nil && sel.Variant.ContextTokens != nil {
+					return int(*sel.Variant.ContextTokens)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (st *planState) fingerprint() string {
+	ops := make([]any, 0, len(st.plan.Operations))
+	for _, op := range st.plan.Operations {
+		ops = append(ops, map[string]any{
+			"kind": op.Kind, "gateway": op.Gateway, "object": op.Object,
+			"before": op.Before, "after": op.After, "removed": op.Removed,
+			"context_tokens": op.Context, "files": op.Files, "skipped": op.Skipped,
+			"digests": op.digests,
+		})
+	}
+	return digest(map[string]any{
+		"decision_checksum":   st.plan.DecisionChecksum,
+		"deployment_checksum": st.plan.DeploymentChecksum,
+		"operations":          ops,
+	})
+}
+
+// nodeFor picks the node a not-listed model can be added to: exactly one
+// known node whose prefix matches the model's prefix. The bare model ID
+// drops that prefix.
+func nodeFor(routes aigateway.Routes, model string) (string, string, bool) {
+	prefix, bare, ok := strings.Cut(model, "/")
+	if !ok || prefix == "" || bare == "" {
+		return "", "", false
+	}
+	var found []aigateway.Node
+	for _, n := range routes.Nodes {
+		if n.Prefix == prefix || n.ID == prefix {
+			found = append(found, n)
+		}
+	}
+	if len(found) != 1 {
+		return "", "", false
+	}
+	return found[0].ID, bare, true
+}

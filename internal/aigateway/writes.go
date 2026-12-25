@@ -993,6 +993,33 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	return res, nil
 }
 
+// ComboRaw returns the stored form of one combo, read with GET only.
+func (m *Manager) ComboRaw(ctx context.Context, t Target, key string) (map[string]any, error) {
+	combos, err := m.combos(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	combo, ok, ambiguous := selectCombo(combos, key)
+	if ambiguous || !ok {
+		return nil, fmt.Errorf("gateway has no unambiguous combo %s. Check the name with dot ai gateway routes", key)
+	}
+	return combo.raw, nil
+}
+
+// NodeState returns the stored node row and its manual models, read with
+// GET only.
+func (m *Manager) NodeState(ctx context.Context, t Target, node string) (map[string]any, []map[string]any, error) {
+	row, err := m.nodeRaw(ctx, t, node)
+	if err != nil {
+		return nil, nil, err
+	}
+	models, err := m.manualModels(ctx, t, node)
+	if err != nil {
+		return nil, nil, err
+	}
+	return row, models, nil
+}
+
 func (m *Manager) manualModels(ctx context.Context, t Target, node string) ([]map[string]any, error) {
 	v, err := m.api(ctx, t, http.MethodGet, "/api/provider-models?"+url.Values{"provider": {node}}.Encode(), nil)
 	if err != nil {

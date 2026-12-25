@@ -24,6 +24,9 @@ type GatewayEditRequest struct {
 	LocationKeys                     []string
 	Gateway, GatewayURL, GatewayFile string
 	SwitchURLs                       map[string]bool // known URLs, true for gateways other than the target
+	// Agent limits a replace-model plan to one agent's configs. The
+	// location map and every other agent stay untouched.
+	Agent string
 }
 
 // GatewayField identifies a planned edit or a key reference to check. Values
@@ -98,6 +101,9 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 		}
 		var piProviders map[string]any
 		for _, item := range files {
+			if request.Agent != "" && item.agent != request.Agent {
+				continue
+			}
 			if request.Action != "replace-model" && item.agent == "pi" && item.name == "settings.json" {
 				continue
 			}
@@ -122,7 +128,7 @@ func PlanGatewayEdits(ctx context.Context, opts Options, getenv func(string) str
 			return plan, err
 		}
 	}
-	if request.Action != "use" {
+	if request.Action != "use" && request.Agent == "" {
 		if err := plan.locations(opts.LocationFile, request); err != nil {
 			return plan, err
 		}
@@ -321,6 +327,9 @@ func (p *GatewayEditPlan) add(path string, before, after []byte) error {
 }
 
 func (p *GatewayEditPlan) openCode(opts Options, getenv func(string) string, request GatewayEditRequest) error {
+	if request.Agent != "" && request.Agent != "opencode" {
+		return nil
+	}
 	_, layers, err := openCodeProviderInventory(opts, getenv)
 	if err != nil {
 		return err
@@ -541,6 +550,22 @@ func (p *GatewayEditPlan) gatewayURL(request GatewayEditRequest) error {
 	}
 	p.field(request.GatewayFile, path)
 	return p.add(request.GatewayFile, data, out.Bytes())
+}
+
+// EditedFile is one config file a plan would change, with the bytes it
+// read. Planning never writes.
+type EditedFile struct {
+	File   string
+	Before []byte
+}
+
+// EditedFiles lists the files a plan would edit, in plan order.
+func (p GatewayEditPlan) EditedFiles() []EditedFile {
+	out := make([]EditedFile, 0, len(p.files))
+	for _, f := range p.files {
+		out = append(out, EditedFile{File: f.path, Before: f.before})
+	}
+	return out
 }
 
 func ApplyGatewayEdits(ctx context.Context, plan GatewayEditPlan) ([]GatewayFileChange, error) {
