@@ -429,8 +429,38 @@ func TestPromoteServingBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Result != "blocked" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-device" }) {
+	if p.Result != "blocked" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-device" && b.Message != "" }) {
 		t.Fatalf("disabled device: %+v", p)
+	}
+	if p.ServingChecksNotDone != nil {
+		t.Fatalf("checks done but skip list present: %+v", p.ServingChecksNotDone)
+	}
+}
+
+func TestPromoteServingRefusalKeepsPresence(t *testing.T) {
+	s, id, file := servingFixture(t)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d deployment
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Serving.Transition = "rolling"
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, out, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err == nil {
+		t.Fatalf("invalid transition accepted: %+v", p)
+	}
+	if p.Result != "refused" || p.Serving != "declared" || len(p.ServingChecksNotDone) == 0 {
+		t.Fatalf("refusal misreports serving: %+v", p)
 	}
 }
 

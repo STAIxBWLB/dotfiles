@@ -1,6 +1,7 @@
 package aideploy
 
 import (
+	"math"
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
@@ -129,9 +130,19 @@ func TestCheckServingMemoryExclusiveSeparatePhases(t *testing.T) {
 }
 
 func TestCheckServingMemoryOverflow(t *testing.T) {
+	// Two individually valid allocations whose sum exceeds MaxInt64
+	// on a MaxInt64 device: only the overflow guard blocks this.
 	f := servingBase()
+	f.Hosts[0].Devices[0].MemoryBytes = ptr(math.MaxInt64)
 	f.Services[0].After.Memory = []servingMemoryUse{{Device: "gpu0", Bytes: ptr(1 << 62)}}
-	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory"); c.Status != "blocked" {
+	f.Services = append(f.Services, servingService{
+		Service: "svc-b", Host: "host-a",
+		Routes: []servingRoute{{Gateway: "east", Model: "east/model-fallback"}},
+		Before: servingState{State: "running", Port: ptr(8001), Memory: []servingMemoryUse{{Device: "gpu0", Bytes: ptr(1 << 62)}}},
+		After:  servingState{State: "running", Port: ptr(8001), Memory: []servingMemoryUse{{Device: "gpu0", Bytes: ptr(1 << 62)}}},
+	})
+	c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory")
+	if c.Status != "blocked" || c.Reason != "memory sum overflows" {
 		t.Fatalf("overflow: %+v", c)
 	}
 }
@@ -189,19 +200,26 @@ func TestCheckServingOccupant(t *testing.T) {
 }
 
 func TestCheckServingInterruption(t *testing.T) {
-	// Exclusive: first route's service stops, fallback stays up.
+	// Exclusive: first route's service stops, fallback stays up
+	// before and after.
 	f := servingBase()
 	f.Transition = "exclusive"
 	f.Services[0].After.State = "stopped"
 	f.Services = append(f.Services, servingService{
 		Service: "svc-fb", Host: "host-a",
 		Routes: []servingRoute{{Gateway: "east", Model: "east/model-fallback"}},
-		Before: servingState{State: "stopped"},
+		Before: servingState{State: "running", Port: ptr(8001)},
 		After:  servingState{State: "running", Port: ptr(8001)},
 	})
 	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "interruption"); c.Status != "ok" {
 		t.Fatalf("fallback stays up: %+v", c)
 	}
+	// A fallback starting from stopped does not cover the gap.
+	f.Services[1].Before.State = "stopped"
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "interruption"); c.Status != "blocked" {
+		t.Fatalf("fallback starting: %+v", c)
+	}
+	f.Services[1].Before.State = "running"
 	// No fallback service runs after: blocked.
 	f.Services[1].After.State = "stopped"
 	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "interruption"); c.Status != "blocked" {
@@ -214,6 +232,132 @@ func TestCheckServingInterruption(t *testing.T) {
 	}
 }
 
+func TestCheckServingInterruptionSingleRoute(t *testing.T) {
+	// Exclusive replacement of the only backend: blocked.
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services[0].After.State = "stopped"
+	if c := checkByName(t, CheckServing(f, []binding{{Task: "coding", Gateway: "east", routes: []string{"east/model"}}}, servingDecision(), servingProfiles()), "interruption"); c.Status != "blocked" {
+		t.Fatalf("single route: %+v", c)
+	}
+}
+
+func TestCheckServingMemoryZeroThenPositive(t *testing.T) {
+	f := servingBase()
+	f.Services[0].Before.Memory = []servingMemoryUse{{Device: "gpu0", Bytes: ptr(0)}}
+	f.Services[0].After.Memory = []servingMemoryUse{{Device: "gpu0", Bytes: ptr(60)}}
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory"); c.Status != "ok" {
+		t.Fatalf("zero then positive: %+v", c)
+	}
+}
+
+func TestCheckServingMemoryMissingIsUnknown(t *testing.T) {
+	f := servingBase()
+	f.Services[0].Before.Memory = nil
+	f.Services[0].After.Memory = nil
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory"); c.Status != "unknown" {
+		t.Fatalf("missing memory: %+v", c)
+	}
+	// Explicit zero is not missing.
+	f.Services[0].Before.Memory = []servingMemoryUse{{Device: "gpu0", Bytes: ptr(0)}}
+	f.Services[0].After.Memory = []servingMemoryUse{{Device: "gpu0", Bytes: ptr(0)}}
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory"); c.Status != "ok" {
+		t.Fatalf("explicit zero: %+v", c)
+	}
+}
+
+func TestCheckServingMemoryExclusiveMissingBefore(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services[0].Before.Memory = nil
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "memory"); c.Status != "unknown" {
+		t.Fatalf("exclusive missing before: %+v", c)
+	}
+}
+
+func TestCheckServingVariantAllSelectedProfiles(t *testing.T) {
+	d := servingDecision()
+	d.Choices[0].Fallbacks[0].Variant = &aiprofiles.Variant{Revision: "r2", Quantization: "q4", ContextTokens: ptr(8192)}
+	d.Choices[0].Fallbacks[0].Routes = []aidecisions.Route{{Gateway: "east", Model: "east/model"}}
+	f := servingBase()
+	f.Services[0].Routes = []servingRoute{{Gateway: "east", Model: "east/model"}}
+	f.Services = append(f.Services, servingService{
+		Service: "svc-fb", Host: "host-a",
+		Routes: []servingRoute{{Gateway: "east", Model: "east/model"}},
+		Before: servingState{State: "running", Revision: "r2", Quantization: "q4", ContextTokens: ptr(8192), Port: ptr(8001)},
+		After:  servingState{State: "running", Revision: "r2", Quantization: "q4", ContextTokens: ptr(8192), Port: ptr(8001)},
+	})
+	if c := checkByName(t, CheckServing(f, servingBindings(), d, servingProfiles()), "variant"); c.Status != "ok" {
+		t.Fatalf("two variants on one route: %+v", c)
+	}
+	f.Services[1].After.Revision = "r9"
+	if c := checkByName(t, CheckServing(f, servingBindings(), d, servingProfiles()), "variant"); c.Status != "blocked" {
+		t.Fatalf("conflicting variant: %+v", c)
+	}
+}
+
+func TestCheckServingVariantRetiredReplica(t *testing.T) {
+	f := servingBase()
+	f.Services = append(f.Services, servingService{
+		Service: "svc-new", Host: "host-a",
+		Routes: []servingRoute{{Gateway: "east", Model: "east/model"}},
+		Before: servingState{State: "absent"},
+		After:  servingState{State: "running", Revision: "r1", Quantization: "q4", ContextTokens: ptr(8192), Port: ptr(8001)},
+	})
+	f.Services[0].After = servingState{State: "absent"}
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "variant"); c.Status != "ok" {
+		t.Fatalf("retired replica: %+v", c)
+	}
+}
+
+func TestCheckServingVariantMissingIsUnknown(t *testing.T) {
+	f := servingBase()
+	f.Services[0].After.ContextTokens = nil
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "variant"); c.Status != "unknown" {
+		t.Fatalf("missing context: %+v", c)
+	}
+}
+
+func TestCheckServingDeviceExclusive(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Hosts[0].Devices[0].Allowed = boolPtr(false)
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "device"); c.Status != "blocked" {
+		t.Fatalf("exclusive disabled: %+v", c)
+	}
+}
+
+func TestCheckServingRouteExclusive(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services[0].Routes = nil
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "route"); c.Status != "blocked" {
+		t.Fatalf("exclusive uncovered: %+v", c)
+	}
+}
+
+func TestCheckServingVariantExclusive(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services[0].After.Revision = "r2"
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "variant"); c.Status != "blocked" {
+		t.Fatalf("exclusive variant: %+v", c)
+	}
+}
+
+func TestCheckServingOccupantExclusive(t *testing.T) {
+	f := servingBase()
+	f.Transition = "exclusive"
+	f.Services = append(f.Services, servingService{
+		Service: "shared", Host: "host-a",
+		Before: servingState{State: "running", Port: ptr(9000)},
+		After:  servingState{State: "running", Port: ptr(9001)},
+	})
+	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "occupant"); c.Status != "blocked" {
+		t.Fatalf("exclusive occupant: %+v", c)
+	}
+}
+
 func TestValidateServingRejectsBadShapes(t *testing.T) {
 	for _, mutate := range []func(*Serving){
 		func(s *Serving) { s.Transition = "rolling" },
@@ -221,7 +365,10 @@ func TestValidateServingRejectsBadShapes(t *testing.T) {
 		func(s *Serving) { s.Services[0].Host = "host-x" },
 		func(s *Serving) { s.Services[0].Before.State = "paused" },
 		func(s *Serving) { s.Services[0].After.Port = ptr(70000) },
-		func(s *Serving) { s.Hosts[0].Host = "10.0.0.1" },
+		func(s *Serving) { s.Hosts[0].Host = "10.0.0.1"; s.Services[0].Host = "10.0.0.1" },
+		func(s *Serving) { s.Services[0].Service = "worker /srv/models/worker" },
+		func(s *Serving) { s.Services[0].Before.Revision = "https://user:secret@example.invalid/v1?token=x" },
+		func(s *Serving) { s.Services[0].After.TemplateDefaults = "sk-abcdefghijklmnopqrstuvwx" },
 	} {
 		f := servingBase()
 		mutate(&f)

@@ -166,13 +166,26 @@ func TestPromoteServingGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("promote json: %v\n%s", err, out)
 	}
+	out = regexp.MustCompile(`"fingerprint":"sha256:[a-f0-9]{64}"`).ReplaceAllString(out, `"fingerprint":"sha256:@FINGERPRINT@"`)
+	jsonPath := filepath.Join(goldenDir, "ai-gateway-promote-serving.json")
+	if *goldenUpdate {
+		if err := os.WriteFile(jsonPath, []byte(out), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err = os.ReadFile(jsonPath)
+	if err != nil || string(data) != out {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	var plan struct {
-		Result        string `json:"result"`
-		Serving       string `json:"serving"`
-		ServingReport *struct {
-			Declared   bool   `json:"declared"`
-			Transition string `json:"transition"`
-			Checks     []struct {
+		Result               string   `json:"result"`
+		Serving              string   `json:"serving"`
+		ServingChecksNotDone []string `json:"serving_checks_not_done"`
+		ServingReport        *struct {
+			Declared     bool   `json:"declared"`
+			Verification string `json:"verification"`
+			Transition   string `json:"transition"`
+			Checks       []struct {
 				Name   string `json:"name"`
 				Status string `json:"status"`
 			} `json:"checks"`
@@ -181,8 +194,11 @@ func TestPromoteServingGolden(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.Serving != "declared" || plan.ServingReport == nil || !plan.ServingReport.Declared || plan.ServingReport.Transition != "side-by-side" {
+	if plan.Serving != "declared" || plan.ServingReport == nil || !plan.ServingReport.Declared || plan.ServingReport.Transition != "side-by-side" || plan.ServingReport.Verification != "declared, not verified" {
 		t.Fatalf("serving report: %+v", plan)
+	}
+	if len(plan.ServingChecksNotDone) != 0 || len(plan.ServingReport.Checks) != 7 {
+		t.Fatalf("checks listed both done and skipped: %+v", plan)
 	}
 	for _, c := range plan.ServingReport.Checks {
 		if c.Status != "ok" {

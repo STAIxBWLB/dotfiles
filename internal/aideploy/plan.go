@@ -120,6 +120,9 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 		return out, err
 	}
 	out.DeploymentChecksum = digest(d)
+	if d.Serving != nil {
+		out.Serving = "declared"
+	}
 	unbound, err := d.prepare(*decision.Decision, s.Gateways, false)
 	if err != nil {
 		return out, err
@@ -137,8 +140,8 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 			profiles = list
 		}
 		report := CheckServing(*d.Serving, d.Bindings, *decision.Decision, profiles)
-		out.Serving = "declared"
 		out.ServingReport = &report
+		out.ServingChecksNotDone = nil
 		for _, check := range report.Checks {
 			switch check.Status {
 			case "blocked":

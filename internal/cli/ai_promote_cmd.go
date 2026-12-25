@@ -94,11 +94,17 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		text.WriteByte('\n')
 	}
 	for _, b := range plan.Blockers {
-		fmt.Fprintf(&text, "Blocked %s %s %s %s\n", evalCell(b.Code), evalCell(b.Gateway), evalCell(b.Object), evalCell(b.Message))
+		if b.Gateway == "" && b.Object == "" {
+			fmt.Fprintf(&text, "Blocked %s %s\n", evalCell(b.Code), evalCell(b.Message))
+		} else {
+			fmt.Fprintf(&text, "Blocked %s %s %s %s\n", evalCell(b.Code), evalCell(b.Gateway), evalCell(b.Object), evalCell(b.Message))
+		}
 	}
 	fmt.Fprintf(&text, "Serving %s\n", evalCell(plan.Serving))
 	if plan.Serving == "not-declared" {
-		fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+		if len(plan.ServingChecksNotDone) > 0 {
+			fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+		}
 	} else if plan.ServingReport != nil {
 		fmt.Fprintf(&text, "Serving transition %s (declared, not verified)\n", evalCell(plan.ServingReport.Transition))
 		for _, check := range plan.ServingReport.Checks {
@@ -139,6 +145,8 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	switch plan.Result {
 	case "ready", "nothing-to-do":
 		return nil
+	case "serving-change":
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is serving-change. Carry out the listed serving changes, then set before and after equal in the deployment file and rerun the dry run")}
 	default:
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is %s. Review the blockers above", plan.Result)}
 	}
