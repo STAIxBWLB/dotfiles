@@ -2,6 +2,7 @@ package aideploy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -421,7 +422,7 @@ func TestPromoteOtherFirstMatchingTargets(t *testing.T) {
 	}}
 	st := planState{ctx: t.Context(), s: s, reads: map[string]gatewayRead{"west": g}, plan: &PromotionPlan{}}
 	st.binding(b)
-	if len(st.plan.Blockers) != 1 || st.plan.Blockers[0].Code != "other-first" || len(st.plan.Operations) != 0 {
+	if len(st.plan.Blockers) != 1 || st.plan.Blockers[0].Code != "other-first" || !strings.Contains(st.plan.Blockers[0].Message, "dot ai gateway doctor") || len(st.plan.Operations) != 0 {
 		t.Fatalf("matching targets cannot repair a different first step: %+v", st.plan)
 	}
 }
@@ -783,5 +784,17 @@ func TestPromoteWriterNormalization(t *testing.T) {
 				t.Fatalf("plan: %+v, %v", p, err)
 			}
 		})
+	}
+}
+
+func TestPromotionWriterGuidance(t *testing.T) {
+	st := planState{plan: &PromotionPlan{}}
+	for _, msg := range []string{"invalid --context. Pass a positive token count", "Gateway unavailable. Use --gateway", "GET https://private.invalid failed"} {
+		st.plannerRefusal("lab", "model", errors.New(msg))
+	}
+	for _, b := range st.plan.Blockers {
+		if strings.Contains(b.Message, "--") || strings.Contains(b.Message, "private.invalid") || !strings.Contains(b.Message, "rerun promote") {
+			t.Errorf("unsafe or incomplete guidance: %s", b.Message)
+		}
 	}
 }

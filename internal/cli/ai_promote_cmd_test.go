@@ -18,6 +18,11 @@ import (
 // promote command can plan against a combo-less binding.
 func promoteFixtureCLI(t *testing.T) (string, string) {
 	t.Helper()
+	return promoteFixtureCombos(t, `{"combos":[]}`)
+}
+
+func promoteFixtureCombos(t *testing.T, combos string) (string, string) {
+	t.Helper()
 	home, _ := storedDecisionFixture(t)
 	t.Setenv("DOTFILES_HOME", home)
 	t.Setenv("HOME", home)
@@ -42,7 +47,7 @@ func promoteFixtureCLI(t *testing.T) (string, string) {
 		case "/api/providers":
 			fmt.Fprint(w, `{"connections":[]}`)
 		case "/api/combos":
-			fmt.Fprint(w, `{"combos":[]}`)
+			fmt.Fprint(w, combos)
 		case "/api/models":
 			fmt.Fprint(w, `{"models":[]}`)
 		case "/api/provider-models":
@@ -143,5 +148,142 @@ func TestPromoteEarlyRefusals(t *testing.T) {
 	out, _, err = runDotForTest(append(args, "--dry-run")...)
 	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"result":"refused"`) || strings.Contains(out, home) {
 		t.Fatalf("config refusal: %s %v", out, err)
+	}
+}
+
+func TestPromoteGuidance(t *testing.T) {
+	cmd, _, err := NewRootCmd("dev", "test").Find([]string{"ai", "gateway", "promote"})
+	if err != nil || cmd.Name() != "promote" {
+		t.Fatal("cannot find promote", err)
+	}
+	flags := regexp.MustCompile(`--[a-zA-Z0-9][a-zA-Z0-9-]*`)
+	step := regexp.MustCompile(`\. (Check|Choose|Use|Supply|Name|Select|Give|Change|Review|Configure|Inspect|Create|Move|Bind|Correct|Set|Restore|Run) `)
+	check := func(t *testing.T, msg string) {
+		t.Helper()
+		for _, flag := range flags.FindAllString(msg, -1) {
+			if cmd.Flag(flag[2:]) == nil {
+				t.Errorf("unregistered flag %s in %q", flag, msg)
+			}
+		}
+		if !step.MatchString(msg) {
+			t.Errorf("no next step in %q", msg)
+		}
+	}
+	for _, tc := range []struct{ name, want, adopt string }{
+		{"historical", "decision is not current", "decision is not current. Choose the current decision or use --observe"},
+		{"profile", "selected profile is not current", "selected profile is not current. Review decisions show or use --observe"},
+		{"route", "primary has no route", "primary has no route on the bound gateway. Change the binding or use --observe"},
+		{"decision", "cannot read decision", ""},
+		{"config", "cannot read gateway settings", ""},
+		{"file", "cannot open deployment", ""},
+		{"invalid", "invalid deployment", ""},
+		{"task", "unknown task", ""},
+		{"gateway", "unknown gateway", ""},
+		{"client", "unknown client", ""},
+		{"empty", "empty binding", ""},
+		{"scope", "deployment scope mismatch", ""},
+		{"duplicate", "duplicate binding", ""},
+		{"unsafe", "invalid combo", ""},
+		{"combo", "missing-combo", ""},
+		{"wildcard", "undetermined", ""},
+		{"other", "other-gateway", ""},
+		{"token", "no-token", ""},
+		{"unconfigured", "not-configured", ""},
+		{"unreadable", "config-unreadable", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			combos := `{"combos":[]}`
+			if tc.name == "wildcard" {
+				combos = `{"combos":[{"id":"c","name":"fast","models":[{"id":"s","kind":"provider-wildcard","provider":"gpu","modelPattern":"*"}]}]}`
+			}
+			home, file := promoteFixtureCombos(t, combos)
+			id := "coding-v1"
+			config := filepath.Join(home, ".config/dotfiles/config.yaml")
+			read := func(name string) string {
+				data, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			body := read(file)
+			switch tc.name {
+			case "historical":
+				id = "archived"
+				src := filepath.Join(home, "old.json")
+				writeCLITestFile(t, src, strings.ReplaceAll(read("../../docs/examples/ai-decisions/decision.json"), "coding-v1", id))
+				if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", src, "--historical"); err != nil {
+					t.Fatal(err)
+				}
+			case "profile":
+				catalog := filepath.Join(home, ".local/share/dotfiles/ai/model-profiles.json")
+				if err := os.Rename(catalog, catalog+".away"); err != nil {
+					t.Fatal(err)
+				}
+			case "route":
+				writeCLITestFile(t, config, strings.ReplaceAll(read(config), "lab", "spare"))
+				body = strings.ReplaceAll(body, "lab", "spare")
+			case "decision":
+				id = "absent"
+			case "config":
+				writeCLITestFile(t, config, "[")
+			case "invalid":
+				body = "{}"
+			case "task":
+				body = strings.ReplaceAll(body, "coding", "absent")
+			case "gateway":
+				body = strings.ReplaceAll(body, "lab", "absent")
+			case "client":
+				body = strings.ReplaceAll(body, "pi", "absent")
+			case "empty":
+				body = strings.ReplaceAll(body, `["pi"]`, "[]")
+			case "scope":
+				body = strings.ReplaceAll(body, "example", "other")
+			case "duplicate":
+				body = strings.Replace(body, "}", `},{"task":"coding","gateway":"lab","clients":["pi"]}`, 1)
+			case "unsafe":
+				body = strings.ReplaceAll(body, `"clients"`, `"combo":"/private","clients"`)
+			case "other":
+				writeCLITestFile(t, filepath.Join(home, ".pi/agent/models.json"), `{"providers":{"lab":{"baseUrl":"https://other.invalid/v1","models":[{"id":"example/old"}]}}}`)
+			case "combo", "wildcard":
+				body = strings.ReplaceAll(body, `"clients"`, `"combo":"fast","clients"`)
+			case "token":
+				t.Setenv("FAKE_PROMOTE_TOKEN", "")
+			case "unconfigured":
+				body = strings.ReplaceAll(body, "pi", "qwen")
+			case "unreadable":
+				writeCLITestFile(t, filepath.Join(home, ".pi/agent/settings.json"), "{")
+			}
+			file = filepath.Join(home, "bindings.json")
+			if tc.name != "file" {
+				writeCLITestFile(t, file, body)
+			}
+			out, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", id, "--deployment", file, "--dry-run", "--json")
+			var plan struct {
+				Result, Reason string
+				Blockers       []struct{ Code, Message string }
+			}
+			if ErrorExitCode(err) != 1 || json.Unmarshal([]byte(out), &plan) != nil {
+				t.Fatalf("%s %v", out, err)
+			}
+			check(t, err.Error())
+			found := plan.Result == "refused" && strings.Contains(plan.Reason, tc.want)
+			if plan.Result == "refused" {
+				check(t, plan.Reason)
+			}
+			for _, b := range plan.Blockers {
+				check(t, b.Message)
+				found = found || plan.Result == "blocked" && b.Code == tc.want
+			}
+			if !found {
+				t.Fatalf("want %s in %s", tc.want, out)
+			}
+			if tc.adopt != "" {
+				out, _, err = runDotForTest("--home", home, "ai", "eval", "adopt", id, "--deployment", file, "--dry-run", "--json")
+				if err == nil || err.Error() != tc.adopt || !strings.Contains(out, tc.adopt) {
+					t.Fatalf("adopt changed: %s %v", out, err)
+				}
+			}
+		})
 	}
 }

@@ -89,6 +89,9 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	out = PromotionPlan{Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: publicName(opts.Decision), Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{}, Serving: "not-declared", Unbound: []string{}, Unmanaged: []string{}}
 	defer func() {
 		if err != nil {
+			if e, ok := err.(*eligibilityError); ok {
+				err = errors.New(e.cause + ". " + e.promote)
+			}
 			out.Result = "refused"
 			out.Reason = err.Error()
 		}
@@ -137,7 +140,9 @@ func (st *planState) gatewayRead(name string) gatewayRead {
 		return g
 	}
 	g := st.s.read(st.ctx, name)
-	if g.code != "" {
+	if g.code == "no-token" {
+		st.blocker(g.code, name, name, "Missing or invalid scoped management token for gateway "+name+". Set a scoped management token in the configured environment variable and rerun promote")
+	} else if g.code != "" {
 		st.blocker(g.code, name, name, "Cannot read gateway "+name+". Check gateway access and the management token, then rerun promote")
 	}
 	st.reads[name] = g
@@ -157,7 +162,7 @@ func (st *planState) target(name string) aigateway.Target {
 func (st *planState) blocker(code, gateway, object, message string) {
 	// Gateway transport errors can include the management URL.
 	if code == "refused" && (!safeName(message) || strings.Contains(message, "oma_") || strings.Contains(message, " /")) {
-		message = "Cannot plan the change. Check gateway access and the object in gateway doctor, then rerun promote"
+		message = "Cannot plan the change. Check gateway access and the object with dot ai gateway doctor, then rerun promote"
 	}
 	st.plan.Blockers = append(st.plan.Blockers, PromotionBlocker{Code: code, Gateway: gateway, Object: object, Message: message})
 }
@@ -179,9 +184,9 @@ func (st *planState) binding(b binding) {
 		case "combo-targets":
 			switch c.Code {
 			case "missing-combo":
-				st.blocker("missing-combo", b.Gateway, b.Combo, "combo "+b.Combo+" does not exist on gateway "+b.Gateway+". dot has no combo creation; create it in OmniRoute, then rerun promote")
+				st.blocker("missing-combo", b.Gateway, b.Combo, "combo "+b.Combo+" does not exist on gateway "+b.Gateway+". Create it in OmniRoute, then rerun promote")
 			case "ambiguous-target":
-				st.blocker("ambiguous-target", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" has a step dot cannot read. Check the combo in gateway doctor")
+				st.blocker("ambiguous-target", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" has a step dot cannot read. Inspect the combo with dot ai gateway doctor, repair the step in OmniRoute and rerun promote")
 			case "missing-target", "extra-target", "other-order":
 				st.comboSet(b)
 			case "":
@@ -196,10 +201,10 @@ func (st *planState) binding(b binding) {
 				// list needs a separate diagnosis.
 				combo := g.Combos[b.Combo]
 				if slices.Equal(combo.Targets, b.routes) {
-					st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. "+firstReason(combo.Reason))
+					st.blocker("other-first", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" already has the expected targets, but its first step is not the expected first route. "+promotionReason(combo.Reason))
 				}
 			case "undetermined":
-				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+": "+firstReason(firstDetail(report, b.Combo))+". Inspect the combo with dot ai gateway doctor, correct the routing settings and rerun promote")
+				st.blocker("undetermined", b.Gateway, b.Combo, "combo "+b.Combo+" on gateway "+b.Gateway+" has no determined first route. "+promotionReason(g.Combos[b.Combo].Reason))
 			case "not-read":
 				// The gateway read failed; already blocked above.
 			}
@@ -208,24 +213,38 @@ func (st *planState) binding(b binding) {
 			case "other-model":
 				st.clientModel(b, c)
 			case "other-gateway":
-				st.blocker("other-gateway", b.Gateway, c.Name, "client "+c.Name+" is not on gateway "+b.Gateway+". Move it with dot ai gateway use")
+				st.blocker("other-gateway", b.Gateway, c.Name, "client "+c.Name+" is not on gateway "+b.Gateway+". Check the agent settings with dot ai models, point the client at the bound gateway and rerun promote")
 			case "no-fallback-order":
-				st.blocker("no-fallback-order", b.Gateway, c.Name, "client "+c.Name+" uses a fallback route with no combo, so its order cannot be checked. Bind a combo for task "+b.Task)
-			case "not-configured", "config-unreadable":
-				st.blocker(c.Code, b.Gateway, c.Name, "client "+c.Name+" cannot be planned. Check its config with dot ai models")
+				st.blocker("no-fallback-order", b.Gateway, c.Name, "client "+c.Name+" uses a fallback route with no combo, so its order cannot be checked. Bind a combo for task "+b.Task+" in --deployment and rerun promote")
+			case "not-configured":
+				st.blocker(c.Code, b.Gateway, c.Name, "client "+c.Name+" has no active model. Configure its model on the bound gateway and rerun promote")
+			case "config-unreadable":
+				st.blocker(c.Code, b.Gateway, c.Name, "client "+c.Name+" has unreadable settings. Check its config and file permissions with dot ai models, then rerun promote")
 			}
 		}
 	}
 }
 
-func firstDetail(r Report, combo string) string {
-	for _, d := range r.Details {
-		if strings.Contains(d, combo) {
-			_, reason, _ := strings.Cut(d, ": ")
-			return reason
+func promotionReason(reason string) string {
+	const next = "Inspect the combo with dot ai gateway doctor, correct the routing settings and rerun promote"
+	if reason == "" || strings.Contains(reason, "--") || firstReason(reason) != reason {
+		return next
+	}
+	return strings.TrimSuffix(reason, ".") + ". " + next
+}
+
+// Writer flags and instructions apply to standalone edits, not to promote.
+func (st *planState) plannerRefusal(gateway, object string, err error) {
+	message := strings.TrimSuffix(err.Error(), ".")
+	if strings.HasPrefix(message, "invalid --context") {
+		message = "Invalid profile context window. Correct the token count in the selected profile"
+	} else if strings.Contains(message, "--") {
+		message, _, _ = strings.Cut(message, ". ")
+		if strings.Contains(message, "--") {
+			message = "Gateway planner rejected the route or its settings"
 		}
 	}
-	return ""
+	st.blocker("refused", gateway, object, message+". Check the binding with dot ai gateway routes and rerun promote")
 }
 
 func (st *planState) modelAdd(b binding, model string) {
@@ -248,7 +267,7 @@ func (st *planState) modelAdd(b binding, model string) {
 	contextTokens := st.profileContext(b, model)
 	preview, err := st.s.Manager.ModelAdd(st.ctx, t, node, bare, contextTokens, true)
 	if err != nil {
-		st.blocker("refused", b.Gateway, model, err.Error())
+		st.plannerRefusal(b.Gateway, model, err)
 		return
 	}
 	if preview.ModelID != bare {
@@ -258,7 +277,7 @@ func (st *planState) modelAdd(b binding, model string) {
 	op := PromotionOperation{Kind: "model-add", Gateway: b.Gateway, Object: model, After: []string{model}, Context: contextTokens}
 	row, models, err := st.s.Manager.NodeState(st.ctx, t, node)
 	if err != nil {
-		st.blocker("refused", b.Gateway, model, err.Error())
+		st.plannerRefusal(b.Gateway, model, err)
 		return
 	}
 	op.digests = []string{digest(map[string]any{"node": row, "manual_models": models})}
@@ -288,7 +307,7 @@ func (st *planState) comboSet(b binding) {
 	t := st.target(b.Gateway)
 	res, err := st.s.Manager.ComboSet(st.ctx, t, b.Combo, b.routes, true)
 	if err != nil {
-		st.blocker("refused", b.Gateway, b.Combo, err.Error())
+		st.plannerRefusal(b.Gateway, b.Combo, err)
 		return
 	}
 	// Adoption compares plain model steps. A bare combo name can become
@@ -308,7 +327,7 @@ func (st *planState) comboSet(b binding) {
 	}
 	raw, err := st.s.Manager.ComboRaw(st.ctx, t, b.Combo)
 	if err != nil {
-		st.blocker("refused", b.Gateway, b.Combo, err.Error())
+		st.plannerRefusal(b.Gateway, b.Combo, err)
 		return
 	}
 	op.digests = []string{digest(raw)}
@@ -328,7 +347,7 @@ func (st *planState) clientModel(b binding, c Check) {
 		GatewayURL: cl.url, Agent: c.Name,
 	})
 	if err != nil {
-		message := "client " + c.Name + " cannot be planned. Check its config with dot ai models"
+		message := "client " + c.Name + " cannot be edited for the requested model. Check its config with dot ai models, then rerun promote"
 		if errors.Is(err, aimodels.ErrOpenCodeModel) {
 			message = "client " + c.Name + " " + aimodels.ErrOpenCodeModel.Error() + " (" + publicName(want) + "). Configure that entry under the selected provider, then rerun promote"
 		}
@@ -337,7 +356,7 @@ func (st *planState) clientModel(b binding, c Check) {
 	}
 	files := plan.EditedFiles()
 	if len(files) == 0 || c.Name == "pi" && !slices.ContainsFunc(plan.Fields, func(f aimodels.GatewayField) bool { return f.Field == "/defaultModel" }) {
-		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+publicName(cl.model)+" but its active model cannot be changed. Check its config with dot ai models")
+		st.blocker("refused", b.Gateway, c.Name, "client "+c.Name+" requests "+publicName(cl.model)+" but its active model cannot be changed. Check its config with dot ai models, then rerun promote")
 		return
 	}
 	op := PromotionOperation{Kind: "client-model", Gateway: b.Gateway, Object: c.Name, Before: []string{publicName(cl.model)}, After: []string{want}}

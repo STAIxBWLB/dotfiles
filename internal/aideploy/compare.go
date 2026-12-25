@@ -252,19 +252,26 @@ func (d deployment) unmanaged(choices []aidecisions.Choice, gateways map[string]
 	return append([]string{}, slices.Sorted(maps.Keys(names))...)
 }
 
+// Adoption can observe an ineligible binding. Promotion needs a repair.
+type eligibilityError struct {
+	cause, adopt, promote string
+}
+
+func (e *eligibilityError) Error() string { return e.cause + ". " + e.adopt }
+
 // Only selected profiles affect eligibility. Evidence and rejected
 // alternatives may be unavailable without invalidating the decision.
 func (s Store) decision(id string, observe bool) (aidecisions.Entry, error) {
 	report, err := (aidecisions.Store{Home: s.Home}).Show(id)
 	if err != nil {
-		return aidecisions.Entry{}, errors.New("cannot read decision. Check decisions list and the store permissions")
+		return aidecisions.Entry{}, &eligibilityError{"cannot read decision", "Check decisions list and the store permissions", "Check store permissions and choose an ID from dot ai eval decisions list for --decision, then rerun promote"}
 	}
 	e := report.Decisions[0]
 	if observe {
 		return e, nil
 	}
 	if e.Historical || !e.Current {
-		return aidecisions.Entry{}, errors.New("decision is not current. Choose the current decision or use --observe")
+		return aidecisions.Entry{}, &eligibilityError{"decision is not current", "Choose the current decision or use --observe", "Choose the current decision from dot ai eval decisions list and rerun promote with its ID"}
 	}
 	selected := map[string]bool{}
 	for _, c := range e.Decision.Choices {
@@ -275,7 +282,7 @@ func (s Store) decision(id string, observe bool) (aidecisions.Entry, error) {
 	}
 	for _, ref := range e.References {
 		if ref.Type == "profile" && selected[ref.ID] && ref.Status != "current" {
-			return aidecisions.Entry{}, errors.New("selected profile is not current. Review decisions show or use --observe")
+			return aidecisions.Entry{}, &eligibilityError{"selected profile is not current", "Review decisions show or use --observe", "Check the references with dot ai eval decisions show, restore the selected profile and rerun promote"}
 		}
 	}
 	return e, nil
