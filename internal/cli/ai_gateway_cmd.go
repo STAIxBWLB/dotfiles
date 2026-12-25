@@ -211,7 +211,31 @@ func addAIGatewayRouteCmds(group *cobra.Command) {
 		c.Flags().Bool("json", false, "emit the write result as JSON")
 	}
 	doctor := &cobra.Command{Use: "doctor", Short: "Check gateway routes, bridges and agent configs",
-		Long:    "Check gateway connections, bridges and agent configs.\n\nDoctor shows each connection's current stored status with its last-tested\ntime and fails on a failing or inactive connection. It sends no write to\nthe gateway. A plain priority combo, taken as one OmniRoute accepts, is\njudged by its first step for a fresh text chat request: doctor fails when\nthat step has a failing, inactive or missing connection. A combo of another\nshape, with a setting that could choose another first target, or whose first\nstep the gateway does not list or has hidden models under its provider, is\nreported as undetermined and does not fail doctor. With\n--test it first runs a connection test on every active connection, and\nOmniRoute writes each test result on the gateway; only --test reports a\ntest as passed or failed.",
+		Long: `Check gateway connections, bridges and agent configs.
+
+Doctor shows each connection's stored status and last test time. A failing
+or inactive connection fails doctor even if a combo can use another one.
+
+For a fresh text chat request, doctor checks the first target of a priority
+combo. On the pinned release with hiddenMembers, doctor follows composite
+tiers only if the fallback chain covers every tier and step exactly once.
+It then skips steps marked hidden for chat.
+
+On that release with hiddenMembers, a connectionId pin or a nonempty
+allowedConnectionIds list limits the first visible step to those connections.
+The combo passes this check if at least one allowed connection exists under
+the target provider and is neither failing nor inactive. Connections outside
+the restriction cannot satisfy it. With both restrictions set, or with a
+restriction on another release or without hiddenMembers, the verdict is
+undetermined.
+
+An unrestricted first step fails if its provider has no connections or any
+connection is failing or inactive. Unsupported shapes are undetermined and
+do not fail doctor.
+
+By default doctor sends no writes. With --test it first tests every active
+connection and OmniRoute stores each result. Only --test reports a test
+as passed or failed.`,
 		Example: "dot ai gateway doctor\n  dot ai gateway doctor --test", Args: cobra.NoArgs, RunE: runAIGatewayDoctor}
 	doctor.Flags().Bool("json", false, "emit the findings as JSON")
 	doctor.Flags().Bool("test", false, "first run a connection test on every active connection; OmniRoute writes each test result on the gateway, and a test can change routing (a failure can start a cooldown, a pass can clear one)")
