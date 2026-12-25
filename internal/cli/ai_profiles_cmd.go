@@ -17,7 +17,7 @@ import (
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "profiles",
-		Short: "Import, set, list, show and export host-local model profiles",
+		Short: "Import, set, convert, list, show and export model profiles",
 		Long: `Model profiles record what was known about a model on a variant:
 routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
@@ -58,7 +58,7 @@ offline and read no agent configuration.`,
 		RunE:    runAIModelProfileExport,
 	}
 	export.Flags().String("output", "", "write a new owner-only file instead of stdout")
-	group.AddCommand(importCmd, newAIProfilesSetCmd(), list, show, export)
+	group.AddCommand(importCmd, newAIProfilesSetCmd(), newAIProfilesConvertCmd(), list, show, export)
 	return group
 }
 
@@ -111,6 +111,85 @@ available. For model IDs containing commas use export and import.`,
 	f.BoolVar(&opts.DryRun, "dry-run", false, "report the outcome without writing the catalog")
 	f.BoolVar(&asJSON, "json", false, "emit a dot.ai.profiles.set/v1 JSON report")
 	return cmd
+}
+
+func newAIProfilesConvertCmd() *cobra.Command {
+	var suffix, output string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "convert <file> --id-suffix <suffix>",
+		Short: "Convert a judgments CSV into a dot.ai.profiles/v1 file",
+		Long: `Turn a CSV table of judgments into a dot.ai.profiles/v1 file that
+profiles import takes. The catalog is read but never written, so this is
+the dry run of the migration: read the report, then run import --dry-run
+and import. With --output, the document is written only to a new file,
+and only when no row is unresolved. --dry-run leaves that file unwritten.`,
+		Example: "dot ai models profiles convert judgments.csv --id-suffix -converted --output converted.json",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			var result aiprofiles.ConvertReport
+			var err error
+			if cmd.Flags().Changed("output") && output == "" {
+				err = errors.New("converted profiles output path is empty. Name a new file with --output or omit the flag for the report alone")
+				result = aiprofiles.RefuseConvert(args[0], err)
+			} else {
+				result, err = aiModelProfileCatalog(cmd).Convert(args[0], suffix, output, dryRun)
+			}
+			w := cmd.OutOrStdout()
+			var writeErr error
+			if asJSON {
+				writeErr = json.NewEncoder(w).Encode(result)
+			} else {
+				writeErr = printAIModelProfileConvert(w, result)
+			}
+			if writeErr != nil {
+				return errors.New("cannot write the model profile convert report. Check the output destination")
+			}
+			if err != nil {
+				if result.Outcome == "unresolved" {
+					return &ExitCodeError{Code: 1, Err: err}
+				}
+				return err
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&suffix, "id-suffix", "", "suffix appended to the current profile ID for each converted profile")
+	f.StringVar(&output, "output", "", "also write the converted profiles to a new owner-only file")
+	f.Bool("dry-run", false, "report the outcome without writing the --output file")
+	f.BoolVar(&asJSON, "json", false, "emit a dot.ai.profiles.convert/v1 JSON report")
+	return cmd
+}
+
+func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) error {
+	if result.Reason != "" && result.Outcome == "refused" {
+		_, err := fmt.Fprintf(w, "refused: %s\n", evalCell(result.Reason))
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "%s: %d row(s), %d converted, %d already-recorded, %d unresolved\n",
+		evalCell(result.File), result.Rows, result.Converted, result.AlreadyRecorded, result.Unresolved); err != nil {
+		return err
+	}
+	for _, p := range result.Profiles {
+		if _, err := fmt.Fprintf(w, "profile %s supersedes %s, %d judgment(s) added\n", evalCell(p.ID), evalCell(p.Supersedes), p.Judgments); err != nil {
+			return err
+		}
+	}
+	for _, d := range result.Details {
+		line := fmt.Sprintf("row %d: %s %s", d.Row, d.Outcome, evalCell(d.Code))
+		if d.Name != "" {
+			line += " name " + evalCell(d.Name)
+		}
+		if d.Profile != "" {
+			line += " profile " + evalCell(d.Profile)
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
