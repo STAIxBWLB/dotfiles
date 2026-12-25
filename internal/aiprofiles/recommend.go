@@ -248,7 +248,10 @@ func (choice *ScopeChoice) decisionReasons(p ProfileReport) []Reason {
 }
 
 func (choice *ScopeChoice) selection(id string) (ScopeSelection, bool) {
-	for _, s := range append([]ScopeSelection{choice.Primary}, choice.Fallbacks...) {
+	if choice.Primary.Profile == id {
+		return choice.Primary, true
+	}
+	for _, s := range choice.Fallbacks {
 		if s.Profile == id {
 			return s, true
 		}

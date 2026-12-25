@@ -21,8 +21,8 @@ import (
 
 // scopedRecommendFixture imports the example catalog, adds routes to both
 // profiles, and records one decision per scope: team picks gpu0, other
-// picks gpu1. Stored roles disagree on purpose: gpu1 carries the primary
-// role in the catalog, so a scoped answer must show the decision's choice.
+// picks gpu1. In the catalog gpu0 has the primary role and gpu1 the fallback
+// role, so the scope other is the one that overrides the stored primary.
 func scopedRecommendFixture(t *testing.T) (home string, run func(...string) (string, error)) {
 	t.Helper()
 	home = t.TempDir()
@@ -145,7 +145,8 @@ func (s changingStore) Show(string) (aidecisions.Report, error) {
 
 func TestCurrentDecisionRefusesAChangedStore(t *testing.T) {
 	entry := aidecisions.Entry{ID: "team-v1", Scope: "team", Checksum: "one", Current: true, Decision: &aidecisions.Decision{}}
-	if got, err := currentDecision(changingStore{entry, entry}, "team"); err != nil || got.ID != "team-v1" {
+	none := func() error { return nil }
+	if got, err := currentDecision(changingStore{entry, entry}, "team", none); err != nil || got.ID != "team-v1" {
 		t.Fatal(got, err)
 	}
 	for name, change := range map[string]func(*aidecisions.Entry){
@@ -156,9 +157,53 @@ func TestCurrentDecisionRefusesAChangedStore(t *testing.T) {
 	} {
 		shown := entry
 		change(&shown)
-		if _, err := currentDecision(changingStore{entry, shown}, "team"); err == nil || !strings.Contains(err.Error(), "Run the command again") {
+		if _, err := currentDecision(changingStore{entry, shown}, "team", none); err == nil || !strings.Contains(err.Error(), "Run the command again") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// orderedStore notes the reads of a real store.
+type orderedStore struct {
+	aidecisions.Store
+	reads *[]string
+}
+
+func (s orderedStore) List() (aidecisions.Report, error) {
+	*s.reads = append(*s.reads, "list")
+	return s.Store.List()
+}
+
+func (s orderedStore) Show(id string) (aidecisions.Report, error) {
+	*s.reads = append(*s.reads, "show")
+	return s.Store.Show(id)
+}
+
+// A new profile and a decision for it are recorded between the two reads of
+// the decision. The catalog is read there too, so the answer is refused and
+// never calls the new profile missing.
+func TestRecommendScopeReadsTheCatalogBetweenTheDecisionReads(t *testing.T) {
+	home, run := scopedRecommendFixture(t)
+	var reads []string
+	_, err := currentDecision(orderedStore{aidecisions.Store{Home: home}, &reads}, "team", func() error {
+		reads = append(reads, "catalog")
+		if _, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "set", "example-model-a-gpu0", "--new-id", "example-model-a-gpu0-v2", "--role", "task=coding,role=fallback,order=2"); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "decision.json")
+		writeCLITestFile(t, path, `{"schema":"dot.ai.decision/v1","id":"team-v2","scope":"team","supersedes":"team-v1","decided_at":"2026-01-03T00:00:00Z","reason":"Synthetic.","choices":[{"task":"coding","primary":{"profile":"example-model-a-gpu0-v2","routes":[{"gateway":"lab","model":"example/model-a-gpu0"}]},"exceptions":[{"profile":"example-model-a-gpu0-v2","code":"no-evidence","reason":"Synthetic trial without stored runs."}]}]}`)
+		if _, _, err := runDotForTest("--home", home, "ai", "eval", "select", path); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "Run the command again") || !slices.Equal(reads, []string{"list", "catalog", "show"}) {
+		t.Fatal(reads, err)
+	}
+	out, err := run("--scope", "team", "--json")
+	var r aiprofiles.Recommendation
+	if err != nil || json.Unmarshal([]byte(out), &r) != nil || r.Decision.ID != "team-v2" || r.Recommended != "example-model-a-gpu0-v2" {
+		t.Fatal(out, err)
 	}
 }
 
