@@ -1244,7 +1244,7 @@ dot ai models recommend --task bug-fix --tools --min-context 32768 --json |
   jq '.recommended as $id | .candidates[] | select(.id == $id) | {id, routes, caveats}'
 ```
 
-Exit status 1 means no eligible profile or a refused request. With no eligible profile the report is still printed, without `recommended` and with the exclusions. A refused request prints no report, only the error.
+Exit status 1 means nothing to recommend or a refused request. With nothing to recommend the report is still printed, without `recommended` and with the exclusions. With `--scope` this also happens when no profile selected by the decision is eligible but others are: these are in `candidates` and `alternatives`, and the decision does not approve them. A refused request prints no report, only the error.
 
 To resolve an alias, find the profile in `dot ai models profiles list --json` that has the name in `aliases` and has `current` set to true. At most one does. The alias of a superseded profile counts only when a current profile lists it too.
 
@@ -1269,7 +1269,7 @@ Repeat modality flags to require every named modality. Local use requires a rout
 
 Timing filters use the least favorable measured value within the age limit (90 days by default), restricted to the requested concurrency or higher. Timings never affect rank. Older judgments still count with a warning. Use `--as-of` to fix the reference day, otherwise today in UTC applies.
 
-The `dot.ai.models.recommend/v1` JSON report includes the catalog digest, usable routes, exclusions and evidence status. It lists five candidates by default (up to 20 with `--limit`), up to 20 exclusions and up to ten observations, limitations and evidence entries per item. Long reasons and limitation text are marked when cut at 500 characters. Exit status 1 means no eligible profile or a refused request.
+The `dot.ai.models.recommend/v1` JSON report includes the catalog digest, usable routes, exclusions and evidence status. It lists five candidates by default (up to 20 with `--limit`), up to 20 exclusions and up to ten observations, limitations and evidence entries per item. Long reasons and limitation text are marked when cut at 500 characters. Exit status 1 means no eligible profile, with `--scope` no eligible profile among those the decision selected, or a refused request. Only a refused request prints no report.
 
 `--refresh` notes what the gateways of the listed candidates say now. For each one dot reads the anonymous health response and, with the management token from `token_env`, the nodes, combos and models that `dot ai gateway routes` reads. It sends no inference request, starts no process and writes nothing. A gateway that fails the transport or token check gets no request. All checks together take at most 30 seconds, and a gateway that fails or is slow does not stop the others. The recommendation, order and exit status stay those of the stored records. A listed model may still not answer; run `dot ai models --probe` as a separate step to test that.
 
