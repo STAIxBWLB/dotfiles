@@ -52,12 +52,16 @@ repeated column refuses the file. An empty cell is an absent value.
 | `reference` | A text reference as evidence. |
 | `run`, `checksum` | An evaluation run as evidence. Without `checksum`, convert fills in that of the accepted run. `checksum` without `run` refuses the file. |
 
+A row can hold both a `reference` and a `run`. The judgment then has both as
+evidence.
+
 A name resolves by ID first, then by alias of a current profile, then by
 model when exactly one current profile has it. A superseded ID counts
 only when the current profile at the end of its chain has the same model
 and variant. Rows that do not resolve, or whose task, fit, date, value or
 run does not check, are reported as unresolved with a code and the file
-is not written.
+is not written. Every row needs as many cells as the header. Add
+`--dry-run` to check the table without writing the `--output` file.
 
 A stored profile is never edited. Convert makes one new profile per
 profile with a converted row: a copy with ID `<current ID><SUFFIX>`,

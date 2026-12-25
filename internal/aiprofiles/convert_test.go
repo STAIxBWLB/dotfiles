@@ -1,12 +1,15 @@
 package aiprofiles
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 )
 
 func convertCatalog(t *testing.T, profiles ...Profile) Catalog {
@@ -57,7 +60,7 @@ func TestConvertAllRows(t *testing.T) {
 		"lab-a,review,suitable,reviewed well,2026-01-03,lab notes,,\n"+
 		"lab-a,coding,suitable,works on lab tasks,2026-01-02,,,\n"+
 		"lab-b,review,limited,thin review,2026-01-03,,,\n")
-	report, err := c.Convert(csv, "-converted", "")
+	report, err := c.Convert(csv, "-converted", "", false)
 	if err != nil || report.Outcome != "converted" || report.Rows != 3 || report.Converted != 2 || report.AlreadyRecorded != 1 || report.Unresolved != 0 {
 		t.Fatalf("report %+v %v", report, err)
 	}
@@ -74,7 +77,7 @@ func TestConvertUnresolvedCodes(t *testing.T) {
 		"lab-a,review,good,ok,2026-01-03,,,\n"+
 		"lab-a,review,suitable,ok,2026-02-30,,,\n"+
 		"lab-a,review,,ok,2026-01-03,,,\n")
-	report, err := c.Convert(csv, "-converted", "")
+	report, err := c.Convert(csv, "-converted", "", false)
 	if err == nil || report.Outcome != "unresolved" || report.Unresolved != 5 {
 		t.Fatalf("report %+v %v", report, err)
 	}
@@ -89,20 +92,28 @@ func TestConvertUnresolvedCodes(t *testing.T) {
 func TestConvertRefusals(t *testing.T) {
 	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
 	for _, tc := range []struct{ name, body, want string }{
-		{"unknown column", "name,task,fit,reason,date,extra\nlab-a,review,suitable,ok,2026-01-03,x\n", "unknown column extra"},
+		{"unknown column", "name,task,fit,reason,date,extra\nlab-a,review,suitable,ok,2026-01-03,x\n", "header column 6"},
 		{"repeated column", "name,task,fit,reason,date,name\nlab-a,review,suitable,ok,2026-01-03,lab-a\n", "repeated column name"},
 		{"missing column", "name,task,fit,reason\nlab-a,review,suitable,ok\n", "missing the required column date"},
 		{"credential", "name,task,fit,reason,date,reference\nlab-a,review,suitable,ok,2026-01-03,sk-1234567890abcdef123456\n", "row 1 column reference"},
 		{"bad url", "name,task,fit,reason,date,reference\nlab-a,review,suitable,ok,2026-01-03,https://user:pw@example.com/x?y=1\n", "row 1 column reference"},
 		{"ragged", "name,task,fit,reason,date\nlab-a,review,suitable,ok\n", "row 1 has 4 fields"},
+		{"credential header", "name,task,fit,reason,date,sk-1234567890abcdef123456\nlab-a,review,suitable,ok,2026-01-03,x\n", "header column 6"},
+		{"url header", "name,task,fit,reason,date,https://user:123456@example.com/\nlab-a,review,suitable,ok,2026-01-03,x\n", "header column 6"},
+		{"not UTF-8", "name,task,fit,reason,date\nlab-a,review,suitable,\xff,2026-01-03\n", "not UTF-8"},
+		{"malformed", "name,task,fit,reason,date\nlab-a,review,suitable,\"ok,2026-01-03\n", "malformed"},
+		{"no header", "", "no header"},
+		{"too large", strings.Repeat("x", maxConvertBytes+1), "larger than 1 MiB"},
+		{"checksum refuses before rows", "name,task,fit,reason,date,checksum\nmissing,typing,suitable,ok,2026-01-03,x\n", "row 1 has a checksum without a run"},
 		{"checksum without run", "name,task,fit,reason,date,checksum\nlab-a,review,suitable,ok,2026-01-03,sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", "checksum without a run"},
 	} {
-		_, err := c.Convert(convertCSV(t, tc.body), "-converted", "")
+		report, err := c.Convert(convertCSV(t, tc.body), "-converted", "", false)
+		assertConvertRefused(t, report)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "123456") {
 			t.Fatalf("%s: %v want %q", tc.name, err, tc.want)
 		}
 	}
-	if _, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\n"), "", ""); err == nil || !strings.Contains(err.Error(), "--id-suffix") {
+	if _, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\n"), "", "", false); err == nil || !strings.Contains(err.Error(), "--id-suffix") {
 		t.Fatalf("empty suffix: %v", err)
 	}
 }
@@ -115,7 +126,7 @@ func TestConvertResolutionOrder(t *testing.T) {
 		Profile{ID: "lab-a", Model: "lab/model", Aliases: []string{"shared"}, Variant: convertVariant("gpu2")},
 	)
 	csv := convertCSV(t, "name,task,fit,reason,date\nold,review,suitable,old id,2026-01-03\nshared,review,suitable,alias,2026-01-03\nlab/other,review,suitable,model,2026-01-03\n")
-	report, err := c.Convert(csv, "-x", "")
+	report, err := c.Convert(csv, "-x", "", false)
 	if err != nil || report.Converted != 3 || len(report.Profiles) != 3 {
 		t.Fatalf("report %+v %v", report, err)
 	}
@@ -130,7 +141,7 @@ func TestConvertSupersededVariant(t *testing.T) {
 		Profile{ID: "old", Model: "lab/model", Variant: convertVariant("gpu0")},
 		Profile{ID: "new", Model: "lab/model", Variant: convertVariant("gpu1"), Supersedes: "old"},
 	)
-	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nold,review,suitable,ok,2026-01-03\n"), "-x", "")
+	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nold,review,suitable,ok,2026-01-03\n"), "-x", "", false)
 	if err == nil || report.Unresolved != 1 || report.Details[0].Code != "superseded-variant" {
 		t.Fatalf("report %+v %v", report, err)
 	}
@@ -141,7 +152,7 @@ func TestConvertAmbiguousModel(t *testing.T) {
 		Profile{ID: "a", Model: "lab/model", Variant: convertVariant("gpu0")},
 		Profile{ID: "b", Model: "lab/model", Variant: convertVariant("gpu1")},
 	)
-	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab/model,review,suitable,ok,2026-01-03\n"), "-x", "")
+	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab/model,review,suitable,ok,2026-01-03\n"), "-x", "", false)
 	if err == nil || report.Details[0].Code != "ambiguous-name" {
 		t.Fatalf("report %+v %v", report, err)
 	}
@@ -151,7 +162,7 @@ func TestConvertOutputAndIdempotence(t *testing.T) {
 	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
 	csv := convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\n")
 	out := filepath.Join(t.TempDir(), "converted.json")
-	report, err := c.Convert(csv, "-converted", out)
+	report, err := c.Convert(csv, "-converted", out, false)
 	if err != nil || report.Outcome != "converted" {
 		t.Fatalf("report %+v %v", report, err)
 	}
@@ -167,11 +178,12 @@ func TestConvertOutputAndIdempotence(t *testing.T) {
 	if _, err := c.Import(out, false); err != nil {
 		t.Fatal(err)
 	}
-	report, err = c.Convert(csv, "-converted", filepath.Join(t.TempDir(), "second.json"))
+	second := filepath.Join(t.TempDir(), "second.json")
+	report, err = c.Convert(csv, "-converted", second, false)
 	if err != nil || report.Outcome != "already-recorded" || report.Converted != 0 {
 		t.Fatalf("second convert %+v %v", report, err)
 	}
-	if _, err := os.Stat(filepath.Join(t.TempDir(), "second.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(second); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("second convert wrote output: %v", err)
 	}
 }
@@ -179,13 +191,172 @@ func TestConvertOutputAndIdempotence(t *testing.T) {
 func TestConvertRunEvidence(t *testing.T) {
 	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
 	// No accepted runs: a run row is unresolved no-run.
-	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date,run\nlab-a,review,suitable,ok,2026-01-03,fixture-run\n"), "-x", "")
+	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date,run\nlab-a,review,suitable,ok,2026-01-03,fixture-run\n"), "-x", "", false)
 	if err == nil || report.Details[0].Code != "no-run" {
 		t.Fatalf("report %+v %v", report, err)
 	}
 	// Repeated identical rows: second is repeated-row.
-	report, err = c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\nlab-a,review,suitable,ok,2026-01-03\n"), "-x", "")
+	report, err = c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\nlab-a,review,suitable,ok,2026-01-03\n"), "-x", "", false)
 	if err == nil || report.Details[0].Code != "repeated-row" || report.Converted != 1 {
 		t.Fatalf("report %+v %v", report, err)
+	}
+}
+
+func assertConvertRefused(t *testing.T, r ConvertReport) {
+	t.Helper()
+	if r.Outcome != "refused" || r.Reason == "" || r.Rows+r.Converted+r.AlreadyRecorded+r.Unresolved+len(r.Profiles)+len(r.Details) != 0 {
+		t.Fatalf("refused report claims a result: %+v", r)
+	}
+	data, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(data), "123456") {
+		t.Fatalf("refused report repeats the value: %s %v", data, err)
+	}
+}
+
+func TestConvertLateRefusalsReportNoConversion(t *testing.T) {
+	c := convertCatalog(t,
+		Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")},
+		Profile{ID: "lab-a-taken", Model: "lab/other", Variant: convertVariant("gpu1")},
+	)
+	csv := convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\n")
+	existing := filepath.Join(t.TempDir(), "existing.json")
+	if err := os.WriteFile(existing, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, suffix, output, want string
+		dryRun                     bool
+	}{
+		{"existing output", "-x", existing, "already exists", false},
+		{"existing output in a dry run", "-x", existing, "already exists", true},
+		{"invalid ID", "-X", "", "is invalid", false},
+		{"long ID", strings.Repeat("x", 64), "", "is invalid", false},
+		{"ID in use", "-taken", "", "already in use", false},
+	} {
+		report, err := c.Convert(csv, tc.suffix, tc.output, tc.dryRun)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		assertConvertRefused(t, report)
+	}
+	if data, err := os.ReadFile(existing); err != nil || string(data) != "keep" {
+		t.Fatalf("existing output changed: %q %v", data, err)
+	}
+	secret := filepath.Join(t.TempDir(), "sk-1234567890abcdef123456.csv")
+	report, err := c.Convert(secret, "-x", "", false)
+	if err == nil {
+		t.Fatal("credential file name accepted")
+	}
+	assertConvertRefused(t, report)
+}
+
+func TestConvertDryRunWritesNoOutput(t *testing.T) {
+	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
+	out := filepath.Join(t.TempDir(), "converted.json")
+	report, err := c.Convert(convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\n"), "-x", out, true)
+	if err != nil || report.Outcome != "converted" || report.Converted != 1 {
+		t.Fatalf("report %+v %v", report, err)
+	}
+	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run wrote output: %v", err)
+	}
+}
+
+func TestConvertAcceptedRunEvidence(t *testing.T) {
+	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Aliases: []string{"alias-a"}, Variant: convertVariant("gpu0")})
+	store := aieval.NewStore(c.home)
+	if _, err := store.Import([]string{filepath.Join("..", "..", "docs", "examples", "ai-eval", "history.json")}, false); err != nil {
+		t.Fatal(err)
+	}
+	checksums, err := store.AcceptedChecksums()
+	if err != nil || checksums["lab-cold"] == "" {
+		t.Fatalf("accepted runs %v %v", checksums, err)
+	}
+	header := "name,task,fit,reason,date,reference,run,checksum\n"
+	out := filepath.Join(t.TempDir(), "converted.json")
+	if _, err := c.Convert(convertCSV(t, header+"lab-a,review,suitable,ok,2026-01-03,note,lab-cold,\n"), "-x", out, false); err != nil {
+		t.Fatal(err)
+	}
+	var doc Document
+	data, _ := os.ReadFile(out)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	evidence := doc.Profiles[0].Judgments[0].Evidence
+	if len(evidence) != 2 || evidence[0].Reference != "note" || evidence[1].Run != "lab-cold" || evidence[1].Checksum != checksums["lab-cold"] {
+		t.Fatalf("evidence %+v", evidence)
+	}
+	report, err := c.Convert(convertCSV(t, header+"lab-a,review,suitable,ok,2026-01-03,,lab-cold,sha256:"+strings.Repeat("b", 64)+"\n"), "-x", "", false)
+	if err == nil || report.Details[0].Code != "run-changed" {
+		t.Fatalf("changed run %+v %v", report, err)
+	}
+	// The same judgment under another name and with the checksum written out.
+	report, err = c.Convert(convertCSV(t, header+"lab-a,review,suitable,ok,2026-01-03,,lab-cold,\nalias-a,review,suitable,ok,2026-01-03,,lab-cold,"+checksums["lab-cold"]+"\n"), "-x", "", false)
+	if err == nil || report.Converted != 1 || report.Unresolved != 1 || report.Details[0].Code != "repeated-row" {
+		t.Fatalf("equal judgments %+v %v", report, err)
+	}
+}
+
+func TestConvertPublishedExampleRoundTrip(t *testing.T) {
+	examples := filepath.Join("..", "..", "docs", "examples", "model-profiles")
+	csv := filepath.Join(examples, "judgments.csv")
+	first := NewCatalog(t.TempDir())
+	if _, err := first.Import(filepath.Join(examples, "profiles.json"), false); err != nil {
+		t.Fatal(err)
+	}
+	replaced := []string{"example-model-a-gpu0", "example-model-a-gpu1"}
+	before, err := first.Export(replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(c Catalog) (n int) {
+		t.Helper()
+		profiles, err := c.load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := currentProfileIDs(profiles)
+		for _, p := range profiles {
+			if current[p.ID] {
+				n += len(p.Judgments)
+			}
+		}
+		return n
+	}
+	judgments := count(first)
+	out := filepath.Join(t.TempDir(), "converted.json")
+	report, err := first.Convert(csv, "-converted", out, false)
+	if err != nil || report.Rows != 3 || report.Converted != 3 {
+		t.Fatalf("published table: %+v %v", report, err)
+	}
+	if _, err := first.Import(out, false); err != nil {
+		t.Fatal(err)
+	}
+	if added := count(first) - judgments; added != report.Converted {
+		t.Fatalf("added %d judgments, reported %d", added, report.Converted)
+	}
+	after, err := first.Export(replaced)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("replaced profiles changed: %v", err)
+	}
+	exported, err := first.Export(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := NewCatalog(t.TempDir())
+	if _, err := second.Import(writeInput(t, "archive.json", exported), false); err != nil {
+		t.Fatal(err)
+	}
+	again, err := second.Export(nil)
+	if err != nil || !bytes.Equal(exported, again) {
+		t.Fatalf("round trip differs: %v", err)
+	}
+	unwritten := filepath.Join(t.TempDir(), "again.json")
+	report, err = first.Convert(csv, "-again", unwritten, false)
+	if err != nil || report.Outcome != "already-recorded" || report.AlreadyRecorded != 3 {
+		t.Fatalf("second convert: %+v %v", report, err)
+	}
+	if _, err := os.Lstat(unwritten); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second convert wrote output: %v", err)
 	}
 }

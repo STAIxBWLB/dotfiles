@@ -589,14 +589,20 @@ func TestAIModelProfilesConvert(t *testing.T) {
 		t.Fatal("convert touched the home")
 	}
 	output := filepath.Join(t.TempDir(), "converted.json")
+	if out, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output, "--dry-run"); err != nil || !strings.Contains(out, "2 converted") {
+		t.Fatalf("convert dry run: %s %v", out, err)
+	}
+	if _, err := os.Lstat(output); !os.IsNotExist(err) {
+		t.Fatalf("convert dry run wrote output: %v", err)
+	}
 	if out, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output); err != nil || !strings.Contains(out, "2 converted") {
 		t.Fatalf("convert output: %s %v", out, err)
 	}
 	if info, err := os.Stat(output); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("output mode %v %v", info.Mode(), err)
 	}
-	if _, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output); err == nil || ErrorExitCode(err) != 1 {
-		t.Fatalf("convert to existing output: %v", err)
+	if out, _, err := run("convert", csv, "--id-suffix", "-converted", "--output", output, "--json"); err == nil || ErrorExitCode(err) != 1 || !strings.Contains(out, `"outcome":"refused"`) || !strings.Contains(out, `"converted":0`) {
+		t.Fatalf("convert to existing output: %s %v", out, err)
 	}
 	if _, _, err := run("convert", csv, "--id-suffix", "-converted"); err != nil {
 		t.Fatalf("convert again (report only): %v", err)

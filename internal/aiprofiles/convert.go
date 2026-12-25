@@ -45,14 +45,24 @@ const maxConvertBytes = 1024 * 1024
 
 var convertColumns = []string{"name", "task", "fit", "reason", "date", "reference", "run", "checksum"}
 
-func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
+// Convert turns a judgments CSV into profiles that supersede the current
+// ones. It never writes the catalog. A dry run also leaves output unwritten.
+func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertReport, error) {
 	result := ConvertReport{
 		Schema: "dot.ai.profiles.convert/v1", File: filepath.Base(file),
 		Outcome: "refused", Profiles: []ConvertedProfile{}, Details: []ConvertDetail{},
 	}
+	// A refusal can come after rows were counted. Report none of them, so a
+	// refused call never looks like a partial conversion.
 	refuse := func(err error) (ConvertReport, error) {
-		result.Reason = err.Error()
-		return result, err
+		return ConvertReport{
+			Schema: result.Schema, File: result.File, Outcome: "refused", Reason: err.Error(),
+			Profiles: []ConvertedProfile{}, Details: []ConvertDetail{},
+		}, err
+	}
+	if looksLikeCredential(result.File) || textHoldsBadURL(result.File) {
+		result.File = ""
+		return refuse(errors.New("judgments CSV file name looks like a credential. Rename the file and retry"))
 	}
 	if suffix == "" {
 		return refuse(errors.New("supply the required --id-suffix"))
@@ -101,7 +111,6 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 	pendingByID := map[string]*pending{}
 	var order []string
 	seenRows := map[string]bool{}
-	var unresolvedErr error
 	for i, rec := range records {
 		row := i + 1
 		key := strings.Join(rec.values, "\x00")
@@ -111,10 +120,7 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 			continue
 		}
 		seenRows[key] = true
-		target, judgment, code, refusal := convertRow(rec, profiles, current, byID, checksums, readable)
-		if refusal != nil {
-			return refuse(refusal)
-		}
+		target, judgment, code := convertRow(rec, profiles, current, byID, checksums, readable)
 		if code != "" {
 			result.Unresolved++
 			result.Details = append(result.Details, ConvertDetail{Row: row, Outcome: "unresolved", Code: code, Name: rec.get("name"), Profile: target.ID})
@@ -124,8 +130,14 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 			result.AlreadyRecorded++
 			continue
 		}
-		result.Converted++
 		p, ok := pendingByID[target.ID]
+		// Different names or an omitted checksum can spell the same judgment.
+		if ok && slices.ContainsFunc(p.next.Judgments, func(j Judgment) bool { return judgmentsEqual(j, judgment) }) {
+			result.Unresolved++
+			result.Details = append(result.Details, ConvertDetail{Row: row, Outcome: "unresolved", Code: "repeated-row", Name: rec.get("name"), Profile: target.ID})
+			continue
+		}
+		result.Converted++
 		if !ok {
 			p = &pending{source: target, next: makeSuccessor(target, target.ID+suffix)}
 			pendingByID[target.ID] = p
@@ -135,16 +147,6 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 		p.count++
 	}
 	result.Rows = len(records)
-	if result.Unresolved > 0 {
-		result.Outcome = "unresolved"
-		unresolvedErr = fmt.Errorf("%d row(s) unresolved. Correct the table and retry", result.Unresolved)
-		return result, unresolvedErr
-	}
-	if result.Converted == 0 {
-		result.Outcome = "already-recorded"
-		return result, nil
-	}
-	result.Outcome = "converted"
 	merged := slices.Clone(profiles)
 	used := map[string]bool{}
 	for _, p := range profiles {
@@ -154,7 +156,7 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 	for _, id := range order {
 		p := pendingByID[id]
 		if !validID.MatchString(p.next.ID) || looksLikeCredential(p.next.ID) {
-			return refuse(fmt.Errorf("new profile ID %s is invalid. Use a shorter --id-suffix", p.next.ID))
+			return refuse(fmt.Errorf("the new ID for profile %s is invalid. Use a short --id-suffix from a-z, 0-9, dot, underscore and hyphen", id))
 		}
 		if used[p.next.ID] {
 			return refuse(fmt.Errorf("new profile ID %s is already in use. Choose another --id-suffix", p.next.ID))
@@ -169,6 +171,14 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 	if err := validateMerged(merged); err != nil {
 		return refuse(err)
 	}
+	if result.Unresolved > 0 {
+		result.Outcome = "unresolved"
+		return result, fmt.Errorf("%d row(s) unresolved. Correct the table and retry", result.Unresolved)
+	}
+	if result.Converted == 0 {
+		result.Outcome = "already-recorded"
+		return result, nil
+	}
 	if output != "" {
 		doc := Document{Schema: Schema, Profiles: make([]Profile, 0, len(order))}
 		for _, id := range order {
@@ -178,10 +188,16 @@ func (c Catalog) Convert(file, suffix, output string) (ConvertReport, error) {
 		if err != nil {
 			return refuse(errors.New("cannot encode the converted profiles. Check the profile values and retry"))
 		}
-		if err := aieval.WriteExportAs(output, data, "converted profiles"); err != nil {
+		if dryRun {
+			err = aieval.CheckExportPath(output, "converted profiles")
+		} else {
+			err = aieval.WriteExportAs(output, data, "converted profiles")
+		}
+		if err != nil {
 			return refuse(err)
 		}
 	}
+	result.Outcome = "converted"
 	return result, nil
 }
 
@@ -213,7 +229,7 @@ func parseConvertCSV(data []byte) ([]convertRecord, error) {
 	cols := map[string]int{}
 	for i, name := range header {
 		if !slices.Contains(convertColumns, name) {
-			return nil, fmt.Errorf("unknown column %s in the judgments CSV header. Use %s", name, strings.Join(convertColumns, ", "))
+			return nil, fmt.Errorf("unknown name in judgments CSV header column %d. Use %s", i+1, strings.Join(convertColumns, ", "))
 		}
 		if _, dup := cols[name]; dup {
 			return nil, fmt.Errorf("repeated column %s in the judgments CSV header. List each column once", name)
@@ -236,6 +252,9 @@ func parseConvertCSV(data []byte) ([]convertRecord, error) {
 				return nil, fmt.Errorf("judgments CSV row %d column %s looks like a credential or holds a URL with user information or a query. Remove it and retry", i+1, name)
 			}
 		}
+		if rec.get("checksum") != "" && rec.get("run") == "" {
+			return nil, fmt.Errorf("judgments CSV row %d has a checksum without a run. Add the run and retry", i+1)
+		}
 		out = append(out, rec)
 	}
 	return out, nil
@@ -256,53 +275,44 @@ func currentProfileIDs(profiles []Profile) map[string]bool {
 
 // convertRow resolves one record and builds its judgment. A non-empty code
 // means the row is unresolved; target names the resolved profile when one
-// was found. A non-nil error refuses the whole file.
-func convertRow(rec convertRecord, profiles []Profile, current map[string]bool, byID map[string]Profile, checksums map[string]string, readable bool) (Profile, Judgment, string, error) {
+// was found.
+func convertRow(rec convertRecord, profiles []Profile, current map[string]bool, byID map[string]Profile, checksums map[string]string, readable bool) (Profile, Judgment, string) {
 	name, task, fit, reason, date := rec.get("name"), rec.get("task"), rec.get("fit"), rec.get("reason"), rec.get("date")
 	if name == "" || task == "" || fit == "" || reason == "" || date == "" {
-		return Profile{}, Judgment{}, "missing-value", nil
+		return Profile{}, Judgment{}, "missing-value"
 	}
 	if !slices.Contains(tasks, task) {
-		return Profile{}, Judgment{}, "unknown-task", nil
+		return Profile{}, Judgment{}, "unknown-task"
 	}
 	if !slices.Contains(fits, fit) {
-		return Profile{}, Judgment{}, "unknown-fit", nil
+		return Profile{}, Judgment{}, "unknown-fit"
 	}
 	if !validDate(date) {
-		return Profile{}, Judgment{}, "invalid-date", nil
+		return Profile{}, Judgment{}, "invalid-date"
 	}
 	target, code := resolveConvertName(name, profiles, current, byID)
 	if code != "" {
-		return Profile{}, Judgment{}, code, nil
+		return Profile{}, Judgment{}, code
 	}
 	run, checksum, reference := rec.get("run"), rec.get("checksum"), rec.get("reference")
-	if run == "" && checksum != "" {
-		return Profile{}, Judgment{}, "", errors.New("judgments CSV has a checksum without a run. Add the run and retry")
-	}
-	if run != "" && reference != "" {
-		return Profile{}, Judgment{}, "", errors.New("judgments CSV row has both a run and a reference. Use one evidence form")
-	}
 	judgment := Judgment{Task: task, Fit: fit, Reason: reason, Date: date}
-	switch {
-	case run != "":
-		if !readable {
-			return target, Judgment{}, "no-run", nil
-		}
+	if reference != "" {
+		judgment.Evidence = append(judgment.Evidence, Evidence{Reference: reference})
+	}
+	if run != "" {
 		accepted, ok := checksums[run]
-		if !ok {
-			return target, Judgment{}, "no-run", nil
+		if !readable || !ok {
+			return target, Judgment{}, "no-run"
 		}
 		if checksum == "" {
 			checksum = accepted
 		}
-		if !validChecksum.MatchString(checksum) || checksum != accepted {
-			return target, Judgment{}, "run-changed", nil
+		if checksum != accepted {
+			return target, Judgment{}, "run-changed"
 		}
-		judgment.Evidence = []Evidence{{Run: run, Checksum: checksum}}
-	case reference != "":
-		judgment.Evidence = []Evidence{{Reference: reference}}
+		judgment.Evidence = append(judgment.Evidence, Evidence{Run: run, Checksum: checksum})
 	}
-	return target, judgment, "", nil
+	return target, judgment, ""
 }
 
 func resolveConvertName(name string, profiles []Profile, current map[string]bool, byID map[string]Profile) (Profile, string) {
@@ -367,6 +377,8 @@ func judgmentsEqual(a, b Judgment) bool {
 		slices.Equal(a.Evidence, b.Evidence)
 }
 
+// makeSuccessor copies a stored profile under a new ID for set and convert.
+// Judgments are cloned because both callers append to them.
 func makeSuccessor(old Profile, newID string) Profile {
 	next := old
 	next.ID, next.Supersedes = newID, old.ID

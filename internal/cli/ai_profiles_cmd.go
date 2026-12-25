@@ -123,11 +123,12 @@ func newAIProfilesConvertCmd() *cobra.Command {
 profiles import takes. The catalog is read but never written, so this is
 the dry run of the migration: read the report, then run import --dry-run
 and import. With --output, the document is written only to a new file,
-and only when no row is unresolved.`,
+and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 		Example: "dot ai models profiles convert judgments.csv --id-suffix -converted --output converted.json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			result, err := aiModelProfileCatalog(cmd).Convert(args[0], suffix, output)
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			result, err := aiModelProfileCatalog(cmd).Convert(args[0], suffix, output, dryRun)
 			w := cmd.OutOrStdout()
 			var writeErr error
 			if asJSON {
@@ -149,7 +150,8 @@ and only when no row is unresolved.`,
 	}
 	f := cmd.Flags()
 	f.StringVar(&suffix, "id-suffix", "", "suffix appended to the current profile ID for each converted profile")
-	f.StringVar(&output, "output", "", "write a new owner-only file instead of printing the report alone")
+	f.StringVar(&output, "output", "", "also write the converted profiles to a new owner-only file")
+	f.Bool("dry-run", false, "report the outcome without writing the --output file")
 	f.BoolVar(&asJSON, "json", false, "emit a dot.ai.profiles.convert/v1 JSON report")
 	return cmd
 }

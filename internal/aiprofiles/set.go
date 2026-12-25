@@ -100,12 +100,11 @@ func (c Catalog) set(id string, opts SetOptions) error {
 		return errors.New("--new-id is already in use. Choose another profile ID")
 	}
 	now := time.Now().UTC()
-	next := old
-	next.Judgments = slices.Clone(old.Judgments)
+	next := makeSuccessor(old, opts.NewID)
 	if err := opts.apply(&next, now); err != nil {
 		return err
 	}
-	before, err := contentDigest(old)
+	before, err := contentDigest(makeSuccessor(old, opts.NewID))
 	if err != nil {
 		return err
 	}
@@ -116,7 +115,6 @@ func (c Catalog) set(id string, opts SetOptions) error {
 	if before == after {
 		return errors.New("no changes to routes, roles or judgments. Supply a change and retry")
 	}
-	next.ID, next.Supersedes = opts.NewID, id
 	next.Provenance = &Provenance{SourceName: "dot ai models profiles set", ImportedAt: now.Format(time.RFC3339Nano)}
 	merged := append(profiles, next)
 	if err := validateMerged(merged); err != nil {

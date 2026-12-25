@@ -8,7 +8,7 @@ Turn a CSV table of judgments into a dot.ai.profiles/v1 file that
 profiles import takes. The catalog is read but never written, so this is
 the dry run of the migration: read the report, then run import --dry-run
 and import. With --output, the document is written only to a new file,
-and only when no row is unresolved.
+and only when no row is unresolved. --dry-run leaves that file unwritten.
 
 ```
 dot ai models profiles convert <file> --id-suffix <suffix> [flags]
@@ -23,10 +23,11 @@ dot ai models profiles convert judgments.csv --id-suffix -converted --output con
 ### Options
 
 ```
-  -h, --help[=true|false]   help for convert
-      --id-suffix string    suffix appended to the current profile ID for each converted profile
-      --json[=true|false]   emit a dot.ai.profiles.convert/v1 JSON report
-      --output string       write a new owner-only file instead of printing the report alone
+      --dry-run[=true|false]   report the outcome without writing the --output file
+  -h, --help[=true|false]      help for convert
+      --id-suffix string       suffix appended to the current profile ID for each converted profile
+      --json[=true|false]      emit a dot.ai.profiles.convert/v1 JSON report
+      --output string          also write the converted profiles to a new owner-only file
 ```
 
 ### Options inherited from parent commands
@@ -35,7 +36,6 @@ dot ai models profiles convert judgments.csv --id-suffix -converted --output con
       --ascii[=true|false]     use ASCII markers regardless of locale
       --color string           color output: auto, always or never (default "auto")
       --config string          path to custom config YAML
-      --dry-run[=true|false]   show what would be done without executing
       --home string            override home directory (for admin setup of other users)
       --verbose[=true|false]   show library and debug logs on stderr
       --yes[=true|false]       unattended mode (skip all prompts)
