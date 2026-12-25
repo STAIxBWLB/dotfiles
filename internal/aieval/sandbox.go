@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -24,15 +26,21 @@ const (
 	sandboxLabel = "dot.ai.eval.plan"
 	// sandboxDir is the one writable directory of a container.
 	sandboxDir = "/work"
-	// maxOutputKept bounds what dot keeps of the output of one container, in
-	// memory only. It is the end, which the report shows. The rest is dropped as
-	// it comes, so that a container does not wait for a reader.
+	// maxOutput bounds what dot reads of one container, both streams together.
+	// A container that prints more is stopped.
+	maxOutput = 1 << 20
+	// maxOutputKept bounds what dot keeps of the output, in memory only. It is
+	// the end, which the report shows.
 	maxOutputKept = 64 << 10
 )
 
 // runtimeTimeout bounds each call of the container runtime except the run of a
 // container, so a runtime that does not answer cannot hold dot.
 var runtimeTimeout = time.Minute
+
+// createSettle is how long dot waits after a create without an answer. The
+// runtime may still make the container, and the removal must find it.
+var createSettle = 2 * time.Second
 
 // errRuntime stands for each failure of the runtime. Its own text is untrusted
 // and may hold paths, so it is not shown.
@@ -73,6 +81,7 @@ const (
 	outcomeNotStarted outcome = "command-not-started"
 	outcomeTimeout    outcome = "check-timeout"
 	outcomeMemory     outcome = "check-out-of-memory"
+	outcomeOutput     outcome = "check-output-too-large"
 	outcomeSandbox    outcome = "sandbox"
 )
 
@@ -407,14 +416,47 @@ func (t *tailWriter) Write(p []byte) (int, error) {
 
 var validContainerID = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 
+// readOutput copies a stream of a container until its end, or until total, which
+// the streams share, is above the limit. Then it calls over and reads no more.
+func readOutput(w io.Writer, from io.Reader, total *atomic.Int64, over func()) {
+	buf := make([]byte, 32<<10)
+	for {
+		// One byte above the limit shows that there is more.
+		n, err := from.Read(buf[:min(int64(len(buf)), max(1, maxOutput+1-total.Load()))])
+		_, _ = w.Write(buf[:n]) // It never fails.
+		if total.Add(int64(n)) > maxOutput {
+			over()
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 func (c *runtimeClient) run(ctx context.Context, spec containerSpec) (containerResult, error) {
 	broken := containerResult{outcome: outcomeSandbox}
-	// An interrupt does not cut create short: the runtime could still make the
-	// container after dot has looked for it.
+	if err := ctx.Err(); err != nil {
+		return broken, err
+	}
 	apart := context.WithoutCancel(ctx)
-	out, err := c.call(apart, c.createArgs(spec)...)
+	// An interrupt does not cut create short: the runtime could still make the
+	// container after dot has looked for it. The total timeout does.
+	setup, done := apart, context.CancelFunc(func() {})
+	if end, ok := ctx.Deadline(); ok {
+		setup, done = context.WithDeadline(apart, end)
+	}
+	defer done()
+	out, err := c.call(setup, c.createArgs(spec)...)
 	id := strings.TrimSpace(string(out))
-	if err != nil || !validContainerID.MatchString(id) || !c.unmounted(apart, id) || ctx.Err() != nil {
+	if err != nil {
+		// A client that was stopped did not answer.
+		if exit, ok := errors.AsType[*osexec.ExitError](err); !ok || !exit.Exited() {
+			time.Sleep(createSettle)
+		}
+		return broken, ctx.Err()
+	}
+	if !validContainerID.MatchString(id) || !c.unmounted(setup, id) || ctx.Err() != nil {
 		return broken, ctx.Err()
 	}
 	limited, cancel := context.WithTimeout(ctx, spec.timeout)
@@ -423,9 +465,33 @@ func (c *runtimeClient) run(ctx context.Context, spec containerSpec) (containerR
 	_, _ = rand.Read(raw) // It never fails.
 	seen, output := &reports{token: hex.EncodeToString(raw), found: map[string]string{}}, &tailWriter{}
 	cmd := c.command(limited, "start", "--attach", "--interactive", id)
-	cmd.Stdout, cmd.Stderr = output, seen
 	stdin, err := cmd.StdinPipe()
-	if err != nil || cmd.Start() != nil {
+	if err != nil {
+		return broken, ctx.Err()
+	}
+	var total atomic.Int64
+	var tooMuch atomic.Bool
+	over := func() { tooMuch.Store(true); cancel() }
+	var readers sync.WaitGroup
+	var pipes []*os.File
+	for _, stream := range []struct {
+		to   *io.Writer
+		into io.Writer
+	}{{&cmd.Stdout, output}, {&cmd.Stderr, seen}} {
+		from, to, err := os.Pipe()
+		if err != nil {
+			closeAll(pipes)
+			return broken, ctx.Err()
+		}
+		*stream.to = to
+		pipes = append(pipes, to, from)
+		readers.Go(func() { readOutput(stream.into, from, &total, over) })
+	}
+	err = cmd.Start()
+	_, _ = pipes[0].Close(), pipes[2].Close() // The child has its own.
+	if err != nil {
+		readers.Wait()
+		closeAll(pipes)
 		return broken, ctx.Err()
 	}
 	sent := make(chan struct{})
@@ -439,6 +505,13 @@ func (c *runtimeClient) run(ctx context.Context, spec containerSpec) (containerR
 	}()
 	_ = cmd.Wait() // The state of the container counts, not the client.
 	expired := limited.Err() != nil
+	// The client is gone, so what it wrote is there. Something that it left
+	// behind could keep a stream open.
+	for _, from := range []*os.File{pipes[1], pipes[3]} {
+		_ = from.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
+	}
+	readers.Wait()
+	closeAll(pipes)
 	cancel()
 	<-sent
 	if err := ctx.Err(); err != nil {
@@ -449,12 +522,20 @@ func (c *runtimeClient) run(ctx context.Context, spec containerSpec) (containerR
 	switch {
 	case err == nil && state.OOMKilled:
 		result.outcome = outcomeMemory
+	case tooMuch.Load():
+		result.outcome = outcomeOutput
 	case expired:
 		result.outcome = outcomeTimeout
 	case err == nil && !state.Running:
 		result.outcome = seen.outcome(state.ExitCode)
 	}
 	return result, nil
+}
+
+func closeAll(files []*os.File) {
+	for _, f := range files {
+		_ = f.Close() // Some are closed already.
+	}
 }
 
 // unmounted reports whether the runtime added no mount of its own.

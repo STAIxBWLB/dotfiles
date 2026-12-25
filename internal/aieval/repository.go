@@ -156,9 +156,11 @@ func openRepository(ctx context.Context, repo string) (string, error) {
 
 func readTree(ctx context.Context, repo, field, commit string) (repoTree, error) {
 	tree := repoTree{field: field, files: map[string]treeFile{}, dirs: map[string]bool{}}
-	kind, err := gitCommand(ctx, repo, "cat-file", "-t", commit).Output()
-	if err != nil || strings.TrimSpace(string(kind)) != "commit" {
-		return tree, fmt.Errorf("%s %s is not a commit in the repository. Fetch it with git, or correct the ID", field, commit)
+	// Git also takes the start of an ID, and a branch may have the form of one.
+	// Only an ID that resolves to itself stays the same commit.
+	resolved, err := gitCommand(ctx, repo, "rev-parse", "--verify", "--quiet", commit+"^{commit}").Output()
+	if err != nil || strings.TrimSpace(string(resolved)) != commit {
+		return tree, fmt.Errorf("%s %s is not the full ID of a commit in the repository. Fetch it with git, or correct the ID", field, commit)
 	}
 	missing := fmt.Errorf("the repository does not hold all files of %s %s, and dot fetches nothing. Fetch them with git and retry", field, commit)
 	out, err := gitCommand(ctx, repo, "ls-tree", "-r", "-l", "-z", "--full-tree", commit).Output()

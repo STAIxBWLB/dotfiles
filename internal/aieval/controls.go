@@ -57,6 +57,8 @@ func controlHint(result string) string {
 		return "Check that the image has the program that the command names"
 	case outcomeTimeout:
 		return "Raise timeout_seconds or use a shorter check"
+	case outcomeOutput:
+		return "Make the commands print less than 1 MiB"
 	case outcomeMemory:
 		return "Raise sandbox.memory_bytes"
 	}
@@ -87,30 +89,33 @@ func runControls(ctx context.Context, runner containerRunner, plan Plan, repos [
 				spec.restore = tc.Repository.CheckPaths
 			}
 			ended, err := runner.run(ctx, spec)
-			if runner.removeByLabel(ctx, plan.Checksum) != nil {
-				return results, leftContainers(plan)
+			if err == nil {
+				result := controlResult{Case: tc.ID, Control: control, Result: judgeControl(control, ended.outcome)}
+				if result.Result != controlAsRequired {
+					result.OutputTail = outputTail(ended.output)
+				}
+				results = append(results, result)
+			}
+			if left := runner.removeByLabel(ctx, plan.Checksum); left != nil {
+				return results, leftContainers(plan, left)
 			}
 			if err != nil {
 				return results, err
 			}
-			result := controlResult{Case: tc.ID, Control: control, Result: judgeControl(control, ended.outcome)}
-			if result.Result != controlAsRequired {
-				result.OutputTail = outputTail(ended.output)
-			}
-			results = append(results, result)
 		}
 	}
 	return results, nil
 }
 
-// leftContainers says how to remove containers that dot could not remove.
-func leftContainers(plan Plan) error {
+// leftContainers says how to remove containers that dot could not remove, or
+// could not look for. It keeps the cause.
+func leftContainers(plan Plan, cause error) error {
 	file := plan.ProvenanceName
 	if file == "" {
 		file = "PLAN-FILE"
 	}
-	return fmt.Errorf("the runtime did not remove the containers with the label %s=%s. Check that %s is running, then run dot ai eval run %s --close",
-		sandboxLabel, plan.Checksum, plan.Trial.Sandbox.Runtime, file)
+	return fmt.Errorf("%w\ncontainers with the label %s=%s may be left. Check that %s is running, then run dot ai eval run %s --close",
+		cause, sandboxLabel, plan.Checksum, plan.Trial.Sandbox.Runtime, file)
 }
 
 // outputTail returns the last 20 lines, at most 4 KiB, without the characters
@@ -282,11 +287,11 @@ func RunControls(ctx context.Context, home string, plan Plan, opts RunOptions) e
 func controlPlan(ctx context.Context, plan Plan) ([]controlResult, error) {
 	runner, err := connectRuntime(ctx, plan.Trial.Sandbox.Runtime)
 	if err != nil {
-		return nil, err
+		return nil, leftContainers(plan, err)
 	}
 	// An earlier process may have died and left containers.
-	if runner.removeByLabel(ctx, plan.Checksum) != nil {
-		return nil, leftContainers(plan)
+	if err := runner.removeByLabel(ctx, plan.Checksum); err != nil {
+		return nil, leftContainers(plan, err)
 	}
 	repos, err := checkUnchanged(ctx, runner, plan)
 	if err != nil {
@@ -313,10 +318,10 @@ func (s Store) closeRepositories(plan Plan) error {
 	defer release()
 	runner, err := connectRuntime(context.Background(), plan.Trial.Sandbox.Runtime)
 	if err != nil {
-		return err
+		return leftContainers(plan, err)
 	}
-	if runner.removeByLabel(context.Background(), plan.Checksum) != nil {
-		return leftContainers(plan)
+	if err := runner.removeByLabel(context.Background(), plan.Checksum); err != nil {
+		return leftContainers(plan, err)
 	}
 	return nil
 }

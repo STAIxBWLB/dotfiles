@@ -92,6 +92,11 @@ func makeTestRepo(t *testing.T) *testRepo {
 	t.Helper()
 	r := &testRepo{t: t, dir: t.TempDir()}
 	r.git("init", "--quiet")
+	fillTestRepo(r)
+	return r
+}
+
+func fillTestRepo(r *testRepo) {
 	r.write("src/main.txt", "broken\n")
 	r.write("README.md", "context\n")
 	r.write("check.sh", "# old\n")
@@ -102,7 +107,6 @@ func makeTestRepo(t *testing.T) *testRepo {
 	r.write("tests/new.sh", "# new\n")
 	r.write("unrelated.txt", "not in base\n")
 	r.reference = r.commit()
-	return r
 }
 
 func (r *testRepo) trial() Trial {
@@ -220,7 +224,7 @@ func TestPlanRefusesRepositories(t *testing.T) {
 		"below a repository": {edit: func(c *RepositoryCase, r *testRepo) { c.Repository = filepath.Join(r.dir, "src") }, want: "the repository cannot be read"},
 		"missing base":       {edit: func(c *RepositoryCase, _ *testRepo) { c.Base = strings.Repeat("d", 40) }, want: "base dddd"},
 		"missing reference":  {edit: func(c *RepositoryCase, _ *testRepo) { c.Reference = strings.Repeat("d", 40) }, want: "reference dddd"},
-		"no commit":          {edit: func(c *RepositoryCase, r *testRepo) { c.Base = r.git("rev-parse", r.base+"^{tree}") }, want: "is not a commit"},
+		"no commit":          {edit: func(c *RepositoryCase, r *testRepo) { c.Base = r.git("rev-parse", r.base+"^{tree}") }, want: "is not the full ID of a commit"},
 		"missing context":    {edit: func(c *RepositoryCase, _ *testRepo) { c.ContextPaths = []string{"unrelated.txt"} }, want: `"unrelated.txt" is missing in base`},
 		"missing check":      {edit: func(c *RepositoryCase, _ *testRepo) { c.CheckPaths = []string{"no.sh"} }, want: `"no.sh" is missing in reference`},
 		"missing edit":       {edit: func(c *RepositoryCase, _ *testRepo) { c.EditPaths = []string{"no.txt"} }, want: `"no.txt" is missing in reference`},
@@ -367,6 +371,37 @@ func TestArchiveHoldsWhatGitStores(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a hook or filter ran")
 	}
+}
+
+// Git resolves more than full IDs. A name that can move must not be a commit of
+// a plan.
+func TestOnlyFullCommitIDs(t *testing.T) {
+	newFakeRuntime(t, "sh")
+	r := newTestRepo(t)
+	branch := strings.Repeat("e", 64)
+	r.git("update-ref", "refs/heads/"+branch, r.base)
+	refused := func(r *testRepo, id string) {
+		t.Helper()
+		for _, field := range []string{"base", "reference"} {
+			_, err := tryPlan(t, r, func(c *TrialCase, _ *Trial) {
+				if field == "base" {
+					c.Repository.Base = id
+				} else {
+					c.Repository.Reference = id
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), field+" "+id+" is not the full ID of a commit") {
+				t.Errorf("%s: %v", field, err)
+			}
+		}
+	}
+	refused(r, branch)
+
+	long := &testRepo{t: t, dir: t.TempDir()}
+	long.git("init", "--quiet", "--object-format=sha256")
+	fillTestRepo(long)
+	planned(t, long, nil)
+	refused(long, long.base[:40])
 }
 
 // A partial clone has the commits, but not the files. dot must not fetch them.

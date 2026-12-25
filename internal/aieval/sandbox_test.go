@@ -44,6 +44,7 @@ case $1 in
 version) [ ! -f "$root/stopped" ] ;;
 create)
   [ -f "$root/create-fails" ] && exit 1
+  [ -f "$root/create-late" ] && exec sleep 60
   n=$(($(cat "$root/count") + 1))
   echo "$n" > "$root/count"
   id=$(printf '%064x' "$n")
@@ -64,6 +65,7 @@ create)
     printf "'%s' " "$(printf '%s' "$word" | sed "s/'/'\\\\''/g")"
   done > "$c/words"
   echo '{"Status":"created","Running":false,"OOMKilled":false,"ExitCode":0}' > "$c/state"
+  [ -f "$root/create-hangs" ] && exec sleep 60
   echo "$id" ;;
 start)
   c=$root/containers/$4
@@ -87,6 +89,7 @@ ps)
   exit 0 ;;
 rm)
   [ -f "$root/rm-fails" ] && exit 1
+  [ -f "$root/rm-slow" ] && sleep 4
   chmod -R u+w "$root/containers/$3"
   rm -rf "$root/containers/$3" ;;
 *) exit 1 ;;
@@ -269,7 +272,6 @@ func shells(t *testing.T) []string {
 func sh(script string, more ...string) []string { return append([]string{"sh", "-c", script}, more...) }
 
 func TestControlsRunInTheContainer(t *testing.T) {
-	const solved = "grep -q solved src/main.txt"
 	for _, shell := range shells(t) {
 		for name, tc := range map[string]struct {
 			build, command []string
@@ -311,6 +313,11 @@ func TestControlsRunInTheContainer(t *testing.T) {
 				[]string{"before as-required", "reference as-required"}, ""},
 			"build puts a directory for the check": {sh("rm check.sh; mkdir -p check.sh/deep"), sh("test -f check.sh && " + solved),
 				[]string{"before as-required", "reference as-required"}, ""},
+			"too much output":            {nil, sh("yes | head -c 2000000; exit 1"), []string{"before check-output-too-large", "reference check-output-too-large"}, ""},
+			"too much on another stream": {nil, sh("yes >&3; exit 1"), []string{"before check-output-too-large", "reference check-output-too-large"}, ""},
+			"output below the limit":     {nil, printed(maxOutput - checkReport - 1), []string{"before as-required", "reference as-required"}, ""},
+			"output at the limit":        {nil, printed(maxOutput - checkReport), []string{"before as-required", "reference as-required"}, ""},
+			"output above the limit":     {nil, printed(maxOutput - checkReport + 1), []string{"before check-output-too-large", "reference check-output-too-large"}, ""},
 			"check files cannot be written": {sh("chmod 555 ."), sh("true"),
 				[]string{"before check-files-not-restored", "reference check-files-not-restored"}, ""},
 		} {
@@ -404,6 +411,71 @@ func TestControlsEndAtTheirLimits(t *testing.T) {
 			t.Errorf("error = %v, left %q", err, f.left())
 		}
 	})
+	t.Run("total during the removal", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		plan := planned(t, newTestRepo(t), func(_ *TrialCase, trial *Trial) { *trial.TotalTimeoutSecs = 3 })
+		f.set("rm-slow", "")
+		_, err := controls(t, t.Context(), t.TempDir(), plan)
+		if err == nil || !strings.Contains(err.Error(), "total_timeout_seconds (3)") || f.read("count") != "1\n" || len(f.left()) != 0 {
+			t.Errorf("error = %v, %s containers, left %q", err, f.read("count"), f.left())
+		}
+	})
+	t.Run("interrupt during the removal", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		plan := planned(t, newTestRepo(t), nil)
+		f.set("rm-slow", "")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for !strings.Contains(f.read("calls"), " rm ") && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+		}()
+		_, err := controls(t, ctx, t.TempDir(), plan)
+		if err == nil || !strings.Contains(err.Error(), "interrupted") || f.read("count") != "1\n" || len(f.left()) != 0 {
+			t.Errorf("error = %v, %s containers, left %q", err, f.read("count"), f.left())
+		}
+	})
+	t.Run("total during create", func(t *testing.T) {
+		f := newFakeRuntime(t, "sh")
+		plan := planned(t, newTestRepo(t), func(_ *TrialCase, trial *Trial) { *trial.TotalTimeoutSecs = 2 })
+		f.set("create-hangs", "")
+		start := time.Now()
+		_, err := controls(t, t.Context(), t.TempDir(), plan)
+		if err == nil || !strings.Contains(err.Error(), "total_timeout_seconds (2)") || time.Since(start) > 15*time.Second || len(f.left()) != 0 {
+			t.Errorf("error = %v after %s, left %q", err, time.Since(start), f.left())
+		}
+	})
+	// The runtime may make a container after its client was stopped.
+	for name, limits := range map[string]struct {
+		total   int64
+		client  time.Duration
+		creates int // which create, so that no later removal helps
+	}{"total": {2, time.Minute, 1}, "client": {60, time.Second, 2}} {
+		t.Run("container after the end of create by "+name, func(t *testing.T) {
+			f := newFakeRuntime(t, "sh")
+			plan := planned(t, newTestRepo(t), func(_ *TrialCase, trial *Trial) { *trial.TotalTimeoutSecs = limits.total })
+			f.set("create-late", "")
+			before := runtimeTimeout
+			runtimeTimeout = limits.client
+			defer func() { runtimeTimeout = before }()
+			made := make(chan struct{})
+			go func() {
+				defer close(made)
+				for strings.Count(f.read("calls"), " create ") < limits.creates {
+					time.Sleep(10 * time.Millisecond)
+				}
+				time.Sleep(min(limits.client, time.Duration(limits.total)*time.Second) + 500*time.Millisecond)
+				f.add("d", plan.Checksum)
+			}()
+			_, err := controls(t, t.Context(), t.TempDir(), plan)
+			<-made
+			if err == nil || len(f.left()) != 0 {
+				t.Errorf("error = %v, left %q", err, f.left())
+			}
+		})
+	}
 	t.Run("interrupt", func(t *testing.T) {
 		f := newFakeRuntime(t, "sh")
 		plan := planned(t, newTestRepo(t), slow(60, 60))
@@ -420,7 +492,7 @@ func TestControlsEndAtTheirLimits(t *testing.T) {
 			t.Errorf("error = %v, left %q", err, f.left())
 		}
 	})
-	if took := time.Since(begin); took > 40*time.Second {
+	if took := time.Since(begin); took > 60*time.Second {
 		t.Errorf("took %s", took)
 	}
 }
@@ -446,7 +518,7 @@ func TestContainersOfThePlanAreRemoved(t *testing.T) {
 				runtimeTimeout = time.Second
 				err := call(t, home, plan)
 				runtimeTimeout = old
-				if err == nil || !strings.Contains(err.Error(), sandboxLabel+"="+plan.Checksum) || !strings.Contains(err.Error(), "run trial.plan.json --close") {
+				if err == nil || !strings.Contains(err.Error(), sandboxLabel+"="+plan.Checksum) || !strings.Contains(err.Error(), "run trial.plan.json --close") || !errors.Is(err, errRuntime) {
 					t.Errorf("%s: error = %v", fault, err)
 				}
 				f.unset(fault)
@@ -479,7 +551,7 @@ func TestContainersOfThePlanAreRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.set("rm-fails", "")
-		if results, err := runControls(t.Context(), runner, plan, repos); err == nil || len(results) != 0 || f.read("count") != "1\n" {
+		if results, err := runControls(t.Context(), runner, plan, repos); err == nil || len(results) != 1 || results[0].Result != controlAsRequired || f.read("count") != "1\n" {
 			t.Errorf("results = %+v, %v, %s containers", results, err, f.read("count"))
 		}
 	})
@@ -582,9 +654,13 @@ func TestOnlyALocalRuntimeIsUsed(t *testing.T) {
 			_, controlsErr := controls(t, t.Context(), home, plan)
 			closeErr := NewStore(home).CloseRun(plan)
 			_, verifyErr := VerifyRepositories(t.Context(), plan)
-			for _, err := range []error{controlsErr, closeErr, verifyErr} {
+			for i, err := range []error{controlsErr, closeErr, verifyErr} {
 				if (err == nil) != (tc.pinned != "") {
 					t.Errorf("error = %v", err)
+				}
+				// Without the runtime, dot cannot know whether containers are left.
+				if tc.pinned == "" && i < 2 && (!strings.Contains(err.Error(), sandboxLabel+"="+plan.Checksum) || !strings.Contains(err.Error(), "run trial.plan.json --close")) {
+					t.Errorf("no way to recover: %v", err)
 				}
 				if err != nil && strings.Contains(err.Error(), "invalid") {
 					t.Errorf("the error shows the address: %v", err)
@@ -710,6 +786,18 @@ func TestControlsRefuseIneligiblePlans(t *testing.T) {
 // sh, tar, rm, git, id, env and grep in DOT_TEST_SANDBOX_IMAGE, as
 // name@sha256:... or sha256:..., and podman in DOT_TEST_SANDBOX_RUNTIME if it is
 // not docker.
+// solved is a check that passes only with the solution.
+const solved = "grep -q solved src/main.txt"
+
+// checkReport is the length of the report of a check: the token, " check ", an
+// exit code of one digit and the end of the line. It counts as output too.
+const checkReport = 32 + len(" check 0\n")
+
+// printed is a command that prints n bytes and passes with the solution.
+func printed(n int) []string {
+	return sh(fmt.Sprintf("yes | head -c %d; %s", n, solved))
+}
+
 func TestRealSandbox(t *testing.T) {
 	image := os.Getenv("DOT_TEST_SANDBOX_IMAGE")
 	if image == "" {
@@ -721,6 +809,7 @@ func TestRealSandbox(t *testing.T) {
 	}
 	t.Setenv("HTTPS_PROXY", "http://user:secret@proxy.invalid")
 	const check = `fail() { echo "$1"; exit 1; }
+read_only() { case $options in ro | ro,*) ;; *) fail "$target is mounted $options" ;; esac; }
 [ "$(id -u)" = 65534 ] || fail "user $(id -u)"
 [ "$(wc -l < /proc/net/route)" -le 1 ] || fail "has a route"
 [ "$(ls /sys/class/net)" = lo ] || fail "network $(ls /sys/class/net)"
@@ -728,7 +817,15 @@ env | grep -i '_proxy=.' && fail "proxy variable"
 for dir in / /tmp /run /var/tmp /dev/shm /etc; do
   (echo x > "$dir/dot-test") 2>/dev/null && fail "$dir is writable"
 done
-grep -E ' /(work|proc|sys|dev)[^ ]* | / ' /proc/mounts | wc -l | grep -qx "$(wc -l < /proc/mounts | tr -d ' ')" || fail "mounts $(cat /proc/mounts)"
+while read -r _ target _ options _; do
+  case $target in
+  / | /work | /proc | /proc/* | /sys | /sys/* | /dev | /dev/*) ;;
+  # Files that the runtime makes for each container.
+  /etc/resolv.conf | /etc/hostname | /etc/hosts) read_only ;;
+  /run/.containerenv) [ "$runtime" = podman ] && read_only || fail "mount $target" ;;
+  *) fail "mount $target" ;;
+  esac
+done < /proc/mounts
 grep -q original check.sh && ./tool && grep -q solved src/main.txt`
 	plan := planned(t, newTestRepo(t), func(c *TrialCase, trial *Trial) {
 		trial.Sandbox.Runtime = runtime
@@ -736,7 +833,7 @@ grep -q original check.sh && ./tool && grep -q solved src/main.txt`
 		c.Check, c.Category = "build", "build"
 		c.Repository.Image = image
 		c.Repository.BuildCommand = sh("printf '#!/bin/sh\\nexit 0\\n' > tool && chmod +x tool && echo changed > check.sh")
-		c.Repository.Command = sh(check)
+		c.Repository.Command = sh("runtime=" + runtime + "\n" + check)
 		*c.Repository.TimeoutSecs = 60
 	})
 	if report, err := controls(t, t.Context(), t.TempDir(), plan); err != nil {

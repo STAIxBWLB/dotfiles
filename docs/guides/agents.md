@@ -1170,15 +1170,17 @@ when a commit is gone or the image name leads to another image.
 - `before` is `base` with the check files. The commands must run and fail.
 - `reference` also has the edited files of `reference`. The commands must pass.
 
-A time limit, a memory kill, a program that cannot start or a runtime failure
-is not a failing `before`. The report has one line per control. For a control
-that does not behave as required it also shows the last lines of its output,
-which can hold content of your check files. dot stores nothing and exits 1.
+A time limit, a memory kill, more than 1 MiB of output, a program that cannot
+start or a runtime failure is not a failing `before`. The report has one line
+per control. For a control that does not behave as required it also shows the
+last lines of its output, which can hold content of your check files. dot
+stores nothing and exits 1.
 
 The containers have no network, no host mount, no capability, no host
-environment and a read-only root file system. They run as a non-root user
-with `/work` in memory as the only writable directory. The tree is in
-`/work/tree`, without `.git`. The runtime must use a local `unix://` socket.
+environment and a read-only root file system. The runtime itself mounts
+`/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` read-only, and podman also
+`/run/.containerenv`. The commands run as a non-root user with `/work` in
+memory as the only writable directory. The tree is in `/work/tree`, without `.git`. The runtime must use a local `unix://` socket.
 For `build`, dot writes the check files again after `build_command`.
 
 Two limits remain. A container shares the kernel of its Linux host and is not
