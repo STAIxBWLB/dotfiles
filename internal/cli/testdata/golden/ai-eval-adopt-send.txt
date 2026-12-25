@@ -1,0 +1,8 @@
+adopted
+adoption sha256:f8cc2a55305a2433179bcb45d6f0f8d79320a9992a8dc1d80df34e4610305b32 coding-v1 (scope example) match
+2026-01-05T00:00:00Z to 2026-01-05T00:00:00Z UTC. Configuration and served models. Requests: sent
+ lab gateway match
+ coding lab route example/model-a-gpu0 match
+ coding lab client pi match
+ lab served example/model-a-gpu0 match
+Each receipt describes its observation interval. It says nothing about the current state.

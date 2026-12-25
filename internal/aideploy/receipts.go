@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"time"
 
@@ -44,6 +45,16 @@ var checkCodes = map[string][]string{
 	"combo-targets": {"", "missing-combo", "missing-target", "extra-target", "other-order", "ambiguous-target", "not-read"},
 	"combo-first":   {"", "other-first", "undetermined", "not-read"},
 	"client":        {"", "other-gateway", "other-model", "no-fallback-order", "not-configured", "config-unreadable"},
+	"served":        {"", "served-not-accepted", "served-fallback"},
+}
+
+// A failed request keeps the failure_type of a trial as its code.
+var servedUnknown = []string{"served-unknown", "ambiguous-served", "cached", "timeout", "connection", "reply-too-large", "invalid-reply"}
+
+var httpCode = regexp.MustCompile(`^http-[0-9]{1,3}$`)
+
+func unknownServed(code string) bool {
+	return slices.Contains(servedUnknown, code) || httpCode.MatchString(code)
 }
 
 func (r Receipt) valid() bool {
@@ -60,14 +71,16 @@ func (r Receipt) valid() bool {
 	if !aiprofiles.ValidID(r.Decision) || !aiprofiles.ValidID(r.Scope) || !safeName(r.Decision) || !safeName(r.Scope) {
 		return false
 	}
-	if r.Requests != "not-sent" || len(r.Checks) == 0 || r.Result != result(r.Checks) {
+	sent := slices.ContainsFunc(r.Checks, func(c Check) bool { return c.Type == "served" })
+	if r.Requests != map[bool]string{true: "sent", false: "not-sent"}[sent] || len(r.Checks) == 0 || r.Result != result(r.Checks) {
 		return false
 	}
 	if r.Kind != "observation" && (r.Kind != "adoption" || r.Result != "match") {
 		return false
 	}
 	for _, c := range r.Checks {
-		if !slices.Contains(checkCodes[c.Type], c.Code) || !config.ValidGatewayName(c.Gateway) || c.Status != status(c.Code) || !safeName(c.Gateway) || c.Name != "" && !safeName(c.Name) || c.Task != "" && !aiprofiles.ValidTask(c.Task) {
+		known := slices.Contains(checkCodes[c.Type], c.Code) || c.Type == "served" && unknownServed(c.Code)
+		if !known || !config.ValidGatewayName(c.Gateway) || c.Status != status(c.Code) || !safeName(c.Gateway) || c.Name != "" && !safeName(c.Name) || c.Task != "" && !aiprofiles.ValidTask(c.Task) {
 			return false
 		}
 		for _, list := range [][]string{c.Expected, c.Actual} {

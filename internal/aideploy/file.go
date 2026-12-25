@@ -22,6 +22,9 @@ type deployment struct {
 	Schema   string    `json:"schema"`
 	Scope    string    `json:"scope"`
 	Bindings []binding `json:"bindings"`
+	// Used only with --send.
+	Requests []requestEntry `json:"requests,omitempty"`
+	Served   []servedEntry  `json:"served,omitempty"`
 }
 
 type binding struct {

@@ -56,6 +56,8 @@ type replyOutcome struct {
 	// stop reports a served identity the trial does not accept, or none.
 	// The trial must send nothing more.
 	stop bool
+	// served holds every name the reply reported.
+	served []string
 	// interrupted reports that an interrupt or the total timeout stopped the
 	// request before its reply was complete.
 	interrupted bool
@@ -298,6 +300,7 @@ func (e *executor) decide(raw rawReply, stream bool) replyOutcome {
 		}
 	}
 	names := modelNames(raw.headers, parts)
+	out.served = names
 	fail := func(failureType string) { out.status, out.failureType = "error", failureType }
 	switch {
 	case slices.ContainsFunc(names, func(name string) bool { return !e.accepted[name] }):
