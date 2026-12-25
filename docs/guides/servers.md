@@ -449,6 +449,10 @@ if it cannot. If it cannot update the record afterwards, it warns, leaves the
 line out and keeps the command's exit status. A launch refused by
 `--expect-plan` leaves a record that did not pass.
 
+The records stay on this machine. `dot remote run` and `dot remote verify`
+refuse a checkout that contains the records directory or lies inside it, with
+or without `--correlate`, before they contact a host.
+
 ### Compare remote phase timings
 
 Add `--timings` to `dot remote run` or `dot remote verify` to get one

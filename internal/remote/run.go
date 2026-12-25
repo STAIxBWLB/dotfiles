@@ -105,6 +105,9 @@ func (d Deps) Run(ctx context.Context, cfg Config, opts RunOptions) (result erro
 	if err := cfg.RefuseRoots(path, resolveExisting(opts.Home)); err != nil {
 		return err
 	}
+	if err := d.refuseEvidenceSource(path); err != nil {
+		return err
+	}
 	rel, err := cfg.Rel(path)
 	if err != nil {
 		return err
