@@ -159,7 +159,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -198,7 +198,8 @@ jobs:
         # count, and coverage file are unchanged.
         # internal/syncer takes 500-575s on the macOS runner against Go's 10m
         # default package timeout (#605), so the budget is explicit with
-        # headroom while timeout-minutes: 15 still bounds a real hang.
+        # headroom while timeout-minutes: 25 still bounds a real hang. The whole
+        # job took 760-889s there and ran into the earlier 15m limit.
         run: go test ./... -race -count=1 -timeout=12m -v -coverprofile=coverage.out
       # `go test ./...` prints `ok` for a package whose test skipped, so a guard
       # that never runs is indistinguishable from one that passed. GUARD-03's Go
