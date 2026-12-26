@@ -142,6 +142,74 @@ func TestPromoteJSON(t *testing.T) {
 	}
 }
 
+// TestPromoteServingGolden runs the example deployment file that carries
+// a serving field, in text and JSON, and protects both outputs.
+func TestPromoteServingGolden(t *testing.T) {
+	home, _ := promoteFixtureCLI(t)
+	file := "../../docs/examples/ai-decisions/deployment-serving.json"
+	text, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run")
+	if err != nil {
+		t.Fatalf("promote: %v\n%s", err, text)
+	}
+	out := regexp.MustCompile(`(?m)^Fingerprint sha256:[a-f0-9]{64}$`).ReplaceAllString(text, "Fingerprint @FINGERPRINT@")
+	textPath := filepath.Join(goldenDir, "ai-gateway-promote-serving.txt")
+	if *goldenUpdate {
+		if err := os.WriteFile(textPath, []byte(out), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(textPath)
+	if err != nil || string(data) != out {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("promote json: %v\n%s", err, out)
+	}
+	out = regexp.MustCompile(`"fingerprint":"sha256:[a-f0-9]{64}"`).ReplaceAllString(out, `"fingerprint":"sha256:@FINGERPRINT@"`)
+	jsonPath := filepath.Join(goldenDir, "ai-gateway-promote-serving.json")
+	if *goldenUpdate {
+		if err := os.WriteFile(jsonPath, []byte(out), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err = os.ReadFile(jsonPath)
+	if err != nil || string(data) != out {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var plan struct {
+		Result               string   `json:"result"`
+		Serving              string   `json:"serving"`
+		ServingChecksNotDone []string `json:"serving_checks_not_done"`
+		ServingReport        *struct {
+			Declared     bool   `json:"declared"`
+			Verification string `json:"verification"`
+			Transition   string `json:"transition"`
+			Checks       []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"checks"`
+		} `json:"serving_report"`
+	}
+	if err := json.Unmarshal([]byte(out), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Serving != "declared" || plan.ServingReport == nil || !plan.ServingReport.Declared || plan.ServingReport.Transition != "side-by-side" || plan.ServingReport.Verification != "declared, not verified" {
+		t.Fatalf("serving report: %+v", plan)
+	}
+	if len(plan.ServingChecksNotDone) != 0 || len(plan.ServingReport.Checks) != 7 {
+		t.Fatalf("checks listed both done and skipped: %+v", plan)
+	}
+	for _, c := range plan.ServingReport.Checks {
+		if c.Status != "ok" {
+			t.Errorf("check %s = %s", c.Name, c.Status)
+		}
+	}
+	if !strings.Contains(text, "declared, not verified") {
+		t.Errorf("text missing declared wording:\n%s", text)
+	}
+}
+
 func TestPromoteEarlyRefusals(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, "unreadable.yaml")
@@ -152,7 +220,7 @@ func TestPromoteEarlyRefusals(t *testing.T) {
 		t.Fatalf("false dry-run reached config: %s %v", out, err)
 	}
 	out, _, err = runDotForTest(append(args, "--dry-run")...)
-	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"decision":"coding-v1"`) || !strings.Contains(out, `"result":"refused"`) || strings.Contains(out, home) {
+	if ErrorExitCode(err) != 1 || !json.Valid([]byte(out)) || !strings.Contains(out, `"decision":"coding-v1"`) || !strings.Contains(out, `"result":"refused"`) || !strings.Contains(out, `"serving":"unread"`) || strings.Contains(out, home) {
 		t.Fatalf("config refusal: %s %v", out, err)
 	}
 }

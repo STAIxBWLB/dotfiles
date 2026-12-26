@@ -25,6 +25,8 @@ type deployment struct {
 	// Used only with --send.
 	Requests []requestEntry `json:"requests,omitempty"`
 	Served   []servedEntry  `json:"served,omitempty"`
+	// Optional declared serving facts. dot never verifies them.
+	Serving *Serving `json:"serving,omitempty"`
 }
 
 type binding struct {
@@ -74,6 +76,9 @@ func safeName(s string) bool {
 }
 
 func (d deployment) prepare(dec aidecisions.Decision, gateways config.GatewaysConfig, observe bool) ([]string, error) {
+	if err := d.Serving.validateServing(); err != nil {
+		return nil, err
+	}
 	if !safeName(dec.ID) || !safeName(d.Scope) || d.Scope != dec.Scope {
 		return nil, errors.New("deployment scope mismatch. Use the decision scope")
 	}
