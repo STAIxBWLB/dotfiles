@@ -266,6 +266,8 @@ func TestInstallBrew(t *testing.T) {
 		curlErr  string
 		curlExit string
 		dryRun   bool
+		noCurl   bool     // no curl in PATH
+		noTemp   bool     // TMPDIR does not exist
 		called   bool     // whether curl runs
 		ran      bool     // whether the script runs
 		want     []string // parts of the error; none means success
@@ -284,7 +286,15 @@ func TestInstallBrew(t *testing.T) {
 		{name: "script succeeds", body: script("exit 0"), curlExit: "0", called: true, ran: true},
 		{
 			name: "script fails", body: script("printf 'Need sudo access\\n' >&2\nexit 7"), curlExit: "0", called: true, ran: true,
-			want: []string{"install script failed", "Need sudo access"}, not: "download",
+			want: []string{"install script failed", "Fix the problem", "`dot apply` again", "Need sudo access"}, not: "download",
+		},
+		{
+			name: "no curl", noCurl: true,
+			want: []string{"curl was not found", "Install curl", "`dot apply` again"}, not: "network",
+		},
+		{
+			name: "no temporary directory", body: script("exit 0"), curlExit: "0", noTemp: true, called: true,
+			want: []string{"could not store the Homebrew install script", "Check the free space and permissions", "TMPDIR", "`dot apply` again"}, not: "network",
 		},
 		{name: "dry run", body: script("exit 0"), curlErr: curlMessage, curlExit: "7", dryRun: true},
 	} {
@@ -292,8 +302,14 @@ func TestInstallBrew(t *testing.T) {
 			bin, tmp, records := t.TempDir(), t.TempDir(), t.TempDir()
 			called, ran := filepath.Join(records, "curl"), filepath.Join(records, "script")
 			curl := "#!/bin/sh\nprintf '%s' \"$*\" > \"$FAKE_CALLED\"\nprintf '%s' \"$FAKE_BODY\"\nprintf '%s' \"$FAKE_ERR\" >&2\nexit \"$FAKE_EXIT\"\n"
-			if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o700); err != nil {
-				t.Fatal(err)
+			if !tc.noCurl {
+				if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tempDir := tmp
+			if tc.noTemp {
+				tempDir = filepath.Join(tmp, "missing")
 			}
 			// A shell looked up in PATH has to be there, so that a row cannot
 			// fail only because sh is missing.
@@ -301,7 +317,7 @@ func TestInstallBrew(t *testing.T) {
 				t.Fatal(err)
 			}
 			for name, value := range map[string]string{
-				"PATH": bin, "TMPDIR": tmp, "NONINTERACTIVE": "", "FAKE_CALLED": called, "FAKE_RAN": ran,
+				"PATH": bin, "TMPDIR": tempDir, "NONINTERACTIVE": "", "FAKE_CALLED": called, "FAKE_RAN": ran,
 				"FAKE_BODY": tc.body, "FAKE_ERR": tc.curlErr, "FAKE_EXIT": tc.curlExit,
 			} {
 				t.Setenv(name, value)

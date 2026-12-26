@@ -14,18 +14,11 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
-// TestPackagesApply_InstallHomebrew runs Apply on a host without Homebrew, with
-// a fake curl. PATH is one temporary directory and must stay that way: with
+// TestPackagesApply_InstallHomebrew runs Apply as on a host without Homebrew,
+// with a fake curl. PATH is one temporary directory and must stay that way: with
 // /bin or /usr/bin in it, the real curl would stand behind the fake and could
 // install Homebrew on the host.
 func TestPackagesApply_InstallHomebrew(t *testing.T) {
-	// Apply puts every prefix directory that exists in front of PATH, with or
-	// without a brew in it, so the fakes would no longer come first.
-	for _, dir := range []string{"/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/home/linuxbrew/.linuxbrew/sbin"} {
-		if _, err := os.Stat(dir); err == nil {
-			t.Skipf("the Homebrew prefix directory %s exists, and Apply would put it in front of the fakes; a host without one runs these rows", dir)
-		}
-	}
 	const ran = "printf ran > \"$FAKE_RAN\"\n"
 	for _, tc := range []struct {
 		name     string
@@ -69,7 +62,11 @@ func TestPackagesApply_InstallHomebrew(t *testing.T) {
 				t.Setenv(name, value)
 			}
 			runner := exec.NewRunner(false, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			rc := &RunContext{Config: &config.Config{Packages: []string{"git"}}, Runner: runner, Brew: exec.NewBrew(runner), Out: io.Discard}
+			brewer := exec.NewBrew(runner)
+			// None, not the default: Apply would find the Homebrew of this host
+			// and put its directory in front of the fakes.
+			brewer.PrefixDirs = []string{}
+			rc := &RunContext{Config: &config.Config{Packages: []string{"git"}}, Runner: runner, Brew: brewer, Out: io.Discard}
 
 			result, err := (&PackagesModule{}).Apply(context.Background(), rc)
 
