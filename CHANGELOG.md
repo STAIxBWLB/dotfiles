@@ -12,13 +12,13 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Fixed
 
-- A rule such as `/dev/**/.build/` in the peer `ignore.txt` hid files on the other Mac but not on this one. `dot peer sync` then took those files for deleted and planned to remove them here. Both sides now apply `**` the same way. An allow rule with a full path, such as `/docs/guides/sync.md`, also keeps its file when `/docs/**` is excluded. (#803)
-- `dot peer` commands that compare or sync files now refuse a filter rule with a character class such as `[:alpha:]` and name the rule. Such a rule can match different names on each Mac, depending on its language settings, and could cause the same false deletions. `dot sync` still accepts these rules. (#803)
+- A rule such as `/dev/**/.build/` in the peer `ignore.txt` hid files on the other Mac but not on this one. `dot peer sync` then took those files for deleted and planned to remove them here. Both sides now apply `**` the same way. An allow rule without a leading slash, such as `docs/sync.md`, now also keeps its file when `/docs/**` is excluded. (#803)
+- `dot peer` commands that compare or sync files now refuse a filter rule with a character class such as `[:alpha:]` and name the rule. Such a rule can match different names on each Mac, depending on its language settings, and could cause the same false deletions. The default store of `dot sync`, the cloud mirror, still accepts these rules. (#803)
 
 ### Action needed
 
 - Only if a filter file in `.dotfiles/peer/` uses a class such as `[:alpha:]`: `dot peer sync` stops with an error that names the rule until you change or remove it. `include.txt` counts only with `filter_mode: include`. (#803)
-- After any change to a filter file in `.dotfiles/peer/`, run `dot peer diff --list` before the next sync and check that every transfer and deletion is one you expect. Rules with `?`, `[...]` or a bare allow name can still match different files on each side; #804 lists the known cases. (#803)
+- After any change to a filter file in `.dotfiles/peer/`, run `dot peer diff --list` before the next sync and check that every transfer and deletion is one you expect. Rules that start with `!`, or contain `?` or `[...]`, and bare allow names can still match different files on each side; #804 lists the known cases. (#803)
 - Upgrade with `dot update` or `brew upgrade dotfiles` on both Macs before you add a rule with `**` in the middle. Write the plain pattern, without the `- ` prefix that rsync allows. (#803)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.106.0...v2.106.1
