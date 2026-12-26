@@ -2,6 +2,21 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.106.0
+
+`dot ai gateway promote` can now check which models answer after it applied a plan, and a failed Homebrew download is reported as such.
+
+### New
+
+- `dot ai gateway promote --decision ID --deployment FILE --confirm FINGERPRINT --send` also checks which model answers. Once the configuration matches the plan, it sends one request to each combo and each expected route, fallbacks included. These requests can cost money. If every expected model answers, the promotion is recorded as `verified`. If a different model answers, it is `degraded`. If the check stays inconclusive, it is `applied`. In the last two cases the command exits 1. Without `--send`, `--confirm` works as before and calls no model. (#793)
+
+### Fixed
+
+- When the Homebrew install script could not be downloaded, `dot apply` stopped with "homebrew installed but not found in PATH", although nothing was installed. It now says that the download failed, keeps the message of `curl` and names the next step. A script that ran and failed is reported separately. (#798)
+- The install script (`curl ... scripts/install.sh | bash`) printed "Homebrew installed" when the Homebrew download failed, and went on without Homebrew. It now stops with an error before it downloads `dot`. It says "Homebrew installed" only when `brew` is really there. (#800)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.105.0...v2.106.0
+
 ## v2.105.0
 
 You can now bring gateways and agent settings in line with a recorded decision and undo it again, test a model on tasks from your own repositories, and run small load tests with `dot ai eval`.
