@@ -191,4 +191,122 @@ for failure in missing malformed duplicate mismatch curlfail extract invalid-bin
 done
 assert_noop_repairs_compatibility_symlink
 
+# Force the Linux path even on hosts with Homebrew. Only the prefix in
+# the fixture copy changes. Refuse to run it if that substitution drifts.
+if [[ $(grep -oF '/home/linuxbrew/.linuxbrew' "$SCRIPT" | wc -l) -ne 1 ]]; then
+  echo 'Expected exactly one Linuxbrew prefix in the installer' >&2
+  exit 1
+fi
+BREW_SCRIPT="$FIXTURE_ROOT/install.sh"
+sed "s|/home/linuxbrew/[.]linuxbrew|\$HOME/brew|" "$SCRIPT" > "$BREW_SCRIPT"
+if ! grep -Fq "BREW_PREFIX=\"\$HOME/brew\"" "$BREW_SCRIPT"; then
+  echo 'Could not isolate the Homebrew prefix in the installer fixture' >&2
+  exit 1
+fi
+
+assert_brew_install() {
+  local mode="$1" root="$FIXTURE_ROOT/brew-$1"
+  local fake="$root/fake" install="$root/bin" home="$root/home"
+  local url='https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
+  local status=0 output error requests ran='' ok=0 tool
+  mkdir -p "$fake" "$install" "$home/brew/bin"
+  # No fallback to real curl, brew, apt-get or sudo.
+  for tool in bash tr grep sed dirname mkdir mktemp rm chmod ln readlink tar gzip cp mv sha256sum cat; do
+    ln -s "$(command -v "$tool")" "$fake/$tool"
+  done
+  cat > "$fake/uname" <<'EOF'
+#!/bin/bash
+case "$1" in
+  -s) echo Linux ;;
+  -m) echo x86_64 ;;
+  *) exit 1 ;;
+esac
+EOF
+  cat > "$home/installer" <<'EOF'
+printf '%s\n' "${NONINTERACTIVE:-unset}" > "$HOME/ran"
+case "$MODE" in
+  script-fails) echo 'fixture install failed' >&2; exit 7 ;;
+  not-executable) : > "$HOME/brew/bin/brew" ;;
+  success) mv "$HOME/fake-brew" "$HOME/brew/bin/brew" ;;
+esac
+EOF
+  cat > "$home/fake-brew" <<'EOF'
+#!/bin/bash
+[[ "$1" == shellenv ]] || exit 1
+echo 'export PATH="$HOME/brew/bin:$PATH"'
+EOF
+  cat > "$fake/curl" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+url="${!#}"
+echo "$url" >> "$HOME/requests"
+if [[ "$url" == 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh' ]]; then
+  case "$MODE" in
+    failed) echo 'curl: fixture download failed' >&2; exit 22 ;;
+    partial)
+      read -r line < "$HOME/installer"
+      printf '%s\n' "$line"
+      echo 'curl: fixture cut off' >&2
+      exit 18 ;;
+    empty) exit 0 ;;
+    whitespace) printf ' \t\n' ;;
+    *) cat "$HOME/installer" ;;
+  esac
+  exit 0
+fi
+[[ "$MODE" == success ]] || exit 1
+case "$url" in
+  https://api.github.com/repos/STAIxBWLB/dotfiles/releases/latest)
+    echo '{"tag_name":"v9.9.9"}' ;;
+  https://github.com/STAIxBWLB/dotfiles/releases/download/v9.9.9/dot_9.9.9_linux_amd64.tar.gz)
+    cp "$ARCHIVE" "${@: -2:1}" ;;
+  https://github.com/STAIxBWLB/dotfiles/releases/download/v9.9.9/checksums.txt)
+    read -r sum _ < <(sha256sum "$ARCHIVE")
+    printf '%s  dot_9.9.9_linux_amd64.tar.gz\n' "$sum" > "${@: -2:1}" ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod 0755 "$fake/uname" "$fake/curl" "$home/fake-brew"
+  # Feed the script on stdin as in curl | bash, with no inherited tokens.
+  output=$(env -i HOME="$home" INSTALL_DIR="$install" MODE="$mode" ARCHIVE="$VALID_ARCHIVE" \
+    PATH="$install:$fake" /bin/bash < "$BREW_SCRIPT" 2>"$root/stderr") || status=$?
+  error=$(<"$root/stderr")
+  requests=$(<"$home/requests")
+  if [[ -f "$home/ran" ]]; then ran=$(<"$home/ran"); fi
+
+  if [[ "$mode" == success ]]; then
+    if [[ $status -eq 0 && "$ran" == 1 && "$requests" == "$url"$'\n'* && "$output" == *'Homebrew installed'* &&
+          -x "$home/brew/bin/brew" && -x "$install/dot" && $("$install/dot" --version) == *9.9.9* ]]; then
+      ok=1
+    fi
+  elif [[ $status -ne 0 && "$requests" == "$url" && ! -e "$install/dot" && "$output$error" != *'Homebrew installed'* ]]; then
+    case "$mode" in
+      script-fails)
+        [[ "$ran" == 1 && "$error" == *'Homebrew installation failed'* && "$error" == *'fixture install failed'* &&
+           "$error" == *'again'* && "$error" != *'Could not download'* ]] && ok=1 ;;
+      no-brew|not-executable)
+        [[ "$ran" == 1 && "$error" == *"$home/brew/bin/brew"* && "$error" == *'again'* ]] && ok=1 ;;
+      *)
+        if [[ ! -e "$home/ran" && "$error" == *'Could not download the Homebrew install script'* &&
+              "$error" == *'network'* && "$error" == *'again'* ]]; then
+          case "$mode" in
+            failed) [[ "$error" == *'curl: fixture download failed'* ]] && ok=1 ;;
+            partial) [[ "$error" == *'curl: fixture cut off'* ]] && ok=1 ;;
+            empty|whitespace) ok=1 ;;
+          esac
+        fi ;;
+    esac
+  fi
+  if [[ "$ok" == 1 ]]; then
+    PASS=$((PASS + 1)); echo "  PASS Homebrew $mode"
+  else
+    FAIL=$((FAIL + 1)); ERRORS+=("FAIL: Homebrew $mode (exit $status, marker '$ran', requests '$requests'): $output $error")
+  fi
+}
+
+echo "--- Homebrew download and installation ---"
+for mode in failed partial empty whitespace script-fails no-brew not-executable success; do
+  assert_brew_install "$mode"
+done
+
 report

@@ -58,10 +58,22 @@ elif [[ -n "${BREW_PREFIX:-}" ]]; then
       sudo apt-get install -y build-essential procps curl file git
     fi
   fi
-  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-  if [[ -x "$BREW_PREFIX/bin/brew" ]]; then
-    eval "$("$BREW_PREFIX/bin/brew" shellenv)"
+  # Check curl's exit status before passing any downloaded code to bash.
+  if ! brew_script=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) ||
+      [[ ! "$brew_script" =~ [^[:space:]] ]]; then
+    err "Could not download the Homebrew install script. Check your network and run this installer again."
+    exit 1
   fi
+  if ! NONINTERACTIVE=1 /bin/bash -c "$brew_script"; then
+    err "Homebrew installation failed. Check the installer output above, correct the problem and run this installer again."
+    exit 1
+  fi
+  unset brew_script
+  if [[ ! -f "$BREW_PREFIX/bin/brew" || ! -x "$BREW_PREFIX/bin/brew" ]]; then
+    err "Expected an executable at $BREW_PREFIX/bin/brew. Check the Homebrew installation and run this installer again."
+    exit 1
+  fi
+  eval "$("$BREW_PREFIX/bin/brew" shellenv)"
   info "Homebrew installed"
 fi
 
