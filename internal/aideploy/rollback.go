@@ -1,6 +1,7 @@
 package aideploy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,10 +20,11 @@ import (
 // The preflight retains the exact inputs it checked. The existing writers
 // compare them again under their own locks or immediately before PATCH.
 type rollbackCheck struct {
-	op    *JournalOperation
-	raw   map[string]any
-	steps []any
-	files []restoreFile
+	op     *JournalOperation
+	raw    map[string]any
+	steps  []any
+	files  []restoreFile
+	advice []string
 }
 
 type restoreFile struct {
@@ -77,7 +79,7 @@ func (s Store) RollbackPromotion(ctx context.Context, id string, dryRun bool) (P
 		switch problem := c.check(ctx, s); {
 		case problem != "":
 			j.Rollback = problem
-			problems = append(problems, j.label()+": "+problem)
+			problems = append(problems, j.label()+": "+problem+". "+strings.Join(c.advice, ". "))
 		case c.steps != nil || len(c.files) != 0:
 			j.Rollback = "outstanding"
 			checks = append(checks, c)
@@ -90,7 +92,7 @@ func (s Store) RollbackPromotion(ctx context.Context, id string, dryRun bool) (P
 		}
 	}
 	if len(problems) != 0 {
-		return fail(strings.Join(problems, ". ") + ". Review the journal and restore missing backups or snapshots before retrying")
+		return fail(strings.Join(problems, ". "))
 	}
 	if dryRun {
 		out.Outcome, out.Reason = "dry-run", "Rollback checks passed. Use --confirm to undo outstanding operations"
@@ -117,6 +119,25 @@ func (j JournalOperation) label() string {
 	return j.Kind + " " + j.Gateway + " " + j.Object
 }
 
+// Collect advice when the cause is known, before appending file names.
+func (c *rollbackCheck) refuse(cause string) string {
+	var next string
+	switch cause {
+	case "drift":
+		next = "Compare the current settings with the promotion journal and reconcile later edits before retrying"
+	case "unreadable":
+		next = "Check gateway access and config file permissions, then retry"
+	case "no-snapshot":
+		next = "Restore the original gateway snapshot for this combo and retry"
+	case "no-backup":
+		next = "Restore the matching config backup beside the file and retry"
+	}
+	if !slices.Contains(c.advice, next) {
+		c.advice = append(c.advice, next)
+	}
+	return cause
+}
+
 func (c *rollbackCheck) check(ctx context.Context, s Store) string {
 	j := c.op
 	if j.Status == "waiting" {
@@ -128,7 +149,7 @@ func (c *rollbackCheck) check(ctx context.Context, s Store) string {
 	switch j.Kind {
 	case "model-add":
 		if j.Status == "started" && j.Seen != "before" && j.read(ctx, s, PlanOptions{}) != "before" {
-			return "drift"
+			return c.refuse("drift")
 		}
 		return ""
 	case "client-model":
@@ -138,33 +159,54 @@ func (c *rollbackCheck) check(ctx context.Context, s Store) string {
 				return c.checkFiles(filepath.Dir(a.Source), canUndo)
 			}
 		}
-		return "unreadable"
+		return c.refuse("unreadable")
 	}
 	t, err := s.Manager.ResolveGateway(s.Gateways, j.Gateway)
 	if err != nil {
-		return "unreadable"
+		return c.refuse("unreadable")
 	}
 	raw, err := s.Manager.ComboRaw(ctx, t, j.Object)
 	if err != nil {
-		return "unreadable"
+		return c.refuse("unreadable")
 	}
 	current := digest(raw["models"])
-	if current == j.Before {
+	if current == cmp.Or(j.RestoredDigest, j.Before) {
 		return ""
 	}
 	if !canUndo || current != j.After {
-		return "drift"
+		return c.refuse("drift")
 	}
 	c.raw = raw
 	origin, err := url.Parse(t.Entry.URL)
 	if err != nil {
-		return "unreadable"
+		return c.refuse("unreadable")
 	}
 	c.steps = j.snapshot(s.Home, origin.Scheme+"://"+origin.Host, raw["id"])
 	if len(c.steps) == 0 {
-		return "no-snapshot"
+		return c.refuse("no-snapshot")
+	}
+	if err := s.Manager.CheckComboSetSteps(ctx, t, j.Object, c.steps, c.raw); err != nil {
+		c.advice = append(c.advice, rollbackComboFailure(err))
+		return "refused"
 	}
 	return ""
+}
+
+// A gateway error can contain private URLs, names or tokens.
+func rollbackComboFailure(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "onprem_combos"):
+		return "Cannot verify that the saved routes meet onprem_combos. Check the routes with dot ai gateway doctor before retrying"
+	case strings.Contains(msg, "would reference itself through combo:"):
+		return "Restoring these steps would create a cycle. Check combo references with dot ai gateway routes"
+	case strings.HasPrefix(msg, "combo has a provider wildcard"), strings.HasPrefix(msg, "wildcard targets"):
+		return "The gateway cannot restore wildcard steps. Review the combo in the OmniRoute dashboard"
+	case strings.HasPrefix(msg, "invalid combo "):
+		return "Invalid combo name or target in the snapshot. Compare it with dot ai gateway routes"
+	default:
+		return gatewayFailure(err)
+	}
 }
 
 // The writer strips credentials. Only an exact digest of the stored steps
@@ -251,7 +293,7 @@ func (c *rollbackCheck) checkFiles(dir string, canUndo bool) string {
 			}
 			state = "no-backup"
 		}
-		problems = append(problems, state+" "+f.Name)
+		problems = append(problems, c.refuse(state)+" "+f.Name)
 	}
 	return strings.Join(problems, ", ")
 }
@@ -324,10 +366,12 @@ func (c rollbackCheck) write(ctx context.Context, s Store) string {
 			c.op.Note = res.Notes[0]
 		}
 		if err != nil {
-			return gatewayFailure(err)
+			return rollbackComboFailure(err)
 		}
-		if digest(res.ReadModels) != c.op.Before {
-			return "Gateway read-back differs. Check dot ai gateway routes"
+		// Keep the original digest for snapshot integrity. On retry, require
+		// the exact state the writer verified, including server-added fields.
+		if got := digest(res.ReadModels); got != c.op.Before {
+			c.op.RestoredDigest = got
 		}
 		return ""
 	}

@@ -674,6 +674,16 @@ func (m *Manager) ComboSetExpected(ctx context.Context, t Target, key string, ta
 // ComboSetSteps restores a snapshot without rebuilding the steps from
 // names. Use the same checks, snapshot, recheck and read-back as ComboSet.
 func (m *Manager) ComboSetSteps(ctx context.Context, t Target, key string, models []any, expected map[string]any) (WriteResult, error) {
+	return m.comboSetSteps(ctx, t, key, models, expected, false)
+}
+
+// CheckComboSetSteps runs the restore checks without taking a snapshot or writing.
+func (m *Manager) CheckComboSetSteps(ctx context.Context, t Target, key string, models []any, expected map[string]any) error {
+	_, err := m.comboSetSteps(ctx, t, key, models, expected, true)
+	return err
+}
+
+func (m *Manager) comboSetSteps(ctx context.Context, t Target, key string, models []any, expected map[string]any, dryRun bool) (WriteResult, error) {
 	if expected == nil {
 		return WriteResult{}, errors.New("missing expected combo. Read the combo again")
 	}
@@ -681,7 +691,7 @@ func (m *Manager) ComboSetSteps(ctx context.Context, t Target, key string, model
 	for i, step := range models {
 		targets[i] = targetOf(step)
 	}
-	return m.writeCombo(ctx, t, key, targets, false, expected, models)
+	return m.writeCombo(ctx, t, key, targets, dryRun, expected, models)
 }
 
 func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any) (WriteResult, error) {
