@@ -131,7 +131,11 @@ func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan Pro
 				if err := doc.save(s); err != nil {
 					return "", err
 				}
-				reason += ". " + p.verify(ctx, questions, opts.Announce)
+				message, err := doc.verify(ctx, s, questions, opts.Announce)
+				if err != nil {
+					return "", err
+				}
+				reason += ". " + message
 			} else {
 				p.State = "applied"
 			}
@@ -143,27 +147,41 @@ func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan Pro
 	return reason, doc.save(s)
 }
 
-func (p *Promotion) verify(ctx context.Context, questions []question, announce func([]string)) string {
-	// Keep request results separate from the configuration-only adoption.
-	var probes Receipt
-	err := probes.ask(ctx, questions, announce)
-	if err != nil {
-		// ask stops at the interrupted request. Never certify a matching prefix.
-		q := questions[len(probes.Checks)]
-		probes.Checks = append(probes.Checks, Check{Type: "served", Gateway: q.gateway, Name: q.Model, Status: "unknown", Code: "served-unknown"})
+func (doc *journal) verify(ctx context.Context, s Store, questions []question, announce func([]string)) (string, error) {
+	p := &doc.Promotions[len(doc.Promotions)-1]
+	announceQuestions(questions, announce)
+	interrupted := false
+	for i, q := range questions {
+		// Save the preceding reply and the next in-flight check atomically.
+		// The final reply is saved with the outcome in run. A matching
+		// prefix alone can never look like a completed verification.
+		p.Requests = "sent"
+		p.Checks = append(p.Checks, q.check("served-unknown"))
+		if err := doc.save(s); err != nil {
+			p.Checks = p.Checks[:i]
+			if i == 0 {
+				p.Requests = "not-sent"
+			}
+			return "", err
+		}
+		check, stopped := q.ask(ctx)
+		if stopped {
+			interrupted = true
+			break
+		}
+		p.Checks[i] = check
 	}
-	p.Requests, p.Checks = probes.Requests, probes.Checks
 	p.State = p.servedState()
 	switch p.State {
 	case "verified":
-		return "All served models matched"
+		return "All served models matched", nil
 	case "degraded":
-		return "A served model differed from the expected model"
+		return "A served model differed from the expected model", nil
 	default:
-		if err != nil {
-			return "Request verification was interrupted. Review the checks before retrying with dot ai eval adopt --send"
+		if interrupted {
+			return "Request verification was interrupted. Review the checks before retrying with dot ai eval adopt --send", nil
 		}
-		return "Could not verify every served model. Check the request results and retry with dot ai eval adopt --send"
+		return "Could not verify every served model. Check the request results and retry with dot ai eval adopt --send", nil
 	}
 }
 

@@ -1356,6 +1356,8 @@ Dot checks the request settings and named variables before applying any change. 
 
 ### Recover an interrupted change
 
+With `--send`, the journal records each request as `served-unknown` before sending it and replaces that check when the reply arrives. If promotion stops abruptly, the last request may have incurred a charge even if its result is unknown. Recovery marks the pending promotion `degraded`, keeps the earlier checks and never resends requests.
+
 1. Use `dot ai gateway promotions` to list the local journal newest first, then `dot ai gateway promotions ID` to inspect one entry offline. A pending entry is running or interrupted. Wait for an active writer to finish. Listing and both previews leave the journal and lock untouched.
 2. To finish a partial promotion, rerun `promote --dry-run` with the same decision and deployment. Review the remaining changes and confirm the new fingerprint. The next confirmed command checks interrupted operations against the current state before proceeding.
 3. To undo the change, run `dot ai gateway rollback ID --dry-run`. Undo the newest promotion affecting an object first. A later edit (`drift`), an unreadable object, a missing config backup (`no-backup`) or an incomplete combo snapshot (`no-snapshot`) blocks the entire rollback. Inspect later changes and recover the original files before retrying. Snapshots that omit a credential field cannot restore those steps.

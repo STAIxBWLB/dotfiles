@@ -135,7 +135,12 @@ func (p Promotion) validRequests() bool {
 		seen[key] = true
 	}
 	// Rollback changes the state but retains the original request evidence.
-	return p.Operations[0].Rollback != "" || p.State == p.servedState()
+	if p.Operations[0].Rollback != "" || p.State == p.servedState() {
+		return true
+	}
+	// A stopped process leaves the last request unknown. Recovery keeps
+	// those checks when it settles the pending entry as degraded.
+	return (p.State == "pending" || p.State == "degraded") && p.Checks[len(p.Checks)-1].Code == "served-unknown"
 }
 
 func (p Promotion) servedState() string {
