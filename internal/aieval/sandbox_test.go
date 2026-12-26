@@ -287,6 +287,10 @@ func shells(t *testing.T) []string {
 
 func sh(script string, more ...string) []string { return append([]string{"sh", "-c", script}, more...) }
 
+// The bootstrap redirects command stderr to stdout. Descriptor 3 is the
+// original stderr, so this fills both of the attached client's pipes.
+const floodBoth = "yes & yes >&3; wait"
+
 func TestControlsRunInTheContainer(t *testing.T) {
 	for _, shell := range shells(t) {
 		for name, tc := range map[string]struct {
@@ -334,6 +338,7 @@ func TestControlsRunInTheContainer(t *testing.T) {
 			"output below the limit":     {nil, printed(maxOutput - checkReport - 1), []string{"before as-required", "reference as-required"}, ""},
 			"output at the limit":        {nil, printed(maxOutput - checkReport), []string{"before as-required", "reference as-required"}, ""},
 			"output above the limit":     {nil, printed(maxOutput - checkReport + 1), []string{"before check-output-too-large", "reference check-output-too-large"}, ""},
+			"flood both streams":         {nil, sh(floodBoth), []string{"before check-output-too-large", "reference check-output-too-large"}, ""},
 			"too much on both streams together": {nil, sh("yes | head -c 600000 & yes | head -c 600000 >&3 & wait; exit 1"),
 				[]string{"before check-output-too-large", "reference check-output-too-large"}, ""},
 			"both streams below the limit": {nil, sh("yes | head -c 500000 & yes | head -c 500000 >&3 & wait; " + solved),
@@ -796,6 +801,17 @@ func TestCreateArguments(t *testing.T) {
 // the environment that it does not need. That holds for the call that finds the
 // endpoint too.
 func TestClientEnvironment(t *testing.T) {
+	t.Run("empty allowlist", func(t *testing.T) {
+		for _, name := range []string{"HOME", "DOCKER_CONFIG", "DOCKER_CONTEXT"} {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if env := dockerEnv("PATH"); env == nil || len(env) != 0 {
+			t.Fatal("the client needs an explicit empty environment")
+		}
+	})
 	for _, key := range []string{"EVAL_TEST_KEY", "DOCKER_CONFIG"} {
 		t.Run(key, func(t *testing.T) {
 			f, home := newFakeRuntime(t, "sh"), t.TempDir()
@@ -1028,7 +1044,7 @@ grep -q original check.sh && ./tool && grep -q solved src/main.txt`
 		"refused-memory_bytes":   func(_ *TrialCase, trial *Trial) { *trial.Sandbox.MemoryBytes = 4 << 20 },
 		"refused-cpus":           func(_ *TrialCase, trial *Trial) { *trial.Sandbox.CPUs = 100_000 },
 		"check-timeout":          func(c *TrialCase, _ *Trial) { c.Repository.Command, c.Repository.TimeoutSecs = sh("sleep 60"), &one },
-		"check-output-too-large": func(c *TrialCase, _ *Trial) { c.Repository.Command = sh("yes & yes >&2; wait") },
+		"check-output-too-large": func(c *TrialCase, _ *Trial) { c.Repository.Command = sh(floodBoth) },
 	} {
 		plan := planned(t, newTestRepo(t), func(c *TrialCase, trial *Trial) {
 			*trial.Sandbox.MemoryBytes = 256 << 20

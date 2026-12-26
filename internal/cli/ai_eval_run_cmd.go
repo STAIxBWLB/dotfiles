@@ -29,11 +29,12 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 
 	run := &cobra.Command{
 		Use:   "run <plan-file>",
-		Short: "Preview a reviewed plan, or act on it with --send, --controls or --close",
+		Short: "Preview a plan, run controls, send requests or close a run",
 		Long: "Without an action flag, run checks the plan and shows what it would do.\n\n" +
 			"  --send      sends the requests of the plan and stores the run\n" +
-			"  --controls  runs the commands of the repository cases in disposable local containers\n" +
-			"  --close     settles an interrupted run; for repository cases it removes the containers of the plan by force",
+			"  --controls  runs repository commands in disposable local containers\n" +
+			"  --close     closes an interrupted run and forcibly removes any\n" +
+			"              repository containers for this plan",
 		Example: "dot ai eval run trial.plan.json\n" +
 			"dot ai eval run trial.plan.json --controls\n" +
 			"dot ai eval run trial.plan.json --send\n" +

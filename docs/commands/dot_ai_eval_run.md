@@ -1,14 +1,15 @@
 ## dot ai eval run
 
-Preview a reviewed plan, or act on it with --send, --controls or --close
+Preview a plan, run controls, send requests or close a run
 
 ### Synopsis
 
 Without an action flag, run checks the plan and shows what it would do.
 
   --send      sends the requests of the plan and stores the run
-  --controls  runs the commands of the repository cases in disposable local containers
-  --close     settles an interrupted run; for repository cases it removes the containers of the plan by force
+  --controls  runs repository commands in disposable local containers
+  --close     closes an interrupted run and forcibly removes any
+              repository containers for this plan
 
 ```
 dot ai eval run <plan-file> [flags]

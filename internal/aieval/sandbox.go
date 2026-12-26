@@ -105,7 +105,7 @@ type dockerClient struct {
 // the active context. keyEnv, the variable with the key of the trial, is never
 // part of it.
 func dockerEnv(keyEnv string) []string {
-	var env []string
+	env := []string{} // A nil Cmd.Env would inherit every variable.
 	for _, name := range []string{"PATH", "HOME", "DOCKER_CONFIG", "DOCKER_CONTEXT"} {
 		if value, ok := os.LookupEnv(name); ok && name != keyEnv {
 			env = append(env, name+"="+value)
