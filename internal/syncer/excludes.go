@@ -199,6 +199,12 @@ func isSecretAllowBuiltin(pattern string) bool {
 func secretPatternsOverlap(allow, deny string) bool {
 	allowPattern := excludePattern{raw: allow}
 	denyPattern := excludePattern{raw: deny}
+	// P/** does not match P itself, but a rule for P still meets it.
+	for _, pair := range [][2]string{{allow, deny}, {deny, allow}} {
+		if dir, ok := strings.CutSuffix(pair[0], "/**"); ok && (excludePattern{raw: dir}).matches(pair[1], true) {
+			return true
+		}
+	}
 	return patternMatchesPathOrAncestor(denyPattern, allow) ||
 		allowPattern.matches(deny, false) ||
 		allowPattern.matches(deny, true) ||

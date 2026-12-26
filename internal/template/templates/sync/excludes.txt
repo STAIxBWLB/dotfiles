@@ -81,6 +81,7 @@ __pycache__/
 target/
 dist/
 build/
+.build/
 .next/
 .turbo/
 .tox/
