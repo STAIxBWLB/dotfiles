@@ -11,6 +11,28 @@ The `.agenthub/suite/secrets` store is excluded by default. A matching
 the peer profile's `allow.txt` opts it into the peer workspace pass. These
 entries appear as sensitive overrides in status and dry-run output.
 
+## Filter rules
+
+`exclude.txt`, `ignore.txt`, `allow.txt` and `include.txt` hold one rsync
+pattern per line, in the `dot sync` and the `dot peer` profile alike.
+
+- A pattern without a slash is compared with the last part of a path. In
+  `allow.txt`, `x` brings back a file or directory named `x`, not the files in
+  that directory; write `/path/x/**` for those.
+- Wildcards compare bytes, so one `?` does not match a Korean syllable. Write
+  `\[` for a literal bracket in a pattern that has wildcards. A pattern without
+  `*`, `?` and `[` is plain text.
+- A line that starts with `#` is a comment, and in `exclude.txt` and
+  `ignore.txt` also one that starts with `;`.
+- `dot` refuses a rule by name, before it plans or transfers anything, when it
+  is a lone `!` or starts with `- `, `-_`, `+ ` or `+_`: rsync reads those as
+  instructions, and a lone `!` clears the built-in secret excludes. It also
+  refuses a line in `exclude.txt` or `ignore.txt` that starts or ends with a
+  space or tab, and in the peer profile a class such as `[:alpha:]`.
+
+After an edit, `dot peer diff --list` must plan no deletion that you did not
+make.
+
 ## Sync backups and conflicts
 
 `dot sync push` keeps a copy under the mirror's `.sync-conflicts/<timestamp>/`

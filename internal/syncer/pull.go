@@ -120,7 +120,7 @@ func PullTracked(cfg *Config, opts PullOptions) (*PullResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("stat mirror %s: %w", rel, err)
 		}
-		if shouldSkipPullCandidate(filter, mirrorAbs, rel, mirrorInfo) {
+		if shouldSkipPullCandidate(filter, rel, mirrorInfo) {
 			continue
 		}
 
@@ -266,14 +266,14 @@ func PullTracked(cfg *Config, opts PullOptions) (*PullResult, error) {
 	return result, nil
 }
 
-func shouldSkipPullCandidate(filter *syncFilter, abs, rel string, info os.FileInfo) bool {
+func shouldSkipPullCandidate(filter *syncFilter, rel string, info os.FileInfo) bool {
 	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return true
 	}
 	if isDriveMetadata(rel) {
 		return true
 	}
-	return filter.shouldSkip(abs, rel, false)
+	return filter.shouldSkipFileOrAncestor(rel)
 }
 
 func pullCopy(src, dst string, dryRun bool) error {

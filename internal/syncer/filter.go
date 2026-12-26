@@ -12,6 +12,37 @@ import (
 // posixClass is a named character class such as [:alpha:].
 var posixClass = regexp.MustCompile(`\[:[a-z]+:\]`)
 
+// rsyncDirective is a rule rsync reads as an instruction: a lone ! clears every
+// rule given before it, built-in secret excludes included, and the prefixes
+// turn the rest of the line into an exclude or an include.
+var rsyncDirective = regexp.MustCompile(`^(!$|[-+][ _])`)
+
+func refuseRsyncDirective(rule string) error {
+	if rsyncDirective.MatchString(rule) {
+		return fmt.Errorf("filter rule %q: rsync reads a lone ! and the prefixes \"- \", \"-_\", \"+ \" and \"+_\" as instructions; write the plain pattern", rule)
+	}
+	return nil
+}
+
+// checkFilterRules refuses the operator's rules that rsync would read
+// differently from the Go filter. Both the Go filter and every rsync run go
+// through it (#804).
+func checkFilterRules(cfg *Config) error {
+	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
+		if _, err := loadExcludeFile(path, ""); err != nil {
+			return err
+		}
+	}
+	for _, rules := range [][]string{cfg.AllowPatterns, cfg.IncludePatterns} {
+		for _, rule := range rules {
+			if err := refuseRsyncDirective(strings.TrimSpace(rule)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 type syncFilter struct {
 	mode            FilterMode
 	submodules      []string         // sorted relpaths — excluded wholesale, synced via Git
@@ -33,6 +64,9 @@ type excludePattern struct {
 // newSyncFilter builds the Go-side twin of commonArgs' rsync filter chain.
 // The two MUST agree layer for layer — PlanPush previews what rsync will do.
 func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
+	if err := checkFilterRules(cfg); err != nil {
+		return nil, err
+	}
 	f := &syncFilter{mode: normalizeFilterMode(cfg.FilterMode)}
 
 	local := strings.TrimRight(cfg.LocalPath, "/")
@@ -134,6 +168,8 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 	return f, nil
 }
 
+// loadExcludeFile reads exclude.txt or ignore.txt the way rsync reads it from
+// --exclude-from, and refuses a line the two would read differently.
 func loadExcludeFile(path, base string) ([]excludePattern, error) {
 	if path == "" {
 		return nil, nil
@@ -150,9 +186,15 @@ func loadExcludeFile(path, base string) ([]excludePattern, error) {
 	var out []excludePattern
 	sc := bufio.NewScanner(file)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+		line := sc.Text()
+		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
+		}
+		if err := refuseRsyncDirective(line); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if line != strings.Trim(line, " \t") {
+			return nil, fmt.Errorf("%s: filter rule %q: rsync takes a space or tab at the start or end of a line as part of the pattern; remove it", path, line)
 		}
 		out = append(out, excludePattern{raw: line, base: base})
 	}
@@ -258,10 +300,7 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 		}
 	}
 
-	raw := strings.TrimSpace(filepath.ToSlash(p.raw))
-	if raw == "" {
-		return false
-	}
+	raw := filepath.ToSlash(p.raw)
 	anchored := strings.HasPrefix(raw, "/")
 	raw = strings.TrimPrefix(raw, "/")
 	dirOnly := strings.HasSuffix(raw, "/")
@@ -272,45 +311,36 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 	if dirOnly && !isDir {
 		return false
 	}
-	// filepath.Match stops ** at a slash; rsync lets it cross. A rule read
-	// differently here than by rsync hides paths from one inventory only, and
-	// the plan then reads them as deletions (#802).
+	// A rule read differently here than by rsync hides paths from one inventory
+	// only, and the plan then reads them as deletions (#802, #804).
 	if strings.Contains(raw, "**") {
 		return matchStarStar(raw, subRel, anchored, isDir)
 	}
-
-	candidates := []string{subRel}
-	if !anchored && !strings.Contains(raw, "/") {
-		candidates = strings.Split(subRel, "/")
+	// rsync compares a rule without wildcards as plain text, backslash included.
+	match := func(name string) bool { return name == raw }
+	if strings.ContainsAny(raw, "*?[") {
+		match = func(name string) bool { return wildmatch(raw, name) == wildYes }
 	}
-	for _, c := range candidates {
-		if c == raw {
+	if anchored {
+		return match(subRel)
+	}
+	// Without a slash the rule names the last component. What is below a
+	// matching directory is out because nothing descends into it.
+	if !strings.Contains(raw, "/") {
+		return match(subRel[strings.LastIndexByte(subRel, '/')+1:])
+	}
+	// With one it matches any component-aligned end of the path:
+	// foo/*.log excludes a/foo/x.log too (#233).
+	for {
+		if match(subRel) {
 			return true
 		}
-		if ok, _ := filepath.Match(raw, c); ok {
-			return true
+		slash := strings.IndexByte(subRel, '/')
+		if slash < 0 {
+			return false
 		}
+		subRel = subRel[slash+1:]
 	}
-	// rsync matches an unanchored pattern holding a slash against the end of
-	// the path, wildcards included: foo/*.log excludes a/foo/x.log too. The
-	// candidate loop above covers the whole subRel only, so test every
-	// component-aligned suffix here (#233).
-	if !anchored && strings.Contains(raw, "/") {
-		for candidate := subRel; ; {
-			if candidate == raw {
-				return true
-			}
-			if ok, _ := filepath.Match(raw, candidate); ok {
-				return true
-			}
-			slash := strings.IndexByte(candidate, '/')
-			if slash < 0 {
-				return false
-			}
-			candidate = candidate[slash+1:]
-		}
-	}
-	return false
 }
 
 // matchStarStar matches a pattern holding ** the way rsync 3.x does
