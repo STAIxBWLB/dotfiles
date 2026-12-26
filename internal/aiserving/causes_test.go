@@ -162,8 +162,9 @@ func TestFailedWriteDoesNotHideTheFailedChange(t *testing.T) {
 				}
 			}
 			result, _ := f.do(t.Context())
-			err := result.Restore
-			if !errors.Is(err, aiserving.ErrLimit) || !errors.Is(err, aiserving.ErrJournal) || errors.Is(err, context.Canceled) {
+			// The first error is that of the stop, not of the last write.
+			failed, ok := errors.AsType[*aiserving.StepError](result.Restore)
+			if !ok || failed.Step != aiserving.StepStopNew || !errors.Is(failed, aiserving.ErrLimit) || !errors.Is(failed, aiserving.ErrJournal) || errors.Is(result.Restore, context.Canceled) {
 				t.Errorf("result = %+v", result)
 			}
 		})
@@ -188,9 +189,8 @@ func TestLateStopSaysWhetherItTookEffect(t *testing.T) {
 			f.asBefore(t)
 		})
 	}
-	// The stop of a restore uses up the limit of the whole restore.
+	// Also in a restore, which has time left for the reading.
 	f := setup(t, side, false)
-	f.change.Timing.Restore = 10 * time.Second
 	f.Fault = func(_ int, r servingtest.Received) servingtest.Fault {
 		late := r.Kind == aiserving.KindStop
 		return servingtest.Fault{Hang: late, NoEffect: late}

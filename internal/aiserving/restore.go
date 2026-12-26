@@ -7,8 +7,9 @@ import (
 
 // Recover settles the entry that a dead process left behind, or one whose
 // restore failed. It never continues a switch. A host without an open entry is
-// left alone.
-func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (Result, error) {
+// left alone. A lock that could not be removed is an error too, and the result
+// holds all the same.
+func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (result Result, err error) {
 	if !validLabel(host) {
 		return Result{}, errLabel
 	}
@@ -19,7 +20,7 @@ func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	defer j.release()
+	defer func() { err = j.close(err) }()
 	last, ok := j.find(host)
 	if !ok || last.State.Settled() {
 		return Result{State: last.State}, nil
@@ -40,9 +41,8 @@ func (s *session) restore(ctx context.Context) error {
 	defer cancel()
 	err := s.putBack(limited)
 	if err != nil && limited.Err() != nil {
-		// The limit is this package's, not a cancellation by the caller.
-		if step, ok := errors.AsType[*StepError](err); ok {
-			err = &StepError{step.Step, ErrLimit}
+		if step, ok := errors.AsType[*StepError](err); ok && !errors.Is(err, ErrLimit) {
+			err = &StepError{step.Step, errors.Join(step.Err, ErrLimit)}
 		}
 	}
 	s.entry.State = StateRestored
