@@ -137,6 +137,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval plan", variant: "repository", args: []string{"ai", "eval", "plan", "@ROOT@", "--output", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalRepositoryFixture},
 		{surface: "ai eval run", variant: "repository", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalRepositoryPlanFixture},
 		{surface: "ai eval run", variant: "controls", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--controls", "--json"}, fixture: goldenEvalRepositoryPlanFixture},
+		{surface: "ai eval run", variant: "repository-send", args: []string{"ai", "eval", "run", "@ROOT@-plan.json", "--send", "--json"}, fixture: goldenEvalRepositorySendFixture},
 		{surface: "ai eval status", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalTrialFixture},
 		{surface: "ai eval status", variant: "interrupted", args: []string{"ai", "eval", "status", "--json"}, fixture: goldenEvalJournalFixture},
 		{surface: "ai models profiles import", args: []string{"ai", "models", "profiles", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenProfilesInputFixture},

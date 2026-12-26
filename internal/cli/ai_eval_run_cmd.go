@@ -31,7 +31,7 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 		Use:   "run <plan-file>",
 		Short: "Preview a plan, run controls, send requests or close a run",
 		Long: "Without an action flag, run checks the plan and shows what it would do.\n\n" +
-			"  --send      sends the requests of the plan and stores the run\n" +
+			"  --send      runs repository controls, sends requests and stores the run\n" +
 			"  --controls  runs repository commands in disposable local containers\n" +
 			"  --close     closes an interrupted run and forcibly removes any\n" +
 			"              repository containers for this plan",
@@ -41,9 +41,9 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 			"dot ai eval run trial.plan.json --close",
 		Args: cobra.ExactArgs(1), RunE: runAIEvalRun,
 	}
-	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
+	run.Flags().Bool("send", false, "run repository controls before sending the plan's requests")
 	run.Flags().Bool("controls", false, "run the controls of the repository cases in disposable local docker containers, sending and storing nothing")
-	run.Flags().Bool("keep-private", false, "store prompts and service outputs privately, excluding load and warm-up replies")
+	run.Flags().Bool("keep-private", false, "store prompts, replies and patches privately, excluding load and warm-up replies")
 	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending; for repository cases, remove its containers")
 	run.Flags().Bool("json", false, "emit a JSON report")
 
@@ -132,7 +132,7 @@ func setText(set bool) string {
 
 // runAIEvalRun handles run and its --send, --controls and --close. Without a
 // flag it checks the plan and prints what it would send. Only --send makes
-// requests, and only --controls starts containers. --close finalizes an interrupted run from its journal.
+// requests, and both --send and --controls can start containers.
 func runAIEvalRun(cmd *cobra.Command, args []string) error {
 	send, _ := cmd.Flags().GetBool("send")
 	controls, _ := cmd.Flags().GetBool("controls")
@@ -162,7 +162,7 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 		}
 		text := "closed run %s from its journal\n"
 		if len(plan.Images) > 0 {
-			text = "removed the containers of run %s. Nothing was stored\n"
+			text = "removed containers for run %s and closed any pending journal\n"
 		}
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), text, plan.Trial.ID)
 		return err

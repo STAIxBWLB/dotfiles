@@ -1123,15 +1123,14 @@ Warm-up replies are also excluded. Synthetic trials ship in
 ### Repository cases
 
 A repository case asks for a change to a pinned commit of a local Git
-repository and checks it in a disposable container. This version checks
-the cases themselves: it plans them and runs their controls. It does not
-send them to a model yet, and `run --send` refuses a plan that has one
-before it writes anything.
+repository and checks it in a disposable container. Review the context files
+before sending. Their names and contents go to the endpoint.
 
 ```sh
 dot ai eval plan trial.json --output trial.plan.json
 dot ai eval run trial.plan.json              # preview, no container
 dot ai eval run trial.plan.json --controls   # run both controls of each case
+dot ai eval run trial.plan.json --send       # repeat controls, request changes and check them
 ```
 
 [trial-repository.json](../examples/ai-eval/trial-repository.json) is an
@@ -1176,6 +1175,29 @@ per control. For a control that does not behave as required it also shows the
 last lines of its output, which can hold content of your check files. dot
 stores nothing and exits 1.
 
+`run --send` runs all controls before sending anything, including warm-ups.
+If a control fails, correct the trial and plan again. The report includes
+the failing control's output tail, and no run is stored.
+
+Each measured request includes the prompt, the context files from `base`,
+the editable paths and the reply format. Warm trials first send the same
+text once and discard that reply after checking the served identity.
+Return the whole file for `function` or a unified diff with `a/` and `b/`
+prefixes for `patch` and `build`. Use a single fenced block or plain text.
+An empty answer or several blocks fail the check. There is no retry.
+
+Each answer gets a fresh container. Only regular files from `edit_paths`
+can enter the tree from a patch. The checks come from `reference`. A build
+must pass before the check runs. A timeout, memory kill or more than 1 MiB
+of combined command output fails the case. A runtime failure is an error.
+Only the model request contributes to wall time and token counts.
+
+The row's source combines the label, base commit and a digest of the case,
+including the resolved image and limits. Changed cases remain unpaired in
+`compare`. With `--keep-private`, the run keeps the prompt with its context,
+model reply and extracted change. The default export omits them.
+Output from a container running a model answer is never reported or stored.
+
 The containers have no network, no host mount, no capability, no host
 environment and a read-only root file system. The runtime itself mounts
 `/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` read-only.
@@ -1192,7 +1214,10 @@ check, not a proven solution.
 
 An interrupt and the total timeout remove the container. When dot could not
 do that, `dot ai eval run trial.plan.json --close` removes the containers of
-this plan and no others.
+this plan and no others. Before the first request, dot records a start
+note in the journal. After a crash, `--close` discards a journal without
+that note. With the note it stores the run, marking unfinished cases
+`missing`. If cleanup failed, repeat `--close` even without a journal.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 

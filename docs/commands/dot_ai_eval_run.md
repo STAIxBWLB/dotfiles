@@ -6,7 +6,7 @@ Preview a plan, run controls, send requests or close a run
 
 Without an action flag, run checks the plan and shows what it would do.
 
-  --send      sends the requests of the plan and stores the run
+  --send      runs repository controls, sends requests and stores the run
   --controls  runs repository commands in disposable local containers
   --close     closes an interrupted run and forcibly removes any
               repository containers for this plan
@@ -31,8 +31,8 @@ dot ai eval run trial.plan.json --close
       --controls[=true|false]       run the controls of the repository cases in disposable local docker containers, sending and storing nothing
   -h, --help[=true|false]           help for run
       --json[=true|false]           emit a JSON report
-      --keep-private[=true|false]   store prompts and service outputs privately, excluding load and warm-up replies
-      --send[=true|false]           send the plan's requests to the endpoint
+      --keep-private[=true|false]   store prompts, replies and patches privately, excluding load and warm-up replies
+      --send[=true|false]           run repository controls before sending the plan's requests
 ```
 
 ### Options inherited from parent commands

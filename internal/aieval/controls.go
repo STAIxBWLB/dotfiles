@@ -272,7 +272,8 @@ func RunControls(ctx context.Context, home string, plan Plan, opts RunOptions) e
 	total := *plan.Trial.TotalTimeoutSecs
 	limited, cancel := context.WithTimeout(ctx, time.Duration(total)*time.Second)
 	defer cancel()
-	results, err := controlPlan(limited, plan)
+	var ex executor
+	results, err := ex.controlPlan(limited, plan)
 	printed := printControls(opts.Out, opts.JSON, results)
 	switch {
 	case ctx.Err() != nil:
@@ -283,6 +284,10 @@ func RunControls(ctx context.Context, home string, plan Plan, opts RunOptions) e
 	if err = errors.Join(err, printed); err != nil {
 		return err
 	}
+	return failedControl(results)
+}
+
+func failedControl(results []controlResult) error {
 	for _, r := range results {
 		if r.Result != controlAsRequired {
 			return fmt.Errorf("case %s: control %s did not behave as required (%s). %s", r.Case, r.Control, r.Result, controlHint(r.Result))
@@ -292,7 +297,7 @@ func RunControls(ctx context.Context, home string, plan Plan, opts RunOptions) e
 }
 
 // controlPlan runs the controls of a plan whose lock is held.
-func controlPlan(ctx context.Context, plan Plan) ([]controlResult, error) {
+func (e *executor) controlPlan(ctx context.Context, plan Plan) ([]controlResult, error) {
 	runner, err := connectRuntime(ctx, plan.KeyEnv)
 	if err != nil {
 		return nil, leftContainers(plan, err)
@@ -305,6 +310,7 @@ func controlPlan(ctx context.Context, plan Plan) ([]controlResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.runner, e.repos = runner, repos
 	return runControls(ctx, runner, plan, repos)
 }
 
@@ -316,14 +322,8 @@ func withoutContext(err error) error {
 	return err
 }
 
-// closeRepositories removes the containers of a plan. No request was sent, so
-// there is nothing to store.
-func (s Store) closeRepositories(plan Plan) error {
-	release, err := s.lockRun(plan.Trial.ID, "Wait for it to finish before closing")
-	if err != nil {
-		return err
-	}
-	defer release()
+// Cleanup is independent of whether the journal records a started run.
+func closeRepositories(plan Plan) error {
 	runner, err := connectRuntime(context.Background(), plan.KeyEnv)
 	if err != nil {
 		return leftContainers(plan, err)

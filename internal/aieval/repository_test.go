@@ -499,7 +499,7 @@ func TestPlanShowsRepositories(t *testing.T) {
 			t.Errorf("%s shows the path of the repository", name)
 		}
 	}
-	if strings.Contains(preview.String(), "Add --send") || !strings.Contains(preview.String(), "Add --controls") {
+	if !strings.Contains(preview.String(), "Use --send") || !strings.Contains(preview.String(), "Add --controls") {
 		t.Errorf("preview = %s", preview.String())
 	}
 }
