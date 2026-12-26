@@ -91,6 +91,8 @@ override:
     threshold: 72
   - path: ^internal/aischedule$ # measured 77.631579% (177/228) on Linux
     threshold: 76
+  - path: ^internal/aiserving$ # measured 96.9697% (608/627) on darwin at introduction; no build tags, so the Linux figure is the same
+    threshold: 95
   - path: ^internal/aitooling$ # measured 43.145442% (620/1437) on Linux
     threshold: 42
   - path: ^internal/resourceguard$ # measured 47.201493% (253/536) on Linux
@@ -164,3 +166,7 @@ exclude:
     # docs/commands` check in the lint job, which fails the build when its
     # output drifts from the committed pages.
     - ^tools/gendocs/
+    # internal/aiserving/servingtest is the fake runtime and clock that only
+    # tests import. What covers it instead: every test of internal/aiserving
+    # runs on it, and that package carries its own floor above.
+    - ^internal/aiserving/servingtest/

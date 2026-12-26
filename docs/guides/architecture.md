@@ -28,6 +28,8 @@ The files `dot` may write are listed in [BOUNDARIES.md](../BOUNDARIES.md), and a
 | `internal/aimodels` | Reports the endpoint and model each agent is configured to use |
 | `internal/aipolicy` | Resolves portable work preferences against local capabilities |
 | `internal/aischedule` | The opt-in weekly AI maintenance LaunchAgent |
+| `internal/aiserving` | Replaces the instance behind a serving service and restores the state from before; no command uses it yet |
+| `internal/aiserving/servingtest` | Fake serving runtime and clock, for tests only |
 | `internal/aisession` | Supervises native agent processes at turn boundaries |
 | `internal/aisettings` | Shared agent instructions and MCP entries, read-only skill diagnostics, AI settings backup and restore |
 | `internal/aitooling` | Installs and updates selected agents and asuite, delegates family tool management to asuite and selected skill deployment to askill |
