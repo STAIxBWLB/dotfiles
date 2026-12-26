@@ -24,7 +24,7 @@ You can now bring gateways and agent settings in line with a recorded decision a
 
 - The `onprem_combos` checks of `dot ai gateway doctor` and `dot ai gateway combo set` named the wrong combo when combos refer to each other in a circle. They now name the combo that closes the circle. (#773)
 - With `onprem_combos` set, `dot ai gateway combo set` refused a change when an unrelated combo had a model step `dot` could not read. It now ignores such a step if it cannot refer to another combo. (#773)
-- `dot remote run` and `dot remote verify` could copy the private evidence records of this machine to the remote host when the checkout contained them. They now refuse such a checkout and name both paths. Cleaning up old records no longer deletes other files in that directory. (#779)
+- `dot remote run` and `dot remote verify` could copy the private evidence records of this machine to the remote host when the checkout contained them. They now refuse such a checkout and name both paths. The cleanup of records older than 30 days also deleted any old JSON file named like a record. It now checks the content and keeps files that are not evidence records. (#779)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.104.0...v2.105.0
 
