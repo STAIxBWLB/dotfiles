@@ -798,6 +798,172 @@ func TestSlowReadingAfterAChangeIsNoLimit(t *testing.T) {
 	}
 }
 
+// The reading right after a change is slower than what is left of the limit. Its
+// time is not taken from the wait that follows.
+func TestSlowReadingLeavesTheWaitItsTime(t *testing.T) {
+	t.Parallel()
+	for _, after := range []string{startNew, policyNo} {
+		t.Run("after "+after, func(t *testing.T) {
+			each(t, func(t *testing.T, mode string, keep bool) {
+				f := setup(t, mode, keep)
+				f.change.Timing.Idle, f.change.Timing.Healthy = 3*time.Second, 3*time.Second
+				sent, slow := false, false
+				f.After = func(_ int, r servingtest.Received) { sent = sent || decision(r) == after }
+				f.OnInspect = func(int, *host) error {
+					if sent && !slow {
+						slow = true
+						return f.Clock.Wait(context.Background(), 4*time.Second)
+					}
+					return nil
+				}
+				want := aiserving.StateRestored
+				if keep {
+					want = aiserving.StateKept
+				}
+				if result, err := f.do(t.Context()); err != nil || !result.Ran || result.State != want {
+					t.Errorf("%+v, %v, %q", result, err, f.changes())
+				}
+				if made := after == startNew || mode == exclusive || mode == side && keep; made != slow {
+					t.Errorf("slow reading = %v", slow)
+				}
+			})
+		})
+	}
+}
+
+// The call takes 2 of 3 seconds and the reading after it 4. What the wait waits
+// for never comes, so it ends after the second that is left.
+func TestWaitGetsOnlyWhatTheCallLeft(t *testing.T) {
+	t.Parallel()
+	for after, spoil := range map[string]func(*service){
+		startNew: func(s *service) { s.Healthy = known(false) },
+		policyNo: func(s *service) { s.Queued = known[int64](1) },
+	} {
+		t.Run("after "+after, func(t *testing.T) {
+			each(t, func(t *testing.T, mode string, keep bool) {
+				if after == policyNo && (mode == fresh || mode == side && !keep) {
+					return // No old instance is stopped.
+				}
+				f := setup(t, mode, keep)
+				f.change.Timing.Idle, f.change.Timing.Healthy = 3*time.Second, 3*time.Second
+				var begun, next time.Time
+				slow := false
+				f.Before = func(_ int, r servingtest.Received) {
+					switch {
+					case decision(r) == after:
+						begun = f.Clock.Now()
+					case !begun.IsZero() && next.IsZero():
+						next = f.Clock.Now()
+					}
+				}
+				f.After = func(_ int, r servingtest.Received) {
+					if decision(r) == after {
+						f.Edit(onService(r.Service, spoil))
+						_ = f.Clock.Wait(context.Background(), 2*time.Second)
+					}
+				}
+				f.OnInspect = func(int, *host) error {
+					if !begun.IsZero() && !slow {
+						slow = true
+						return f.Clock.Wait(context.Background(), 4*time.Second)
+					}
+					return nil
+				}
+				step := map[string]aiserving.Step{startNew: aiserving.StepHealthy, policyNo: aiserving.StepIdle}[after]
+				_, err := f.do(t.Context())
+				failed, ok := errors.AsType[*aiserving.StepError](err)
+				if !ok || failed.Step != step || !errors.Is(failed, aiserving.ErrLimit) {
+					t.Errorf("error = %v", err)
+				}
+				if took := next.Sub(begun); took != 7*time.Second {
+					t.Errorf("the restore began after %s", took)
+				}
+			})
+		})
+	}
+}
+
+// What a failed change reports: the cause, and the limit when the call used it
+// up. A slow reading alone is no limit.
+func TestFailedChangeNamesItsCause(t *testing.T) {
+	t.Parallel()
+	foreign := instance("foreign-1", "old", 9000, 0)
+	foreign.Op = known("somebody")
+	late, lateNoEffect := servingtest.Fault{Hang: true}, servingtest.Fault{Hang: true, NoEffect: true}
+	for name, row := range map[string]struct {
+		fault   servingtest.Fault
+		after   func(f *fixture, cancel func())
+		reading func(f *fixture, h *host) error
+		text    string
+		limit   bool
+	}{
+		"no effect, slow reading": {
+			fault:   servingtest.Fault{NoEffect: true},
+			reading: func(f *fixture, _ *host) error { return f.Clock.Wait(context.Background(), 4*time.Second) },
+			text:    "did not take effect",
+		},
+		"no effect, late": {fault: lateNoEffect, text: "time limit", limit: true},
+		"effect, late":    {fault: late, text: "time limit", limit: true},
+		"reading failed, late": {
+			fault: late, reading: func(*fixture, *host) error { return errors.New(servingtest.Secret) },
+			text: "usable answer", limit: true,
+		},
+		"reading failed": {
+			reading: func(*fixture, *host) error { return errors.New(servingtest.Secret) },
+			text:    "usable answer",
+		},
+		"foreign, late": {
+			fault: late, after: func(f *fixture, _ func()) { f.Edit(func(h *host) { h.Services["chat"] = foreign }) },
+			text: "not part of this switch", limit: true,
+		},
+		"uncertain, late": {
+			fault: late, reading: func(_ *fixture, h *host) error {
+				onService("chat", func(s *service) { s.State = aiserving.Value[aiserving.RunState]{} })(h)
+				return nil
+			},
+			text: "not certain", limit: true,
+		},
+		"canceled": {after: func(_ *fixture, cancel func()) { cancel() }, text: "context canceled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, exclusive, true)
+			f.change.Timing.Idle = 3 * time.Second
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped, read := false, false
+			f.Fault = func(_ int, r servingtest.Received) servingtest.Fault {
+				if decision(r) != stopOld {
+					return servingtest.Fault{}
+				}
+				return row.fault
+			}
+			f.After = func(_ int, r servingtest.Received) {
+				if decision(r) == stopOld {
+					stopped = true
+					if row.after != nil {
+						row.after(f, cancel)
+					}
+				}
+			}
+			f.OnInspect = func(_ int, h *host) error {
+				if stopped && !read {
+					read = true
+					if row.reading != nil {
+						return row.reading(f, h)
+					}
+				}
+				return nil
+			}
+			_, err := f.do(ctx)
+			failed, ok := errors.AsType[*aiserving.StepError](err)
+			if !ok || failed.Step != aiserving.StepStopOld || !strings.Contains(failed.Error(), row.text) || errors.Is(failed, aiserving.ErrLimit) != row.limit {
+				t.Errorf("error = %v", err)
+			}
+			f.private(t, err)
+		})
+	}
+}
+
 func TestTimeLimits(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

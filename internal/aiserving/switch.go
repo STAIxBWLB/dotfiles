@@ -21,7 +21,8 @@ const (
 
 // Timing holds the time limits and the pause between two readings. Every call
 // to the adapter has a limit: a stop has Idle, a start has Healthy, and every
-// other call has Probe. In a restore, all calls together have Restore.
+// other call has Probe. In a restore, all calls together have Restore. The time
+// of the reading right after a change is not taken from Idle or Healthy.
 type Timing struct {
 	Idle     time.Duration // for the old instance to get idle and stop
 	Healthy  time.Duration // for the new instance to start and get healthy
@@ -252,13 +253,13 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 		return &StepError{StepCheck, err}
 	}
 	launch := h.Launches[c.Launch]
-	starting, cancel := s.Clock.Limit(ctx, c.Timing.Healthy)
-	defer cancel()
+	starting := s.allow(ctx, c.Timing.Healthy)
+	defer starting.close()
 	op, err := s.change(ctx, starting, StepStartNew, Operation{Kind: KindStart, Service: name, Launch: c.Launch})
 	if err != nil {
 		return err
 	}
-	if err := s.waitHealthy(ctx, starting, StepHealthy, name, op.Generation); err != nil {
+	if err := s.waitHealthy(ctx, starting.ctx, StepHealthy, name, op.Generation); err != nil {
 		return err
 	}
 	if err := s.verify(ctx, StepProbe, name, op.Generation, launch.Revision); err != nil {
@@ -360,12 +361,12 @@ func (s *session) retire(ctx context.Context, check func(HostState) error) error
 		_, err := idle(h)
 		return err
 	}
-	limited, cancel := s.Clock.Limit(ctx, s.timing.Idle)
-	defer cancel()
-	if err := s.setRestart(ctx, limited, StepIdle, name, was.Generation, was.Restart, RestartNo, known); err != nil {
+	idling := s.allow(ctx, s.timing.Idle)
+	defer idling.close()
+	if err := s.restartWithin(ctx, idling, StepIdle, name, was.Generation, was.Restart, RestartNo, known); err != nil {
 		return err
 	}
-	err := s.poll(ctx, limited, StepIdle, func(h HostState) (bool, error) {
+	err := s.poll(ctx, idling.ctx, StepIdle, func(h HostState) (bool, error) {
 		if err := same(h, name, was.Generation); err != nil {
 			return false, err
 		}
@@ -374,7 +375,7 @@ func (s *session) retire(ctx context.Context, check func(HostState) error) error
 	if err != nil {
 		return err
 	}
-	_, err = s.change(ctx, limited, StepStopOld, Operation{Kind: KindStop, Service: name, Generation: was.Generation})
+	_, err = s.change(ctx, idling, StepStopOld, Operation{Kind: KindStop, Service: name, Generation: was.Generation})
 	return err
 }
 
@@ -491,11 +492,50 @@ func (s *session) inspect(ctx context.Context) (HostState, error) {
 	return h, nil
 }
 
+// budget is a time limit for several calls and the waits between them.
+type budget struct {
+	ctx    context.Context // ends with the limit; a new one after each resume
+	parent context.Context
+	clock  Clock
+	end    time.Time
+	cancel context.CancelFunc // nil without a limit of its own
+}
+
+func (s *session) allow(ctx context.Context, d time.Duration) *budget {
+	b := &budget{parent: ctx, clock: s.Clock, end: s.Clock.Now().Add(d)}
+	b.ctx, b.cancel = s.Clock.Limit(ctx, d)
+	return b
+}
+
+// resume gives back the time since a moment. What was left then is left now.
+func (b *budget) resume(since time.Time) {
+	if b.cancel == nil {
+		return
+	}
+	b.cancel()
+	left := b.end.Sub(since)
+	b.end = b.clock.Now().Add(left)
+	b.ctx, b.cancel = b.clock.Limit(b.parent, left)
+}
+
+func (b *budget) close() {
+	if b.cancel != nil {
+		b.cancel()
+	}
+}
+
 // change is the only sender of a change. It writes the operation, sends it
 // once, reads the host and writes what it saw. The answer of the adapter does
 // not count: the change is done when the reading shows it. A restore goes on
-// from a change that is done, however long the call took.
-func (s *session) change(ctx, limited context.Context, step Step, op Operation) (Operation, error) {
+// from a change that is done, however long the call took. The time of the
+// reading is given back to the budget.
+func (s *session) change(ctx context.Context, b *budget, step Step, op Operation) (Operation, error) {
+	limited := b.ctx
+	if op.Kind == KindRestart {
+		var cancel context.CancelFunc
+		limited, cancel = s.Clock.Limit(limited, s.timing.Probe)
+		defer cancel()
+	}
 	if err := ended(ctx, limited); err != nil {
 		return op, &StepError{step, err}
 	}
@@ -522,9 +562,12 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		_ = s.Adapter.Start(limited, op.Service, op.Launch, op.ID)
 	}
 	// A call that used up its limit ends the switch, also when it took effect.
-	// The reading after it has its own limit and does not count here.
-	late := ended(ctx, limited)
+	// Only this moment counts: the reading after it has its own limit.
+	late, returned := ended(ctx, limited), s.Clock.Now()
 	h, failed := s.inspect(ctx)
+	if late == nil {
+		b.resume(returned)
+	}
 	sent.Seen = SeenUnknown
 	if failed == nil {
 		sent.Seen = s.entry.sees(h, *sent)
@@ -537,7 +580,7 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 				failed = late
 			}
 		case SeenBefore:
-			if failed = ended(ctx, limited); failed == nil {
+			if failed = late; failed == nil {
 				failed = errNotDone
 			}
 		case SeenForeign:
@@ -545,6 +588,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		default:
 			failed = errUncertain
 		}
+	}
+	if errors.Is(late, ErrLimit) && failed != nil && !errors.Is(failed, ErrLimit) {
+		failed = errors.Join(failed, late) // The cause first.
 	}
 	if err := s.save(); err != nil {
 		return *sent, &StepError{StepJournal, err}
@@ -557,16 +603,21 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 
 // changeWithin sends a change with a time limit for its call.
 func (s *session) changeWithin(ctx context.Context, limit time.Duration, step Step, op Operation) (Operation, error) {
-	limited, cancel := s.Clock.Limit(ctx, limit)
-	defer cancel()
-	return s.change(ctx, limited, step, op)
+	b := s.allow(ctx, limit)
+	defer b.close()
+	return s.change(ctx, b, step, op)
 }
 
-// setRestart changes a restart policy that is still the previous one. Nothing
-// is sent once limited has ended, and the call has no more time than it. check
-// must hold for the reading before the change.
+// setRestart is restartWithin for a change that no wait follows.
 func (s *session) setRestart(ctx, limited context.Context, step Step, service, generation, previous, policy string, check func(HostState) error) error {
-	h, err := s.inspect(limited)
+	return s.restartWithin(ctx, &budget{ctx: limited}, step, service, generation, previous, policy, check)
+}
+
+// restartWithin changes a restart policy that is still the previous one. Nothing
+// is sent once the budget has ended, and the call has no more time than it. check
+// must hold for the reading before the change.
+func (s *session) restartWithin(ctx context.Context, b *budget, step Step, service, generation, previous, policy string, check func(HostState) error) error {
+	h, err := s.inspect(b.ctx)
 	if err == nil {
 		err = same(h, service, generation)
 	}
@@ -576,15 +627,13 @@ func (s *session) setRestart(ctx, limited context.Context, step Step, service, g
 	if err == nil {
 		err = check(h)
 	}
-	if over := ended(ctx, limited); over != nil {
+	if over := ended(ctx, b.ctx); over != nil {
 		err = over
 	}
 	if err != nil {
 		return &StepError{step, err}
 	}
-	within, cancel := s.Clock.Limit(limited, s.timing.Probe)
-	defer cancel()
-	_, err = s.change(ctx, within, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
+	_, err = s.change(ctx, b, step, Operation{Kind: KindRestart, Service: service, Generation: generation, Previous: previous, Policy: policy})
 	return err
 }
 
