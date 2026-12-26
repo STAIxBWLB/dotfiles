@@ -2,6 +2,32 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.105.0
+
+You can now bring gateways and agent settings in line with a recorded decision and undo it again, test a model on tasks from your own repositories, and run small load tests with `dot ai eval`.
+
+### New
+
+- `dot ai gateway promote --decision ID --deployment FILE --dry-run` lists the changes that would make your gateways and agent settings match a decision, and prints a fingerprint when the plan is ready. Then replace `--dry-run` with `--confirm FINGERPRINT` to apply it. `dot` builds the plan again first. If it is no longer ready or has another fingerprint, `dot` refuses and changes no gateway or agent setting. `dot ai gateway promotions` lists what was applied. `dot ai gateway rollback ID --dry-run` checks whether a promotion can be undone, and `--confirm` puts the previous combos and settings back. Models that were added to a node stay. If something it would restore was changed after the promotion, or a backup is missing, the rollback refuses before it changes a gateway or agent setting. (#766, #786, #789)
+- The deployment file for `dot ai gateway promote` can describe the hosts and services behind the gateway in a `serving` field. `dot` then checks memory, devices, ports and running services on the numbers you declare. It does not contact the hosts, and it does not start or stop a service. (#787)
+- `dot ai eval` can test a model on a task from a Git repository. The trial names the commits, the files the model may edit, a local Docker image and the check command. `dot ai eval run PLAN-FILE --controls` first proves that the check fails before the change and passes with the reference solution. When `check` is `build`, a build command runs first, and a failed build before the change counts as well. `--send` runs the same controls, sends the model the prompt with the names and contents of the context files you listed, and checks its answer in a disposable container without network access. `--close` removes containers left by an interrupted run. (#784, #790)
+- Trial files for `dot ai eval` can contain load cases, which send several requests at once up to a limit you set, and warm-cache scenarios, which send a warm-up request first. A sample is in `docs/examples/ai-eval/`. (#777, #785)
+- `dot ai eval adopt DECISION-ID --deployment FILE --send` also checks which model answers. When everything else matches, it sends one request to each combo and each expected route, fallbacks included. These requests can cost money. Without `--send`, no model is called. (#774)
+- `dot ai models recommend --task TASK --scope SCOPE` recommends only from the models and routes in your current decision for that scope. It exits 1 when none of them qualifies, and still prints the full report if other profiles would. (#775, #782)
+
+### Improved
+
+- With OmniRoute 3.8.55, `dot ai gateway doctor` can also judge priority combos with a complete chain of tiers. In flatten mode it can judge priority combos that refer to other priority combos one level down, if none of them has tiers. Before, it reported these as undetermined. (#772, #780)
+- When your config sets the provider of NAME and `dot ai gateway provider remove NAME` finds no API-key connection there, the message now says that the config limited the search. If the other supported provider has an API-key connection with that name, the message names that provider. (#778)
+
+### Fixed
+
+- The `onprem_combos` checks of `dot ai gateway doctor` and `dot ai gateway combo set` named the wrong combo when combos refer to each other in a circle. They now name the combo that closes the circle. (#773)
+- With `onprem_combos` set, `dot ai gateway combo set` refused a change when an unrelated combo had a model step `dot` could not read. It now ignores such a step if it cannot refer to another combo. (#773)
+- `dot remote run` and `dot remote verify` could copy the private evidence records of this machine to the remote host when the checkout contained them. They now refuse such a checkout and name both paths. The cleanup of records older than 30 days also deleted any old JSON file named like a record. It now checks the content of such a JSON file and keeps it if it is not an evidence record. Old temporary files (`.dot-write-` and a number) are still deleted by name. (#779)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.104.0...v2.105.0
+
 ## v2.104.0
 
 You can now run small test trials against a model endpoint with `dot ai eval run`, check that a gateway and its clients follow a recorded decision, delete a provider connection from a gateway, and prove later which command a `dot remote` launch ran.
