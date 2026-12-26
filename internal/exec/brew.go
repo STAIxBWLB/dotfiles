@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	osexec "os/exec"
@@ -334,15 +335,44 @@ func extractAppName(entry json.RawMessage) string {
 	return filepath.Base(source)
 }
 
-// InstallBrew installs Homebrew non-interactively.
+// InstallBrew installs Homebrew non-interactively. The install script runs only
+// after its download succeeded: inside a command substitution, a failed curl
+// would leave an empty script that bash runs with success.
 func (b *Brew) InstallBrew(ctx context.Context) error {
-	script := `NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`
-	_, err := b.Runner.RunShell(ctx, script)
+	const failed = "could not download the Homebrew install script. Check the network, then run `dot apply` again"
+	script, err := b.Runner.Run(ctx, "curl", "-fsSL", "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh")
 	if err != nil {
-		return fmt.Errorf("install homebrew: %w", err)
+		return fmt.Errorf("%s: %w", failed, err)
+	}
+	if b.Runner.DryRun {
+		return nil // Nothing was downloaded.
+	}
+	if strings.TrimSpace(script.Stdout) == "" {
+		return errors.New(failed + ": the download was empty")
+	}
+	if err := b.runInstallScript(ctx, script.Stdout); err != nil {
+		return err
 	}
 	// Add brew to PATH for this process
 	b.RefreshPath()
+	return nil
+}
+
+// runInstallScript runs the script from a temporary file. As an argument, its
+// whole text would be in the log and in the error.
+func (b *Brew) runInstallScript(ctx context.Context, script string) error {
+	file, err := os.CreateTemp("", "dot-homebrew-install-*.sh")
+	if err != nil {
+		return fmt.Errorf("store the Homebrew install script: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(script)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("store the Homebrew install script: %w", err)
+	}
+	if _, err := b.Runner.Run(ctx, "/usr/bin/env", "NONINTERACTIVE=1", "/bin/bash", file.Name()); err != nil {
+		return fmt.Errorf("the Homebrew install script failed: %w", err)
+	}
 	return nil
 }
 

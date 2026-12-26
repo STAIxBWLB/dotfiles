@@ -1,11 +1,14 @@
 package exec
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -241,5 +244,108 @@ func TestBrew_ReadOnlyProbesLeaveProcessPATHUnchanged(t *testing.T) {
 
 	if got := os.Getenv("PATH"); got != want {
 		t.Errorf("a read-only Brew probe widened the process PATH, so production code re-opened a sandbox the caller built\n  before: %q\n   after: %q", want, got)
+	}
+}
+
+// TestInstallBrew runs against a fake curl. PATH is one temporary directory and
+// must stay that way: with /bin or /usr/bin in it, the real curl would stand
+// behind the fake, and one mistake here would install Homebrew on the host.
+// The fakes use shell builtins only.
+func TestInstallBrew(t *testing.T) {
+	const (
+		curlMessage = "curl: (7) Failed to connect to install.invalid port 443"
+		bodyMarker  = "marker-inside-the-script-body"
+		downloadErr = "could not download the Homebrew install script"
+	)
+	script := func(end string) string {
+		return "#!/bin/bash\n# " + bodyMarker + "\nprintf '%s' \"$NONINTERACTIVE\" > \"$FAKE_RAN\"\n" + end + "\n"
+	}
+	for _, tc := range []struct {
+		name     string
+		body     string // what curl prints
+		curlErr  string
+		curlExit string
+		dryRun   bool
+		called   bool     // whether curl runs
+		ran      bool     // whether the script runs
+		want     []string // parts of the error; none means success
+		not      string   // must not be in the error
+	}{
+		{
+			name: "failed download", curlErr: curlMessage, curlExit: "7", called: true,
+			want: []string{downloadErr, curlMessage, "Check the network", "`dot apply` again"},
+		},
+		{name: "empty output", curlExit: "0", called: true, want: []string{downloadErr, "Check the network", "`dot apply` again"}},
+		{name: "white space only", body: " \n\t\n", curlExit: "0", called: true, want: []string{downloadErr}},
+		{
+			name: "download cut off", body: script("exit 0"), curlErr: "curl: (18) transfer closed", curlExit: "18", called: true,
+			want: []string{downloadErr, "curl: (18) transfer closed"},
+		},
+		{name: "script succeeds", body: script("exit 0"), curlExit: "0", called: true, ran: true},
+		{
+			name: "script fails", body: script("printf 'Need sudo access\\n' >&2\nexit 7"), curlExit: "0", called: true, ran: true,
+			want: []string{"install script failed", "Need sudo access"}, not: "download",
+		},
+		{name: "dry run", body: script("exit 0"), curlErr: curlMessage, curlExit: "7", dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, tmp, records := t.TempDir(), t.TempDir(), t.TempDir()
+			called, ran := filepath.Join(records, "curl"), filepath.Join(records, "script")
+			curl := "#!/bin/sh\nprintf '%s' \"$*\" > \"$FAKE_CALLED\"\nprintf '%s' \"$FAKE_BODY\"\nprintf '%s' \"$FAKE_ERR\" >&2\nexit \"$FAKE_EXIT\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// A shell looked up in PATH has to be there, so that a row cannot
+			// fail only because sh is missing.
+			if err := os.Symlink("/bin/sh", filepath.Join(bin, "sh")); err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range map[string]string{
+				"PATH": bin, "TMPDIR": tmp, "NONINTERACTIVE": "", "FAKE_CALLED": called, "FAKE_RAN": ran,
+				"FAKE_BODY": tc.body, "FAKE_ERR": tc.curlErr, "FAKE_EXIT": tc.curlExit,
+			} {
+				t.Setenv(name, value)
+			}
+			var log bytes.Buffer
+			b := NewBrew(NewRunner(tc.dryRun, slog.New(slog.NewTextHandler(&log, nil))))
+
+			err := b.InstallBrew(context.Background())
+
+			if (err != nil) != (len(tc.want) > 0) {
+				t.Errorf("error = %v, want one: %v", err, len(tc.want) > 0)
+			}
+			text := ""
+			if err != nil {
+				text = err.Error()
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(text, part) {
+					t.Errorf("error %q does not contain %q", text, part)
+				}
+			}
+			if tc.not != "" && strings.Contains(text, tc.not) {
+				t.Errorf("error %q contains %q", text, tc.not)
+			}
+			args, err := os.ReadFile(called)
+			if (err == nil) != tc.called {
+				t.Errorf("curl called: %v, want %v", err == nil, tc.called)
+			}
+			if tc.called && !strings.HasSuffix(string(args), "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh") {
+				t.Errorf("curl arguments = %q", args)
+			}
+			mode, err := os.ReadFile(ran)
+			if (err == nil) != tc.ran {
+				t.Errorf("script ran: %v, want %v", err == nil, tc.ran)
+			}
+			if tc.ran && string(mode) != "1" {
+				t.Errorf("the script saw NONINTERACTIVE=%q, want 1", mode)
+			}
+			if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+				t.Errorf("temporary files left: %v, %v", left, err)
+			}
+			if strings.Contains(log.String()+text, bodyMarker) {
+				t.Errorf("the script body is in the log or the error\nlog: %s\nerror: %s", log.String(), text)
+			}
+		})
 	}
 }
