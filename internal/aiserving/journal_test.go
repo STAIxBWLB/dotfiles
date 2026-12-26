@@ -81,7 +81,10 @@ func TestDamagedJournalRefuses(t *testing.T) {
 		})
 	}
 	for name, prepare := range map[string]func(dir string) error{
-		"mode of the file": func(dir string) error { return os.WriteFile(filepath.Join(dir, "serving.json"), []byte(text), 0644) },
+		"mode of the file": func(dir string) error {
+			path := filepath.Join(dir, "serving.json")
+			return errors.Join(os.WriteFile(path, []byte(text), 0600), os.Chmod(path, 0644)) // whatever the umask is
+		},
 		"link": func(dir string) error {
 			return os.Symlink(filepath.Join(good.rt.Dir, "serving.json"), filepath.Join(dir, "serving.json"))
 		},

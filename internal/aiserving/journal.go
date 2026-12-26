@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -41,8 +42,12 @@ func (e journalError) Is(target error) bool { return target == ErrJournal }
 const (
 	// Neither has the cause in it, which could name a path.
 	errWrite journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
-	errLock  journalError = "something that is not a lock has the name serving.lock in the journal directory, or is in the lock directory of that name, and it was left as it is. Move it away or name another directory, then retry"
 )
+
+// errLock is about something under a name that the lock helper uses.
+func errLock(name string) error {
+	return journalError("something that is not a lock has the name " + name + " in the journal directory, or is in the lock directory of that name, and it was left as it is. Move it away or name another directory, then retry")
+}
 
 // EntryState is the state of the last switch on a host.
 type EntryState string
@@ -139,22 +144,11 @@ func openJournal(dir string) (*journal, error) {
 	if err := checkJournalDir(dir); err != nil {
 		return nil, err
 	}
-	// The lock helper would remove an old file as an abandoned lock.
-	if lock, err := os.Lstat(filepath.Join(dir, lockDir)); err == nil && !lock.IsDir() {
-		return nil, errLock
-	} else if err != nil && !os.IsNotExist(err) {
-		return nil, ErrJournal
-	}
-	// It also removes an abandoned lock with all that is in it, and reads the
-	// process ID, where a FIFO would never answer. So only its own files may be
-	// there.
-	entries, err := os.ReadDir(filepath.Join(dir, lockDir))
-	if err != nil && !os.IsNotExist(err) {
-		return nil, ErrJournal
-	}
-	for _, entry := range entries {
-		if name := entry.Name(); name != "lock.pid" && name != "lock.pid.tmp" || !entry.Type().IsRegular() {
-			return nil, errLock
+	// The lock helper moves an abandoned lock to the second name and removes
+	// what is there, before and after that.
+	for _, name := range []string{lockDir, fmt.Sprintf("%s.stale.%d", lockDir, os.Getpid())} {
+		if err := checkLockDir(dir, name); err != nil {
+			return nil, err
 		}
 	}
 	release, err := fileutil.AcquirePIDLock(filepath.Join(dir, lockDir), fileutil.LockOptions{Label: "another serving switch is running"})
@@ -170,6 +164,33 @@ func openJournal(dir string) (*journal, error) {
 		return nil, err
 	}
 	return &journal{dir: dir, document: document, file: file, release: release}, nil
+}
+
+// checkLockDir accepts a name that is free, or a directory with only the files
+// of a lock in it. The helper would remove anything else, and it reads the
+// process ID, where a FIFO would never answer.
+func checkLockDir(dir, name string) error {
+	path := filepath.Join(dir, name)
+	lock, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return ErrJournal
+	}
+	if !lock.IsDir() {
+		return errLock(name)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil && !os.IsNotExist(err) {
+		return ErrJournal
+	}
+	for _, entry := range entries {
+		if file := entry.Name(); file != "lock.pid" && file != "lock.pid.tmp" || !entry.Type().IsRegular() {
+			return errLock(name)
+		}
+	}
+	return nil
 }
 
 // writeJournal puts the journal in place in one step. Tests replace it.
@@ -396,8 +417,9 @@ func (j *journal) find(host string) (Entry, bool) {
 // repeats the checks of the directory and the file: the writer keeps the mode
 // of the file it replaces, so a mode that changed meanwhile would stay and the
 // next recovery would refuse the journal. A file that is gone, or that is not
-// the one this run last read or wrote, is left as it is.
-func (j *journal) save(e Entry) error {
+// the one this run last read or wrote, is left as it is. last runs right before
+// the write; its error ends the save.
+func (j *journal) save(e Entry, last func() error) error {
 	next := journalDocument{Schema: journalSchema, Entries: slices.Clone(j.document.Entries)}
 	e.Operations = slices.Clone(e.Operations)
 	if i, ok := slices.BinarySearchFunc(next.Entries, e, compareHost); ok {
@@ -424,6 +446,9 @@ func (j *journal) save(e Entry) error {
 		if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, j.file) {
 			return ErrJournal
 		}
+	}
+	if err := last(); err != nil {
+		return err
 	}
 	if err := writeJournal(path, data); err != nil {
 		return errWrite

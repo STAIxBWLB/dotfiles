@@ -243,6 +243,9 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	if err == nil {
 		err = checkStart(h, c, was, s.entry.Others)
 	}
+	if err == nil && was.State == Running && !beside {
+		err = s.entry.retired(h)
+	}
 	if err != nil {
 		return &StepError{StepCheck, err}
 	}
@@ -294,26 +297,35 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 			return err
 		}
 	}
-	// The reading before each change of this step must be steady too.
-	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, func(h HostState) error { return steady(h, false) }); err != nil {
+	// alone is the rule for the reading that allows the lasting policy and for
+	// the last one, which allows kept: nothing is left of the old instance.
+	alone := func(h HostState) error {
+		if err := steady(h, false); err != nil || !beside {
+			return err
+		}
+		return s.entry.retired(h)
+	}
+	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, alone); err != nil {
 		return err
 	}
 	if h, err = s.inspect(ctx); err == nil {
-		err = steady(h, false)
+		err = alone(h)
 	}
 	if err == nil {
 		err = must(h.Services[name].Restart, c.Restart, ReasonChanged, name, "restart policy")
 	}
-	if err == nil && beside {
-		err = s.entry.retired(h)
-	}
 	if err != nil {
 		return &StepError{StepKeep, err}
 	}
+	// A cancellation counts until this write begins. Afterwards it is too late.
 	s.entry.State = StateKept
-	if err := s.save(); err != nil {
+	if err := s.saveIf(func() error { return callerEnded(ctx) }); err != nil {
 		s.entry.State = StateRunning
-		return &StepError{StepJournal, err}
+		step := StepJournal
+		if _, canceled := errors.AsType[*contextError](err); canceled {
+			step = StepKeep
+		}
+		return &StepError{step, err}
 	}
 	return nil
 }
@@ -406,9 +418,13 @@ func (s *session) watch(ctx context.Context, c Change, result *Result, steady fu
 
 func (s *session) now() time.Time { return s.Clock.Now().UTC() }
 
-func (s *session) save() error {
+func (s *session) save() error { return s.saveIf(func() error { return nil }) }
+
+// saveIf writes the entry unless last, which runs right before the write,
+// returns an error.
+func (s *session) saveIf(last func() error) error {
 	s.entry.UpdatedAt = s.now()
-	if err := s.journal.save(s.entry); err != nil {
+	if err := s.journal.save(s.entry, last); err != nil {
 		return err
 	}
 	if s.saved != nil {

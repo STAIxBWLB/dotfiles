@@ -214,11 +214,11 @@ func (r *Runtime) change(ctx context.Context, c Received, apply func() error) er
 	}
 	r.mu.Lock()
 	r.received = append(r.received, c)
+	r.mu.Unlock()
 	var err error
 	if !fault.NoEffect {
 		err = apply()
 	}
-	r.mu.Unlock()
 	if r.After != nil {
 		r.After(n, c)
 	}
@@ -245,6 +245,8 @@ func (r *Runtime) running(service, generation string) (aiserving.ServiceState, e
 // SetRestart implements aiserving.Adapter.
 func (r *Runtime) SetRestart(ctx context.Context, service, generation, policy, op string) error {
 	return r.change(ctx, Received{aiserving.KindRestart, service, generation, policy, op}, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		s, err := r.running(service, generation)
 		if err == nil {
 			s.Restart = aiserving.Known(policy)
@@ -257,6 +259,8 @@ func (r *Runtime) SetRestart(ctx context.Context, service, generation, policy, o
 // Stop implements aiserving.Adapter.
 func (r *Runtime) Stop(ctx context.Context, service, generation, op string) error {
 	return r.change(ctx, Received{aiserving.KindStop, service, generation, "", op}, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		s, err := r.running(service, generation)
 		if err == nil {
 			r.reserve(s.Memory, -1)
@@ -267,13 +271,23 @@ func (r *Runtime) Stop(ctx context.Context, service, generation, op string) erro
 	})
 }
 
+func (r *Runtime) startable(service, launch string) (aiserving.LaunchState, error) {
+	l, ok := r.host.Launches[launch]
+	available, _ := l.Available.Get()
+	if state, _ := r.host.Services[service].State.Get(); !ok || !available || state == aiserving.Running {
+		return l, errors.New("cannot start")
+	}
+	return l, nil
+}
+
 // Start implements aiserving.Adapter.
 func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 	return r.change(ctx, Received{aiserving.KindStart, service, launch, "", op}, func() error {
-		l, ok := r.host.Launches[launch]
-		available, _ := l.Available.Get()
-		if state, _ := r.host.Services[service].State.Get(); !ok || !available || state == aiserving.Running {
-			return errors.New("cannot start")
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		l, err := r.startable(service, launch)
+		if err != nil {
+			return err
 		}
 		r.generations++
 		s := aiserving.ServiceState{
@@ -284,7 +298,13 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 			Running: aiserving.Known[int64](0), Queued: aiserving.Known[int64](0),
 		}
 		if r.OnStart != nil {
+			// The hook may look at the runtime and change the host.
+			r.mu.Unlock()
 			r.OnStart(launch, &s)
+			r.mu.Lock()
+			if _, err := r.startable(service, launch); err != nil {
+				return err
+			}
 		}
 		r.reserve(s.Memory, 1)
 		if r.host.Services == nil {
