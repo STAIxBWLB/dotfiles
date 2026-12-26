@@ -3,6 +3,7 @@ package aideploy
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,7 +280,11 @@ func TestPromotionCancelledDuringWrite(t *testing.T) {
 func TestPromotionBlocksUnsafeJournalName(t *testing.T) {
 	s, o, g := applyFixture(t)
 	g["east"].nodeID = "gpu//private"
+	before := treeOfRollback(t, s.Home)
 	p, err := s.PlanPromotion(t.Context(), o)
+	if !maps.Equal(before, treeOfRollback(t, s.Home)) || g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+		t.Fatal("unsafe plan wrote to a client or gateway")
+	}
 	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || len(p.Blockers) == 0 || !strings.Contains(p.Blockers[0].Message, "record") {
 		t.Fatal(p.Result, p.Blockers, err)
 	}
