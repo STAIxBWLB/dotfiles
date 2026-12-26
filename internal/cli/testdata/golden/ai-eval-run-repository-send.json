@@ -1,0 +1,1 @@
+{"controls":[{"case":"fix","control":"before","result":"as-required"},{"case":"fix","control":"reference","result":"as-required"}],"schema":"dot.ai.eval.run/v1","id":"golden-run","counts":{"pass":1},"cases":1}

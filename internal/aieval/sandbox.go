@@ -64,6 +64,7 @@ type containerSpec struct {
 	// build runs before command, and restore names the files that are written
 	// again between them.
 	build, command, restore []string
+	edits                   []string
 	// archive writes the input with the files, see repository.writeArchive.
 	archive func(ctx context.Context, w io.Writer) error
 }
@@ -72,6 +73,8 @@ type containerSpec struct {
 type outcome string
 
 const (
+	outcomeOutside    outcome = "patch-outside-paths"
+	outcomePatch      outcome = "patch-does-not-apply"
 	outcomePassed     outcome = "passed"
 	outcomeFailed     outcome = "check-failed"
 	outcomeBuild      outcome = "build-failed"
@@ -226,6 +229,17 @@ func createArgs(spec containerSpec) []string {
 	}
 	args = append(args, "--entrypoint=sh", spec.image, "-c", bootstrap, "dot",
 		strconv.Itoa(len(spec.build)), strconv.Itoa(len(spec.command)), strconv.FormatInt(pageSize()>>10, 10))
+	if len(spec.edits) > 0 {
+		args = append(args, strconv.Itoa(len(spec.edits)))
+		for _, p := range spec.edits {
+			// git -c core.quotePath=false still quotes a quote or backslash.
+			printed := p
+			if strings.ContainsAny(p, `"\`) {
+				printed = strconv.Quote(p)
+			}
+			args = append(args, p, printed)
+		}
+	}
 	return slices.Concat(args, spec.build, spec.command, spec.restore)
 }
 
@@ -296,9 +310,67 @@ restore() {
     [ -f "./$p" ] && [ ! -L "./$p" ] || return 1
   done
 }
+# Apply in a directory containing only base edit files. Git parses the
+# paths, and only named regular files can enter the tree that runs.
+outside() { say outside; exit 1; }
+badpatch() { say badpatch; exit 1; }
+allowed() {
+  name=$1 count=$2
+  shift 2
+  while [ "$count" -gt 0 ]; do
+    [ "$name" = "$2" ] && return 0
+    shift 2
+    count=$((count - 1))
+  done
+  return 1
+}
+pick() {
+  count=$1
+  shift
+  n=$#
+  while [ "$n" -gt 0 ]; do
+    if [ "$count" -gt 0 ]; then
+      [ ! -L "./$1" ] || outside
+      if [ -f "./$1" ]; then set -- "$@" "./$1"; elif [ -e "./$1" ]; then outside; fi
+      shift 2
+      n=$((n - 2))
+      count=$((count - 1))
+    else
+      shift
+      n=$((n - 1))
+    fi
+  done
+  if [ "$#" -gt 0 ]; then
+    tar -cf ../picked.tar "$@" || exit 125
+    (cd ../tree && tar -xmof ../picked.tar) || exit 125
+    rm -f ../picked.tar || exit 125
+  fi
+}
+if [ -f ../answer ]; then
+  cd ../editable || exit 125
+  for reverse in "" "-R"; do
+    git -c core.quotePath=false apply $reverse --numstat ../answer >../names || badpatch
+    while IFS= read -r record; do
+      name=${record#*"	"}
+      name=${name#*"	"}
+      allowed "$name" "$@" || outside
+    done <../names
+  done
+  git apply --whitespace=nowarn ../answer || badpatch
+  pick "$@"
+  shift "$((1 + 2 * $1))"
+  cd ../tree || exit 125
+  rm -rf ../editable ../names ../answer || exit 125
+fi
+checks=../restore.tar
+if [ -f ../checks.tar ]; then
+  checks=../checks.tar
+  restore "$((nb + nc))" "$@" 4<"$checks" || exit 125
+  if [ "$nb" -eq 0 ]; then rm -f "$checks" || exit 125; fi
+fi
 if [ "$nb" -gt 0 ]; then
-  exec 4<../restore.tar
-  rm -f ../restore.tar || exit 125
+  exec 4<"$checks"
+  rm -f "$checks" || exit 125
   run 0 "$nb" "$@"
   rc=$?
   say "build $rc"
@@ -338,6 +410,10 @@ func (r *reports) outcome(exit int) outcome {
 	has := func(phase string) bool { _, ok := r.found[phase]; return ok }
 	is := func(phase string) bool { return r.found[phase] == strconv.Itoa(exit) }
 	switch {
+	case has("outside"):
+		return outcomeOutside
+	case has("badpatch"):
+		return outcomePatch
 	case has("pages"):
 		return outcomePages
 	case has("nostart"):
