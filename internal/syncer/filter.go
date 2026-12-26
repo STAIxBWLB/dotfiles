@@ -2,10 +2,15 @@ package syncer
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+// posixClass is a named character class such as [:alpha:].
+var posixClass = regexp.MustCompile(`\[:[a-z]+:\]`)
 
 type syncFilter struct {
 	mode            FilterMode
@@ -113,6 +118,17 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 	for _, e := range shared {
 		if rel := normalizeRel(e.RelPath); rel != "" {
 			f.shared = append(f.shared, rel)
+		}
+	}
+	// rsync reads a class with the locale of its machine, so the two sides of a
+	// peer transfer can disagree on a non-ASCII name and plan its deletion.
+	if cfg.Profile == PeerProfile {
+		for _, layer := range [][]excludePattern{f.allowPatterns, f.excludePatterns, f.includePatterns} {
+			for _, p := range layer {
+				if posixClass.MatchString(p.raw) {
+					return nil, fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", p.raw)
+				}
+			}
 		}
 	}
 	return f, nil
@@ -256,29 +272,11 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 	if dirOnly && !isDir {
 		return false
 	}
-	// rsync treats a leading **/ as "at any depth", including the root.
-	// filepath.Match does not: on Go, ** has the same slash-boundary behavior
-	// as *, so an allow such as **/.env.* never matches sites/app/.env.local.
-	// Test the pattern tail against every component-aligned suffix to mirror
-	// rsync before the ordinary filepath.Match cases below.
-	if strings.HasPrefix(raw, "**/") {
-		tail := strings.TrimPrefix(raw, "**/")
-		candidate := subRel
-		for tail != "" {
-			if ok, _ := filepath.Match(tail, candidate); ok {
-				return true
-			}
-			slash := strings.IndexByte(candidate, '/')
-			if slash < 0 {
-				break
-			}
-			candidate = candidate[slash+1:]
-		}
-		return false
-	}
-	if strings.HasSuffix(raw, "/**") {
-		prefix := strings.TrimSuffix(raw, "/**")
-		return subRel == prefix || strings.HasPrefix(subRel, prefix+"/")
+	// filepath.Match stops ** at a slash; rsync lets it cross. A rule read
+	// differently here than by rsync hides paths from one inventory only, and
+	// the plan then reads them as deletions (#802).
+	if strings.Contains(raw, "**") {
+		return matchStarStar(raw, subRel, anchored, isDir)
 	}
 
 	candidates := []string{subRel}
@@ -313,6 +311,194 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 		}
 	}
 	return false
+}
+
+// matchStarStar matches a pattern holding ** the way rsync 3.x does
+// (rule_matches in exclude.c). raw has its leading and trailing slash cut.
+// P/** covers what is below P but not P itself: reporting P would prune it and
+// skip a file below that an allow rule keeps.
+func matchStarStar(raw, rel string, anchored, isDir bool) bool {
+	if rel == "" {
+		return false
+	}
+	// A leading **/ also matches at the root.
+	leading := !anchored && strings.HasPrefix(raw, "**")
+	if leading {
+		rel = "/" + rel
+	}
+	// A trailing /*** matches the directory as well as its contents.
+	if isDir && strings.HasSuffix(raw, "***") {
+		rel += "/"
+	}
+	for {
+		if wildmatch(raw, rel) == wildYes {
+			return true
+		}
+		// An unanchored pattern may start at any path component.
+		slash := strings.IndexByte(rel, '/')
+		if anchored || leading || slash < 0 {
+			return false
+		}
+		rel = rel[slash+1:]
+	}
+}
+
+type wildResult int
+
+const (
+	wildNo wildResult = iota
+	wildYes
+	// wildAbort: the text ran out, so no later start can match either.
+	wildAbort
+	// wildAbortToStarStar: a * met a slash; only an enclosing ** can go on.
+	wildAbortToStarStar
+)
+
+// wildmatch is rsync's dowild (lib/wildmatch.c): byte-wise, * and ? stop at a
+// slash, ** does not. The abort results keep several stars from backtracking
+// exponentially.
+func wildmatch(pattern, text string) wildResult {
+	for pattern != "" {
+		if text == "" && pattern[0] != '*' {
+			return wildAbort
+		}
+		switch pattern[0] {
+		case '*':
+			cross := strings.HasPrefix(pattern, "**")
+			pattern = strings.TrimLeft(pattern, "*")
+			if pattern == "" {
+				if cross || !strings.Contains(text, "/") {
+					return wildYes
+				}
+				return wildAbortToStarStar
+			}
+			for ; text != ""; text = text[1:] {
+				got := wildmatch(pattern, text)
+				if got != wildNo && (!cross || got != wildAbortToStarStar) {
+					return got
+				}
+				if got == wildNo && !cross && text[0] == '/' {
+					return wildAbortToStarStar
+				}
+			}
+			return wildAbort
+		case '?':
+			if text[0] == '/' {
+				return wildNo
+			}
+		case '[':
+			ok, rest, closed := matchBracket(pattern[1:], text[0])
+			if !closed {
+				return wildAbort
+			}
+			if !ok {
+				return wildNo
+			}
+			pattern, text = rest, text[1:]
+			continue
+		case '\\':
+			pattern = pattern[1:]
+			if pattern == "" || pattern[0] != text[0] {
+				return wildNo
+			}
+		default:
+			if pattern[0] != text[0] {
+				return wildNo
+			}
+		}
+		pattern, text = pattern[1:], text[1:]
+	}
+	if text == "" {
+		return wildYes
+	}
+	return wildNo
+}
+
+// matchBracket matches c against the bracket expression that p starts inside
+// of, and returns the pattern after its closing bracket. A slash never
+// matches. closed is false when the expression does not end or is not valid.
+func matchBracket(p string, c byte) (ok bool, rest string, closed bool) {
+	negated := p != "" && (p[0] == '!' || p[0] == '^')
+	if negated {
+		p = p[1:]
+	}
+	matched := false
+	var prev byte // start of a possible range, 0 when there is none
+	for first := true; ; first = false {
+		if p == "" {
+			return false, "", false
+		}
+		if p[0] == ']' && !first {
+			return matched != negated && c != '/', p[1:], true
+		}
+		// [:name:] ends at the first bracket; without a colon before it the
+		// characters are ordinary members. rsync gives up on the whole
+		// pattern at a name it does not know, even in a negated set.
+		if strings.HasPrefix(p, "[:") {
+			end := strings.IndexByte(p, ']')
+			if end < 0 {
+				return false, "", false
+			}
+			if end >= 3 && p[end-1] == ':' {
+				in, known := inPosixClass(p[2:end-1], c)
+				if !known {
+					return false, "", false
+				}
+				matched = matched || in
+				p, prev = p[end+1:], 0
+				continue
+			}
+		}
+		isRange := p[0] == '-' && prev != 0 && len(p) > 1 && p[1] != ']'
+		if isRange {
+			p = p[1:]
+		}
+		if p[0] == '\\' {
+			if p = p[1:]; p == "" {
+				return false, "", false
+			}
+		}
+		if isRange {
+			matched = matched || (prev <= c && c <= p[0])
+			prev = 0
+		} else {
+			matched = matched || c == p[0]
+			prev = p[0]
+		}
+		p = p[1:]
+	}
+}
+
+func inPosixClass(name string, c byte) (in, known bool) {
+	lower, upper, digit := 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9'
+	graph := '!' <= c && c <= '~'
+	switch name {
+	case "alnum":
+		return lower || upper || digit, true
+	case "alpha":
+		return lower || upper, true
+	case "blank":
+		return c == ' ' || c == '\t', true
+	case "cntrl":
+		return c < ' ' || c == 0x7f, true
+	case "digit":
+		return digit, true
+	case "graph":
+		return graph, true
+	case "lower":
+		return lower, true
+	case "print":
+		return graph || c == ' ', true
+	case "punct":
+		return graph && !lower && !upper && !digit, true
+	case "space":
+		return c == ' ' || ('\t' <= c && c <= '\r'), true
+	case "upper":
+		return upper, true
+	case "xdigit":
+		return digit || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'), true
+	}
+	return false, false
 }
 
 // normalizeRel canonicalizes a relative path's SHAPE - separators, a leading
