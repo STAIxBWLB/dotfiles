@@ -261,9 +261,12 @@ Dot-owned state trees:
   run journals, and quarantine data outside the backup and sync sets, with
   owner-only files and directories. `dot ai eval import` and `dot ai eval
   run --send` (and its `--close` recovery) write the store. For a plan with
-  repository cases, `run --controls` and `run --close` create only the lock
-  of the run ID there. They create and remove containers that carry the label
-  of the plan, through a local docker socket, and touch no others.
+  repository cases, `run --controls` creates only the run lock in the store.
+  Both `--controls` and `--send` use disposable local Docker containers.
+  Recovery removes only containers labeled for the plan. It discards a
+  repository trial journal without a start note and stores a started run.
+  Generated changes enter the sandbox over standard input. Only an explicit
+  `--keep-private` stores the model reply and patch with the run.
   dot reads the Git objects of the named repository, and writes neither to it
   nor its files to the host. Dry runs,
   plan, status, show, compare and export leave it untouched. Export writes

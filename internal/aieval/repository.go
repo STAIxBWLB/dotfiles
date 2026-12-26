@@ -428,6 +428,21 @@ func (zeros) Read(p []byte) (int, error) {
 // directories for HOME and TMPDIR and, for a build, an archive with the check
 // files. No file is held in memory, so only work_bytes limits the size.
 func (r repository) writeArchive(ctx context.Context, w io.Writer, solved bool) error {
+	return r.archive(ctx, w, solved, "", "")
+}
+
+func (r repository) writeAnswer(ctx context.Context, w io.Writer, check, answer string) error {
+	if r.restoreSize == 0 {
+		size, err := archiveSize(r.checks)
+		if err != nil {
+			return err
+		}
+		r.restoreSize = size
+	}
+	return r.archive(ctx, w, false, check, answer)
+}
+
+func (r repository) archive(ctx context.Context, w io.Writer, solved bool, check, answer string) error {
 	content, err := openBlobs(ctx, r.path)
 	if err != nil {
 		return err
@@ -440,7 +455,11 @@ func (r repository) writeArchive(ctx context.Context, w io.Writer, solved bool) 
 		}
 	}
 	if r.restoreSize > 0 {
-		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "restore.tar", Mode: 0o600, Size: r.restoreSize, Format: tar.FormatGNU}); err != nil {
+		checks := "restore.tar"
+		if check != "" {
+			checks = "checks.tar"
+		}
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: checks, Mode: 0o600, Size: r.restoreSize, Format: tar.FormatGNU}); err != nil {
 			return err
 		}
 		inner := tar.NewWriter(tw)
@@ -451,7 +470,48 @@ func (r repository) writeArchive(ctx context.Context, w io.Writer, solved bool) 
 			return err
 		}
 	}
-	if err := writeFiles(tw, "tree/", r.files(solved), content.copy); err != nil {
+	prefix := "tree/"
+	var files []treeFile
+	if check == "" {
+		files = r.files(solved)
+	} else {
+		// The patch sees only base edit files. The other base files stay
+		// in the test tree, and the checks are restored after the change.
+		rest := maps.Clone(r.base.files)
+		for _, f := range r.checks {
+			delete(rest, f.path)
+		}
+		for _, edit := range r.edits {
+			if f, ok := rest[edit.path]; ok && check != "function" {
+				files = append(files, f)
+			}
+			delete(rest, edit.path)
+		}
+		if check != "function" {
+			prefix = "editable/"
+			if err := tw.WriteHeader(&tar.Header{Name: prefix, Typeflag: tar.TypeDir, Mode: 0755}); err != nil {
+				return err
+			}
+		}
+		if err := writeFiles(tw, "tree/", slices.Collect(maps.Values(rest)), content.copy); err != nil {
+			return err
+		}
+		name, mode := "answer", int64(0600)
+		if check == "function" {
+			name = "tree/" + r.edits[0].path
+			mode = 0644
+			if r.base.files[r.edits[0].path].mode == "100755" {
+				mode = 0755
+			}
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(answer)), Format: tar.FormatGNU}); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(tw, answer); err != nil {
+			return err
+		}
+	}
+	if err := writeFiles(tw, prefix, files, content.copy); err != nil {
 		return err
 	}
 	return tw.Close()

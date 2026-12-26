@@ -166,6 +166,24 @@ func goldenEvalRepositoryPlanFixture(t *testing.T) (home, root string) {
 	return home, root
 }
 
+func goldenEvalRepositorySendFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalRepositoryFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"golden/model","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"--- a/main.txt\n+++ b/main.txt\n@@ -1 +1 @@\n-broken\n+solved\n"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	trial, err := os.ReadFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, root, strings.Replace(string(trial), "http://127.0.0.1:9/v1", srv.URL+"/v1", 1))
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json"); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
 func TestAIEvalRepositoryCommands(t *testing.T) {
 	home, root := goldenEvalRepositoryFixture(t)
 	var requests atomic.Int64
@@ -198,9 +216,6 @@ func TestAIEvalRepositoryCommands(t *testing.T) {
 	if _, err := os.Stat(store); !os.IsNotExist(err) {
 		t.Errorf("plan or preview wrote to the store: %v", err)
 	}
-	if _, err := run("run", planPath, "--send"); err == nil || !strings.Contains(err.Error(), "--controls") {
-		t.Errorf("--send: %v", err)
-	}
 	for _, args := range [][]string{{"--controls", "--dry-run"}, {"--controls", "--send"}, {"--controls", "--close"}} {
 		if _, err := run(append([]string{"run", planPath}, args...)...); err == nil || !strings.Contains(err.Error(), "--controls") {
 			t.Errorf("%v: %v", args, err)
@@ -216,7 +231,10 @@ func TestAIEvalRepositoryCommands(t *testing.T) {
 	if out, err := run("run", planPath, "--controls"); err == nil || !strings.Contains(out, "fix before: before-passed\n") {
 		t.Errorf("--controls = %q, %v", out, err)
 	}
-	if out, err := run("run", planPath, "--close"); err != nil || !strings.Contains(out, "Nothing was stored") {
+	if out, err := run("run", planPath, "--send", "--json"); err == nil || !json.Valid([]byte(out)) || !strings.Contains(out, "before-passed") {
+		t.Errorf("send on failed controls: %s %v", out, err)
+	}
+	if out, err := run("run", planPath, "--close"); err != nil || !strings.Contains(out, "removed") {
 		t.Errorf("--close = %q, %v", out, err)
 	}
 	if requests.Load() != 0 {

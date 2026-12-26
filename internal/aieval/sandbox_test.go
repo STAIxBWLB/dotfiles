@@ -969,7 +969,7 @@ func TestControlsRefuseIneligiblePlans(t *testing.T) {
 	if _, err := controls(t, t.Context(), home, other); err == nil || !strings.Contains(err.Error(), "harness") {
 		t.Errorf("other harness: %v", err)
 	}
-	if err := RunPlan(t.Context(), home, plan, RunOptions{Version: "dev", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "--controls") {
+	if err := RunPlan(t.Context(), home, other, RunOptions{Version: "dev", Out: &bytes.Buffer{}}); err == nil || !strings.Contains(err.Error(), "harness") {
 		t.Errorf("send: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local")); !errors.Is(err, os.ErrNotExist) {
