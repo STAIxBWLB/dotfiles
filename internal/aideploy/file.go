@@ -72,7 +72,12 @@ func (b binding) model() string {
 }
 
 func safeName(s string) bool {
-	return s != "" && aiprofiles.CheckText("name", s) == nil && !strings.ContainsAny(s, "\\\r\n\t") && !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !strings.Contains(s, "../") && !strings.Contains(s, "oma_") && !strings.Contains(s, "//")
+	return receiptName(s) && !strings.Contains(s, "oma_") && !strings.Contains(s, "//")
+}
+
+// Preserve the v2.104.0 name rules for receipts already on disk.
+func receiptName(s string) bool {
+	return s != "" && aiprofiles.CheckText("name", s) == nil && !strings.ContainsAny(s, "\\\r\n\t") && !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !strings.Contains(s, "../") && !strings.HasPrefix(s, "oma_")
 }
 
 func (d deployment) prepare(dec aidecisions.Decision, gateways config.GatewaysConfig, observe bool) ([]string, error) {

@@ -68,7 +68,7 @@ func (r Receipt) valid() bool {
 	if id != digest(r) || !aiprofiles.ValidChecksum(r.DecisionChecksum) || !aiprofiles.ValidChecksum(r.DeploymentChecksum) {
 		return false
 	}
-	if !aiprofiles.ValidID(r.Decision) || !aiprofiles.ValidID(r.Scope) || !safeName(r.Decision) || !safeName(r.Scope) {
+	if !aiprofiles.ValidID(r.Decision) || !aiprofiles.ValidID(r.Scope) || !receiptName(r.Decision) || !receiptName(r.Scope) {
 		return false
 	}
 	sent := slices.ContainsFunc(r.Checks, func(c Check) bool { return c.Type == "served" })
@@ -80,12 +80,12 @@ func (r Receipt) valid() bool {
 	}
 	for _, c := range r.Checks {
 		known := slices.Contains(checkCodes[c.Type], c.Code) || c.Type == "served" && unknownServed(c.Code)
-		if !known || !config.ValidGatewayName(c.Gateway) || c.Status != status(c.Code) || !safeName(c.Gateway) || c.Name != "" && !safeName(c.Name) || c.Task != "" && !aiprofiles.ValidTask(c.Task) {
+		if !known || !config.ValidGatewayName(c.Gateway) || c.Status != status(c.Code) || !receiptName(c.Gateway) || c.Name != "" && !receiptName(c.Name) || c.Task != "" && !aiprofiles.ValidTask(c.Task) {
 			return false
 		}
 		for _, list := range [][]string{c.Expected, c.Actual} {
 			for _, name := range list {
-				if !safeName(name) {
+				if !receiptName(name) {
 					return false
 				}
 			}

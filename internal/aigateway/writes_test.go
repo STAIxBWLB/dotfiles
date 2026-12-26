@@ -159,14 +159,16 @@ func TestComboSetStepsChecksStoredInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, steps := range [][]any{nil, {map[string]any{"model": " "}}, {"combo:fast"}, {"g1/*"}} {
-		if _, err := f.m.ComboSetSteps(t.Context(), f.t, "fast", steps, raw); err == nil {
-			t.Fatal("accepted invalid steps", steps)
+	for _, dry := range []bool{true, false} {
+		for _, steps := range [][]any{nil, {map[string]any{"model": " "}}, {"combo:fast"}, {"g1/*"}} {
+			if _, err := f.m.ComboSetSteps(t.Context(), f.t, "fast", steps, raw, dry); err == nil {
+				t.Fatal("accepted invalid steps", steps)
+			}
 		}
-	}
-	for _, expected := range []map[string]any{nil, {"id": "changed"}} {
-		if _, err := f.m.ComboSetSteps(t.Context(), f.t, "fast", []any{"g1/qwen"}, expected); err == nil {
-			t.Fatal("accepted stale combo")
+		for _, expected := range []map[string]any{nil, {"id": "changed"}} {
+			if _, err := f.m.ComboSetSteps(t.Context(), f.t, "fast", []any{"g1/qwen"}, expected, dry); err == nil {
+				t.Fatal("accepted stale combo")
+			}
 		}
 	}
 	if strings.Contains(f.requests(t), "PATCH ") {

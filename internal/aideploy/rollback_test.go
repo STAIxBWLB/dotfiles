@@ -138,8 +138,12 @@ func TestRollbackVerifiedComboRetry(t *testing.T) {
 				t.Fatalf("expected only east to fail: %+v %v", out, err)
 			}
 			op := out.Promotion.Operations[1]
-			if op.Gateway != "west" || op.Rollback != "undone" || op.Before != before || digest(west.comboSteps) == before {
+			if op.Gateway != "west" || op.Rollback != "undone" || op.Before != before || op.RestoredDigest == before || op.RestoredDigest != digest(west.comboSteps) {
 				t.Fatalf("missing verified restoration: %+v", op)
+			}
+			op.Rollback = "outstanding"
+			if op.valid() {
+				t.Fatal("accepted a restored digest for an outstanding operation")
 			}
 			east.failure.Store("")
 			// A later edit to the normalized step must still block every write.
