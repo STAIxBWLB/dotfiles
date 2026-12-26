@@ -4,7 +4,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ## v2.106.1
 
-`dot peer sync` no longer plans to delete files that nobody deleted when a filter rule has `**` in the middle.
+`dot peer sync` no longer plans false deletions for an exclude rule such as `/dev/**/.build/`, which has `**` in the middle.
 
 ### Improved
 
@@ -17,8 +17,8 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Action needed
 
-- Only if a filter file in `.dotfiles/peer/` uses a class such as `[:alpha:]`: write the characters out, for example `[a-zA-Z]`. Until then `dot peer sync` stops with an error. (#803)
-- Upgrade with `dot update` or `brew upgrade dotfiles` on both Macs before you add a rule with `**` in the middle. (#803)
+- Only if `ignore.txt`, `exclude.txt` or `allow.txt` in `.dotfiles/peer/` uses a class such as `[:alpha:]`: until you replace it, `dot peer sync` stops with an error. Write `[0-9]` for `[[:digit:]]` and `[a-zA-Z]` for `[[:alpha:]]`. To negate, use `^` and not `!`: `[^0-9]` for `[![:digit:]]`. A `[!0-9]` can still cause false deletions. Then run `dot peer diff --list` and check that it plans no deletion you did not make. (#803)
+- Upgrade with `dot update` or `brew upgrade dotfiles` on both Macs before you add a rule with `**` in the middle. Write the plain pattern, without the `- ` prefix that rsync allows. (#803)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.106.0...v2.106.1
 
