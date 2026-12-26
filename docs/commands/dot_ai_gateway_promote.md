@@ -11,6 +11,11 @@ A plan adds at most one model per node. If a node needs more,
 use dot ai gateway model add first and repeat the dry run.
 A matching configuration does not verify a running model.
 
+With --confirm --send, dot checks the deployment's requests and served
+entries before applying changes. Once the configuration matches, it sends
+one request per distinct bound combo and expected route on each gateway.
+Requests can cost money. Each fallback gets a request too.
+
 ```
 dot ai gateway promote [flags]
 ```
@@ -30,6 +35,7 @@ dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-r
       --dry-run[=true|false]   plan without applying anything
   -h, --help[=true|false]      help for promote
       --json[=true|false]      emit dot.ai.gateway.promote/v1 for preview or dot.ai.gateway.promotion/v1 for apply
+      --send[=true|false]      verify served models after --confirm (requests can cost money)
 ```
 
 ### Options inherited from parent commands

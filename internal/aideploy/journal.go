@@ -12,6 +12,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
@@ -115,11 +116,49 @@ type journal struct {
 
 var errJournal = errors.New("cannot read or update the promotion journal. Check space and restore a valid owner-only promotions.json (0600) before retrying")
 
+func (p Promotion) validRequests() bool {
+	if p.Requests == "not-sent" {
+		return p.Checks != nil && len(p.Checks) == 0 && p.State != "verified"
+	}
+	if p.Requests != "sent" || len(p.Checks) == 0 {
+		return false
+	}
+	seen := map[[2]string]bool{}
+	for _, c := range p.Checks {
+		key := [2]string{c.Gateway, c.Name}
+		known := slices.Contains(checkCodes["served"], c.Code) || unknownServed(c.Code)
+		if c.Type != "served" || c.Task != "" || c.Expected != nil || c.Actual != nil || seen[key] ||
+			!config.ValidGatewayName(c.Gateway) || !safeName(c.Gateway) || !safeName(c.Name) ||
+			!known || c.Status != status(c.Code) {
+			return false
+		}
+		seen[key] = true
+	}
+	// Rollback changes the state but retains the original request evidence.
+	if p.Operations[0].Rollback != "" || p.State == p.servedState() {
+		return true
+	}
+	// A stopped process leaves the last request unknown. Recovery keeps
+	// those checks when it settles the pending entry as degraded.
+	return (p.State == "pending" || p.State == "degraded") && p.Checks[len(p.Checks)-1].Code == "served-unknown"
+}
+
+func (p Promotion) servedState() string {
+	switch result(p.Checks) {
+	case "match":
+		return "verified"
+	case "differs":
+		return "degraded"
+	default:
+		return "applied"
+	}
+}
+
 func (p Promotion) valid() bool {
 	if p.ID != p.identifier() || !aiprofiles.ValidID(p.Decision) || publicName(p.Decision) != p.Decision ||
 		!aiprofiles.ValidChecksum(p.Fingerprint) || !aiprofiles.ValidChecksum(p.DecisionChecksum) ||
-		!aiprofiles.ValidChecksum(p.DeploymentChecksum) || len(p.Operations) == 0 || p.Requests != "not-sent" ||
-		p.Checks == nil || len(p.Checks) != 0 || p.Note != "" || (p.State == "rolled-back") != (p.RolledBack != "") {
+		!aiprofiles.ValidChecksum(p.DeploymentChecksum) || len(p.Operations) == 0 || !p.validRequests() ||
+		p.Note != "" || (p.State == "rolled-back") != (p.RolledBack != "") {
 		return false
 	}
 	if _, err := time.Parse(time.RFC3339Nano, p.Started); err != nil {
@@ -132,7 +171,7 @@ func (p Promotion) valid() bool {
 			return false
 		}
 	} else {
-		if !slices.Contains([]string{"pending", "applied", "degraded", "rolled-back"}, p.State) {
+		if !slices.Contains([]string{"pending", "applied", "verified", "degraded", "rolled-back"}, p.State) {
 			return false
 		}
 		if _, err := time.Parse(time.RFC3339Nano, p.Finished); err != nil {
@@ -144,16 +183,19 @@ func (p Promotion) valid() bool {
 			return false
 		}
 	}
-	if p.Receipt != "" && (!undo && p.State != "applied" || !aiprofiles.ValidChecksum(p.Receipt)) {
+	if p.Receipt != "" && !aiprofiles.ValidChecksum(p.Receipt) {
 		return false
 	}
+	success := p.State == "applied" || p.State == "verified"
+	// A receipt can survive interruption between comparison and verification.
+	mustBeDone := success || p.Receipt != "" || p.Requests == "sent"
 	// At most one operation can have been started without finishing.
 	waiting := false
 	for _, op := range p.Operations {
-		if !op.valid() || waiting && op.Status != "waiting" || p.State == "applied" && op.Status != "done" {
+		if !op.valid() || waiting && op.Status != "waiting" || mustBeDone && op.Status != "done" {
 			return false
 		}
-		if (op.Rollback != "") != undo || undo && p.State == "applied" {
+		if (op.Rollback != "") != undo || undo && success {
 			return false
 		}
 		switch op.Rollback {

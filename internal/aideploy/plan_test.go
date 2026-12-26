@@ -41,6 +41,7 @@ type promoteFake struct {
 	failure    atomic.Value // string
 	afterWrite func()
 	onCommit   func()
+	post       func(http.ResponseWriter, *http.Request, string)
 }
 
 func (f *promoteFake) start(t *testing.T) string {
@@ -48,6 +49,10 @@ func (f *promoteFake) start(t *testing.T) string {
 	f.manual = map[string][]map[string]any{}
 	f.nodeID = "gpu"
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" && f.post != nil {
+			f.post(w, r, f.name)
+			return
+		}
 		// Only the explicit writer phase of the round trip permits mutations.
 		if f.applying.Load() && r.Method != http.MethodGet {
 			f.writes.Add(1)
