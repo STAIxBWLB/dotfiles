@@ -320,7 +320,7 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 		}
 	}
 	prefixes := []string{"!", "- /a.md", "-_/a.md", "+ /a.md", "+_/a.md"}
-	for _, rule := range append([]string{" a.md", "a.md ", "\ta.md", "a.md\t"}, prefixes...) {
+	for _, rule := range append([]string{" ", " a.md", "a.md ", "\ta.md", "a.md\t"}, prefixes...) {
 		cfg, paths := peerDryRunSandbox(t)
 		if err := os.MkdirAll(paths.StoreDir, 0o755); err != nil {
 			t.Fatal(err)

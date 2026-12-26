@@ -583,6 +583,9 @@ func propagationFlags(p PropagationPolicy, maxDelete int) []string {
 // none - the defect BUG-13 records. The caller must call rf.Cleanup.
 func prepareRuntimeFilters(cfg *Config, dryRun bool) (runtimeFilters, error) {
 	var rf runtimeFilters
+	if err := checkFilterRules(cfg); err != nil {
+		return rf, err
+	}
 	dynDir := cfg.ConfigDir
 	if dryRun {
 		tmp, err := os.MkdirTemp("", "dot-preview-filters-")
