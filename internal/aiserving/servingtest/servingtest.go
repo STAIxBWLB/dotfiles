@@ -146,13 +146,16 @@ func New(host aiserving.HostState) *Runtime {
 	return r
 }
 
+// lastGeneration is the highest number that Start gives and countOn reads.
+const lastGeneration = math.MaxInt32 - 1
+
 // countOn makes sure that no generation on the host is given again.
 func (r *Runtime) countOn() {
 	for _, s := range r.host.Services {
 		generation, _ := s.Generation.Get()
 		if number, ok := strings.CutPrefix(generation, "started-"); ok {
 			// A number that Start never reaches cannot be given again.
-			if n, err := strconv.Atoi(number); err == nil && n < math.MaxInt32 {
+			if n, err := strconv.Atoi(number); err == nil && n <= lastGeneration {
 				r.generations = max(r.generations, n)
 			}
 		}
@@ -305,6 +308,9 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 		if err != nil {
 			return err
 		}
+		if r.generations >= lastGeneration {
+			return errors.New("no generation is left")
+		}
 		r.generations++
 		s := aiserving.ServiceState{
 			State:      aiserving.Known(aiserving.Running),
@@ -352,7 +358,7 @@ func (r *Runtime) reserve(memory map[string]aiserving.Value[int64], sign int64) 
 		bytes, known := v.Get()
 		free, knownFree := device.FreeBytes.Get()
 		device.FreeBytes = aiserving.Value[int64]{}
-		if known && knownFree {
+		if known && knownFree && bytes >= 0 && free >= 0 {
 			device.FreeBytes = aiserving.Known(free - sign*bytes)
 		}
 		r.host.Devices[name] = device

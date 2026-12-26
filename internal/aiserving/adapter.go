@@ -147,6 +147,11 @@ func (h HostState) wellFormed() bool {
 		if !validLabel(name) {
 			return false
 		}
+		for device := range s.Memory {
+			if !validLabel(device) {
+				return false
+			}
+		}
 		for _, v := range []Value[string]{s.Launch, s.Restart, s.Generation} {
 			if v.known && v.v != "" && !validToken(v.v) {
 				return false

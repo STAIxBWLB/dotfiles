@@ -493,7 +493,8 @@ func (s *session) inspect(ctx context.Context) (HostState, error) {
 
 // change is the only sender of a change. It writes the operation, sends it
 // once, reads the host and writes what it saw. The answer of the adapter does
-// not count: the change is done when the reading shows it.
+// not count: the change is done when the reading shows it. A restore goes on
+// from a change that is done, however long the call took.
 func (s *session) change(ctx, limited context.Context, step Step, op Operation) (Operation, error) {
 	if err := ended(ctx, limited); err != nil {
 		return op, &StepError{step, err}
@@ -520,6 +521,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	case KindStart:
 		_ = s.Adapter.Start(limited, op.Service, op.Launch, op.ID)
 	}
+	// A call that used up its limit ends the switch, also when it took effect.
+	// The reading after it has its own limit and does not count here.
+	late := ended(ctx, limited)
 	h, failed := s.inspect(ctx)
 	sent.Seen = SeenUnknown
 	if failed == nil {
@@ -528,6 +532,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		case SeenPlanned:
 			if sent.Kind == KindStart {
 				sent.Generation = h.Services[sent.Service].Generation.v
+			}
+			if !s.restoring {
+				failed = late
 			}
 		case SeenBefore:
 			if failed = ended(ctx, limited); failed == nil {

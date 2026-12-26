@@ -594,22 +594,24 @@ func TestEachChangeWithAnError(t *testing.T) {
 		} {
 			for at := 1; ; at++ {
 				f := setup(t, mode, keep)
-				hit := false
-				f.Fault = func(n int, _ servingtest.Received) servingtest.Fault {
+				what := ""
+				f.Fault = func(n int, r servingtest.Received) servingtest.Fault {
 					if n != at {
 						return servingtest.Fault{}
 					}
-					hit = true
+					what = decision(r)
 					return fault
 				}
 				result, err := f.do(t.Context())
-				if !hit {
+				if what == "" {
 					break
 				}
 				t.Run(fmt.Sprintf("%s/%d", name, at), func(t *testing.T) {
 					f.once(t)
-					if (name == "error, effect") != (err == nil) && !fault.Hang {
-						t.Errorf("result = %+v, %v", result, err)
+					// A change that is done counts, but not in the switch itself
+					// when its call used up the limit.
+					if good := !fault.NoEffect && (!fault.Hang || !isForward(what)); good != (err == nil) {
+						t.Errorf("%s: %+v, %v", what, result, err)
 					}
 					f.settle(t, result, err)
 				})
@@ -739,6 +741,61 @@ func TestCanceledFunctionIsAwaited(t *testing.T) {
 		t.Errorf("result = %+v, %v", result, err)
 	}
 	f.asBefore(t)
+}
+
+// isForward reports whether a decision is a change of the switch, not of its
+// restore.
+func isForward(what string) bool {
+	return slices.Contains([]string{policyNo, stopOld, startNew, policyKeep}, what)
+}
+
+// A call takes effect but returns only when its limit has ended. That ends the
+// switch, whichever change it is. In a restore the effect is what counts.
+func TestCallThatOutlivesItsLimitIsNotKept(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, mode string, keep bool) {
+		for at := 1; ; at++ {
+			f := setup(t, mode, keep)
+			what := ""
+			f.Fault = func(n int, r servingtest.Received) servingtest.Fault {
+				if n == at {
+					what = decision(r)
+				}
+				return servingtest.Fault{Hang: n == at}
+			}
+			result, err := f.do(t.Context())
+			if what == "" {
+				return
+			}
+			forward := isForward(what)
+			if result.State != aiserving.StateRestored || errors.Is(err, aiserving.ErrLimit) != forward || !forward && err != nil {
+				t.Errorf("%s: %+v, %v, %q", what, result, err, f.changes())
+			}
+			if before := what == startNew || mode == exclusive && what != policyKeep; forward && before && result.Ran {
+				t.Errorf("%s: the function ran", what)
+			}
+			f.asBefore(t)
+			f.once(t)
+		}
+	})
+}
+
+// Only the reading after a stop is slow. The stop itself was in time.
+func TestSlowReadingAfterAChangeIsNoLimit(t *testing.T) {
+	t.Parallel()
+	f := setup(t, exclusive, true)
+	f.change.Timing.Idle = 3 * time.Second
+	slow := false
+	f.OnInspect = func(int, *host) error {
+		if !slow && slices.Contains(f.changes(), "stop chat old-1") {
+			slow = true
+			return f.Clock.Wait(context.Background(), 4*time.Second)
+		}
+		return nil
+	}
+	if result, err := f.do(t.Context()); err != nil || !slow || result.State != aiserving.StateKept {
+		t.Errorf("%+v, %v", result, err)
+	}
 }
 
 func TestTimeLimits(t *testing.T) {

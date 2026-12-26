@@ -394,6 +394,49 @@ func TestFakeIgnoresGenerationsOutOfRange(t *testing.T) {
 	}
 }
 
+// The last number that the fake counts on from has no next one.
+func TestFakeRunsOutOfGenerations(t *testing.T) {
+	t.Parallel()
+	r := setup(t, fresh, true, onService("embed", func(s *service) { s.Generation = known("started-2147483645") })).Runtime
+	if err := r.Start(t.Context(), "chat", "new", "op"); err != nil {
+		t.Fatal(err)
+	}
+	last := get(r.Host().Services["chat"].Generation)
+	if err := r.Stop(t.Context(), "chat", last, "op"); err != nil {
+		t.Fatal(err)
+	}
+	r = servingtest.New(r.Host())
+	if err := r.Start(t.Context(), "chat", "new", "op"); err == nil {
+		t.Errorf("%s, then %s", last, get(r.Host().Services["chat"].Generation))
+	}
+}
+
+func TestFakeKeepsInvalidMemoryUnknown(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*host){
+		"free": onDevice(func(d *aiserving.DeviceState) { d.FreeBytes = known[int64](-1) }),
+		"held": onService("chat", func(s *service) { s.Memory = map[string]aiserving.Value[int64]{"gpu-0": known[int64](-1)} }),
+	} {
+		r := setup(t, side, true, edit).Runtime
+		if err := r.Stop(t.Context(), "chat", "old-1", "op"); err != nil {
+			t.Fatal(err)
+		}
+		if free, ok := r.Host().Devices["gpu-0"].FreeBytes.Get(); ok {
+			t.Errorf("%s: %d free bytes", name, free)
+		}
+	}
+}
+
+func TestDeviceNamesOfAServiceAreChecked(t *testing.T) {
+	t.Parallel()
+	f := setup(t, side, true, onService("embed", func(s *service) {
+		s.Memory = map[string]aiserving.Value[int64]{"192.0.2.7": known[int64](1)}
+	}))
+	if _, err := f.do(t.Context()); err == nil || strings.Contains(err.Error(), "192.0.2.7") || f.journal(t) != "" || len(f.Received()) != 0 {
+		t.Errorf("%v, %q", err, f.changes())
+	}
+}
+
 // A limit that was canceled does not hold the clock up any more.
 func TestFakeClockForgetsCanceledLimits(t *testing.T) {
 	t.Parallel()
