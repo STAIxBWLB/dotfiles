@@ -350,6 +350,172 @@ func TestPromoteReady(t *testing.T) {
 	}
 }
 
+// rewriteDeploymentServing rewrites the fixture deployment file with a
+// serving field, keeping the original bindings.
+func rewriteDeploymentServing(t *testing.T, file string, serving *Serving) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d deployment
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Serving = serving
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, out, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func servingFixture(t *testing.T) (Store, string, string) {
+	t.Helper()
+	s, id, file, _ := promoteFixture(t, false)
+	state := servingState{State: "running", Revision: "r1", Quantization: "q4", ContextTokens: ptr(131072), Port: ptr(8000), Memory: []servingMemoryUse{{Device: "gpu0", Bytes: ptr(50)}}}
+	serving := &Serving{
+		Transition: "side-by-side",
+		Hosts:      []servingHost{{Host: "host-a", Devices: []servingDevice{{Device: "gpu0", MemoryBytes: ptr(100), Allowed: boolPtr(true)}}}},
+		Services: []servingService{{
+			Service: "svc-a", Host: "host-a",
+			Routes: []servingRoute{{Gateway: "east", Model: "east/model"}, {Gateway: "west", Model: "west/model"}},
+			Before: state, After: state,
+		}},
+	}
+	rewriteDeploymentServing(t, file, serving)
+	return s, id, file
+}
+
+func TestPromoteServingChange(t *testing.T) {
+	s, id, file := servingFixture(t)
+	home := s.Home
+	eastURL := s.Gateways.Entries["east"].URL
+	westURL := s.Gateways.Entries["west"].URL
+	writeAgentConfig(t, home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"east/old"},"modelProviders":{"openai":[{"id":"east/old","baseUrl":%q}]}}`, eastURL))
+	writeAgentConfig(t, home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"gateway":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, westURL))
+	writeAgentConfig(t, home, ".pi/agent/settings.json", `{"defaultProvider":"gateway","defaultModel":"fast"}`)
+	p, err := s.PlanPromotion(t.Context(), planOpts(home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Serving != "declared" || p.ServingReport == nil {
+		t.Fatalf("serving report: %+v", p)
+	}
+	if p.Result != "ready" || p.ServingReport.Transition != "side-by-side" || len(p.ServingReport.Changes) != 0 || p.Fingerprint == "" {
+		t.Fatalf("equal before/after should be ready: %+v", p)
+	}
+	fp := p.Fingerprint
+	// A differing after state is a serving-change, not ready, and has
+	// no fingerprint: the operator carries it out first.
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d deployment
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Serving.Services[0].After.Port = ptr(8001)
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, out, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.PlanPromotion(t.Context(), planOpts(home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Result != "serving-change" || p.Fingerprint != "" || len(p.ServingReport.Changes) != 1 || p.ServingReport.Changes[0].Fields[0] != "port" {
+		t.Fatalf("serving-change: %+v", p)
+	}
+	d.Serving.Transition = "exclusive"
+	d.Serving.Services[0].After.Port = ptr(8000)
+	d.Serving.Services[0].Before.Revision = "old"
+	rewriteDeploymentServing(t, file, d.Serving)
+	opts := planOpts(home, id, file)
+	p, err = s.PlanPromotion(t.Context(), opts)
+	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-interruption" }) {
+		t.Fatal("exclusive revision change escaped", p.Blockers, err)
+	}
+	d.Serving.Services[0].Before = d.Serving.Services[0].After
+	d.Serving.Hosts[0].Devices = []servingDevice{}
+	d.Serving.Services[0].Before.Memory = []servingMemoryUse{}
+	d.Serving.Services[0].After.Memory = []servingMemoryUse{}
+	rewriteDeploymentServing(t, file, d.Serving)
+	p, err = s.PlanPromotion(t.Context(), opts)
+	if err != nil || p.Result != "ready" || p.Fingerprint == "" || p.Fingerprint == fp {
+		t.Fatal("empty allocation declaration", p.Blockers, err)
+	}
+	d.Serving.Services[0].After.Memory = nil
+	rewriteDeploymentServing(t, file, d.Serving)
+	p, err = s.PlanPromotion(t.Context(), opts)
+	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-memory-unknown" }) {
+		t.Fatal("missing CPU host allocation escaped", p.Blockers, err)
+	}
+}
+
+func TestPromoteServingBlocked(t *testing.T) {
+	s, id, file := servingFixture(t)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d deployment
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Serving.Hosts[0].Devices[0].Allowed = boolPtr(false)
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, out, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Result != "blocked" || !slices.ContainsFunc(p.Blockers, func(b PromotionBlocker) bool { return b.Code == "serving-device" && b.Message != "" }) {
+		t.Fatalf("disabled device: %+v", p)
+	}
+	if p.ServingChecksNotDone != nil {
+		t.Fatalf("checks done but skip list present: %+v", p.ServingChecksNotDone)
+	}
+}
+
+func TestPromoteServingRefusalKeepsPresence(t *testing.T) {
+	s, id, file := servingFixture(t)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d deployment
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	d.Serving.Transition = "rolling"
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, out, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PlanPromotion(t.Context(), planOpts(s.Home, id, file))
+	if err == nil {
+		t.Fatalf("invalid transition accepted: %+v", p)
+	}
+	if p.Result != "refused" || p.Serving != "declared" || len(p.ServingChecksNotDone) == 0 {
+		t.Fatalf("refusal misreports serving: %+v", p)
+	}
+}
+
 func planOpts(home string, id, file string) PlanOptions {
 	return PlanOptions{Decision: id, Deployment: file, Models: aimodels.Options{Home: home, LocationFile: filepath.Join(home, "locations.yaml")}, Getenv: func(string) string { return "" }}
 }
