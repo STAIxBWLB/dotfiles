@@ -72,7 +72,7 @@ func (b binding) model() string {
 }
 
 func safeName(s string) bool {
-	return s != "" && aiprofiles.CheckText("name", s) == nil && !strings.ContainsAny(s, "\\\r\n\t") && !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !strings.Contains(s, "../") && !strings.HasPrefix(s, "oma_")
+	return s != "" && aiprofiles.CheckText("name", s) == nil && !strings.ContainsAny(s, "\\\r\n\t") && !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !strings.Contains(s, "../") && !strings.Contains(s, "oma_") && !strings.Contains(s, "//")
 }
 
 func (d deployment) prepare(dec aidecisions.Decision, gateways config.GatewaysConfig, observe bool) ([]string, error) {

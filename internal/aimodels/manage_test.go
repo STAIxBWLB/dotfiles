@@ -788,3 +788,20 @@ func TestLabelSaveRejectsInvalidReplacement(t *testing.T) {
 		t.Fatalf("invalid replacement changed the file: %s", got)
 	}
 }
+
+func TestWriteConfigRestoreChecksCurrentBytes(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(file, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteConfigRestore(t.Context(), file, target, []byte("after"), []byte("before")); err == nil {
+		t.Fatal("restored over a later edit")
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "other" {
+		t.Fatal("config changed", err)
+	}
+}

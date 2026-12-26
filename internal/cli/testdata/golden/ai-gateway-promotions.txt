@@ -1,0 +1,3 @@
+sha256:@DIGEST@ applied coding-v1 @TIME@
+  model-add lab example/model-a-gpu0 done seen after last writer wins: an edit made on the gateway between dot's re-check and this write, if any, was overwritten; the snapshot holds the state dot read
+  client-model lab pi done seen after

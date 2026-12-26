@@ -30,6 +30,7 @@ type promoteFake struct {
 	noCombos   bool
 	extraCombo string
 	nodeLabel  string
+	nodeID     string
 	secondNode bool
 	active     bool
 	models     []string
@@ -45,6 +46,7 @@ type promoteFake struct {
 func (f *promoteFake) start(t *testing.T) string {
 	t.Helper()
 	f.manual = map[string][]map[string]any{}
+	f.nodeID = "gpu"
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Only the explicit writer phase of the round trip permits mutations.
 		if f.applying.Load() && r.Method != http.MethodGet {
@@ -111,7 +113,7 @@ func (f *promoteFake) start(t *testing.T) string {
 				fmt.Fprint(w, `{"nodes":[{"id":"gpu","prefix":"east","type":"openai-compatible","baseUrl":"https://backend.invalid/v1"},{"id":"gpu2","prefix":"aux","type":"openai-compatible","baseUrl":"https://other.invalid/v1"}],"total":2}`)
 				return
 			}
-			fmt.Fprintf(w, `{"nodes":[{"id":"gpu","name":%q,"prefix":%q,"type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`, f.nodeLabel, f.prefix)
+			fmt.Fprintf(w, `{"nodes":[{"id":%q,"name":%q,"prefix":%q,"type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`, f.nodeID, f.nodeLabel, f.prefix)
 		case "/api/combos":
 			if f.noCombos {
 				fmt.Fprint(w, `{"combos":[]}`)
@@ -432,6 +434,9 @@ func TestPromoteServingChange(t *testing.T) {
 	}
 	if p.Result != "serving-change" || p.Fingerprint != "" || len(p.ServingReport.Changes) != 1 || p.ServingReport.Changes[0].Fields[0] != "port" {
 		t.Fatalf("serving-change: %+v", p)
+	}
+	if out, err := s.ApplyPromotion(t.Context(), planOpts(home, id, file), fp); err == nil || !strings.Contains(out.Reason, "serving change") {
+		t.Fatal(out, err)
 	}
 	d.Serving.Transition = "exclusive"
 	d.Serving.Services[0].After.Port = ptr(8000)
@@ -1184,6 +1189,10 @@ func TestPromoteOneAdditionPerNode(t *testing.T) {
 			}
 			if p.Result != "blocked" || p.Fingerprint != "" {
 				t.Fatalf("want blocked without fingerprint: %+v", p)
+			}
+			out, err := s.ApplyPromotion(t.Context(), planOpts(s.Home, id, file), "wrong")
+			if err == nil || !strings.Contains(out.Reason, "blocked") || fakes["east"].writes.Load() != 0 || fakes["west"].writes.Load() != 0 {
+				t.Fatal(out, err)
 			}
 			for i, b := range p.Blockers {
 				if b.Code != "refused" || b.Gateway != "east" || b.Object != tc.refused[i] || !strings.Contains(b.Message, "node gpu") || !strings.Contains(b.Message, "dot ai gateway model add") || !strings.Contains(b.Message, "--dry-run") {
