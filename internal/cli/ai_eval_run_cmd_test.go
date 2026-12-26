@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -82,6 +83,163 @@ func goldenEvalLoadWarmFixture(t *testing.T) (home, root string) {
 		t.Fatal(err)
 	}
 	return home, root
+}
+
+// fakeDockerScript finds one image and answers as the containers of dot do: the
+// first one ends with exit code 1, and the second one with 0.
+const fakeDockerScript = `#!/bin/sh
+root='@ROOT@'
+[ "$1 $2" = "context inspect" ] && { echo unix:///fake/docker.sock; exit; }
+shift
+case "$1 $2" in
+"image inspect") echo '[{"Id":"sha256:@ID@","Os":"linux","Architecture":"arm64","Config":{}}]' ;;
+"container inspect")
+  printf '{"Mounts":[],"HostConfig":{"Memory":2097152,"MemorySwap":2097152,"NanoCpus":1000000000,"PidsLimit":64},'
+  printf '"State":{"Running":false,"OOMKilled":false,"ExitCode":%s}}' "$(cat "$root/exit")" ;;
+"create "*)
+  if [ -f "$root/exit" ]; then echo 0 > "$root/exit"; else echo 1 > "$root/exit"; fi
+  echo 0123456789ab ;;
+"start "*)
+  read -r token
+  cat > /dev/null
+  echo "$token check $(cat "$root/exit")" >&2 ;;
+esac
+`
+
+// goldenEvalRepositoryFixture has a trial with one repository case. The dates
+// of its commits are fixed, and so are their IDs.
+func goldenEvalRepositoryFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalTrialFixture(t)
+	bin, state, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	writeCLITestFile(t, filepath.Join(bin, "docker"), strings.NewReplacer("@ROOT@", state, "@ID@", strings.Repeat("a", 64)).Replace(fakeDockerScript))
+	if err := os.Chmod(filepath.Join(bin, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DOCKER_HOST", "")
+	git := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet")
+	var commits []string
+	for _, text := range []string{"broken\n", "solved\n"} {
+		writeCLITestFile(t, filepath.Join(repo, "main.txt"), text)
+		writeCLITestFile(t, filepath.Join(repo, "check.sh"), "grep -q solved main.txt\n")
+		git("add", "--all")
+		git("commit", "--quiet", "--message=x")
+		commits = append(commits, git("rev-parse", "HEAD"))
+	}
+	var trial map[string]any
+	if err := json.Unmarshal([]byte(goldenTrialJSON), &trial); err != nil {
+		t.Fatal(err)
+	}
+	trial["sandbox"] = map[string]any{"runtime": "docker", "memory_bytes": 2 << 20, "work_bytes": 1 << 20, "cpus": 1, "pids": 64}
+	trial["cases"] = []any{map[string]any{"id": "fix", "kind": "repository", "check": "build", "category": "build", "repository": map[string]any{
+		"source": "example\x1b[2K", "repository": repo, "base": commits[0], "reference": commits[1], "prompt": "Solve it.",
+		"context_paths": []string{"main.txt"}, "edit_paths": []string{"main.txt"}, "check_paths": []string{"check.sh"},
+		"image": "example/checker@sha256:" + strings.Repeat("b", 64), "build_command": []string{"true"}, "command": []string{"sh", "check.sh"}, "timeout_seconds": 10,
+	}}}
+	data, err := json.Marshal(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, root, string(data))
+	return home, root
+}
+
+func goldenEvalRepositoryPlanFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalRepositoryFixture(t)
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json"); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
+func goldenEvalRepositorySendFixture(t *testing.T) (home, root string) {
+	t.Helper()
+	home, root = goldenEvalRepositoryFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"golden/model","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"--- a/main.txt\n+++ b/main.txt\n@@ -1 +1 @@\n-broken\n+solved\n"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	trial, err := os.ReadFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, root, strings.Replace(string(trial), "http://127.0.0.1:9/v1", srv.URL+"/v1", 1))
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", root, "--output", root+"-plan.json"); err != nil {
+		t.Fatal(err)
+	}
+	return home, root
+}
+
+func TestAIEvalRepositoryCommands(t *testing.T) {
+	home, root := goldenEvalRepositoryFixture(t)
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer srv.Close()
+	trial, err := os.ReadFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, root, strings.Replace(string(trial), "http://127.0.0.1:9/v1", srv.URL+"/v1", 1))
+	run := func(args ...string) (string, error) {
+		out, _, err := runDotForTest(append([]string{"--home", home, "ai", "eval"}, args...)...)
+		return out, err
+	}
+	planPath := root + "-plan.json"
+	planText, err := run("plan", root, "--output", planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := run("run", planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"plan": planText, "preview": preview} {
+		if strings.Contains(out, "\x1b") || !strings.Contains(out, "main.txt (7 bytes)") || !strings.Contains(out, `["sh","check.sh"]`) {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+	store := filepath.Join(home, ".local")
+	if _, err := os.Stat(store); !os.IsNotExist(err) {
+		t.Errorf("plan or preview wrote to the store: %v", err)
+	}
+	for _, args := range [][]string{{"--controls", "--dry-run"}, {"--controls", "--send"}, {"--controls", "--close"}} {
+		if _, err := run(append([]string{"run", planPath}, args...)...); err == nil || !strings.Contains(err.Error(), "--controls") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, err := os.Stat(store); !os.IsNotExist(err) {
+		t.Errorf("a refused command wrote to the store: %v", err)
+	}
+	if out, err := run("run", planPath, "--controls"); err != nil || out != "fix before: as-required\nfix reference: as-required\n" {
+		t.Errorf("--controls = %q, %v", out, err)
+	}
+	// Both end with 0 now, so before is wrong.
+	if out, err := run("run", planPath, "--controls"); err == nil || !strings.Contains(out, "fix before: before-passed\n") {
+		t.Errorf("--controls = %q, %v", out, err)
+	}
+	if out, err := run("run", planPath, "--send", "--json"); err == nil || !json.Valid([]byte(out)) || !strings.Contains(out, "before-passed") {
+		t.Errorf("send on failed controls: %s %v", out, err)
+	}
+	if out, err := run("run", planPath, "--close"); err != nil || !strings.Contains(out, "removed") {
+		t.Errorf("--close = %q, %v", out, err)
+	}
+	if requests.Load() != 0 {
+		t.Errorf("%d requests were sent", requests.Load())
+	}
 }
 
 // goldenEvalJournalFixture leaves the journal of a trial whose process is gone.

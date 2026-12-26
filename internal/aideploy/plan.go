@@ -12,6 +12,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
 // PlanOptions carries the inputs a promotion plan is built from. The same inputs are used for confirmation.
@@ -22,6 +23,9 @@ type PlanOptions struct {
 	Models aimodels.Options
 	// Getenv reads environment variables, for agent home overrides.
 	Getenv func(string) string
+	// Send and Announce are used only when confirming a plan.
+	Send     bool
+	Announce func([]string)
 }
 
 type PromotionOperation struct {
@@ -61,11 +65,15 @@ type PromotionPlan struct {
 	Operations           []PromotionOperation `json:"operations"`
 	Blockers             []PromotionBlocker   `json:"blockers"`
 	Serving              string               `json:"serving"`
-	ServingChecksNotDone []string             `json:"serving_checks_not_done"`
+	ServingChecksNotDone []string             `json:"serving_checks_not_done,omitempty"`
+	ServingReport        *ServingReport       `json:"serving_report,omitempty"`
+	Pending              []string             `json:"running_or_interrupted,omitempty"`
 	FingerprintNote      string               `json:"fingerprint_note,omitempty"`
 	Unbound              []string             `json:"unbound"`
 	Unmanaged            []string             `json:"unmanaged"`
 	Reason               string               `json:"reason,omitempty"`
+	// Bind request preflight to the same file and routes as the fingerprint.
+	dep deployment
 }
 
 type planState struct {
@@ -92,7 +100,7 @@ func NewPromotionPlan(decision string) PromotionPlan {
 	return PromotionPlan{
 		Schema: "dot.ai.gateway.promote/v1", DryRun: true, Decision: publicName(decision),
 		Operations: []PromotionOperation{}, Blockers: []PromotionBlocker{},
-		Serving: "not-declared", ServingChecksNotDone: []string{"device", "memory", "port", "route", "variant", "occupant", "interruption"},
+		Serving: "unread", ServingChecksNotDone: []string{"device", "memory", "port", "route", "variant", "occupant", "interruption"},
 		Unbound: []string{}, Unmanaged: []string{},
 	}
 }
@@ -111,6 +119,15 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 			out.Reason = err.Error()
 		}
 	}()
+	doc, err := s.readJournal()
+	if err != nil {
+		return out, err
+	}
+	for _, p := range doc.Promotions {
+		if p.State == "pending" {
+			out.Pending = append(out.Pending, p.ID)
+		}
+	}
 	decision, err := s.decision(opts.Decision, false)
 	if err != nil {
 		return out, err
@@ -120,7 +137,11 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	if err != nil {
 		return out, err
 	}
+	out.Serving = "not-declared"
 	out.DeploymentChecksum = digest(d)
+	if d.Serving != nil {
+		out.Serving = "declared"
+	}
 	unbound, err := d.prepare(*decision.Decision, s.Gateways, false)
 	if err != nil {
 		return out, err
@@ -132,6 +153,23 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 		st.binding(b)
 	}
 	out.Unmanaged = d.promotionUnmanaged(st.reads, st.clients)
+	if d.Serving != nil {
+		var profiles []aiprofiles.Profile
+		if list, err := aiprofiles.NewCatalog(s.Home).List(); err == nil {
+			profiles = list
+		}
+		report := CheckServing(*d.Serving, d.Bindings, *decision.Decision, profiles)
+		out.ServingReport = &report
+		out.ServingChecksNotDone = nil
+		for _, check := range report.Checks {
+			switch check.Status {
+			case "blocked":
+				st.blocker("serving-"+check.Name, "", "", "Serving check "+check.Name+" is blocked (declared, not verified): "+check.Reason)
+			case "unknown":
+				st.blocker("serving-"+check.Name+"-unknown", "", "", "Serving check "+check.Name+" is unknown (declared, not verified): "+check.Reason)
+			}
+		}
+	}
 	// Part 4 applies model additions, then combo changes, then client
 	// edits, regardless of binding order.
 	rank := map[string]int{"model-add": 0, "combo-set": 1, "client-model": 2}
@@ -139,6 +177,8 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	switch {
 	case len(out.Blockers) > 0:
 		out.Result = "blocked"
+	case out.ServingReport != nil && len(out.ServingReport.Changes) > 0:
+		out.Result = "serving-change"
 	case len(out.Operations) > 0:
 		out.Result = "ready"
 	default:
@@ -146,7 +186,17 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 	}
 	if out.Result == "ready" {
 		out.Fingerprint = st.fingerprint()
+		// A name discovered through a gateway or a client can be unsuitable
+		// for the journal even when the public deployment file is valid.
+		if !pending(out, s.timestamp()).valid() {
+			st.blocker("refused", "", "", "Cannot record the planned operations safely. Check gateway and client names and rerun promote")
+			out.Result, out.Fingerprint = "blocked", ""
+			return out, nil
+		}
 		out.FingerprintNote = "An equal fingerprint means an equal plan on equal state and grants nothing."
+		if opts.Send {
+			out.dep = d
+		}
 	}
 	return out, nil
 }
@@ -411,7 +461,7 @@ func (st *planState) clientModel(b binding, c Check) {
 // publicName shows a discovered model only when it is a public name;
 // a local path or URL stays out of the report.
 func publicName(s string) string {
-	if safeName(s) && !strings.Contains(s, "//") && !strings.Contains(s, "oma_") {
+	if safeName(s) {
 		return s
 	}
 	return "(omitted)"

@@ -128,6 +128,10 @@ type chatReplyUsage struct {
 }
 
 type executor struct {
+	runner      containerRunner
+	repos       []repository
+	controls    []controlResult
+	cleanupErr  error
 	transport   http.RoundTripper
 	url         string
 	key         string
@@ -214,12 +218,16 @@ func RunPlan(ctx context.Context, home string, plan Plan, opts RunOptions) error
 	stored, trialErr := store.runTrial(totalCtx, plan, ex)
 	if !stored {
 		// The store may hold nothing, or another run, under this ID.
+		if ex.controls != nil {
+			return errors.Join(trialErr, printControls(opts.Out, opts.JSON, ex.controls))
+		}
 		return trialErr
 	}
 	summary, err := store.runSummary(plan.Trial.ID, ex.cachedCases)
 	if err != nil {
 		return errors.Join(trialErr, err)
 	}
+	summary.Controls = ex.controls
 	if err := printRunSummary(opts.Out, opts.JSON, summary); err != nil {
 		return errors.Join(trialErr, fmt.Errorf("run %s is stored, but its summary cannot be written: %w. Do not send the plan again. Run dot ai eval show %s", summary.ID, err, summary.ID))
 	}
@@ -244,28 +252,34 @@ func Preview(plan Plan, opts RunOptions) error {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(PlanSummary{
-			Schema:      "dot.ai.eval.preview/v1",
-			ID:          plan.Trial.ID,
-			Route:       plan.Route,
-			Gateway:     plan.Gateway,
-			URL:         plan.URL,
-			Model:       plan.Trial.Model,
-			Harness:     plan.Harness,
-			Requests:    plan.Requests,
-			TokenBudget: plan.TokenBudget,
-			Checksum:    plan.Checksum,
-			KeyEnv:      plan.KeyEnv,
-			KeySet:      plan.KeyEnv != "" && os.Getenv(plan.KeyEnv) != "",
+			Schema:       "dot.ai.eval.preview/v1",
+			ID:           plan.Trial.ID,
+			Route:        plan.Route,
+			Gateway:      plan.Gateway,
+			URL:          plan.URL,
+			Model:        plan.Trial.Model,
+			Harness:      plan.Harness,
+			Requests:     plan.Requests,
+			TokenBudget:  plan.TokenBudget,
+			Checksum:     plan.Checksum,
+			KeyEnv:       plan.KeyEnv,
+			KeySet:       plan.KeyEnv != "" && os.Getenv(plan.KeyEnv) != "",
+			Repositories: plan.Repositories,
 		})
 	}
 	if _, err := fmt.Fprintf(w, "dry run: %d requests, %d output tokens maximum, url %s, model %s\n",
 		plan.Requests, plan.TokenBudget, opts.show(plan.URL), opts.show(plan.Trial.Model)); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan."); err != nil {
+	if hasRepositoryCases(plan.Trial) {
+		if err := PrintRepositories(w, plan, opts.show); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(w, "no requests sent and no container started. Add --controls to check the repository cases. Use --send to run controls and then send the plan.")
 		return err
 	}
-	return nil
+	_, err := fmt.Fprintln(w, "no requests sent. Add --send to run the plan.")
+	return err
 }
 
 // redact replaces the key in reply text that dot keeps or prints.
@@ -299,7 +313,7 @@ func (e *executor) caseResult(tc TrialCase, prompt, output string, outs ...reply
 		return missingCase(tc), end
 	}
 	c := Case{
-		ID: tc.ID, Kind: "service", Category: tc.Category,
+		ID: tc.ID, Kind: tc.Kind, Category: tc.Category,
 		FinishReason: lastFinish(outs), Requests: ptrInt64(int64(len(outs))),
 	}
 	if len(outs) == 1 {

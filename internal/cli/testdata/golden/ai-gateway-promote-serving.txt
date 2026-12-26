@@ -1,0 +1,15 @@
+Dry run. Nothing was written.
+ready coding-v1
+Fingerprint @FINGERPRINT@
+An equal fingerprint means an equal plan on equal state and grants nothing.
+model-add lab example/model-a-gpu0 [-] -> [example/model-a-gpu0] context 32768
+client-model lab pi [example/old] -> [example/model-a-gpu0] .pi/agent/models.json .pi/agent/settings.json field .pi/agent/models.json /providers/lab/models/0/id field .pi/agent/settings.json /defaultModel
+Serving declared
+Serving transition side-by-side (declared, not verified)
+Serving check device ok
+Serving check memory ok
+Serving check port ok
+Serving check route ok
+Serving check variant ok
+Serving check occupant ok
+Serving check interruption ok

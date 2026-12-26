@@ -2,9 +2,13 @@ package aideploy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,6 +37,200 @@ func ready(t *testing.T, s Store, o PlanOptions) PromotionPlan {
 	return p
 }
 
+func promotionSendFixture(t *testing.T) (*sendFixture, PlanOptions, map[string]*promoteFake) {
+	t.Helper()
+	// Two tasks share east's combo. The fallback is a separate target.
+	s, id, file, gateways := promoteFixtureRoute(t, true, true, "east/primary", "east/primary")
+	d, err := readDeployment(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LAB_KEY", sendKey)
+	d.Requests = []requestEntry{{Gateway: "east", KeyEnv: "LAB_KEY"}, {Gateway: "west", KeyEnv: "LAB_KEY"}}
+	d.Served = []servedEntry{
+		{Gateway: "east", Model: "east/primary", Accept: []string{"primary"}},
+		{Gateway: "east", Model: "east/model", Accept: []string{"fallback"}},
+		{Gateway: "west", Model: "west/model", Accept: []string{"primary"}},
+	}
+	f := &sendFixture{Store: s, t: t, file: d}
+	f.answer = func(w http.ResponseWriter, _, model string) {
+		name := "primary"
+		if model == "east/model" {
+			name = "fallback"
+		}
+		fmt.Fprint(w, reply(name, ""))
+	}
+	gateways["east"].models = []string{"east/model", "east/primary"}
+	gateways["west"].models = []string{"west/model"}
+	for _, g := range gateways {
+		g.post = f.post
+		g.applying.Store(true)
+	}
+	writeAgentConfig(t, s.Home, ".qwen/settings.json", fmt.Sprintf(`{"model":{"name":"old"},"modelProviders":{"openai":[{"id":"old","baseUrl":%q}]}}`, s.Gateways.Entries["east"].URL))
+	writeAgentConfig(t, s.Home, ".pi/agent/models.json", fmt.Sprintf(`{"providers":{"lab":{"baseUrl":%q,"models":[{"id":"fast"}]}}}`, s.Gateways.Entries["west"].URL))
+	writeAgentConfig(t, s.Home, ".pi/agent/settings.json", `{"defaultProvider":"lab","defaultModel":"fast"}`)
+	o := planOpts(s.Home, id, f.write("send", d))
+	o.Send = true
+	return f, o, gateways
+}
+
+func TestPromotionSendPreflight(t *testing.T) {
+	for want, edit := range map[string]func(*deployment){
+		"no requests entry": func(d *deployment) { d.Requests = d.Requests[:1] },
+		"no served entry":   func(d *deployment) { d.Served = d.Served[:2] },
+		"not expected":      func(d *deployment) { d.Served[2].Model = "west/other" },
+		"not set":           func(d *deployment) { d.Requests[1].KeyEnv = "MISSING_TEST_KEY" },
+		"repeated route":    func(d *deployment) { d.Served = append(d.Served, d.Served[0]) },
+	} {
+		t.Run(want, func(t *testing.T) {
+			f, o, gateways := promotionSendFixture(t)
+			t.Setenv("MISSING_TEST_KEY", "")
+			edit(&f.file)
+			o.Deployment = f.write("send", f.file)
+			fp := ready(t, f.Store, o).Fingerprint
+			before := treeOfRollback(t, f.Home)
+			out, err := f.ApplyPromotion(t.Context(), o, fp)
+			if err == nil || out.Outcome != "refused" || out.Promotion != nil || !strings.Contains(out.Reason, want) || strings.Contains(out.Reason, "MISSING_TEST_KEY") {
+				t.Fatal(out, err)
+			}
+			after := treeOfRollback(t, f.Home)
+			if before[".qwen/settings.json"] != after[".qwen/settings.json"] || after[journalRel] != before[journalRel] ||
+				gateways["east"].writes.Load() != 0 || gateways["west"].writes.Load() != 0 || len(f.sent()) != 0 {
+				t.Fatal("refusal wrote or sent a request")
+			}
+		})
+	}
+}
+
+func TestPromotionSendRequiresMatchingComparison(t *testing.T) {
+	for _, mode := range []string{"writer failed", "deployment changed"} {
+		t.Run(mode, func(t *testing.T) {
+			f, o, gateways := promotionSendFixture(t)
+			fp := ready(t, f.Store, o).Fingerprint
+			o.Announce = func([]string) { t.Error("announced before match") }
+			east := gateways["east"]
+			if mode == "writer failed" {
+				east.failure.Store("refused")
+			} else {
+				// Configuration still matches, but the request inputs changed.
+				f.file.Requests[1].KeyEnv = ""
+				data, err := json.Marshal(f.file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				east.onCommit = func() {
+					if err := os.WriteFile(o.Deployment, data, 0600); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			out, err := f.ApplyPromotion(t.Context(), o, fp)
+			if err == nil || out.Outcome != "degraded" || out.Promotion.Requests != "not-sent" ||
+				len(out.Promotion.Checks) != 0 || len(f.sent()) != 0 || out.Promotion.Receipt != "" {
+				t.Fatal(out, err)
+			}
+		})
+	}
+}
+
+func TestPromotionSend(t *testing.T) {
+	for _, tc := range []struct{ mode, state, code string }{
+		{"match", "verified", ""},
+		{"fallback", "degraded", "served-fallback"},
+		{"shared", "applied", "ambiguous-served"},
+		{"cached", "applied", "cached"},
+		{"failed", "applied", "http-503"},
+		{"interrupted", "applied", "served-unknown"},
+		{"receipt failure", "verified", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f, o, _ := promotionSendFixture(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.mode == "shared" {
+				f.file.Served[1].Accept = append(f.file.Served[1].Accept, "primary")
+				o.Deployment = f.write("send", f.file)
+			}
+			if tc.mode == "receipt failure" {
+				writeAgentConfig(t, f.Home, ".local/share/dotfiles/ai/adoptions.json", "{")
+			}
+			usual := f.answer
+			f.answer = func(w http.ResponseWriter, gateway, model string) {
+				if gateway == "east" && model == "fast" {
+					switch tc.mode {
+					case "fallback":
+						fmt.Fprint(w, reply("fallback", ""))
+						return
+					case "cached":
+						fmt.Fprint(w, reply("primary", `,"usage":{"prompt_tokens_details":{"cached_tokens":3}}`))
+						return
+					case "failed":
+						http.Error(w, sendKey, http.StatusServiceUnavailable)
+						return
+					}
+				}
+				if gateway == "west" && model == "fast" {
+					switch tc.mode {
+					case "interrupted":
+						cancel()
+						panic(http.ErrAbortHandler)
+					case "fallback": // A later unknown cannot hide the difference.
+						http.Error(w, replyText, http.StatusServiceUnavailable)
+						return
+					}
+				}
+				usual(w, gateway, model)
+			}
+			want := []string{"east fast", "west fast", "east east/primary", "east east/model", "west west/model"}
+			announced := false
+			o.Announce = func(names []string) {
+				if !slices.Equal(names, want) || len(f.sent()) != 0 || announced {
+					t.Fatal("request announcement", names)
+				}
+				announced = true
+				rows, err := f.Promotions("")
+				if err != nil || len(rows) != 1 || rows[0].State != "pending" {
+					t.Fatal("journal before send", rows, err)
+				}
+				if tc.mode != "receipt failure" {
+					receipts, err := f.Adoptions(o.Decision)
+					if err != nil || len(receipts) != 1 || receipts[0].ID != rows[0].Receipt || receipts[0].Requests != "not-sent" || receipts[0].Result != "match" {
+						t.Fatal("missing configuration receipt", receipts, err)
+					}
+				}
+			}
+			out, err := f.ApplyPromotion(ctx, o, ready(t, f.Store, o).Fingerprint)
+			if (err == nil) != (tc.state == "verified") || out.Outcome != tc.state || !announced {
+				t.Fatal(out, err)
+			}
+			if tc.state == "degraded" && (!strings.Contains(out.Reason, "rollback") || !strings.Contains(out.Reason, "--dry-run")) ||
+				tc.state != "degraded" && !strings.Contains(out.Reason, "restart") || tc.mode == "receipt failure" && !strings.Contains(out.Reason, "adopt") {
+				t.Fatal(out.Reason)
+			}
+			idx := 0
+			if tc.mode == "interrupted" {
+				want, idx = want[:2], 1
+			}
+			rows, err := f.Promotions(out.Promotion.ID)
+			if err != nil || len(rows) != 1 || rows[0].State != tc.state || rows[0].Requests != "sent" ||
+				!slices.Equal(f.sent(), want) || len(rows[0].Checks) != len(want) || rows[0].Checks[idx].Code != tc.code {
+				t.Fatal(rows, err, f.sent())
+			}
+			data, _ := os.ReadFile(filepath.Join(f.Home, journalRel))
+			report, _ := json.Marshal(out)
+			for _, bad := range []string{sendKey, replyText, "LAB_KEY", "oma_", "http:", f.Home} {
+				if strings.Contains(string(data)+string(report), bad) {
+					t.Fatal("private data in report or journal")
+				}
+			}
+			undo, err := f.RollbackPromotion(t.Context(), out.Promotion.ID, false)
+			if err != nil || undo.Outcome != "rolled-back" || digest(undo.Promotion.Checks) != digest(rows[0].Checks) || !slices.Equal(f.sent(), want) {
+				t.Fatal(undo, err)
+			}
+		})
+	}
+}
+
 func TestApplyPromotion(t *testing.T) {
 	s, o, g := applyFixture(t)
 	g["east"].extraCombo = "unmanaged"
@@ -59,7 +257,7 @@ func TestApplyPromotion(t *testing.T) {
 	if err != nil || next.Result != "nothing-to-do" {
 		t.Fatal(next.Result, err)
 	}
-	if _, err = s.ApplyPromotion(t.Context(), o, p.Fingerprint); err == nil {
+	if out, err = s.ApplyPromotion(t.Context(), o, p.Fingerprint); err == nil || !strings.Contains(out.Reason, "Nothing to do") {
 		t.Fatal("replayed")
 	}
 	untouched, _ := os.ReadFile(filepath.Join(s.Home, ".jcode/config.toml"))
@@ -97,7 +295,20 @@ func TestPromotionRefused(t *testing.T) {
 			case "journal":
 				writeAgentConfig(t, s.Home, ".local/share/dotfiles/ai/promotions.json", "{")
 			}
+			before := treeOfRollback(t, s.Home)
 			out, err := s.ApplyPromotion(t.Context(), o, fp)
+			if hint := map[string]string{"fingerprint": "fingerprint", "deployment": "invalid deployment", "decision": "cannot read decision", "config": "blocked"}[mode]; hint != "" && !strings.Contains(out.Reason, hint) {
+				t.Fatal(out.Reason)
+			}
+			after := treeOfRollback(t, s.Home)
+			for _, name := range []string{".qwen/settings.json", ".pi/agent/models.json", ".pi/agent/settings.json", journalRel} {
+				if before[name] != after[name] {
+					t.Fatal("refusal wrote", name)
+				}
+			}
+			if g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+				t.Fatal("refusal mutated gateway")
+			}
 			if err == nil || out.Outcome != "refused" || !strings.Contains(out.Reason, "--dry-run") || out.Promotion != nil {
 				t.Fatal(out, err)
 			}
@@ -260,5 +471,25 @@ func TestPromotionCancelledDuringWrite(t *testing.T) {
 	op := rows[0].Operations[1]
 	if op.Status != "done" || op.Seen != "after" || op.Note != "confirmed-by-read" || rows[0].Operations[2].Status != "waiting" || g["west"].writes.Load() != 1 {
 		t.Fatal(op)
+	}
+}
+
+func TestPromotionBlocksUnsafeJournalName(t *testing.T) {
+	s, o, g := applyFixture(t)
+	g["east"].nodeID = "gpu//private"
+	before := treeOfRollback(t, s.Home)
+	p, err := s.PlanPromotion(t.Context(), o)
+	if !maps.Equal(before, treeOfRollback(t, s.Home)) || g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+		t.Fatal("unsafe plan wrote to a client or gateway")
+	}
+	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || len(p.Blockers) == 0 || !strings.Contains(p.Blockers[0].Message, "record") {
+		t.Fatal(p.Result, p.Blockers, err)
+	}
+	out, err := s.ApplyPromotion(t.Context(), o, "wrong")
+	if err == nil || !strings.Contains(out.Reason, "blocked") || g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+		t.Fatal(out, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Home, journalRel)); !os.IsNotExist(err) {
+		t.Fatal("wrote journal")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
+	"github.com/STAIxBWLB/dotfiles/internal/config"
 	dotexec "github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
@@ -48,16 +49,20 @@ type JournalOperation struct {
 	Model    string               `json:"model,omitempty"`
 	Context  int                  `json:"context_tokens,omitempty"`
 	Steps    aigateway.ComboProof `json:"steps,omitempty"`
-	Files    []JournalFile        `json:"files,omitempty"`
+	// Keep the apply evidence intact while a reverse write is in flight.
+	Rollback     string        `json:"rollback,omitempty"`
+	RollbackSeen string        `json:"rollback_seen,omitempty"`
+	Files        []JournalFile `json:"files,omitempty"`
 }
 
 // JournalFile identifies a config without storing its directory.
 type JournalFile struct {
-	Name       string `json:"name"`
-	PathDigest string `json:"path_digest"`
-	Before     string `json:"before"`
-	After      string `json:"after"`
-	Backup     string `json:"backup,omitempty"`
+	Name         string `json:"name"`
+	PathDigest   string `json:"path_digest"`
+	TargetDigest string `json:"target_digest,omitempty"`
+	Before       string `json:"before"`
+	After        string `json:"after"`
+	Backup       string `json:"backup,omitempty"`
 }
 
 func (s Store) timestamp() string {
@@ -91,6 +96,9 @@ func pending(plan PromotionPlan, start string) Promotion {
 			var after []string
 			for _, f := range op.edits.EditedFiles() {
 				file := JournalFile{Name: filepath.Base(f.File), PathDigest: digest(f.File), Before: aieval.FileDigest(f.Before), After: aieval.FileDigest(f.After)}
+				if target, err := filepath.EvalSymlinks(f.File); err == nil {
+					file.TargetDigest = digest(target)
+				}
 				j.Files = append(j.Files, file)
 				after = append(after, file.After)
 			}
@@ -108,35 +116,110 @@ type journal struct {
 
 var errJournal = errors.New("cannot read or update the promotion journal. Check space and restore a valid owner-only promotions.json (0600) before retrying")
 
+func (p Promotion) validRequests() bool {
+	if p.Requests == "not-sent" {
+		return p.Checks != nil && len(p.Checks) == 0 && p.State != "verified"
+	}
+	if p.Requests != "sent" || len(p.Checks) == 0 {
+		return false
+	}
+	seen := map[[2]string]bool{}
+	for _, c := range p.Checks {
+		key := [2]string{c.Gateway, c.Name}
+		known := slices.Contains(checkCodes["served"], c.Code) || unknownServed(c.Code)
+		if c.Type != "served" || c.Task != "" || c.Expected != nil || c.Actual != nil || seen[key] ||
+			!config.ValidGatewayName(c.Gateway) || !safeName(c.Gateway) || !safeName(c.Name) ||
+			!known || c.Status != status(c.Code) {
+			return false
+		}
+		seen[key] = true
+	}
+	// Rollback changes the state but retains the original request evidence.
+	if p.Operations[0].Rollback != "" || p.State == p.servedState() {
+		return true
+	}
+	// A stopped process leaves the last request unknown. Recovery keeps
+	// those checks when it settles the pending entry as degraded.
+	return (p.State == "pending" || p.State == "degraded") && p.Checks[len(p.Checks)-1].Code == "served-unknown"
+}
+
+func (p Promotion) servedState() string {
+	switch result(p.Checks) {
+	case "match":
+		return "verified"
+	case "differs":
+		return "degraded"
+	default:
+		return "applied"
+	}
+}
+
 func (p Promotion) valid() bool {
 	if p.ID != p.identifier() || !aiprofiles.ValidID(p.Decision) || publicName(p.Decision) != p.Decision ||
 		!aiprofiles.ValidChecksum(p.Fingerprint) || !aiprofiles.ValidChecksum(p.DecisionChecksum) ||
-		!aiprofiles.ValidChecksum(p.DeploymentChecksum) || len(p.Operations) == 0 || p.Requests != "not-sent" ||
-		p.Checks == nil || len(p.Checks) != 0 || p.Note != "" || p.RolledBack != "" {
+		!aiprofiles.ValidChecksum(p.DeploymentChecksum) || len(p.Operations) == 0 || !p.validRequests() ||
+		p.Note != "" || (p.State == "rolled-back") != (p.RolledBack != "") {
 		return false
 	}
 	if _, err := time.Parse(time.RFC3339Nano, p.Started); err != nil {
 		return false
 	}
-	switch p.State {
-	case "pending":
+	// A pending rollback retains the original apply time and receipt.
+	undo := p.State == "rolled-back" || p.Operations[0].Rollback != ""
+	if p.State == "pending" && !undo {
 		if p.Finished != "" {
 			return false
 		}
-	case "applied", "degraded":
+	} else {
+		if !slices.Contains([]string{"pending", "applied", "verified", "degraded", "rolled-back"}, p.State) {
+			return false
+		}
 		if _, err := time.Parse(time.RFC3339Nano, p.Finished); err != nil {
 			return false
 		}
-	default:
+	}
+	if p.State == "rolled-back" {
+		if _, err := time.Parse(time.RFC3339Nano, p.RolledBack); err != nil {
+			return false
+		}
+	}
+	if p.Receipt != "" && !aiprofiles.ValidChecksum(p.Receipt) {
 		return false
 	}
-	if p.Receipt != "" && (p.State != "applied" || !aiprofiles.ValidChecksum(p.Receipt)) {
-		return false
-	}
+	success := p.State == "applied" || p.State == "verified"
+	// A receipt can survive interruption between comparison and verification.
+	mustBeDone := success || p.Receipt != "" || p.Requests == "sent"
 	// At most one operation can have been started without finishing.
 	waiting := false
 	for _, op := range p.Operations {
-		if !op.valid() || waiting && op.Status != "waiting" || p.State == "applied" && op.Status != "done" {
+		if !op.valid() || waiting && op.Status != "waiting" || mustBeDone && op.Status != "done" {
+			return false
+		}
+		if (op.Rollback != "") != undo || undo && success {
+			return false
+		}
+		switch op.Rollback {
+		case "":
+		case "skipped":
+			if op.Status == "done" {
+				return false
+			}
+		case "kept":
+			if op.Kind != "model-add" || op.Status != "done" {
+				return false
+			}
+		case "already-undone", "undone":
+			if op.Status == "waiting" {
+				return false
+			}
+		case "started", "outstanding":
+			if op.Status != "done" || op.Kind == "model-add" || p.State == "rolled-back" || op.Rollback == "started" && p.State != "pending" {
+				return false
+			}
+		default:
+			return false
+		}
+		if op.RollbackSeen != "" && (!undo || !slices.Contains([]string{"before", "after", "other", "not-read"}, op.RollbackSeen)) {
 			return false
 		}
 		waiting = op.Status != "done"
@@ -182,7 +265,7 @@ func (op JournalOperation) valid() bool {
 	case "client-model":
 		for _, f := range op.Files {
 			if !validBase(f.Name) || f.Backup != "" && !validBase(f.Backup) || !aiprofiles.ValidChecksum(f.PathDigest) ||
-				!aiprofiles.ValidChecksum(f.Before) || !aiprofiles.ValidChecksum(f.After) {
+				f.TargetDigest != "" && !aiprofiles.ValidChecksum(f.TargetDigest) || !aiprofiles.ValidChecksum(f.Before) || !aiprofiles.ValidChecksum(f.After) {
 				return false
 			}
 		}
@@ -222,6 +305,11 @@ func (s Store) readJournal() (journal, error) {
 // save runs under the host change lock. Never replace a damaged or
 // externally changed journal, even midway through a promotion.
 func (doc *journal) save(s Store) error {
+	for _, p := range doc.Promotions {
+		if !p.valid() {
+			return errJournal
+		}
+	}
 	current, err := s.readJournal()
 	if err != nil || current.Checksum != doc.Checksum {
 		return errJournal

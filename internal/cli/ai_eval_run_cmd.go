@@ -29,15 +29,22 @@ func addAIEvalTrialCmds(group *cobra.Command) {
 
 	run := &cobra.Command{
 		Use:   "run <plan-file>",
-		Short: "Run a reviewed plan; without --send it only checks the plan",
+		Short: "Preview a plan, run controls, send requests or close a run",
+		Long: "Without an action flag, run checks the plan and shows what it would do.\n\n" +
+			"  --send      runs repository controls, sends requests and stores the run\n" +
+			"  --controls  runs repository commands in disposable local containers\n" +
+			"  --close     closes an interrupted run and forcibly removes any\n" +
+			"              repository containers for this plan",
 		Example: "dot ai eval run trial.plan.json\n" +
+			"dot ai eval run trial.plan.json --controls\n" +
 			"dot ai eval run trial.plan.json --send\n" +
 			"dot ai eval run trial.plan.json --close",
 		Args: cobra.ExactArgs(1), RunE: runAIEvalRun,
 	}
-	run.Flags().Bool("send", false, "send the plan's requests to the endpoint")
-	run.Flags().Bool("keep-private", false, "store prompts and service outputs privately, excluding load and warm-up replies")
-	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending")
+	run.Flags().Bool("send", false, "run repository controls before sending the plan's requests")
+	run.Flags().Bool("controls", false, "run the controls of the repository cases in disposable local docker containers, sending and storing nothing")
+	run.Flags().Bool("keep-private", false, "store prompts, replies and patches privately, excluding load and warm-up replies")
+	run.Flags().Bool("close", false, "close an interrupted run from its journal without sending; for repository cases, remove its containers")
 	run.Flags().Bool("json", false, "emit a JSON report")
 
 	status := &cobra.Command{
@@ -88,7 +95,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	plan, err := aieval.NewPlan(resolved, harnessVersion(cmd))
+	plan, err := aieval.NewPlanContext(cmd.Context(), resolved, harnessVersion(cmd))
 	if err != nil {
 		return err
 	}
@@ -113,7 +120,7 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	return nil
+	return aieval.PrintRepositories(w, plan, evalCell)
 }
 
 func setText(set bool) string {
@@ -123,17 +130,18 @@ func setText(set bool) string {
 	return "not set"
 }
 
-// runAIEvalRun handles run, run --send, and run --close. Without --send
-// it checks the plan and prints what it would send; only --send makes
-// requests. --close finalizes an interrupted run from its journal.
+// runAIEvalRun handles run and its --send, --controls and --close. Without a
+// flag it checks the plan and prints what it would send. Only --send makes
+// requests, and both --send and --controls can start containers.
 func runAIEvalRun(cmd *cobra.Command, args []string) error {
 	send, _ := cmd.Flags().GetBool("send")
+	controls, _ := cmd.Flags().GetBool("controls")
 	closeRun, _ := cmd.Flags().GetBool("close")
-	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && (send || closeRun) {
-		return errors.New("--dry-run does not apply to ai eval run --send or --close. Omit --dry-run")
+	if dry, _ := cmd.Flags().GetBool("dry-run"); dry && (send || controls || closeRun) {
+		return errors.New("--dry-run does not apply to ai eval run --send, --controls or --close. Omit --dry-run")
 	}
-	if send && closeRun {
-		return errors.New("--send and --close are mutually exclusive. Use one")
+	if send && closeRun || send && controls || controls && closeRun {
+		return errors.New("--send, --controls and --close are mutually exclusive. Use one")
 	}
 	home := homeFromCmd(cmd)
 	if !filepath.IsAbs(home) {
@@ -152,11 +160,21 @@ func runAIEvalRun(cmd *cobra.Command, args []string) error {
 				"schema": "dot.ai.eval.run/v1", "id": plan.Trial.ID, "closed": true,
 			})
 		}
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "closed run %s from its journal\n", plan.Trial.ID)
+		text := "closed run %s from its journal\n"
+		if len(plan.Images) > 0 {
+			text = "removed containers for run %s and closed any pending journal\n"
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), text, plan.Trial.ID)
 		return err
+	}
+	if controls {
+		return aieval.RunControls(cmd.Context(), home, plan, runOptions(cmd))
 	}
 	if !send {
 		if err := aieval.CheckPlanEligible(home, plan, runOptions(cmd)); err != nil {
+			return err
+		}
+		if plan.Repositories, err = aieval.VerifyRepositories(cmd.Context(), plan); err != nil {
 			return err
 		}
 		return aieval.Preview(plan, runOptions(cmd))

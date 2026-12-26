@@ -42,6 +42,10 @@ streamed requests bounded by `concurrency`, stored as one row that passes
 only when every request completes. The plan counts the load case's requests
 (and a warm-up per case for a warm trial).
 
+`trial-repository.json` has a repository case. Replace its repository,
+commits and image before you plan it, and see
+[Repository cases](../../guides/agents.md#repository-cases).
+
 Plan a trial first; planning sends nothing.
 
 ```bash
@@ -57,3 +61,8 @@ After Ctrl-C the run is normally stored too, and its unfinished cases count
 as missing; read it with `dot ai eval show <run-id>`. Only a run that `status`
 still lists has a journal left; finish that one with
 `dot ai eval run <plan> --close`, which sends nothing.
+
+For a repository trial, review the files shown by `plan` and run
+`dot ai eval run trial.plan.json --controls` to check the fixture offline.
+With `--send`, the controls run again before the model receives the context.
+A passing result means the command succeeded in its container.

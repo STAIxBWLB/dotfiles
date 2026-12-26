@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
 )
@@ -45,8 +44,24 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 		return refuse(errJournal.Error())
 	}
 	plan, err := s.PlanPromotion(ctx, opts)
-	if err != nil || plan.Result != "ready" || fingerprint == "" || plan.Fingerprint != fingerprint {
-		return refuse("The plan changed or is not ready")
+	switch {
+	case err != nil:
+		return refuse("Cannot plan the change. " + plan.Reason)
+	case plan.Result == "blocked":
+		return refuse("The plan is blocked. Review the listed blockers")
+	case plan.Result == "nothing-to-do":
+		return refuse("Nothing to do. The deployment already matches the decision")
+	case plan.Result == "serving-change":
+		return refuse("Complete the serving change and update the deployment declarations")
+	case plan.Result != "ready" || fingerprint == "" || plan.Fingerprint != fingerprint:
+		return refuse("The fingerprint does not match the fresh plan")
+	}
+	var questions []question
+	if opts.Send {
+		questions, err = plan.dep.questions(s)
+		if err != nil {
+			return refuse(err.Error())
+		}
 	}
 	p := pending(plan, s.timestamp())
 	if !p.valid() || slices.ContainsFunc(doc.Promotions, func(old Promotion) bool { return p.ID == old.ID }) {
@@ -57,7 +72,7 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 		return refuse(errJournal.Error())
 	}
 	out.Promotion = &doc.Promotions[len(doc.Promotions)-1]
-	reason, err := doc.run(ctx, s, opts, plan)
+	reason, err := doc.run(ctx, s, opts, plan, questions)
 	out.Outcome = out.Promotion.State
 	if err != nil {
 		out.Outcome = "degraded"
@@ -68,13 +83,13 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 		reason += ". Run promote with --dry-run again to complete the change, or use rollback"
 	}
 	out.Reason = reason
-	if out.Outcome != "applied" {
-		return out, errors.New(reason)
+	if out.Outcome == "verified" || out.Outcome == "applied" && !opts.Send {
+		return out, nil
 	}
-	return out, nil
+	return out, errors.New(reason)
 }
 
-func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan PromotionPlan) (string, error) {
+func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan PromotionPlan, questions []question) (string, error) {
 	p := &doc.Promotions[len(doc.Promotions)-1]
 	reason := "The final comparison did not match or could not be completed"
 	for i, op := range plan.Operations {
@@ -101,21 +116,73 @@ func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan Pro
 		}
 	}
 	if p.State == "pending" {
-		p.State = "degraded"
 		comparison, err := s.adopt(ctx, opts.Decision, opts.Deployment, Options{DryRun: true}, true)
 		r := comparison.Receipt
 		if err == nil && r.Result == "match" && r.DecisionChecksum == p.DecisionChecksum && r.DeploymentChecksum == p.DeploymentChecksum {
-			p.State = "applied"
 			reason = "Configuration matched. A running agent session keeps its model until restarted"
 			if s.record(*r) != nil {
 				reason += ". Could not store the receipt. Check the adoption store and run adopt again"
 			} else {
 				p.Receipt = r.ID
 			}
+			if opts.Send {
+				// Persist the configuration receipt before any paid request.
+				// A stopped process leaves a pending entry for recovery.
+				if err := doc.save(s); err != nil {
+					return "", err
+				}
+				message, err := doc.verify(ctx, s, questions, opts.Announce)
+				if err != nil {
+					return "", err
+				}
+				reason += ". " + message
+			} else {
+				p.State = "applied"
+			}
+		} else {
+			p.State = "degraded"
 		}
 	}
 	p.Finished = s.timestamp()
 	return reason, doc.save(s)
+}
+
+func (doc *journal) verify(ctx context.Context, s Store, questions []question, announce func([]string)) (string, error) {
+	p := &doc.Promotions[len(doc.Promotions)-1]
+	announceQuestions(questions, announce)
+	interrupted := false
+	for i, q := range questions {
+		// Save the preceding reply and the next in-flight check atomically.
+		// The final reply is saved with the outcome in run. A matching
+		// prefix alone can never look like a completed verification.
+		p.Requests = "sent"
+		p.Checks = append(p.Checks, q.check("served-unknown"))
+		if err := doc.save(s); err != nil {
+			p.Checks = p.Checks[:i]
+			if i == 0 {
+				p.Requests = "not-sent"
+			}
+			return "", err
+		}
+		check, stopped := q.ask(ctx)
+		if stopped {
+			interrupted = true
+			break
+		}
+		p.Checks[i] = check
+	}
+	p.State = p.servedState()
+	switch p.State {
+	case "verified":
+		return "All served models matched", nil
+	case "degraded":
+		return "A served model differed from the expected model", nil
+	default:
+		if interrupted {
+			return "Request verification was interrupted. Review the checks before retrying with dot ai eval adopt --send", nil
+		}
+		return "Could not verify every served model. Check the request results and retry with dot ai eval adopt --send", nil
+	}
 }
 
 // Return only fixed guidance. Writer errors can contain paths, gateway
@@ -197,20 +264,12 @@ func gatewayFailure(err error) string {
 func (j JournalOperation) configState(dir string) string {
 	var state string
 	for _, f := range j.Files {
-		path := filepath.Join(dir, f.Name)
-		if digest(path) != f.PathDigest {
+		file, seen := f.inspect(dir)
+		if file.current == nil {
 			return "not-read"
 		}
-		data, ok := (aimodels.EditedFile{File: path}).ReadBack()
-		if !ok {
-			return "not-read"
-		}
-		seen := "other"
-		switch aieval.FileDigest(data) {
-		case f.Before:
-			seen = "before"
-		case f.After:
-			seen = "after"
+		if seen == "drift" {
+			return "other"
 		}
 		if state != "" && state != seen {
 			state = "other"
@@ -259,6 +318,12 @@ func (j *JournalOperation) read(ctx context.Context, s Store, opts PlanOptions) 
 		if current == j.Before {
 			return "before"
 		}
+		if j.After != "" {
+			if current == j.After {
+				return "after"
+			}
+			return "other"
+		}
 		if j.Steps.Matches(raw, j.Targets) {
 			j.After = current
 			return "after"
@@ -291,11 +356,16 @@ func (doc *journal) settle(ctx context.Context, s Store, opts PlanOptions) error
 		}
 		for k := range p.Operations {
 			j := &p.Operations[k]
-			if j.Status == "started" {
+			if j.Rollback == "started" {
+				j.observeUndo(ctx, s)
+			} else if j.Rollback == "" && j.Status == "started" {
 				j.observe(ctx, s, opts)
 			}
 		}
-		p.State, p.Finished = "degraded", s.timestamp()
+		p.State = "degraded"
+		if p.Finished == "" {
+			p.Finished = s.timestamp()
+		}
 		if err := doc.save(s); err != nil {
 			return err
 		}

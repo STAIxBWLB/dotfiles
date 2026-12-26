@@ -1,0 +1,66 @@
+{
+  "schema": "dot.ai.deployment/v1",
+  "scope": "example",
+  "bindings": [
+    {
+      "task": "coding",
+      "gateway": "lab",
+      "clients": [
+        "pi"
+      ]
+    }
+  ],
+  "serving": {
+    "transition": "side-by-side",
+    "hosts": [
+      {
+        "host": "gpu-host",
+        "devices": [
+          {
+            "device": "gpu0",
+            "memory_bytes": 85899345920,
+            "allowed": true
+          }
+        ]
+      }
+    ],
+    "services": [
+      {
+        "service": "model-a",
+        "host": "gpu-host",
+        "routes": [
+          {
+            "gateway": "lab",
+            "model": "example/model-a-gpu0"
+          }
+        ],
+        "before": {
+          "state": "running",
+          "revision": "example-rev-1",
+          "context_tokens": 32768,
+          "port": 8000,
+          "memory": [
+            {
+              "device": "gpu0",
+              "bytes": 42949672960
+            }
+          ],
+          "quantization": "q4_k_m"
+        },
+        "after": {
+          "state": "running",
+          "revision": "example-rev-1",
+          "context_tokens": 32768,
+          "port": 8000,
+          "memory": [
+            {
+              "device": "gpu0",
+              "bytes": 42949672960
+            }
+          ],
+          "quantization": "q4_k_m"
+        }
+      }
+    ]
+  }
+}

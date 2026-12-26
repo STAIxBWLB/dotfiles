@@ -19,14 +19,15 @@ const journalDir = "journal"
 // outside the accepted and quarantined sets, owner-only, and is
 // written before the first request and after each case.
 type journalState struct {
-	PlanID      string      `json:"plan_id"`
-	Checksum    string      `json:"checksum"`
-	Harness     string      `json:"harness_version"`
-	StartedAt   time.Time   `json:"started_at"`
-	Cases       []Case      `json:"cases"`
-	FinishedIDs []string    `json:"finished_ids"`
-	KeepPrivate bool        `json:"keep_private"`
-	Served      servedModel `json:"served"`
+	RequestsStarted bool        `json:"requests_started,omitempty"`
+	PlanID          string      `json:"plan_id"`
+	Checksum        string      `json:"checksum"`
+	Harness         string      `json:"harness_version"`
+	StartedAt       time.Time   `json:"started_at"`
+	Cases           []Case      `json:"cases"`
+	FinishedIDs     []string    `json:"finished_ids"`
+	KeepPrivate     bool        `json:"keep_private"`
+	Served          servedModel `json:"served"`
 	// Total is the number of cases. The plan itself stays out, because it holds
 	// the prompts, and --close gets it from the operator.
 	Total int `json:"total"`
@@ -184,16 +185,51 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 	if err := s.reserve(state); err != nil {
 		return false, err
 	}
+	repositoryPlan := hasRepositoryCases(plan.Trial)
+	if repositoryPlan {
+		ex.controls, err = ex.controlPlan(ctx, plan)
+		if ctx.Err() != nil {
+			err = errors.Join(withoutContext(err), fmt.Errorf("repository controls stopped (%w). Check total_timeout_seconds and retry the plan", ctx.Err()))
+		}
+		if err = errors.Join(err, failedControl(ex.controls)); err != nil {
+			return false, errors.Join(err, s.discardJournal(id))
+		}
+	}
 	ex.saveServed = func(served servedModel) error {
 		state.Served = served
 		return s.writeJournal(state)
 	}
 	cases := make([]Case, 0, len(plan.Trial.Cases))
+	var prepareErr error
 	stop := false
 	for _, tc := range plan.Trial.Cases {
 		if stop || ctx.Err() != nil {
 			cases = append(cases, missingCase(tc))
 			continue
+		}
+		if tc.Kind == "repository" {
+			tc.Prompt, err = ex.repos[imageIndex(plan, tc.ID)].prompt(ctx, tc)
+			if err != nil {
+				err = fmt.Errorf("case %s: cannot read the context files. Check the repository and plan again", tc.ID)
+				if !state.RequestsStarted {
+					return false, errors.Join(err, s.discardJournal(id))
+				}
+				prepareErr = err
+				stop = true
+				cases = append(cases, missingCase(tc))
+				continue
+			}
+		}
+		// This write separates a repeatable control run from a run that
+		// might already have sent a request (including a warm-up).
+		if repositoryPlan && !state.RequestsStarted {
+			if ctx.Err() != nil {
+				return false, errors.Join(ctx.Err(), s.discardJournal(id))
+			}
+			state.RequestsStarted = true
+			if err := s.writeJournal(state); err != nil {
+				return false, errors.Join(err, s.discardJournal(id))
+			}
 		}
 		result, end := ex.executeCase(ctx, tc)
 		ex.interrupted = ex.interrupted || end.interrupted
@@ -211,10 +247,13 @@ func (s Store) runTrial(ctx context.Context, plan Plan, ex *executor) (stored bo
 			return false, notStored(id, err)
 		}
 	}
+	if repositoryPlan && !state.RequestsStarted {
+		return false, errors.Join(ctx.Err(), s.discardJournal(id))
+	}
 	if err := s.storeRun(plan, buildRun(plan, state, cases)); err != nil {
 		return false, err
 	}
-	return true, s.removeJournal(id)
+	return true, errors.Join(prepareErr, ex.cleanupErr, s.removeJournal(id))
 }
 
 func missingCase(tc TrialCase) Case {
@@ -222,6 +261,11 @@ func missingCase(tc TrialCase) Case {
 }
 
 func buildRun(plan Plan, state journalState, cases []Case) Run {
+	for i, tc := range plan.Trial.Cases {
+		if tc.Kind == "repository" {
+			cases[i].Source = repositorySource(plan, tc)
+		}
+	}
 	trial := plan.Trial
 	resolved := ResolvedTrial{Trial: trial, Route: plan.Route, Target: plan.Gateway, URL: plan.URL}
 	run := Run{
@@ -315,7 +359,13 @@ func (s Store) storeRun(plan Plan, run Run) error {
 	}
 	// Import by value through a temp file so classification, checksum
 	// and quarantine rules stay single-sourced.
-	path, err := stageFile(data)
+	dir := ""
+	if hasRepositoryCases(plan.Trial) {
+		// A private run may contain generated source. Keep even the import
+		// staging file inside the owner-only evaluation store.
+		dir = s.dir
+	}
+	path, err := stageFile(dir, data)
 	if err != nil {
 		return notStored(run.ID, withCause("cannot write the finished run to a temporary file", err))
 	}
@@ -352,8 +402,8 @@ func (s Store) holds(data []byte) bool {
 	return err == nil && outcome == alreadyImported
 }
 
-func stageFile(data []byte) (path string, err error) {
-	file, err := os.CreateTemp("", "dot-ai-eval-run-*.json")
+func stageFile(dir string, data []byte) (path string, err error) {
+	file, err := os.CreateTemp(dir, "dot-ai-eval-run-*.json")
 	if err != nil {
 		return "", err
 	}
@@ -484,6 +534,14 @@ func (s Store) CloseRun(plan Plan) error {
 	if err := s.checkHome(); err != nil {
 		return err
 	}
+	if hasRepositoryCases(plan.Trial) {
+		release, err := s.lockRun(id, "Wait for it to finish before closing")
+		if err != nil {
+			return err
+		}
+		defer release()
+		return errors.Join(closeRepositories(plan), s.closeJournal(plan, nil))
+	}
 	none := fmt.Errorf("no journal for run %s. Nothing to close", id)
 	if _, err := os.Lstat(s.journalPath(id)); os.IsNotExist(err) {
 		return none
@@ -502,6 +560,18 @@ func (s Store) CloseRun(plan Plan) error {
 		return errors.New("cannot lock the evaluation run. Check the evaluation store permissions and retry")
 	}
 	defer release()
+	return s.closeJournal(plan, none)
+}
+
+func (s Store) discardJournal(id string) error {
+	if err := os.Remove(s.journalPath(id)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("cannot discard the unstarted journal for %s. Check permissions and run dot ai eval run PLAN-FILE --close", id)
+	}
+	return nil
+}
+
+func (s Store) closeJournal(plan Plan, none error) error {
+	id := plan.Trial.ID
 	data, err := s.readJournal(id)
 	if os.IsNotExist(err) {
 		return none
@@ -515,6 +585,9 @@ func (s Store) CloseRun(plan Plan) error {
 	}
 	if state.Checksum != plan.Checksum {
 		return fmt.Errorf("the journal of run %s belongs to another plan file. Close it with the plan file that started it, which has checksum %s. A new plan cannot close it", id, state.Checksum)
+	}
+	if hasRepositoryCases(plan.Trial) && !state.RequestsStarted {
+		return s.discardJournal(id)
 	}
 	// The run came from the file that started it, also when this one is a
 	// renamed or reformatted copy.

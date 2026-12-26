@@ -25,6 +25,8 @@ type deployment struct {
 	// Used only with --send.
 	Requests []requestEntry `json:"requests,omitempty"`
 	Served   []servedEntry  `json:"served,omitempty"`
+	// Optional declared serving facts. dot never verifies them.
+	Serving *Serving `json:"serving,omitempty"`
 }
 
 type binding struct {
@@ -70,10 +72,13 @@ func (b binding) model() string {
 }
 
 func safeName(s string) bool {
-	return s != "" && aiprofiles.CheckText("name", s) == nil && !strings.ContainsAny(s, "\\\r\n\t") && !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !strings.Contains(s, "../") && !strings.HasPrefix(s, "oma_")
+	return s != "" && aiprofiles.CheckText("name", s) == nil && !strings.ContainsAny(s, "\\\r\n\t") && !strings.Contains(s, "://") && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "~/") && !strings.Contains(s, "../") && !strings.Contains(s, "oma_") && !strings.Contains(s, "//")
 }
 
 func (d deployment) prepare(dec aidecisions.Decision, gateways config.GatewaysConfig, observe bool) ([]string, error) {
+	if err := d.Serving.validateServing(); err != nil {
+		return nil, err
+	}
 	if !safeName(dec.ID) || !safeName(d.Scope) || d.Scope != dec.Scope {
 		return nil, errors.New("deployment scope mismatch. Use the decision scope")
 	}

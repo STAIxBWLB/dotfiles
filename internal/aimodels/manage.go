@@ -900,6 +900,13 @@ func configWriteTarget(path string) (string, error) {
 	return target, nil
 }
 
+// WriteConfigRestore writes new only while the file still holds old,
+// backing up old beside the file first. Rollback uses it to write back
+// a backup whose bytes were found by digest.
+func WriteConfigRestore(ctx context.Context, path, target string, old, new []byte) (string, error) {
+	return writeConfigPatch(ctx, path, target, old, new)
+}
+
 func writeConfigPatch(ctx context.Context, path, target string, old, new []byte) (string, error) {
 	release, err := lockModelDirectory(ctx, target, "agent config")
 	if err != nil {

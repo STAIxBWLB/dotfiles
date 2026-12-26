@@ -17,37 +17,50 @@ import (
 func newAIPromoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "promote",
-		Short: "Show what would have to change to match a decision",
-		Long: `Show the operations that would make the configured gateways and
-clients match a decision, in the order they would be applied. The plan
-is read-only: gateways are read with GET only and no config file is
-written. --dry-run is required. A plan adds at most one model per node,
-so use dot ai gateway model add first if a node needs more and rerun
-the dry run. An equal fingerprint means an equal plan on equal state
-and grants nothing.`,
+		Short: "Preview or apply a confirmed gateway and client plan",
+		Long: `Use --dry-run to preview the ordered changes without writing.
+Use --confirm FINGERPRINT to recheck and apply a ready plan under
+the gateway change lock. Each change is recorded for rollback.
+A plan adds at most one model per node. If a node needs more,
+use dot ai gateway model add first and repeat the dry run.
+A matching configuration does not verify a running model.
+
+With --confirm --send, dot checks the deployment's requests and served
+entries before applying changes. Once the configuration matches, it sends
+one request per distinct bound combo and expected route on each gateway.
+Requests can cost money. Each fallback gets a request too.`,
 		Example: "dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-run",
 		Args:    cobra.NoArgs, RunE: runAIPromote,
 	}
 	cmd.Flags().String("decision", "", "decision ID (required)")
 	cmd.Flags().String("deployment", "", "deployment JSON file (required)")
-	cmd.Flags().Bool("dry-run", false, "plan without applying anything (required)")
-	cmd.Flags().Bool("json", false, "emit a dot.ai.gateway.promote/v1 report")
+	cmd.Flags().Bool("dry-run", false, "plan without applying anything")
+	cmd.Flags().String("confirm", "", "apply the ready plan with this fingerprint")
+	cmd.Flags().Bool("send", false, "verify served models after --confirm (requests can cost money)")
+	cmd.Flags().Bool("json", false, "emit dot.ai.gateway.promote/v1 for preview or dot.ai.gateway.promotion/v1 for apply")
 	_ = cmd.MarkFlagRequired("decision")
 	_ = cmd.MarkFlagRequired("deployment")
-	_ = cmd.MarkFlagRequired("dry-run")
 	return cmd
 }
 
 func runAIPromote(cmd *cobra.Command, _ []string) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
-	if !dry {
-		return &ExitCodeError{Code: 1, Err: fmt.Errorf("--dry-run must be true. Run promote with --dry-run")}
+	confirm, _ := cmd.Flags().GetString("confirm")
+	send, _ := cmd.Flags().GetBool("send")
+	if send && (dry || confirm == "") {
+		return &ExitCodeError{Code: 1, Err: errors.New("--send requires --confirm. Use --dry-run alone to preview the plan")}
+	}
+	if dry == (confirm != "") || cmd.Flags().Changed("dry-run") && cmd.Flags().Changed("confirm") {
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("exactly one of --dry-run and --confirm is required. Run promote with --dry-run to see the plan, then with --confirm and its fingerprint")}
 	}
 	decision, _ := cmd.Flags().GetString("decision")
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
 	if err != nil {
 		err = errors.New("cannot read gateway settings. Check --config and file permissions")
+		if confirm != "" {
+			return writePromotionReport(cmd, aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", Outcome: "refused", Reason: err.Error()}, err)
+		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			plan := aideploy.NewPromotionPlan(decision)
 			plan.Result, plan.Reason = "refused", err.Error()
@@ -61,12 +74,25 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	store := aideploy.Store{Home: opts.Home, Getenv: getenv, Gateways: settings,
 		Manager: aigateway.New(opts.Home, runtime.GOOS, opts.ExplicitHome)}
 	deployment, _ := cmd.Flags().GetString("deployment")
-	plan, err := store.PlanPromotion(cmd.Context(), aideploy.PlanOptions{
-		Decision: decision, Deployment: deployment, Models: opts, Getenv: getenv,
-	})
+	planOpts := aideploy.PlanOptions{Decision: decision, Deployment: deployment, Models: opts, Getenv: getenv}
+	if confirm != "" {
+		planOpts.Send = send
+		planOpts.Announce = func(names []string) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Sending %d model requests:\n", len(names))
+			for _, name := range names {
+				fmt.Fprintln(cmd.ErrOrStderr(), " ", evalCell(name))
+			}
+		}
+		report, err := store.ApplyPromotion(cmd.Context(), planOpts, confirm)
+		return writePromotionReport(cmd, report, err)
+	}
+	plan, err := store.PlanPromotion(cmd.Context(), planOpts)
 	var text strings.Builder
 	text.WriteString("Dry run. Nothing was written.\n")
 	fmt.Fprintf(&text, "%s %s\n", plan.Result, evalCell(plan.Decision))
+	for _, id := range plan.Pending {
+		fmt.Fprintf(&text, "Promotion %s running or interrupted\n", id)
+	}
 	if plan.Fingerprint != "" {
 		fmt.Fprintf(&text, "Fingerprint %s\n", plan.Fingerprint)
 		fmt.Fprintln(&text, plan.FingerprintNote)
@@ -94,11 +120,36 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		text.WriteByte('\n')
 	}
 	for _, b := range plan.Blockers {
-		fmt.Fprintf(&text, "Blocked %s %s %s %s\n", evalCell(b.Code), evalCell(b.Gateway), evalCell(b.Object), evalCell(b.Message))
+		if b.Gateway == "" && b.Object == "" {
+			fmt.Fprintf(&text, "Blocked %s %s\n", evalCell(b.Code), evalCell(b.Message))
+		} else {
+			fmt.Fprintf(&text, "Blocked %s %s %s %s\n", evalCell(b.Code), evalCell(b.Gateway), evalCell(b.Object), evalCell(b.Message))
+		}
 	}
 	fmt.Fprintf(&text, "Serving %s\n", evalCell(plan.Serving))
 	if plan.Serving == "not-declared" {
-		fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+		if len(plan.ServingChecksNotDone) > 0 {
+			fmt.Fprintf(&text, "Serving checks not done (%s). No serving field in the deployment file.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+		}
+	} else if plan.Serving == "unread" {
+		if len(plan.ServingChecksNotDone) > 0 {
+			fmt.Fprintf(&text, "Serving checks not done (%s). The deployment file was not read.\n", strings.Join(plan.ServingChecksNotDone, ", "))
+		}
+	} else if plan.ServingReport != nil {
+		fmt.Fprintf(&text, "Serving transition %s (declared, not verified)\n", evalCell(plan.ServingReport.Transition))
+		for _, check := range plan.ServingReport.Checks {
+			fmt.Fprintf(&text, "Serving check %s %s", evalCell(check.Name), evalCell(check.Status))
+			if len(check.Services) > 0 {
+				fmt.Fprintf(&text, " [%s]", modelCell(strings.Join(check.Services, ", ")))
+			}
+			if check.Reason != "" {
+				fmt.Fprintf(&text, " %s", evalCell(check.Reason))
+			}
+			text.WriteByte('\n')
+		}
+		for _, change := range plan.ServingReport.Changes {
+			fmt.Fprintf(&text, "Serving change %s [%s] (declared, not verified)\n", evalCell(change.Service), modelCell(strings.Join(change.Fields, ", ")))
+		}
 	}
 	for _, task := range plan.Unbound {
 		fmt.Fprintf(&text, "Unbound %s\n", evalCell(task))
@@ -124,7 +175,142 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	switch plan.Result {
 	case "ready", "nothing-to-do":
 		return nil
+	case "serving-change":
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is serving-change. Carry out the listed serving changes, then set before and after equal in the deployment file and rerun the dry run")}
 	default:
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is %s. Review the blockers above", plan.Result)}
+	}
+}
+
+func newAIPromotionsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "promotions [<id>]",
+		Short:   "List confirmed promotions from the journal",
+		Long:    "List the journal of confirmed promotions, newest first.\nIt works offline and writes nothing.",
+		Example: "dot ai gateway promotions --json",
+		Args:    cobra.MaximumNArgs(1),
+		RunE:    runAIPromotions,
+	}
+	cmd.Flags().Bool("json", false, "emit a dot.ai.gateway.promotions/v1 report")
+	return cmd
+}
+
+func runAIPromotions(cmd *cobra.Command, args []string) error {
+	store := aideploy.Store{Home: homeFromCmd(cmd)}
+	id := ""
+	if len(args) > 0 {
+		id = args[0]
+	}
+	rows, err := store.Promotions(id)
+	if err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		doc := struct {
+			Schema     string               `json:"schema"`
+			Promotions []aideploy.Promotion `json:"promotions"`
+		}{Schema: "dot.ai.gateway.promotions/v1", Promotions: rows}
+		if json.NewEncoder(cmd.OutOrStdout()).Encode(doc) != nil {
+			return errors.New("cannot write promotion report. Check the output destination")
+		}
+		return nil
+	}
+	var text strings.Builder
+	for _, p := range rows {
+		fmt.Fprintf(&text, "%s %s %s %s", p.ID, p.State, evalCell(p.Decision), p.Started)
+		writePromotionOperations(&text, p)
+	}
+	if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
+		return errors.New("cannot write promotion report. Check the output destination")
+	}
+	return nil
+}
+
+func newAIRollbackCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "rollback <id>",
+		Short: "Undo the operations of one promotion",
+		Long: `Use --dry-run to check all objects without writing. Use --confirm
+to repeat the checks and restore client backups and combo snapshots
+in reverse order. Added models stay listed. Undo newer changes first.
+An interrupted rollback can be checked and run again.`,
+		Example: "dot ai gateway rollback <id> --dry-run",
+		Args:    cobra.ExactArgs(1),
+		RunE:    runAIRollback,
+	}
+	cmd.Flags().Bool("dry-run", false, "print the checks without writing")
+	cmd.Flags().Bool("confirm", false, "write the undo steps")
+	cmd.Flags().Bool("json", false, "emit a dot.ai.gateway.promotion/v1 report")
+	return cmd
+}
+
+func runAIRollback(cmd *cobra.Command, args []string) error {
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	confirm, _ := cmd.Flags().GetBool("confirm")
+	if dry == confirm || cmd.Flags().Changed("dry-run") && cmd.Flags().Changed("confirm") {
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("exactly one of --dry-run and --confirm is required. Run rollback with --dry-run to see the checks, then with --confirm")}
+	}
+	opts, getenv := aiModelOptions(cmd)
+	settings, err := gatewaySettingsForCmd(cmd)
+	if err != nil {
+		return writePromotionReport(cmd, aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", DryRun: dry, Outcome: "refused", Reason: err.Error()}, err)
+	}
+	store := aideploy.Store{Home: opts.Home, Getenv: getenv, Gateways: settings,
+		Manager: aigateway.New(opts.Home, runtime.GOOS, opts.ExplicitHome)}
+	report, err := store.RollbackPromotion(cmd.Context(), args[0], dry)
+	return writePromotionReport(cmd, report, err)
+}
+
+func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, err error) error {
+	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+		if json.NewEncoder(cmd.OutOrStdout()).Encode(report) != nil {
+			return errors.New("cannot write promotion report. Check the output destination")
+		}
+	} else {
+		var text strings.Builder
+		if report.Promotion != nil {
+			fmt.Fprintf(&text, "%s %s", report.Outcome, report.Promotion.ID)
+			writePromotionOperations(&text, *report.Promotion)
+		}
+		if report.Reason != "" {
+			fmt.Fprintf(&text, "%s\n", evalCell(report.Reason))
+		}
+		if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
+			return errors.New("cannot write promotion report. Check the output destination")
+		}
+	}
+	if err != nil {
+		return &ExitCodeError{Code: 1, Err: err}
+	}
+	return nil
+}
+
+func writePromotionOperations(text *strings.Builder, p aideploy.Promotion) {
+	if p.Note != "" {
+		fmt.Fprintf(text, " %s", evalCell(p.Note))
+	}
+	text.WriteByte('\n')
+	for _, op := range p.Operations {
+		fmt.Fprintf(text, "  %s %s %s %s", op.Kind, evalCell(op.Gateway), evalCell(op.Object), op.Status)
+		if op.Seen != "" {
+			fmt.Fprintf(text, " seen %s", op.Seen)
+		}
+		if op.Rollback != "" {
+			fmt.Fprintf(text, " rollback %s", evalCell(op.Rollback))
+		}
+		if op.RollbackSeen != "" {
+			fmt.Fprintf(text, " seen %s", op.RollbackSeen)
+		}
+		if op.Note != "" {
+			fmt.Fprintf(text, " %s", evalCell(op.Note))
+		}
+		text.WriteByte('\n')
+	}
+	for _, c := range p.Checks {
+		fmt.Fprintf(text, "  served %s %s %s", evalCell(c.Gateway), evalCell(c.Name), c.Status)
+		if c.Code != "" {
+			fmt.Fprintf(text, " %s", c.Code)
+		}
+		text.WriteByte('\n')
 	}
 }

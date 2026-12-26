@@ -260,12 +260,20 @@ Dot-owned state trees:
 - `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records,
   run journals, and quarantine data outside the backup and sync sets, with
   owner-only files and directories. `dot ai eval import` and `dot ai eval
-  run --send` (and its `--close` recovery) write the store. Dry runs,
+  run --send` (and its `--close` recovery) write the store. For a plan with
+  repository cases, `run --controls` creates only the run lock in the store.
+  Both `--controls` and `--send` use disposable local Docker containers.
+  Recovery removes only containers labeled for the plan. It discards a
+  repository trial journal without a start note and stores a started run.
+  Generated changes enter the sandbox over standard input. Only an explicit
+  `--keep-private` stores the model reply and patch with the run.
+  dot reads the Git objects of the named repository, and writes neither to it
+  nor its files to the host. Dry runs,
   plan, status, show, compare and export leave it untouched. Export writes
   only its explicit `--output` file when supplied and omits private case
   content by default. Trial plans are written only to the explicit
   `--output` file (mode 0600, never inside the store); `plan` sends nothing
-  and `run` without `--send` previews only. Warm-up requests and load
+  and `run` without an action flag previews only. Warm-up requests and load
   requests go to the same `<base>/chat/completions` endpoint and are
   bounded by the plan's request count and token budget.
 - `dot ai eval select` locks and atomically replaces
@@ -282,12 +290,22 @@ Dot-owned state trees:
   with the key from the variable that the deployment file names. No key,
   variable name or reply text is stored.
   `--dry-run` writes nothing. `adoptions` reads only local receipts.
-- The internal promotion runner holds the gateway change lock and atomically
+- The promotion runner holds the gateway change lock and atomically
   replaces `~/.local/share/dotfiles/ai/promotions.json` (0600), outside backup
   and sync. It uses the existing model and combo writers with snapshots and
   the agent config writer with adjacent backups. It records an adoption
-  receipt only after a matching comparison. It sends no inference requests
-  and changes no service. The CLI exposes only the read-only promotion plan.
+  receipt only after a matching configuration comparison. `promote --confirm`
+  applies only a matching ready plan and changes no service. Only `--send`
+  adds inference requests, one per distinct bound combo and expected route
+  per gateway, including fallbacks. It checks request settings before applying
+  the plan and sends only after the comparison matches. The journal records
+  the checks without keys, variable names, URLs or reply text.
+  `rollback --confirm` restores only the recorded combo steps and
+  client files after checking all digests, gateway snapshots and adjacent
+  config backups. The writers back up the displaced state. Added models
+  stay listed. Either confirmation may settle interrupted journal entries
+  under the lock before refusing a change. `promotions` reads the journal
+  offline. Listing and both dry runs create no files or locks.
 - `~/.local/share/dotfiles/ai/model-profiles.json` stores imported model
   profiles outside the backup and sync sets, as one owner-only file. Only
   `dot ai models profiles import` and `dot ai models profiles set` write

@@ -129,16 +129,39 @@ func (q question) code(a aieval.Answer) string {
 	return ""
 }
 
+func announceQuestions(questions []question, announce func([]string)) {
+	if announce != nil {
+		names := make([]string, len(questions))
+		for i, q := range questions {
+			names[i] = q.gateway + " " + q.Model
+		}
+		announce(names)
+	}
+}
+
+func (q question) check(code string) Check {
+	return Check{Type: "served", Gateway: q.gateway, Name: q.Model, Status: status(code), Code: code}
+}
+
+// ask reports whether the request was interrupted before it could be judged.
+func (q question) ask(ctx context.Context) (check Check, interrupted bool) {
+	answer := aieval.Ask(ctx, q.Question)
+	if answer.Interrupted {
+		return Check{}, true
+	}
+	return q.check(q.code(answer)), false
+}
+
 // ask sends the requests one at a time and adds a check for each.
-func (r *Receipt) ask(ctx context.Context, questions []question) error {
+func (r *Receipt) ask(ctx context.Context, questions []question, announce func([]string)) error {
+	announceQuestions(questions, announce)
 	r.Requests = "sent"
 	for _, q := range questions {
-		answer := aieval.Ask(ctx, q.Question)
-		if answer.Interrupted {
+		check, interrupted := q.ask(ctx)
+		if interrupted {
 			return errors.New("interrupted while requests were sent. Nothing was stored. Run the command again to repeat all requests")
 		}
-		code := q.code(answer)
-		r.Checks = append(r.Checks, Check{Type: "served", Gateway: q.gateway, Name: q.Model, Status: status(code), Code: code})
+		r.Checks = append(r.Checks, check)
 	}
 	return nil
 }

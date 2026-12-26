@@ -1,16 +1,20 @@
 ## dot ai gateway promote
 
-Show what would have to change to match a decision
+Preview or apply a confirmed gateway and client plan
 
 ### Synopsis
 
-Show the operations that would make the configured gateways and
-clients match a decision, in the order they would be applied. The plan
-is read-only: gateways are read with GET only and no config file is
-written. --dry-run is required. A plan adds at most one model per node,
-so use dot ai gateway model add first if a node needs more and rerun
-the dry run. An equal fingerprint means an equal plan on equal state
-and grants nothing.
+Use --dry-run to preview the ordered changes without writing.
+Use --confirm FINGERPRINT to recheck and apply a ready plan under
+the gateway change lock. Each change is recorded for rollback.
+A plan adds at most one model per node. If a node needs more,
+use dot ai gateway model add first and repeat the dry run.
+A matching configuration does not verify a running model.
+
+With --confirm --send, dot checks the deployment's requests and served
+entries before applying changes. Once the configuration matches, it sends
+one request per distinct bound combo and expected route on each gateway.
+Requests can cost money. Each fallback gets a request too.
 
 ```
 dot ai gateway promote [flags]
@@ -25,11 +29,13 @@ dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-r
 ### Options
 
 ```
+      --confirm string         apply the ready plan with this fingerprint
       --decision string        decision ID (required)
       --deployment string      deployment JSON file (required)
-      --dry-run[=true|false]   plan without applying anything (required)
+      --dry-run[=true|false]   plan without applying anything
   -h, --help[=true|false]      help for promote
-      --json[=true|false]      emit a dot.ai.gateway.promote/v1 report
+      --json[=true|false]      emit dot.ai.gateway.promote/v1 for preview or dot.ai.gateway.promotion/v1 for apply
+      --send[=true|false]      verify served models after --confirm (requests can cost money)
 ```
 
 ### Options inherited from parent commands

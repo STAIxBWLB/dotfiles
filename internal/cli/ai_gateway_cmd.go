@@ -41,6 +41,8 @@ func newAIGatewayCmd() *cobra.Command {
 	addAIGatewayReplacementCmds(group)
 	addAIGatewayUseCmds(group)
 	group.AddCommand(newAIPromoteCmd())
+	group.AddCommand(newAIPromotionsCmd())
+	group.AddCommand(newAIRollbackCmd())
 	return group
 }
 

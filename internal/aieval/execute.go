@@ -24,6 +24,9 @@ func (e *executor) executeCase(ctx context.Context, tc TrialCase) (Case, caseEnd
 			return e.warmUpFailure(tc, warm)
 		}
 	}
+	if tc.Kind == "repository" {
+		return e.runRepository(ctx, tc)
+	}
 	if tc.Kind == "load" {
 		return e.executeLoad(ctx, tc)
 	}
@@ -250,6 +253,7 @@ func (s Store) runSummary(id string, cachedCases map[string]bool) (RunSummary, e
 }
 
 type RunSummary struct {
+	Controls   []controlResult
 	ID         string
 	Counts     map[string]int
 	Cases      int
@@ -260,11 +264,12 @@ type RunSummary struct {
 func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
 	if asJSON {
 		type countsJSON struct {
-			Schema      string         `json:"schema"`
-			ID          string         `json:"id"`
-			Counts      map[string]int `json:"counts"`
-			Cases       int            `json:"cases"`
-			CachedCases []string       `json:"cached_cases,omitempty"`
+			Controls    []controlResult `json:"controls,omitempty"`
+			Schema      string          `json:"schema"`
+			ID          string          `json:"id"`
+			Counts      map[string]int  `json:"counts"`
+			Cases       int             `json:"cases"`
+			CachedCases []string        `json:"cached_cases,omitempty"`
 		}
 		cached := s.Cached
 		if s.CacheState == "warm" {
@@ -272,7 +277,15 @@ func printRunSummary(w io.Writer, asJSON bool, s RunSummary) error {
 			// contamination list is a cold-run report only.
 			cached = nil
 		}
-		return json.NewEncoder(w).Encode(countsJSON{Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases, CachedCases: cached})
+		return json.NewEncoder(w).Encode(countsJSON{Controls: s.Controls, Schema: "dot.ai.eval.run/v1", ID: s.ID, Counts: s.Counts, Cases: s.Cases, CachedCases: cached})
+	}
+	if len(s.Controls) > 0 {
+		if err := printControls(w, false, s.Controls); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(w, "A repository pass means the check passed."); err != nil {
+			return err
+		}
 	}
 	parts := []string{}
 	for _, status := range []string{"pass", "fail", "error", "missing", "skipped"} {
