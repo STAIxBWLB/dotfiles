@@ -14,6 +14,32 @@ import (
 
 const journalRel = ".local/share/dotfiles/ai/promotions.json"
 
+func TestPromotionRejectsInvalidVerification(t *testing.T) {
+	f, o, _ := promotionSendFixture(t)
+	out, err := f.ApplyPromotion(t.Context(), o, ready(t, f.Store, o).Fingerprint)
+	if err != nil || out.Outcome != "verified" {
+		t.Fatal(out, err)
+	}
+	for name, edit := range map[string]func(*Promotion){
+		"no requests": func(p *Promotion) { p.Requests, p.Checks = "not-sent", []Check{} },
+		"no checks":   func(p *Promotion) { p.Checks = nil },
+		"duplicate":   func(p *Promotion) { p.Checks[1] = p.Checks[0] },
+		"unsafe":      func(p *Promotion) { p.Checks[0].Name = "https://private.invalid" },
+		"reply":       func(p *Promotion) { p.Checks[0].Actual = []string{replyText} },
+		"not served":  func(p *Promotion) { p.Checks[0].Type = "route" },
+		"wrong code":  func(p *Promotion) { p.Checks[0].Code = "cached" },
+		"unknown":     func(p *Promotion) { p.Checks[0].Status, p.Checks[0].Code = "unknown", "cached" },
+		"differs":     func(p *Promotion) { p.Checks[0].Status, p.Checks[0].Code = "differs", "served-fallback" },
+	} {
+		p := *out.Promotion
+		p.Checks = slices.Clone(p.Checks)
+		edit(&p)
+		if p.valid() {
+			t.Error("accepted", name)
+		}
+	}
+}
+
 func TestJournalOffline(t *testing.T) {
 	s := Store{Home: t.TempDir()}
 	rows, err := s.Promotions("")

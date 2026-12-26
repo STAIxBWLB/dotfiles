@@ -23,6 +23,9 @@ type PlanOptions struct {
 	Models aimodels.Options
 	// Getenv reads environment variables, for agent home overrides.
 	Getenv func(string) string
+	// Send and Announce are used only when confirming a plan.
+	Send     bool
+	Announce func([]string)
 }
 
 type PromotionOperation struct {
@@ -69,6 +72,8 @@ type PromotionPlan struct {
 	Unbound              []string             `json:"unbound"`
 	Unmanaged            []string             `json:"unmanaged"`
 	Reason               string               `json:"reason,omitempty"`
+	// Bind request preflight to the same file and routes as the fingerprint.
+	dep deployment
 }
 
 type planState struct {
@@ -189,6 +194,9 @@ func (s Store) PlanPromotion(ctx context.Context, opts PlanOptions) (out Promoti
 			return out, nil
 		}
 		out.FingerprintNote = "An equal fingerprint means an equal plan on equal state and grants nothing."
+		if opts.Send {
+			out.dep = d
+		}
 	}
 	return out, nil
 }

@@ -130,7 +130,14 @@ func (q question) code(a aieval.Answer) string {
 }
 
 // ask sends the requests one at a time and adds a check for each.
-func (r *Receipt) ask(ctx context.Context, questions []question) error {
+func (r *Receipt) ask(ctx context.Context, questions []question, announce func([]string)) error {
+	if announce != nil {
+		names := make([]string, len(questions))
+		for i, q := range questions {
+			names[i] = q.gateway + " " + q.Model
+		}
+		announce(names)
+	}
 	r.Requests = "sent"
 	for _, q := range questions {
 		answer := aieval.Ask(ctx, q.Question)

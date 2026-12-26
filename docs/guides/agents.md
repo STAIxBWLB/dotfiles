@@ -1336,7 +1336,23 @@ dot ai gateway promotions
 
 Confirmation takes the local gateway change lock, checks for interrupted writes and builds the plan again. If the plan or fingerprint changed, run the preview again. No gateway or client is changed on refusal. The lock and recovery journal may have been updated. The gateway API has no compare-and-set. A concurrent edit after the last check can be overwritten.
 
-`applied` means the final configuration comparison matched. This command sends no inference requests and starts or stops no service. Restart existing agent sessions to pick up the model. If the receipt could not be saved, run `dot ai eval adopt` again with the same decision and deployment.
+By default, `applied` means the final configuration comparison matched and no model was asked. Promotion starts or stops no service. Restart existing agent sessions to pick up the model. If the configuration receipt could not be saved, run `dot ai eval adopt` again with the same decision and deployment.
+
+To check which models answer, preview a file with the [request and served settings](../examples/ai-decisions/deployment-send.json), then add `--send` to the confirmation only. Use the fingerprint from that file's preview.
+
+```sh
+dot ai gateway promote --decision coding-v1 --deployment deployment-send.json --dry-run
+dot ai gateway promote --decision coding-v1 --deployment deployment-send.json --confirm FINGERPRINT --send
+```
+
+Dot checks the request settings and named variables before applying any change. Once the configuration matches, it prints the count and names on stderr, then sends one request per distinct bound combo and expected route on each gateway. **Requests can cost money, including the request to each fallback.** The journal stores the request checks separately from the configuration receipt.
+
+| Outcome with `--send` | Exit | What to do |
+| --- | --- | --- |
+| `refused` | 1 | No gateway or client changed. Correct the reported problem and preview again before confirming. |
+| `verified` | 0 | All served names matched. Restart running sessions to use the new model. |
+| `applied` | 1 | The configuration matched, but a cached, ambiguous or failed request left a check unknown. Inspect `promotions ID`. To repeat the requests, use `dot ai eval adopt` with the same decision, deployment and `--send`. |
+| `degraded` | 1 | A write or comparison failed, or a different model answered, including a fallback for the primary. Review the checks and preview the remaining changes or roll back. |
 
 ### Recover an interrupted change
 

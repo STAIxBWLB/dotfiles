@@ -23,6 +23,11 @@ func promoteFixtureCLI(t *testing.T) (string, string) {
 
 func promoteFixtureCombos(t *testing.T, combos string, writable bool) (string, string) {
 	t.Helper()
+	return promoteFixtureServer(t, combos, writable, nil)
+}
+
+func promoteFixtureServer(t *testing.T, combos string, writable bool, inference http.HandlerFunc) (string, string) {
+	t.Helper()
 	home, _ := storedDecisionFixture(t)
 	t.Setenv("DOTFILES_HOME", home)
 	t.Setenv("HOME", home)
@@ -40,6 +45,12 @@ func promoteFixtureCombos(t *testing.T, combos string, writable bool) (string, s
 			t.Errorf("unexpected method %s", r.Method)
 		}
 		switch r.Method + " " + r.URL.Path {
+		case http.MethodPost + " /v1/chat/completions":
+			if inference == nil {
+				t.Error("unexpected inference request")
+				return
+			}
+			inference(w, r)
 		case http.MethodPost + " /api/provider-models":
 			var req struct {
 				ModelID string `json:"modelId"`
@@ -536,4 +547,74 @@ func TestPromotionApplyText(t *testing.T) {
 		t.Fatal(err)
 	}
 	promotionGolden(t, "ai-gateway-promote-confirm.txt", out)
+}
+
+func TestPromoteSend(t *testing.T) {
+	for _, tc := range []struct {
+		mode, state, code string
+		json              bool
+	}{
+		{"verified", "verified", "", false},
+		{"verified JSON", "verified", "", true},
+		{"cached", "applied", "cached", true},
+		{"failed", "applied", "http-503", false},
+		{"unexpected", "degraded", "served-not-accepted", true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Setenv("LAB_INFERENCE_KEY", "synthetic-inference-key")
+			home, _ := promoteFixtureServer(t, `{"combos":[]}`, true, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer synthetic-inference-key" {
+					t.Error("wrong request key")
+				}
+				name, usage := "example/model-a", ""
+				switch tc.mode {
+				case "failed":
+					http.Error(w, "private-reply", http.StatusServiceUnavailable)
+					return
+				case "cached":
+					usage = `,"usage":{"prompt_tokens_details":{"cached_tokens":1}}`
+				case "unexpected":
+					name = "another-model"
+				}
+				fmt.Fprintf(w, `{"model":%q,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"private-reply"}}]%s}`, name, usage)
+			})
+			args := []string{"--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", "../../docs/examples/ai-decisions/deployment-send.json"}
+			before := treeOf(t, home)
+			if _, _, err := runDotForTest(append(args, "--dry-run", "--send")...); ErrorExitCode(err) != 1 || !maps.Equal(before, treeOf(t, home)) {
+				t.Fatal("dry run with --send", err)
+			}
+			out, _, err := runDotForTest(append(args, "--dry-run", "--json")...)
+			var plan struct{ Fingerprint string }
+			if err != nil || json.Unmarshal([]byte(out), &plan) != nil || plan.Fingerprint == "" {
+				t.Fatal(err, out)
+			}
+			args = append(args, "--confirm", plan.Fingerprint, "--send")
+			if tc.json {
+				args = append(args, "--json")
+			}
+			out, stderr, err := runDotForTest(args...)
+			if tc.state == "verified" && err != nil || tc.state != "verified" && ErrorExitCode(err) != 1 ||
+				!strings.Contains(out, tc.state) || !strings.Contains(out, tc.code) || !strings.Contains(stderr, "Sending 1 model requests:\n  lab example/model-a-gpu0\n") {
+				t.Fatal(err, stderr, out)
+			}
+			for _, bad := range []string{"LAB_INFERENCE_KEY", "synthetic-inference-key", "private-reply", "oma_", "http:", home} {
+				if strings.Contains(out+stderr, bad) {
+					t.Fatal("private data in output")
+				}
+			}
+			if tc.json {
+				var report struct{ Outcome string }
+				if json.Unmarshal([]byte(out), &report) != nil || report.Outcome != tc.state {
+					t.Fatal("invalid report", out)
+				}
+			}
+			if tc.state == "verified" {
+				ext := ".txt"
+				if tc.json {
+					ext = ".json"
+				}
+				promotionGolden(t, "ai-gateway-promote-send"+ext, out)
+			}
+		})
+	}
 }

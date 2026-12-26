@@ -56,6 +56,13 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 	case plan.Result != "ready" || fingerprint == "" || plan.Fingerprint != fingerprint:
 		return refuse("The fingerprint does not match the fresh plan")
 	}
+	var questions []question
+	if opts.Send {
+		questions, err = plan.dep.questions(s)
+		if err != nil {
+			return refuse(err.Error())
+		}
+	}
 	p := pending(plan, s.timestamp())
 	if !p.valid() || slices.ContainsFunc(doc.Promotions, func(old Promotion) bool { return p.ID == old.ID }) {
 		return refuse("Invalid or repeated promotion. Check the clock and identifiers")
@@ -65,7 +72,7 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 		return refuse(errJournal.Error())
 	}
 	out.Promotion = &doc.Promotions[len(doc.Promotions)-1]
-	reason, err := doc.run(ctx, s, opts, plan)
+	reason, err := doc.run(ctx, s, opts, plan, questions)
 	out.Outcome = out.Promotion.State
 	if err != nil {
 		out.Outcome = "degraded"
@@ -76,13 +83,13 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 		reason += ". Run promote with --dry-run again to complete the change, or use rollback"
 	}
 	out.Reason = reason
-	if out.Outcome != "applied" {
-		return out, errors.New(reason)
+	if out.Outcome == "verified" || out.Outcome == "applied" && !opts.Send {
+		return out, nil
 	}
-	return out, nil
+	return out, errors.New(reason)
 }
 
-func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan PromotionPlan) (string, error) {
+func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan PromotionPlan, questions []question) (string, error) {
 	p := &doc.Promotions[len(doc.Promotions)-1]
 	reason := "The final comparison did not match or could not be completed"
 	for i, op := range plan.Operations {
@@ -109,21 +116,55 @@ func (doc *journal) run(ctx context.Context, s Store, opts PlanOptions, plan Pro
 		}
 	}
 	if p.State == "pending" {
-		p.State = "degraded"
 		comparison, err := s.adopt(ctx, opts.Decision, opts.Deployment, Options{DryRun: true}, true)
 		r := comparison.Receipt
 		if err == nil && r.Result == "match" && r.DecisionChecksum == p.DecisionChecksum && r.DeploymentChecksum == p.DeploymentChecksum {
-			p.State = "applied"
 			reason = "Configuration matched. A running agent session keeps its model until restarted"
 			if s.record(*r) != nil {
 				reason += ". Could not store the receipt. Check the adoption store and run adopt again"
 			} else {
 				p.Receipt = r.ID
 			}
+			if opts.Send {
+				// Persist the configuration receipt before any paid request.
+				// A stopped process leaves a pending entry for recovery.
+				if err := doc.save(s); err != nil {
+					return "", err
+				}
+				reason += ". " + p.verify(ctx, questions, opts.Announce)
+			} else {
+				p.State = "applied"
+			}
+		} else {
+			p.State = "degraded"
 		}
 	}
 	p.Finished = s.timestamp()
 	return reason, doc.save(s)
+}
+
+func (p *Promotion) verify(ctx context.Context, questions []question, announce func([]string)) string {
+	// Keep request results separate from the configuration-only adoption.
+	var probes Receipt
+	err := probes.ask(ctx, questions, announce)
+	if err != nil {
+		// ask stops at the interrupted request. Never certify a matching prefix.
+		q := questions[len(probes.Checks)]
+		probes.Checks = append(probes.Checks, Check{Type: "served", Gateway: q.gateway, Name: q.Model, Status: "unknown", Code: "served-unknown"})
+	}
+	p.Requests, p.Checks = probes.Requests, probes.Checks
+	p.State = p.servedState()
+	switch p.State {
+	case "verified":
+		return "All served models matched"
+	case "degraded":
+		return "A served model differed from the expected model"
+	default:
+		if err != nil {
+			return "Request verification was interrupted. Review the checks before retrying with dot ai eval adopt --send"
+		}
+		return "Could not verify every served model. Check the request results and retry with dot ai eval adopt --send"
+	}
 }
 
 // Return only fixed guidance. Writer errors can contain paths, gateway

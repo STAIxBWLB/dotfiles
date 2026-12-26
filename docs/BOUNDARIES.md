@@ -294,9 +294,13 @@ Dot-owned state trees:
   replaces `~/.local/share/dotfiles/ai/promotions.json` (0600), outside backup
   and sync. It uses the existing model and combo writers with snapshots and
   the agent config writer with adjacent backups. It records an adoption
-  receipt only after a matching comparison. It sends no inference requests
-  and changes no service. `promote --confirm` applies only a matching ready
-  plan. `rollback --confirm` restores only the recorded combo steps and
+  receipt only after a matching configuration comparison. `promote --confirm`
+  applies only a matching ready plan and changes no service. Only `--send`
+  adds inference requests, one per distinct bound combo and expected route
+  per gateway, including fallbacks. It checks request settings before applying
+  the plan and sends only after the comparison matches. The journal records
+  the checks without keys, variable names, URLs or reply text.
+  `rollback --confirm` restores only the recorded combo steps and
   client files after checking all digests, gateway snapshots and adjacent
   config backups. The writers back up the displaced state. Added models
   stay listed. Either confirmation may settle interrupted journal entries

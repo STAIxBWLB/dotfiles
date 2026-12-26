@@ -23,7 +23,12 @@ Use --confirm FINGERPRINT to recheck and apply a ready plan under
 the gateway change lock. Each change is recorded for rollback.
 A plan adds at most one model per node. If a node needs more,
 use dot ai gateway model add first and repeat the dry run.
-A matching configuration does not verify a running model.`,
+A matching configuration does not verify a running model.
+
+With --confirm --send, dot checks the deployment's requests and served
+entries before applying changes. Once the configuration matches, it sends
+one request per distinct bound combo and expected route on each gateway.
+Requests can cost money. Each fallback gets a request too.`,
 		Example: "dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-run",
 		Args:    cobra.NoArgs, RunE: runAIPromote,
 	}
@@ -31,6 +36,7 @@ A matching configuration does not verify a running model.`,
 	cmd.Flags().String("deployment", "", "deployment JSON file (required)")
 	cmd.Flags().Bool("dry-run", false, "plan without applying anything")
 	cmd.Flags().String("confirm", "", "apply the ready plan with this fingerprint")
+	cmd.Flags().Bool("send", false, "verify served models after --confirm (requests can cost money)")
 	cmd.Flags().Bool("json", false, "emit dot.ai.gateway.promote/v1 for preview or dot.ai.gateway.promotion/v1 for apply")
 	_ = cmd.MarkFlagRequired("decision")
 	_ = cmd.MarkFlagRequired("deployment")
@@ -40,6 +46,10 @@ A matching configuration does not verify a running model.`,
 func runAIPromote(cmd *cobra.Command, _ []string) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	confirm, _ := cmd.Flags().GetString("confirm")
+	send, _ := cmd.Flags().GetBool("send")
+	if send && (dry || confirm == "") {
+		return &ExitCodeError{Code: 1, Err: errors.New("--send requires --confirm. Use --dry-run alone to preview the plan")}
+	}
 	if dry == (confirm != "") || cmd.Flags().Changed("dry-run") && cmd.Flags().Changed("confirm") {
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("exactly one of --dry-run and --confirm is required. Run promote with --dry-run to see the plan, then with --confirm and its fingerprint")}
 	}
@@ -66,6 +76,13 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	deployment, _ := cmd.Flags().GetString("deployment")
 	planOpts := aideploy.PlanOptions{Decision: decision, Deployment: deployment, Models: opts, Getenv: getenv}
 	if confirm != "" {
+		planOpts.Send = send
+		planOpts.Announce = func(names []string) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Sending %d model requests:\n", len(names))
+			for _, name := range names {
+				fmt.Fprintln(cmd.ErrOrStderr(), " ", evalCell(name))
+			}
+		}
 		report, err := store.ApplyPromotion(cmd.Context(), planOpts, confirm)
 		return writePromotionReport(cmd, report, err)
 	}
@@ -286,6 +303,13 @@ func writePromotionOperations(text *strings.Builder, p aideploy.Promotion) {
 		}
 		if op.Note != "" {
 			fmt.Fprintf(text, " %s", evalCell(op.Note))
+		}
+		text.WriteByte('\n')
+	}
+	for _, c := range p.Checks {
+		fmt.Fprintf(text, "  served %s %s %s", evalCell(c.Gateway), evalCell(c.Name), c.Status)
+		if c.Code != "" {
+			fmt.Fprintf(text, " %s", c.Code)
 		}
 		text.WriteByte('\n')
 	}

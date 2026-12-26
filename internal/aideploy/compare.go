@@ -403,14 +403,7 @@ func (s Store) adopt(ctx context.Context, id, file string, opts Options, compari
 		b.check(&out, g, clients, s.Gateways.Entries[b.Gateway])
 	}
 	if len(questions) > 0 && result(receipt.Checks) == "match" {
-		if opts.Announce != nil {
-			names := make([]string, len(questions))
-			for i, q := range questions {
-				names[i] = q.gateway + " " + q.Model
-			}
-			opts.Announce(names)
-		}
-		if err = receipt.ask(ctx, questions); err != nil {
+		if err = receipt.ask(ctx, questions, opts.Announce); err != nil {
 			out.Receipt = nil
 			return out, err
 		}
