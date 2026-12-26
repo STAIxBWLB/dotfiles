@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### Improved
 
-- New sync stores also exclude `.build/`, the SwiftPM build output. An existing `exclude.txt` stays as it is until you run `dot sync filters reset`, with `--store peer` for the store of the other Mac. (#803)
+- New sync stores also exclude `.build/`, the SwiftPM build output. An existing `exclude.txt` stays as it is until you run `dot sync filters reset` (add `--store peer` for the filters of `dot peer`). (#803)
 
 ### Fixed
 
