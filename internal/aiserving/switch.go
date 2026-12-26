@@ -556,7 +556,7 @@ func (s *session) changeWithin(ctx context.Context, limit time.Duration, step St
 
 // setRestart changes a restart policy that is still the previous one. Nothing
 // is sent once limited has ended, and the call has no more time than it. check
-// must hold for the reading before the change, unless it is nil.
+// must hold for the reading before the change.
 func (s *session) setRestart(ctx, limited context.Context, step Step, service, generation, previous, policy string, check func(HostState) error) error {
 	h, err := s.inspect(limited)
 	if err == nil {
@@ -565,7 +565,7 @@ func (s *session) setRestart(ctx, limited context.Context, step Step, service, g
 	if err == nil {
 		err = must(h.Services[service].Restart, previous, ReasonChanged, service, "restart policy")
 	}
-	if err == nil && check != nil {
+	if err == nil {
 		err = check(h)
 	}
 	if over := ended(ctx, limited); over != nil {

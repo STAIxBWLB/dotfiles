@@ -159,6 +159,7 @@ func conditions() map[string]condition {
 		"old launch revision?":  {spoilReplacement["old revision?"], toBringBack},
 		"old policy changed":    {onLaunched("old", func(s *service) { s.Restart = known("on-failure") }), needs{policyNo: "sx", settleBack: "sx"}},
 		"old policy?":           {onLaunched("old", func(s *service) { s.Restart = noText }), needs{policyNo: "sx", policyOld: "x", settleBack: "sx"}},
+		"old operation?":        {onLaunched("old", func(s *service) { s.Op = noText }), needs{policyOld: "x"}},
 		"new not healthy":       {onLaunched("new", func(s *service) { s.Healthy = known(false) }), newHealth},
 		"new health?":           {onLaunched("new", func(s *service) { s.Healthy = noBool }), newHealth},
 		"new restarted":         {onLaunched("new", func(s *service) { s.Generation = known("again-1") }), newHealth},

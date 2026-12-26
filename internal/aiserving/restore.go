@@ -139,9 +139,19 @@ func (s *session) oldAsBefore(ctx context.Context, generation string) error {
 	if !ok {
 		return &StepError{StepPolicy, &Refusal{ReasonUnknown, e.Service, "restart policy"}}
 	}
-	// Whatever the policy is by now: who set it does not count.
+	// Whatever the policy is by now: who set it does not count. Whose instance
+	// it is does, in the reading that allows the change.
 	if policy != e.Before.Restart {
-		if err := s.setRestart(ctx, ctx, StepPolicy, e.Service, generation, policy, e.Before.Restart, nil); err != nil {
+		if err := s.setRestart(ctx, ctx, StepPolicy, e.Service, generation, policy, e.Before.Restart, func(h HostState) error {
+			switch whose, _ := e.owner(h, e.Service); whose {
+			case ownerOld:
+				return nil
+			case ownerUnknown:
+				return &Refusal{ReasonUnknown, e.Service, "state, generation or operation"}
+			default:
+				return errForeign
+			}
+		}); err != nil {
 			return err
 		}
 	}
