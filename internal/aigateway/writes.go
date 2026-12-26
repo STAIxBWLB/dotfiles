@@ -671,7 +671,24 @@ func (m *Manager) ComboSetExpected(ctx context.Context, t Target, key string, ta
 	return m.comboSet(ctx, t, key, targets, false, expected)
 }
 
+// ComboSetSteps restores a snapshot without rebuilding the steps from
+// names. Use the same checks, snapshot, recheck and read-back as ComboSet.
+func (m *Manager) ComboSetSteps(ctx context.Context, t Target, key string, models []any, expected map[string]any) (WriteResult, error) {
+	if expected == nil {
+		return WriteResult{}, errors.New("missing expected combo. Read the combo again")
+	}
+	targets := make([]string, len(models))
+	for i, step := range models {
+		targets[i] = targetOf(step)
+	}
+	return m.writeCombo(ctx, t, key, targets, false, expected, models)
+}
+
 func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any) (WriteResult, error) {
+	return m.writeCombo(ctx, t, key, targets, dryRun, expected, nil)
+}
+
+func (m *Manager) writeCombo(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any, models []any) (WriteResult, error) {
 	res := WriteResult{Change: "combo-set-" + key, DryRun: dryRun}
 	if !validName(key) {
 		return res, errors.New("invalid combo name. Use a combo shown by dot ai gateway routes")
@@ -698,36 +715,39 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 	if expected != nil && !reflect.DeepEqual(combo.raw, expected) {
 		return res, fmt.Errorf("combo %s changed after planning. Rerun the replacement to review its current steps", key)
 	}
-	// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
-	// combo reference (chunks/6724.js), so normalize it the same way before
-	// planning and verifying.
-	// An existing step with the same target keeps its type and fields, so
-	// it is matched before any inference. A bare name that is both a listed
-	// model and a combo, with no existing step to settle it, is refused.
-	targets = slices.Clone(targets)
-	existing := map[string]bool{}
-	for _, item := range anyList(combo.raw["models"]) {
-		existing[targetOf(item)] = true
-	}
-	var listed []string
-	for i, target := range targets {
-		if existing[target] || strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
-			continue
+	if models == nil {
+		// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
+		// combo reference (chunks/6724.js), so normalize it the same way before
+		// planning and verifying.
+		// An existing step with the same target keeps its type and fields, so
+		// it is matched before any inference. A bare name that is both a listed
+		// model and a combo, with no existing step to settle it, is refused.
+		targets = slices.Clone(targets)
+		existing := map[string]bool{}
+		for _, item := range anyList(combo.raw["models"]) {
+			existing[targetOf(item)] = true
 		}
-		if !slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
-			continue
-		}
-		if listed == nil {
-			r, err := m.Routes(ctx, t)
-			if err != nil {
-				return res, err
+		var listed []string
+		for i, target := range targets {
+			if existing[target] || strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
+				continue
 			}
-			listed = append([]string{}, r.Models...)
+			if !slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
+				continue
+			}
+			if listed == nil {
+				r, err := m.Routes(ctx, t)
+				if err != nil {
+					return res, err
+				}
+				listed = append([]string{}, r.Models...)
+			}
+			if slices.Contains(listed, target) {
+				return res, fmt.Errorf("combo target %s names both a listed model and a combo. Pass combo:%s for the combo, or the model as <prefix>/<model>", target, target)
+			}
+			targets[i] = "combo:" + target
 		}
-		if slices.Contains(listed, target) {
-			return res, fmt.Errorf("combo target %s names both a listed model and a combo. Pass combo:%s for the combo, or the model as <prefix>/<model>", target, target)
-		}
-		targets[i] = "combo:" + target
+		models = comboModels(combo.raw["models"], targets)
 	}
 	// A models-only PATCH keeps allowedProviders: 3.8.53 and 3.8.55
 	// (app/api/combos/[id]/route.js) union step providers into it only when
@@ -736,7 +756,6 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 	if via := comboCycle(combos, combo.Name, targets); via != "" {
 		return res, fmt.Errorf("combo %s would reference itself through combo:%s, which OmniRoute refuses. Remove that target and retry", key, via)
 	}
-	models := comboModels(combo.raw["models"], targets)
 	for _, step := range models {
 		if row, ok := step.(map[string]any); ok && str(row, "kind") == "provider-wildcard" {
 			return res, errors.New("combo has a provider wildcard step, which the 3.8.53 PATCH route cannot accept back. Edit this combo in the OmniRoute dashboard")

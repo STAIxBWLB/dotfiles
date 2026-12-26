@@ -3,6 +3,7 @@ package aideploy
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestApplyPromotion(t *testing.T) {
 	if err != nil || next.Result != "nothing-to-do" {
 		t.Fatal(next.Result, err)
 	}
-	if _, err = s.ApplyPromotion(t.Context(), o, p.Fingerprint); err == nil {
+	if out, err = s.ApplyPromotion(t.Context(), o, p.Fingerprint); err == nil || !strings.Contains(out.Reason, "Nothing to do") {
 		t.Fatal("replayed")
 	}
 	untouched, _ := os.ReadFile(filepath.Join(s.Home, ".jcode/config.toml"))
@@ -97,7 +98,20 @@ func TestPromotionRefused(t *testing.T) {
 			case "journal":
 				writeAgentConfig(t, s.Home, ".local/share/dotfiles/ai/promotions.json", "{")
 			}
+			before := treeOfRollback(t, s.Home)
 			out, err := s.ApplyPromotion(t.Context(), o, fp)
+			if hint := map[string]string{"fingerprint": "fingerprint", "deployment": "invalid deployment", "decision": "cannot read decision", "config": "blocked"}[mode]; hint != "" && !strings.Contains(out.Reason, hint) {
+				t.Fatal(out.Reason)
+			}
+			after := treeOfRollback(t, s.Home)
+			for _, name := range []string{".qwen/settings.json", ".pi/agent/models.json", ".pi/agent/settings.json", journalRel} {
+				if before[name] != after[name] {
+					t.Fatal("refusal wrote", name)
+				}
+			}
+			if g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+				t.Fatal("refusal mutated gateway")
+			}
 			if err == nil || out.Outcome != "refused" || !strings.Contains(out.Reason, "--dry-run") || out.Promotion != nil {
 				t.Fatal(out, err)
 			}
@@ -260,5 +274,25 @@ func TestPromotionCancelledDuringWrite(t *testing.T) {
 	op := rows[0].Operations[1]
 	if op.Status != "done" || op.Seen != "after" || op.Note != "confirmed-by-read" || rows[0].Operations[2].Status != "waiting" || g["west"].writes.Load() != 1 {
 		t.Fatal(op)
+	}
+}
+
+func TestPromotionBlocksUnsafeJournalName(t *testing.T) {
+	s, o, g := applyFixture(t)
+	g["east"].nodeID = "gpu//private"
+	before := treeOfRollback(t, s.Home)
+	p, err := s.PlanPromotion(t.Context(), o)
+	if !maps.Equal(before, treeOfRollback(t, s.Home)) || g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+		t.Fatal("unsafe plan wrote to a client or gateway")
+	}
+	if err != nil || p.Result != "blocked" || p.Fingerprint != "" || len(p.Blockers) == 0 || !strings.Contains(p.Blockers[0].Message, "record") {
+		t.Fatal(p.Result, p.Blockers, err)
+	}
+	out, err := s.ApplyPromotion(t.Context(), o, "wrong")
+	if err == nil || !strings.Contains(out.Reason, "blocked") || g["east"].writes.Load() != 0 || g["west"].writes.Load() != 0 {
+		t.Fatal(out, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Home, journalRel)); !os.IsNotExist(err) {
+		t.Fatal("wrote journal")
 	}
 }

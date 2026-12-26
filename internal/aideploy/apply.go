@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aigateway"
 	"github.com/STAIxBWLB/dotfiles/internal/aimodels"
 )
@@ -45,8 +44,17 @@ func (s Store) ApplyPromotion(ctx context.Context, opts PlanOptions, fingerprint
 		return refuse(errJournal.Error())
 	}
 	plan, err := s.PlanPromotion(ctx, opts)
-	if err != nil || plan.Result != "ready" || fingerprint == "" || plan.Fingerprint != fingerprint {
-		return refuse("The plan changed or is not ready")
+	switch {
+	case err != nil:
+		return refuse("Cannot plan the change. " + plan.Reason)
+	case plan.Result == "blocked":
+		return refuse("The plan is blocked. Review the listed blockers")
+	case plan.Result == "nothing-to-do":
+		return refuse("Nothing to do. The deployment already matches the decision")
+	case plan.Result == "serving-change":
+		return refuse("Complete the serving change and update the deployment declarations")
+	case plan.Result != "ready" || fingerprint == "" || plan.Fingerprint != fingerprint:
+		return refuse("The fingerprint does not match the fresh plan")
 	}
 	p := pending(plan, s.timestamp())
 	if !p.valid() || slices.ContainsFunc(doc.Promotions, func(old Promotion) bool { return p.ID == old.ID }) {
@@ -197,20 +205,12 @@ func gatewayFailure(err error) string {
 func (j JournalOperation) configState(dir string) string {
 	var state string
 	for _, f := range j.Files {
-		path := filepath.Join(dir, f.Name)
-		if digest(path) != f.PathDigest {
+		file, seen := f.inspect(dir)
+		if file.current == nil {
 			return "not-read"
 		}
-		data, ok := (aimodels.EditedFile{File: path}).ReadBack()
-		if !ok {
-			return "not-read"
-		}
-		seen := "other"
-		switch aieval.FileDigest(data) {
-		case f.Before:
-			seen = "before"
-		case f.After:
-			seen = "after"
+		if seen == "drift" {
+			return "other"
 		}
 		if state != "" && state != seen {
 			state = "other"
@@ -259,6 +259,12 @@ func (j *JournalOperation) read(ctx context.Context, s Store, opts PlanOptions) 
 		if current == j.Before {
 			return "before"
 		}
+		if j.After != "" {
+			if current == j.After {
+				return "after"
+			}
+			return "other"
+		}
 		if j.Steps.Matches(raw, j.Targets) {
 			j.After = current
 			return "after"
@@ -291,11 +297,16 @@ func (doc *journal) settle(ctx context.Context, s Store, opts PlanOptions) error
 		}
 		for k := range p.Operations {
 			j := &p.Operations[k]
-			if j.Status == "started" {
+			if j.Rollback == "started" {
+				j.observeUndo(ctx, s)
+			} else if j.Rollback == "" && j.Status == "started" {
 				j.observe(ctx, s, opts)
 			}
 		}
-		p.State, p.Finished = "degraded", s.timestamp()
+		p.State = "degraded"
+		if p.Finished == "" {
+			p.Finished = s.timestamp()
+		}
 		if err := doc.save(s); err != nil {
 			return err
 		}

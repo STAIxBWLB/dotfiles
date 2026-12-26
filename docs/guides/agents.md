@@ -1314,7 +1314,38 @@ call stores nothing, and running it again repeats all requests.
 
 ### Preview a promotion from a decision
 
-`dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-run` shows what moving the deployed gateways and clients to a recorded decision would change, without writing anything. It makes GET-only gateway reads and plans local agent config edits, then reports one of four results: `blocked`, `serving-change`, `ready`, or `nothing-to-do`. Any blocker makes the result `blocked`, even when serving changes are also listed; `serving-change` applies only when no blocker stands and at least one service changes. A `ready` plan carries a fingerprint over the decision and deployment checksums, each operation's before and after state, and the current state of everything a write would touch, so an apply step can refuse when the world moved. Blockers name what must be fixed first: an unlisted model with no known node, a missing combo, a client on another gateway, or an unreadable check. A plan adds at most one model per node, so if multiple routes need additions on the same node, use `dot ai gateway model add` first and rerun the dry run. Combos are replaced as a whole target list, never edited in place, and removals are named. Without a serving field in the deployment file the report says `serving: not-declared` and serving checks are not done. With a `serving` field the report runs seven checks over the declared hosts, devices and services (`device`, `memory`, `port`, `route`, `variant`, `occupant`, `interruption`) and labels every value `declared, not verified`: dot has no serving reader, so the declaration is the only input. A `blocked` or `unknown` check prevents promotion. For a running service, use `"memory": []` to declare zero allocations. Omitting the list leaves memory unknown even on a host with no devices. During an `exclusive` change, each bound route list needs at least one unchanged running service on the primary or a fallback. A revision change interrupts that service even if both states say `running`. Carry out serving changes by hand, update the declarations to match and rerun the dry run. A worked example ships in `docs/examples/ai-decisions/deployment-serving.json`. Add `--json` for the `dot.ai.gateway.promote/v1` document.
+`dot ai gateway promote --decision coding-v1 --deployment deployment.json --dry-run` shows what moving the deployed gateways and clients to a recorded decision would change, without writing anything. It makes GET-only gateway reads and plans local agent config edits, then reports one of four results: `blocked`, `serving-change`, `ready`, or `nothing-to-do`. Any blocker makes the result `blocked`, even when serving changes are also listed; `serving-change` applies only when no blocker stands and at least one service changes. A `ready` plan carries a fingerprint over the decision and deployment checksums, each operation's before and after state, and the current state of everything a write would touch, so an apply step can refuse when the world moved. Blockers name what must be fixed first: an unlisted model with no known node, a missing combo, a client on another gateway, or an unreadable check. A plan adds at most one model per node, so if multiple routes need additions on the same node, use `dot ai gateway model add` first and rerun the dry run. Combos are replaced as a whole target list, never edited in place, and removals are named. Without a serving field in the deployment file the report says `serving: not-declared` and serving checks are not done. With a `serving` field the report runs seven checks over the declared hosts, devices and services (`device`, `memory`, `port`, `route`, `variant`, `occupant`, `interruption`) and labels every value `declared, not verified`: dot has no serving reader, so the declaration is the only input. A `blocked` or `unknown` check prevents promotion. For a running service, use `"memory": []` to declare zero allocations. Omitting the list leaves memory unknown even on a host with no devices. Each host must include `devices`. Use `"devices": []` for a host with no devices.
+
+An `exclusive` transition fails the interruption check only when the first route is interrupted and no later route can cover it. For both primary and fallback routes, dot uses these rules.
+
+- A route with no declared service is unaffected and can cover another route.
+- A route with at least one unchanged running service stays available and can cover another route.
+- A route is interrupted if it has running services and all of them change. This includes a revision change even when both states say `running`. An interrupted route cannot cover another route.
+- A route whose declared services were all stopped or absent was already unavailable. It cannot cover another route and counts as uninterrupted.
+
+A `side-by-side` transition passes the interruption check. Carry out serving changes by hand, update the declarations to match and rerun the dry run. A worked example ships in `docs/examples/ai-decisions/deployment-serving.json`. Add `--json` for the `dot.ai.gateway.promote/v1` document.
+
+### Apply and roll back a promotion
+
+After reviewing a `ready` plan, replace `FINGERPRINT` with the value from the preview.
+
+```sh
+dot ai gateway promote --decision coding-v1 --deployment deployment.json --confirm FINGERPRINT
+dot ai gateway promotions
+```
+
+Confirmation takes the local gateway change lock, checks for interrupted writes and builds the plan again. If the plan or fingerprint changed, run the preview again. No gateway or client is changed on refusal. The lock and recovery journal may have been updated. The gateway API has no compare-and-set. A concurrent edit after the last check can be overwritten.
+
+`applied` means the final configuration comparison matched. This command sends no inference requests and starts or stops no service. Restart existing agent sessions to pick up the model. If the receipt could not be saved, run `dot ai eval adopt` again with the same decision and deployment.
+
+### Recover an interrupted change
+
+1. Use `dot ai gateway promotions` to list the local journal newest first, then `dot ai gateway promotions ID` to inspect one entry offline. A pending entry is running or interrupted. Wait for an active writer to finish. Listing and both previews leave the journal and lock untouched.
+2. To finish a partial promotion, rerun `promote --dry-run` with the same decision and deployment. Review the remaining changes and confirm the new fingerprint. The next confirmed command checks interrupted operations against the current state before proceeding.
+3. To undo the change, run `dot ai gateway rollback ID --dry-run`. Undo the newest promotion affecting an object first. A later edit (`drift`), an unreadable object, a missing config backup (`no-backup`) or an incomplete combo snapshot (`no-snapshot`) blocks the entire rollback. Inspect later changes and recover the original files before retrying. Snapshots that omit a credential field cannot restore those steps.
+4. Run `dot ai gateway rollback ID --confirm` to repeat the checks and restore the changes in reverse order. Added models remain listed as `kept`. A failed write stops the run with exit 1 and state `degraded`. Review the outstanding operations, correct the cause and repeat the rollback preview and confirmation. Completed writes are skipped.
+
+Rollback leaves the decision current. The next `adopt` comparison may differ. Record a new decision for a lasting return. Add `--json` for the `dot.ai.gateway.promotion/v1` confirmation or rollback report and the `dot.ai.gateway.promotions/v1` list.
 
 ## AI model profiles
 

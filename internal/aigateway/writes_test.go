@@ -152,3 +152,24 @@ func TestComboProof(t *testing.T) {
 		}
 	}
 }
+
+func TestComboSetStepsChecksStoredInputs(t *testing.T) {
+	f := newRouteFixture(t, "linux")
+	raw, err := f.m.ComboRaw(t.Context(), f.t, "fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, steps := range [][]any{nil, {map[string]any{"model": " "}}, {"combo:fast"}, {"g1/*"}} {
+		if _, err := f.m.ComboSetSteps(t.Context(), f.t, "fast", steps, raw); err == nil {
+			t.Fatal("accepted invalid steps", steps)
+		}
+	}
+	for _, expected := range []map[string]any{nil, {"id": "changed"}} {
+		if _, err := f.m.ComboSetSteps(t.Context(), f.t, "fast", []any{"g1/qwen"}, expected); err == nil {
+			t.Fatal("accepted stale combo")
+		}
+	}
+	if strings.Contains(f.requests(t), "PATCH ") {
+		t.Fatal("sent invalid steps")
+	}
+}

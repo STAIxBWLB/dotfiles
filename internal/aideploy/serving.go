@@ -88,8 +88,7 @@ type ServingReport struct {
 var servingCheckNames = []string{"device", "memory", "port", "route", "variant", "occupant", "interruption"}
 
 // validateServing checks the shape and numeric bounds of the declared
-// facts. Missing values stay missing; the checks report them as
-// unknown rather than refusing the file.
+// facts. Checks report missing optional values as unknown.
 func (s *Serving) validateServing() error {
 	if s == nil {
 		return nil
@@ -113,6 +112,9 @@ func (s *Serving) validateServing() error {
 			return errors.New("duplicate serving host. Name each host once")
 		}
 		hosts[h.Host] = true
+		if h.Devices == nil {
+			return errors.New("missing serving devices. List the devices or use [] for a host with none")
+		}
 		devices := map[string]bool{}
 		for j := range h.Devices {
 			d := &h.Devices[j]

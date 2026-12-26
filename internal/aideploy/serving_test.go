@@ -2,6 +2,8 @@ package aideploy
 
 import (
 	"math"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aidecisions"
@@ -396,6 +398,40 @@ func TestCheckServingOccupantExclusive(t *testing.T) {
 	})
 	if c := checkByName(t, CheckServing(f, servingBindings(), servingDecision(), servingProfiles()), "occupant"); c.Status != "blocked" {
 		t.Fatalf("exclusive occupant: %+v", c)
+	}
+}
+
+func TestValidateServingDevicesPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		valid       bool
+	}{
+		{"missing", "", false},
+		{"null", `,"devices":null`, false},
+		{"empty", `,"devices":[]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeAgentConfig(t, home, "deployment.json", `{
+				"schema":"dot.ai.deployment/v1","scope":"example",
+				"bindings":[{"task":"coding","gateway":"east","clients":["pi"]}],
+				"serving":{"transition":"exclusive","hosts":[{"host":"host-a"`+tc.field+`}],
+					"services":[{"service":"cpu","host":"host-a","before":{"state":"stopped"},"after":{"state":"stopped"}}]}
+			}`)
+			d, err := readDeployment(filepath.Join(home, "deployment.json"))
+			if err != nil || d.Serving == nil {
+				t.Fatalf("decode: %v", err)
+			}
+			err = d.Serving.validateServing()
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), "devices") {
+				t.Fatalf("devices validation: %v", err)
+			}
+			before := digest(d.Serving)
+			CheckServing(*d.Serving, servingBindings(), servingDecision(), servingProfiles())
+			if digest(d.Serving) != before {
+				t.Fatal("CheckServing modified the declared hosts")
+			}
+		})
 	}
 }
 

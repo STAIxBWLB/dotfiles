@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -70,6 +72,11 @@ func TestJournalOffline(t *testing.T) {
 }
 
 func TestPromotionInterruptions(t *testing.T) {
+	t.Run("replan", func(t *testing.T) { testPromotionInterruptions(t, false) })
+	t.Run("rollback", func(t *testing.T) { testPromotionInterruptions(t, true) })
+}
+
+func testPromotionInterruptions(t *testing.T, rollback bool) {
 	for i, kind := range []string{"model-add", "combo-set", "qwen", "pi"} {
 		for _, point := range []string{"before", "after", "done"} {
 			t.Run(kind+"/"+point, func(t *testing.T) {
@@ -109,11 +116,35 @@ func TestPromotionInterruptions(t *testing.T) {
 				if err != nil || info.Mode().Perm() != 0600 {
 					t.Fatal(err)
 				}
+				home := treeOfRollback(t, s.Home)
 				rows, e := s.Promotions("")
 				next, err := s.PlanPromotion(t.Context(), o)
 				after, _ := os.ReadFile(file)
 				if err != nil || e != nil || len(rows) != 1 || rows[0].Note != "running or interrupted" || !bytes.Equal(before, after) {
 					t.Fatal("read changed journal", e, err)
+				}
+				if rollback {
+					preview, e := s.RollbackPromotion(t.Context(), p.ID, true)
+					if e != nil || preview.Promotion.Note != "running or interrupted" || !slices.Contains(next.Pending, p.ID) ||
+						!maps.Equal(home, treeOfRollback(t, s.Home)) {
+						t.Fatal("preview changed interrupted state", preview, e)
+					}
+					out, e := s.RollbackPromotion(t.Context(), p.ID, false)
+					if e != nil || out.Outcome != "rolled-back" {
+						t.Fatal(out, e)
+					}
+					for k, op := range out.Promotion.Operations {
+						if k > i && op.Rollback != "skipped" {
+							t.Fatal("touched waiting operation", op)
+						}
+						if op.Kind != "model-add" && k <= i && op.read(t.Context(), s, o) != "before" {
+							t.Fatal("not restored", op)
+						}
+					}
+					if g["east"].writes.Load() > 1 || g["west"].writes.Load() > 2 {
+						t.Fatal("duplicate mutation")
+					}
+					return
 				}
 				// An unconfirmed call must settle the old entry, never replay it.
 				ctx, cancel := context.WithCancel(t.Context())
