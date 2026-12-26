@@ -32,3 +32,21 @@ func FailJournalWrites(err error) func() {
 	writeJournal = func(string, []byte) error { return err }
 	return func() { writeJournal = old }
 }
+
+// ReadBack reads the journal in dir as a recovery does.
+func ReadBack(dir string) error {
+	_, _, err := readJournal(filepath.Join(dir, journalFile))
+	return err
+}
+
+// SaveUnfitEntry tries to write an entry of host that the reader refuses.
+func SaveUnfitEntry(dir, host string) error {
+	j, err := openJournal(dir)
+	if err != nil {
+		return err
+	}
+	defer j.release()
+	e, _ := j.find(host)
+	e.Operations = nil // kept, but without its changes
+	return j.save(e, func() error { return nil })
+}

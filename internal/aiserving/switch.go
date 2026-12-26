@@ -141,6 +141,7 @@ var (
 	errForeign    = errors.New("an instance or value that is not part of this switch is in the place of the service. Inspect the host, settle that change by hand and recover again")
 	errUnverified = errors.New("the answer did not verify the planned revision. Check the revision of the launch, and that neither a fallback nor a cache answered")
 	errFunction   = errors.New("the function returned an error. See the function result")
+	errNoReturn   = errors.New("the function ended without returning. Let it return an error instead of ending its goroutine")
 	// ErrLimit is the end of a time limit of Timing.
 	ErrLimit = errors.New("the time limit has passed. Check whether the runtime is stuck, or allow more time")
 )
@@ -389,6 +390,8 @@ func (s *session) watch(ctx context.Context, c Change, result *Result, steady fu
 	// waiting ends when the function returns, which cuts the pause short.
 	waiting, returned := context.WithCancel(context.WithoutCancel(ctx))
 	result.Ran = true
+	// Only a normal return replaces this. runtime.Goexit skips the assignment.
+	result.Function = errNoReturn
 	go func() {
 		defer returned()
 		result.Function = c.Run(running)

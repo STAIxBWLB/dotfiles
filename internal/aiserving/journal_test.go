@@ -185,7 +185,6 @@ func TestJournalWithUnfitStateBeforeRefuses(t *testing.T) {
 		"policy from before": {before, strings.Replace(before, "always", "no", 1)},
 		"previous policy":    {`"previous_policy": "always"`, `"previous_policy": "no"`},
 		"kept":               {`"state": "running",` + "\n      \"started_at\"", `"state": "kept",` + "\n      \"started_at\""},
-		"restored":           {`"state": "running",` + "\n      \"started_at\"", `"state": "restored",` + "\n      \"started_at\""},
 	} {
 		damaged := strings.Replace(text, edit[0], edit[1], 1)
 		if damaged == text {

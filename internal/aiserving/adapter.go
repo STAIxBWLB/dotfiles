@@ -107,7 +107,8 @@ var (
 	tokenText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	// credentialText has the token forms that the model profiles refuse. This
 	// package cannot import them: they depend on packages that will import it.
-	credentialText = regexp.MustCompile(`\b(sk-|ghp_|github_pat_|xoxb-|AKIA)[A-Za-z0-9_-]{16,}`)
+	// Any separator may stand before one, but "disk-" has no "sk-" in it.
+	credentialText = regexp.MustCompile(`(?:^|[^A-Za-z0-9])(?:sk-|ghp_|github_pat_|xoxb-|AKIA)[A-Za-z0-9_-]{16,}`)
 )
 
 // validLabel reports whether a name may stand for a host, service or device.

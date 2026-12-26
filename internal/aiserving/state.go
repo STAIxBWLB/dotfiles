@@ -58,23 +58,47 @@ func (e *Entry) owner(h HostState, name string) (owner, ServiceState) {
 }
 
 // settleStarts records the generation that a reading shows for a start without
-// one. From then on only that instance is ours. The state does not matter here:
-// it may be unknown in the only reading that shows this generation.
+// one. From then on only that instance is ours. The state does not matter when
+// the operation matches: it may be unknown in the only reading that shows this
+// generation.
 //
-// The limit: when no journal write succeeds after that reading, a recovery in a
-// later run does not know the generation. It takes the first one it reads with
-// the operation, also when somebody else has restarted the instance since.
+// When the operation is unknown, the first new generation under the name still
+// goes to the last start there. It is a constraint and no proof: owner asks for
+// the operation as well. A restart by somebody else before the operation is
+// known again is then not ours. A wrong one only leaves the entry open.
+//
+// The limit: a generation that no reading shows, or that no journal write keeps,
+// is not known to a later recovery. It takes the first one it reads with the
+// operation, also when somebody else has restarted the instance since.
 func (e *Entry) settleStarts(h HostState) {
-	for i := range e.Operations {
+	later := map[string]bool{} // names with a start after this one
+	for i := len(e.Operations) - 1; i >= 0; i-- {
 		op := &e.Operations[i]
-		if op.Kind != KindStart || op.Generation != "" {
+		if op.Kind != KindStart {
 			continue
 		}
+		last := !later[op.Service]
+		later[op.Service] = true
 		s := h.service(op.Service)
-		if generation, ok := text(s.Generation); ok && is(s.Op, op.ID) {
+		generation, ok := text(s.Generation)
+		if !ok || op.Generation != "" {
+			continue
+		}
+		if is(s.Op, op.ID) || last && !s.Op.known && mayRun(s) && !e.hasGeneration(op.Service, generation) {
 			op.Generation = generation
 		}
 	}
+}
+
+// mayRun reports whether a reading leaves it open that the service runs. One
+// that does not run may still show its last generation.
+func mayRun(s ServiceState) bool { return !s.State.known || s.State.v == Running }
+
+// hasGeneration reports whether the entry already has a generation under a
+// name: the one from before, or the one of another change.
+func (e *Entry) hasGeneration(name, generation string) bool {
+	return name == e.Service && generation == e.Before.Generation ||
+		slices.ContainsFunc(e.Operations, func(op Operation) bool { return op.Service == name && op.Generation == generation })
 }
 
 // othersSteady checks the rest of the host: every other service is as it was,

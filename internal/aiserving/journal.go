@@ -41,6 +41,7 @@ func (e journalError) Is(target error) bool { return target == ErrJournal }
 
 const (
 	// Neither has the cause in it, which could name a path.
+	errUnfit journalError = "the serving journal entry does not fit the changes of the switch and was not written. The file still has the entry from before. If that one is not settled, inspect the host and recover it. Report this as a defect of dot"
 	errWrite journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
 )
 
@@ -363,11 +364,11 @@ func (e *Entry) fits() bool {
 	return true
 }
 
-// settledAsShown reports whether the changes led to the state of a settled
-// entry. An open entry can end anywhere.
+// settledAsShown reports whether the changes of a kept entry led to it. An open
+// entry can end anywhere. For a restored one the last reading decided, not the
+// changes: the old instance may be back without a start of the restore.
 func (e *Entry) settledAsShown() bool {
-	switch e.State {
-	case StateKept:
+	if e.State == StateKept {
 		// Every change of the plan, in its order and seen in effect.
 		want := []Kind{KindStart, KindRestart}
 		if e.Before.State == Running {
@@ -390,14 +391,6 @@ func (e *Entry) settledAsShown() bool {
 		}
 		last := e.Operations[len(want)-1]
 		return last.Generation == made && last.Policy == e.Restart
-	case StateRestored:
-		// An old instance that was stopped is back only by a start.
-		stopped := slices.ContainsFunc(e.Operations, func(op Operation) bool {
-			return op.Kind == KindStop && !op.Restoring && op.Seen == SeenPlanned
-		})
-		return !stopped || slices.ContainsFunc(e.Operations, func(op Operation) bool {
-			return op.Kind == KindStart && op.Restoring && op.Generation != ""
-		})
 	}
 	return true
 }
@@ -419,6 +412,9 @@ func (j *journal) find(host string) (Entry, bool) {
 // next recovery would refuse the journal. A file that is gone, or that is not
 // the one this run last read or wrote, is left as it is. last runs right before
 // the write; its error ends the save.
+//
+// What the reader would refuse is not written: one such entry would block every
+// host in the file.
 func (j *journal) save(e Entry, last func() error) error {
 	next := journalDocument{Schema: journalSchema, Entries: slices.Clone(j.document.Entries)}
 	e.Operations = slices.Clone(e.Operations)
@@ -426,6 +422,9 @@ func (j *journal) save(e Entry, last func() error) error {
 		next.Entries[i] = e
 	} else {
 		next.Entries = slices.Insert(next.Entries, i, e)
+	}
+	if !next.valid() {
+		return errUnfit
 	}
 	data, err := next.encode()
 	if err != nil {

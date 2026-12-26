@@ -133,15 +133,20 @@ type Runtime struct {
 // New returns a runtime with a host. It counts on from the generations there,
 // also when the host comes from another runtime.
 func New(host aiserving.HostState) *Runtime {
-	last := 0
-	for _, s := range host.Services {
+	r := &Runtime{Clock: NewClock(), host: clone(host)}
+	r.countOn()
+	return r
+}
+
+// countOn makes sure that no generation on the host is given again.
+func (r *Runtime) countOn() {
+	for _, s := range r.host.Services {
 		generation, _ := s.Generation.Get()
 		if number, ok := strings.CutPrefix(generation, "started-"); ok {
 			n, _ := strconv.Atoi(number)
-			last = max(last, n)
+			r.generations = max(r.generations, n)
 		}
 	}
-	return &Runtime{Clock: NewClock(), host: clone(host), generations: last}
 }
 
 func clone(h aiserving.HostState) aiserving.HostState {
@@ -169,6 +174,7 @@ func (r *Runtime) Edit(edit func(h *aiserving.HostState)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	edit(&r.host)
+	r.countOn()
 }
 
 // Received returns the changes so far.
@@ -299,9 +305,11 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 		}
 		if r.OnStart != nil {
 			// The hook may look at the runtime and change the host.
-			r.mu.Unlock()
-			r.OnStart(launch, &s)
-			r.mu.Lock()
+			func() {
+				r.mu.Unlock()
+				defer r.mu.Lock() // also after a panic in the hook
+				r.OnStart(launch, &s)
+			}()
 			if _, err := r.startable(service, launch); err != nil {
 				return err
 			}

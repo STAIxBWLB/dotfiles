@@ -73,10 +73,14 @@ func whenFree(name string, s service) func(*host) {
 	}
 }
 
-// Each row is a condition that is false or unknown in one reading, and what the
-// reading may not allow then.
-func TestEachReadingNeedsItsConditions(t *testing.T) {
-	t.Parallel()
+// condition is something that is false or unknown in a reading, with the
+// decisions that need it.
+type condition struct {
+	spoil func(*host)
+	needs needs
+}
+
+func conditions() map[string]condition {
 	type (
 		launchState = aiserving.LaunchState
 		deviceState = aiserving.DeviceState
@@ -106,30 +110,7 @@ func TestEachReadingNeedsItsConditions(t *testing.T) {
 		}
 		return s
 	}
-	// The modes in which a decision is made. The test below checks it.
-	made := needs{policyNo: "sx", stopOld: "sx", startNew: "sxf", call: "sxf", goOn: "sxf", policyKeep: "sxf", settleKept: "sxf",
-		stopNew: "sxf", startOld: "x", policyOld: "x", settleBack: "sxf"}
-	t.Run("the decisions are made", func(t *testing.T) {
-		seen := needs{}
-		each(t, func(t *testing.T, mode string, keep bool) {
-			f := setup(t, mode, keep)
-			f.Before = func(_ int, r servingtest.Received) { seen[decision(r)] += letters[mode] }
-			if _, err := f.do(t.Context()); err != nil {
-				t.Error(err)
-			}
-		})
-		for what, in := range made {
-			for _, letter := range in {
-				if changes := what != call && what != goOn && what != settleKept && what != settleBack; changes != strings.ContainsRune(seen[what], letter) {
-					t.Errorf("%q in mode %c: %v", what, letter, !changes)
-				}
-			}
-		}
-	})
-	for name, row := range map[string]struct {
-		spoil func(*host)
-		needs needs
-	}{
+	return map[string]condition{
 		"no new launch":      {spoilReplacement["no new launch"], toStart},
 		"new launch gone":    {spoilReplacement["new launch gone"], toStart},
 		"new launch?":        {spoilReplacement["new launch?"], toStart},
@@ -193,7 +174,34 @@ func TestEachReadingNeedsItsConditions(t *testing.T) {
 		"old one is back":       {whenFree("chat", instance("old-1", "old", 8000, 0)), oldName},
 		"second name taken":     {whenFree("chat-2", foreign(nil)), needs{startNew: "s"}},
 		"second name, state?":   {whenFree("chat-2", foreign(func(s *service) { s.State = noState })), needs{startNew: "s", settleBack: "s"}},
-	} {
+	}
+}
+
+// Each condition is broken in one reading, which may then not allow what needs
+// it.
+func TestEachReadingNeedsItsConditions(t *testing.T) {
+	t.Parallel()
+	// The modes in which a decision is made. The test below checks it.
+	made := needs{policyNo: "sx", stopOld: "sx", startNew: "sxf", call: "sxf", goOn: "sxf", policyKeep: "sxf", settleKept: "sxf",
+		stopNew: "sxf", startOld: "x", policyOld: "x", settleBack: "sxf"}
+	t.Run("the decisions are made", func(t *testing.T) {
+		seen := needs{}
+		each(t, func(t *testing.T, mode string, keep bool) {
+			f := setup(t, mode, keep)
+			f.Before = func(_ int, r servingtest.Received) { seen[decision(r)] += letters[mode] }
+			if _, err := f.do(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+		for what, in := range made {
+			for _, letter := range in {
+				if changes := what != call && what != goOn && what != settleKept && what != settleBack; changes != strings.ContainsRune(seen[what], letter) {
+					t.Errorf("%q in mode %c: %v", what, letter, !changes)
+				}
+			}
+		}
+	})
+	for name, row := range conditions() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			for what, in := range row.needs {
