@@ -18,6 +18,43 @@ func sampleReceipt(i int) Receipt {
 	return r
 }
 
+func TestStoredReceiptNamesFromV2104(t *testing.T) {
+	s, id, file, _ := promoteFixture(t, false)
+	dir, err := aiprofiles.NewCatalog(s.Home).StateDir(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := sampleReceipt(1)
+	r.Checks = []Check{{Type: "route", Gateway: "lab", Status: "match", Name: "model-oma_v1", Expected: []string{"lab//model"}, Actual: []string{"lab//model"}}}
+	r.ID = ""
+	r.ID = digest(r)
+	if err := os.WriteFile(filepath.Join(dir, "adoptions.json"), receiptBytes(t, r), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.Adoptions(""); err != nil || len(rows) != 1 || rows[0].ID != r.ID {
+		t.Errorf("cannot list legacy receipt: %v %v", rows, err)
+	}
+	if _, err := s.Adopt(t.Context(), id, file, Options{Observe: true}); err != nil {
+		t.Fatalf("cannot append alongside legacy receipt: %v", err)
+	}
+	if rows, err := s.Adoptions(""); err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	for _, name := range []string{"model-oma_v1", "lab//model"} {
+		if publicName(name) == name {
+			t.Error("accepted legacy name in new journal", name)
+		}
+	}
+	for _, name := range []string{"oma_private", "https://example.invalid", "../file"} {
+		r.Checks[0].Name = name
+		r.ID = ""
+		r.ID = digest(r)
+		if r.valid() {
+			t.Error("accepted a name forbidden by v2.104.0")
+		}
+	}
+}
+
 func TestReceiptStore(t *testing.T) {
 	s := Store{Home: t.TempDir()}
 	r := sampleReceipt(1)

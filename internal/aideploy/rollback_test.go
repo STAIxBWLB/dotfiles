@@ -81,8 +81,87 @@ func TestRollbackDryRunWritesNothing(t *testing.T) {
 	}
 }
 
+func TestRollbackPreflightsGuardedCombo(t *testing.T) {
+	s, o, g := applyFixture(t)
+	id := appliedPromotion(t, s, o, g)
+	// The original steps are no longer allowed by the gateway policy.
+	west := s.Gateways.Entries["west"]
+	west.OnpremCombos = []string{"fast"}
+	s.Gateways.Entries["west"] = west
+	before := treeOfRollback(t, s.Home)
+	for _, dry := range []bool{true, false} {
+		out, err := s.RollbackPromotion(t.Context(), id, dry)
+		if err == nil || out.Outcome != "refused" || !strings.Contains(out.Reason, "onprem_combos") {
+			t.Errorf("dry=%v: expected onprem_combos refusal, got %s, %v", dry, out.Outcome, err)
+		}
+		if !maps.Equal(before, treeOfRollback(t, s.Home)) || g["west"].writes.Load() != 1 || g["east"].writes.Load() != 1 {
+			t.Errorf("dry=%v: preflight changed agent files, journal, backups or gateway", dry)
+		}
+	}
+}
+
+func TestRollbackVerifiedComboRetry(t *testing.T) {
+	for _, mode := range []string{"added-field", "string-to-object"} {
+		t.Run(mode, func(t *testing.T) {
+			s, o, g := applyFixture(t)
+			d, err := readDeployment(o.Deployment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Bindings[0].Combo = "fast"
+			data, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(o.Deployment, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			east, west := g["east"], g["west"]
+			east.models = []string{"east/old", "east/model"}
+			east.comboSteps = []any{"east/old"}
+			if mode == "added-field" {
+				west.comboSteps[0] = map[string]any{"model": "west/old", "weight": 2}
+			}
+			before := digest(west.comboSteps)
+			id := appliedPromotion(t, s, o, g)
+			west.onCommit = func() {
+				if mode == "added-field" {
+					west.comboSteps[0].(map[string]any)["id"] = "assigned"
+				} else {
+					west.comboSteps[0] = map[string]any{"model": west.comboSteps[0]}
+				}
+			}
+			// West is restored first. East then fails, forcing a real journal retry.
+			east.failure.Store("refused")
+			out, err := s.RollbackPromotion(t.Context(), id, false)
+			if err == nil || out.Outcome != "degraded" || east.writes.Load() != 2 || west.writes.Load() != 2 {
+				t.Fatalf("expected only east to fail: %+v %v", out, err)
+			}
+			op := out.Promotion.Operations[1]
+			if op.Gateway != "west" || op.Rollback != "undone" || op.Before != before || digest(west.comboSteps) == before {
+				t.Fatalf("missing verified restoration: %+v", op)
+			}
+			east.failure.Store("")
+			// A later edit to the normalized step must still block every write.
+			step := west.comboSteps[0].(map[string]any)
+			step["later"] = true
+			if out, err = s.RollbackPromotion(t.Context(), id, false); err == nil || !strings.Contains(out.Reason, "drift") || east.writes.Load() != 2 {
+				t.Fatal("accepted a later edit", out, err)
+			}
+			delete(step, "later")
+			if out, err = s.RollbackPromotion(t.Context(), id, false); err != nil || out.Outcome != "rolled-back" || east.writes.Load() != 3 || west.writes.Load() != 2 {
+				t.Fatal("retry did not restore only east", out, err)
+			}
+		})
+	}
+}
+
 func TestRollbackRefusals(t *testing.T) {
-	for _, mode := range []string{"unknown", "drift-combo", "drift-config", "no-backup", "no-snapshot", "held-lock"} {
+	for mode, advice := range map[string]string{
+		"unknown": "", "held-lock": "",
+		"drift-combo": "compare", "drift-config": "compare",
+		"unreadable": "permissions", "no-backup": "config backup", "no-snapshot": "gateway snapshot",
+	} {
 		t.Run(mode, func(t *testing.T) {
 			s, o, g := applyFixture(t)
 			id := appliedPromotion(t, s, o, g)
@@ -91,8 +170,12 @@ func TestRollbackRefusals(t *testing.T) {
 				id = "sha256:" + strings.Repeat("0", 64)
 			case "drift-combo":
 				g["west"].comboSteps = []any{"west/other"}
+			case "unreadable":
+				g["west"].noCombos = true
 			case "drift-config":
-				writeAgentConfig(t, s.Home, ".qwen/settings.json", `{"model":{"name":"someone-else"}}`)
+				// Keep the gateway discoverable so the digest check reports drift.
+				const file = ".qwen/settings.json"
+				writeAgentConfig(t, s.Home, file, treeOfRollback(t, s.Home)[file]+" ")
 			case "no-backup":
 				dir := filepath.Join(s.Home, ".qwen")
 				entries, _ := os.ReadDir(dir)
@@ -122,6 +205,9 @@ func TestRollbackRefusals(t *testing.T) {
 			out, err := s.RollbackPromotion(t.Context(), id, false)
 			if err == nil || out.Outcome != "refused" {
 				t.Fatalf("%s: %+v %v", mode, out, err)
+			}
+			if !strings.Contains(strings.ToLower(out.Reason), advice) {
+				t.Errorf("expected advice about %q in %q", advice, out.Reason)
 			}
 			if mode != "unknown" && mode != "held-lock" {
 				if !maps.Equal(before, treeOfRollback(t, s.Home)) || !slices.Equal(g["west"].comboSteps, comboBefore) || g["west"].writes.Load() != 1 || g["east"].writes.Load() != 1 {
