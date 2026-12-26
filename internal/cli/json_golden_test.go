@@ -164,6 +164,8 @@ func goldenCases() []goldenCase {
 		{surface: "ai gateway node set-url", args: []string{"ai", "gateway", "node", "set-url", "gpu1", "http://10.0.0.9:8000/v1", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway combo set", args: []string{"ai", "gateway", "combo", "set", "coding", "g1/qwen", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai gateway promote", args: []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", "@ROOT@", "--dry-run", "--json"}, fixture: promoteFixtureCLI},
+		{surface: "ai gateway promotions", args: []string{"ai", "gateway", "promotions", "--json"}, fixture: promoteFixtureCLI},
+		{surface: "ai gateway rollback", args: []string{"ai", "gateway", "rollback", "sha256:0000000000000000000000000000000000000000000000000000000000000000", "--dry-run", "--json"}, wantExit: 1, fixture: promoteFixtureCLI},
 		{surface: "ai gateway model add", args: []string{"ai", "gateway", "model", "add", "gpu1", "qwen", "--context", "4096", "--json", "--dry-run"}, fixture: goldenAIGatewayRoutesFixture},
 		{surface: "ai tools list", args: []string{"ai", "tools", "list", "--json"}, fixture: goldenAIFixture},
 		{surface: "ai suite doctor", args: []string{"ai", "suite", "doctor", "--json"}, wantExit: 1, fixture: goldenAIFixture},

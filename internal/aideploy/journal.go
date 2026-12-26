@@ -49,6 +49,9 @@ type JournalOperation struct {
 	Context  int                  `json:"context_tokens,omitempty"`
 	Steps    aigateway.ComboProof `json:"steps,omitempty"`
 	Files    []JournalFile        `json:"files,omitempty"`
+	// RolledBack marks a done operation that rollback undid; its
+	// Seen is then "before", the state rollback confirmed.
+	RolledBack bool `json:"rolled_back,omitempty"`
 }
 
 // JournalFile identifies a config without storing its directory.
@@ -112,7 +115,7 @@ func (p Promotion) valid() bool {
 	if p.ID != p.identifier() || !aiprofiles.ValidID(p.Decision) || publicName(p.Decision) != p.Decision ||
 		!aiprofiles.ValidChecksum(p.Fingerprint) || !aiprofiles.ValidChecksum(p.DecisionChecksum) ||
 		!aiprofiles.ValidChecksum(p.DeploymentChecksum) || len(p.Operations) == 0 || p.Requests != "not-sent" ||
-		p.Checks == nil || len(p.Checks) != 0 || p.Note != "" || p.RolledBack != "" {
+		p.Checks == nil || len(p.Checks) != 0 || p.Note != "" {
 		return false
 	}
 	if _, err := time.Parse(time.RFC3339Nano, p.Started); err != nil {
@@ -120,11 +123,18 @@ func (p Promotion) valid() bool {
 	}
 	switch p.State {
 	case "pending":
-		if p.Finished != "" {
+		if p.Finished != "" || p.RolledBack != "" {
 			return false
 		}
 	case "applied", "degraded":
+		if _, err := time.Parse(time.RFC3339Nano, p.Finished); err != nil || p.RolledBack != "" {
+			return false
+		}
+	case "rolled-back":
 		if _, err := time.Parse(time.RFC3339Nano, p.Finished); err != nil {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, p.RolledBack); err != nil {
 			return false
 		}
 	default:
@@ -134,9 +144,13 @@ func (p Promotion) valid() bool {
 		return false
 	}
 	// At most one operation can have been started without finishing.
+	// Forward apply leaves a suffix of waiting operations; rollback
+	// undoes in reverse, leaving a suffix of done operations it already
+	// undid, so those may follow a non-done operation.
 	waiting := false
 	for _, op := range p.Operations {
-		if !op.valid() || waiting && op.Status != "waiting" || p.State == "applied" && op.Status != "done" {
+		if !op.valid() || waiting && op.Status != "waiting" && (op.Status != "done" || !op.RolledBack) ||
+			p.State == "applied" && op.Status != "done" {
 			return false
 		}
 		waiting = op.Status != "done"
@@ -162,7 +176,8 @@ func (op JournalOperation) valid() bool {
 			return false
 		}
 	case "done":
-		if op.Seen != "after" || !aiprofiles.ValidChecksum(op.After) {
+		if !aiprofiles.ValidChecksum(op.After) || op.Seen == "after" && op.RolledBack ||
+			op.Seen == "before" && !op.RolledBack || op.Seen != "after" && op.Seen != "before" {
 			return false
 		}
 	default:

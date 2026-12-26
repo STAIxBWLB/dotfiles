@@ -126,7 +126,7 @@ func (m *Manager) PlanReplacement(ctx context.Context, t Target, request Replace
 		return plan, fmt.Errorf("removing this node would leave these combos with no targets: %s. Add a replacement target with dot ai gateway combo set first", strings.Join(emptied, ", "))
 	}
 	for _, change := range plan.combos {
-		write, err := m.comboSet(ctx, t, change.before.ID, change.after, true, change.before.raw)
+		write, err := m.comboSet(ctx, t, change.before.ID, change.after, true, change.before.raw, nil)
 		if err != nil {
 			return plan, err
 		}
@@ -170,7 +170,7 @@ func (m *Manager) ApplyReplacement(ctx context.Context, plan ReplacementPlan) (R
 		return result, err
 	}
 	for _, change := range plan.combos {
-		write, err := m.comboSet(ctx, plan.target, change.before.ID, change.after, false, change.before.raw)
+		write, err := m.comboSet(ctx, plan.target, change.before.ID, change.after, false, change.before.raw, nil)
 		result.Writes = append(result.Writes, write)
 		if err != nil {
 			return result, err

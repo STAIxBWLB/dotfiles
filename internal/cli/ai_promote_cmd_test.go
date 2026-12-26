@@ -365,3 +365,153 @@ func TestPromoteGuidance(t *testing.T) {
 		})
 	}
 }
+
+// promoteApplyFixtureCLI serves a stateful gateway so --confirm can add
+// the model and rewrite the client config. The decision's route
+// example/model-a-gpu0 is not listed initially, so the plan is
+// model-add then client-model.
+func promoteApplyFixtureCLI(t *testing.T) (string, string) {
+	t.Helper()
+	home, _ := storedDecisionFixture(t)
+	t.Setenv("DOTFILES_HOME", home)
+	t.Setenv("HOME", home)
+	for _, name := range []string{"JCODE_HOME", "QWEN_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, "")
+	}
+	old := adoptionNow
+	adoptionNow = func() time.Time { return time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { adoptionNow = old })
+	t.Setenv("FAKE_PROMOTE_TOKEN", "oma_synthetic_only")
+	listed := []map[string]any{}
+	manual := []map[string]any{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case http.MethodPost + " /api/provider-models":
+			var req struct {
+				Provider string `json:"provider"`
+				ModelID  string `json:"modelId"`
+				Context  int    `json:"max_input_tokens"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			row := map[string]any{"id": req.ModelID, "inputTokenLimit": req.Context}
+			manual = append(manual, row)
+			listed = append(listed, map[string]any{"provider": "gpu", "fullModel": "example/" + req.ModelID, "model": req.ModelID})
+			fmt.Fprint(w, `{}`)
+		case http.MethodGet + " /api/settings":
+			fmt.Fprint(w, `{}`)
+		case http.MethodGet + " /api/monitoring/health":
+			fmt.Fprint(w, `{"version":"3.8.55"}`)
+		case http.MethodGet + " /api/provider-nodes":
+			fmt.Fprint(w, `{"nodes":[{"id":"gpu","prefix":"example","type":"openai-compatible","baseUrl":"https://backend.invalid/v1"}],"total":1}`)
+		case http.MethodGet + " /api/providers":
+			fmt.Fprint(w, `{"connections":[]}`)
+		case http.MethodGet + " /api/combos":
+			fmt.Fprint(w, `{"combos":[]}`)
+		case http.MethodGet + " /api/models":
+			data, _ := json.Marshal(listed)
+			fmt.Fprintf(w, `{"models":%s}`, data)
+		case http.MethodGet + " /api/provider-models":
+			if r.URL.Query().Get("provider") != "" {
+				data, _ := json.Marshal(manual)
+				fmt.Fprintf(w, `{"models":%s}`, data)
+			} else {
+				fmt.Fprint(w, `{"hiddenModelsByProvider":{}}`)
+			}
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	writeCLITestFile(t, filepath.Join(home, ".config/dotfiles/config.yaml"), "ai:\n  gateways:\n    default: lab\n    lab:\n      url: "+server.URL+"/v1\n      version: 3.8.55\n      token_env: FAKE_PROMOTE_TOKEN\n")
+	writeCLITestFile(t, filepath.Join(home, ".pi/agent/models.json"), fmt.Sprintf(`{"providers":{"lab":{"baseUrl":%q,"models":[{"id":"example/old"}]}}}`, server.URL+"/v1"))
+	writeCLITestFile(t, filepath.Join(home, ".pi/agent/settings.json"), `{"defaultProvider":"lab","defaultModel":"example/old"}`)
+	return home, "../../docs/examples/ai-decisions/deployment.json"
+}
+
+func TestPromoteConfirmPromotionsRollback(t *testing.T) {
+	home, file := promoteApplyFixtureCLI(t)
+	// Neither flag is refused, and --send is not registered.
+	if _, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run", "--confirm", "sha256:"+strings.Repeat("0", 64)); err == nil || !strings.Contains(err.Error(), "exactly one") {
+		t.Fatalf("both flags: %v", err)
+	}
+	if _, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--send"); err == nil {
+		t.Fatal("--send accepted")
+	}
+	// Plan, then confirm with the fingerprint.
+	out, _, err := runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, out)
+	}
+	var plan struct {
+		Result      string `json:"result"`
+		Fingerprint string `json:"fingerprint"`
+	}
+	if err := json.Unmarshal([]byte(out), &plan); err != nil || plan.Result != "ready" || plan.Fingerprint == "" {
+		t.Fatalf("plan: %+v %v", plan, err)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--confirm", plan.Fingerprint, "--json")
+	if err != nil {
+		t.Fatalf("confirm: %v\n%s", err, out)
+	}
+	var report struct {
+		Schema    string `json:"schema"`
+		Outcome   string `json:"outcome"`
+		Promotion *struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"promotion"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil || report.Schema != "dot.ai.gateway.promotion/v1" || report.Outcome != "applied" || report.Promotion == nil || report.Promotion.State != "applied" {
+		t.Fatalf("report: %+v %v", report, err)
+	}
+	for _, bad := range []string{"oma_synthetic_only", "http://", "https://", home} {
+		if strings.Contains(out, bad) {
+			t.Fatal("sensitive content exposed")
+		}
+	}
+	// promotions lists the journal newest first.
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "promotions", "--json")
+	if err != nil {
+		t.Fatalf("promotions: %v\n%s", err, out)
+	}
+	var doc struct {
+		Schema     string `json:"schema"`
+		Promotions []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"promotions"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Schema != "dot.ai.gateway.promotions/v1" || len(doc.Promotions) != 1 || doc.Promotions[0].ID != report.Promotion.ID || doc.Promotions[0].State != "applied" {
+		t.Fatalf("promotions: %+v %v", doc, err)
+	}
+	// rollback --dry-run writes nothing; --confirm undoes the client edit.
+	before := treeOf(t, home)
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "rollback", report.Promotion.ID, "--dry-run", "--json")
+	if err != nil {
+		t.Fatalf("rollback dry run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"outcome":"dry-run"`) {
+		t.Fatalf("dry run outcome: %s", out)
+	}
+	if !maps.Equal(before, treeOf(t, home)) {
+		t.Fatal("rollback dry run wrote")
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "rollback", report.Promotion.ID, "--confirm", "--json")
+	if err != nil {
+		t.Fatalf("rollback confirm: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"outcome":"rolled-back"`) {
+		t.Fatalf("rollback outcome: %s", out)
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, ".pi/agent/settings.json")); !strings.Contains(string(data), "example/old") {
+		t.Fatalf("client config not restored: %s", data)
+	}
+	// A second confirm reports already rolled back.
+	out, _, err = runDotForTest("--home", home, "ai", "gateway", "rollback", report.Promotion.ID, "--confirm", "--json")
+	if err != nil || !strings.Contains(out, `"outcome":"rolled-back"`) {
+		t.Fatalf("second rollback: %v %s", err, out)
+	}
+}

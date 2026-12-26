@@ -1,6 +1,7 @@
 package aigateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -660,7 +662,7 @@ func changedKeys(a, b map[string]any, skip ...string) []string {
 
 // ComboSet replaces a combo's ordered targets and keeps its other fields.
 func (m *Manager) ComboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool) (WriteResult, error) {
-	return m.comboSet(ctx, t, key, targets, dryRun, nil)
+	return m.comboSet(ctx, t, key, targets, dryRun, nil, nil)
 }
 
 // ComboSetExpected applies the planned replacement only to the stored combo it saw.
@@ -668,20 +670,34 @@ func (m *Manager) ComboSetExpected(ctx context.Context, t Target, key string, ta
 	if expected == nil {
 		return WriteResult{}, errors.New("missing expected combo. Plan the replacement again")
 	}
-	return m.comboSet(ctx, t, key, targets, false, expected)
+	return m.comboSet(ctx, t, key, targets, false, expected, nil)
 }
 
-func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any) (WriteResult, error) {
+// ComboSetSteps sends stored steps instead of target names, with the same
+// checks and read-back as ComboSet. Rollback uses it to restore a snapshot.
+func (m *Manager) ComboSetSteps(ctx context.Context, t Target, key string, models []any, expected map[string]any) (WriteResult, error) {
+	if len(models) == 0 {
+		return WriteResult{}, errors.New("combo set needs at least one step. Pass the stored steps")
+	}
+	if expected == nil {
+		return WriteResult{}, errors.New("missing expected combo. Read the combo again")
+	}
+	return m.comboSet(ctx, t, key, nil, false, expected, models)
+}
+
+func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []string, dryRun bool, expected map[string]any, given []any) (WriteResult, error) {
 	res := WriteResult{Change: "combo-set-" + key, DryRun: dryRun}
 	if !validName(key) {
 		return res, errors.New("invalid combo name. Use a combo shown by dot ai gateway routes")
 	}
-	if len(targets) == 0 {
-		return res, errors.New("combo set needs at least one target. Pass the ordered targets")
-	}
-	for _, target := range targets {
-		if !validTarget(target) {
-			return res, errors.New("invalid combo target. Use a target shown by dot ai gateway routes")
+	if given == nil {
+		if len(targets) == 0 {
+			return res, errors.New("combo set needs at least one target. Pass the ordered targets")
+		}
+		for _, target := range targets {
+			if !validTarget(target) {
+				return res, errors.New("invalid combo target. Use a target shown by dot ai gateway routes")
+			}
 		}
 	}
 	combos, err := m.combos(ctx, t)
@@ -698,45 +714,61 @@ func (m *Manager) comboSet(ctx context.Context, t Target, key string, targets []
 	if expected != nil && !reflect.DeepEqual(combo.raw, expected) {
 		return res, fmt.Errorf("combo %s changed after planning. Rerun the replacement to review its current steps", key)
 	}
-	// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
-	// combo reference (chunks/6724.js), so normalize it the same way before
-	// planning and verifying.
-	// An existing step with the same target keeps its type and fields, so
-	// it is matched before any inference. A bare name that is both a listed
-	// model and a combo, with no existing step to settle it, is refused.
-	targets = slices.Clone(targets)
-	existing := map[string]bool{}
-	for _, item := range anyList(combo.raw["models"]) {
-		existing[targetOf(item)] = true
-	}
-	var listed []string
-	for i, target := range targets {
-		if existing[target] || strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
-			continue
-		}
-		if !slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
-			continue
-		}
-		if listed == nil {
-			r, err := m.Routes(ctx, t)
-			if err != nil {
-				return res, err
-			}
-			listed = append([]string{}, r.Models...)
-		}
-		if slices.Contains(listed, target) {
-			return res, fmt.Errorf("combo target %s names both a listed model and a combo. Pass combo:%s for the combo, or the model as <prefix>/<model>", target, target)
-		}
-		targets[i] = "combo:" + target
-	}
 	// A models-only PATCH keeps allowedProviders: 3.8.53 and 3.8.55
 	// (app/api/combos/[id]/route.js) union step providers into it only when
 	// the body sets overrideAllowedProviders true, which dot never sends.
 	// Read-back still checks the field is unchanged.
-	if via := comboCycle(combos, combo.Name, targets); via != "" {
-		return res, fmt.Errorf("combo %s would reference itself through combo:%s, which OmniRoute refuses. Remove that target and retry", key, via)
+	if given == nil {
+		// OmniRoute 3.8.55 stores a bare target equal to a combo name as a
+		// combo reference (chunks/6724.js), so normalize it the same way
+		// before planning and verifying. An existing step with the same
+		// target keeps its type and fields, so it is matched before any
+		// inference. A bare name that is both a listed model and a combo,
+		// with no existing step to settle it, is refused.
+		targets = slices.Clone(targets)
+		existing := map[string]bool{}
+		for _, item := range anyList(combo.raw["models"]) {
+			existing[targetOf(item)] = true
+		}
+		var listed []string
+		for i, target := range targets {
+			if existing[target] || strings.HasPrefix(target, "combo:") || strings.Contains(target, "/") {
+				continue
+			}
+			if !slices.ContainsFunc(combos, func(c Combo) bool { return c.Name == target }) {
+				continue
+			}
+			if listed == nil {
+				r, err := m.Routes(ctx, t)
+				if err != nil {
+					return res, err
+				}
+				listed = append([]string{}, r.Models...)
+			}
+			if slices.Contains(listed, target) {
+				return res, fmt.Errorf("combo target %s names both a listed model and a combo. Pass combo:%s for the combo, or the model as <prefix>/<model>", target, target)
+			}
+			targets[i] = "combo:" + target
+		}
+		if via := comboCycle(combos, combo.Name, targets); via != "" {
+			return res, fmt.Errorf("combo %s would reference itself through combo:%s, which OmniRoute refuses. Remove that target and retry", key, via)
+		}
 	}
-	models := comboModels(combo.raw["models"], targets)
+	var models []any
+	if given != nil {
+		models = given
+		for _, step := range models {
+			if _, ok := step.(map[string]any); !ok && !validTarget(targetOf(step)) {
+				return res, errors.New("invalid stored combo step. Read the combo again")
+			}
+		}
+		targets = make([]string, len(models))
+		for i, step := range models {
+			targets[i] = targetOf(step)
+		}
+	} else {
+		models = comboModels(combo.raw["models"], targets)
+	}
 	for _, step := range models {
 		if row, ok := step.(map[string]any); ok && str(row, "kind") == "provider-wildcard" {
 			return res, errors.New("combo has a provider wildcard step, which the 3.8.53 PATCH route cannot accept back. Edit this combo in the OmniRoute dashboard")
@@ -1009,6 +1041,71 @@ func (m *Manager) ModelAdd(ctx context.Context, t Target, node, model string, co
 	res.ReadModels = after
 	res.After = model
 	return res, nil
+}
+
+// SnapshotCombo returns the stored combo steps of the first snapshot
+// whose models digest equals want. Snapshots are redacted at write
+// time, so a snapshot that dropped a credential field never matches
+// the digest of the unredacted stored form.
+func (m *Manager) SnapshotCombo(want string) ([]any, error) {
+	if !strings.HasPrefix(want, "sha256:") || len(want) != 71 {
+		return nil, errors.New("invalid snapshot digest. Read the journal again")
+	}
+	entries, err := os.ReadDir(filepath.Join(m.home, backupDir))
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(m.home, backupDir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var snap struct {
+			Schema  string         `json:"schema"`
+			Objects map[string]any `json:"objects"`
+		}
+		if json.Unmarshal(data, &snap) != nil || snap.Schema != "dot.ai.gateway.backup/v1" {
+			continue
+		}
+		combo, ok := snap.Objects["combo"].(map[string]any)
+		if !ok {
+			continue
+		}
+		models, ok := combo["models"].([]any)
+		if !ok {
+			continue
+		}
+		if fmt.Sprintf("sha256:%x", sha256.Sum256(canonicalBytes(models))) == want {
+			return models, nil
+		}
+	}
+	return nil, errors.New("no snapshot with the stored steps")
+}
+
+// canonicalBytes encodes v the way aideploy.digest does: sorted keys,
+// numbers preserved, trailing newline, so a snapshot's models digest
+// can be compared with the journal's.
+func canonicalBytes(v any) []byte {
+	wire, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(wire))
+	d.UseNumber()
+	var normalized any
+	if err := d.Decode(&normalized); err != nil {
+		return nil
+	}
+	var out bytes.Buffer
+	e := json.NewEncoder(&out)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(normalized); err != nil {
+		return nil
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }
 
 // ComboRaw returns the stored form of one combo, read with GET only.
