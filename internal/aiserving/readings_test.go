@@ -330,9 +330,8 @@ func TestLockDirectoryWithOtherContentsIsLeftAsItIs(t *testing.T) {
 }
 
 // Every journal write after the intent of the start fails, and the service is
-// restarted before the recovery. The file has no generation then, so the first
-// recovery takes the instance with the operation for the one of the switch.
-// See settleStarts. The hook is shared, so this test does not run beside others.
+// restarted before the recovery. The file has no generation then, and the
+// operation alone shows that the instance is ours. The hook is shared, so this test does not run beside others.
 func TestRestartAfterFailedJournalWritesIsTakenForTheStart(t *testing.T) {
 	f := setup(t, side, true)
 	var repair func()
@@ -357,6 +356,33 @@ func TestRestartAfterFailedJournalWritesIsTakenForTheStart(t *testing.T) {
 		t.Errorf("changes = %q", got)
 	}
 	f.asBefore(t)
+}
+
+// The start hook may set the generation, which is then not given again.
+func TestFakeCountsOnFromTheStartHook(t *testing.T) {
+	t.Parallel()
+	r := setup(t, fresh, true).Runtime
+	r.OnStart = func(_ string, s *service) { s.Generation = known("started-2") }
+	if err := errors.Join(r.Start(t.Context(), "chat", "new", "op"), r.Stop(t.Context(), "chat", "started-2", "op")); err != nil {
+		t.Fatal(err)
+	}
+	r.OnStart = nil
+	if err := r.Start(t.Context(), "chat", "new", "op"); err != nil || get(r.Host().Services["chat"].Generation) != "started-3" {
+		t.Errorf("%v, %+v", err, r.Host().Services["chat"])
+	}
+}
+
+// A limit that was canceled does not hold the clock up any more.
+func TestFakeClockForgetsCanceledLimits(t *testing.T) {
+	t.Parallel()
+	c := servingtest.NewClock()
+	for range 3 {
+		_, cancel := c.Limit(t.Context(), time.Second)
+		cancel()
+	}
+	if n := c.Limits(); n != 0 {
+		t.Errorf("%d limits are left", n)
+	}
 }
 
 // A fake that starts from the host of another one gives no generation again,

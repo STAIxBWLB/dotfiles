@@ -287,13 +287,20 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 	if err := s.watch(ctx, c, result, func(h HostState) error { return steady(h, beside) }); err != nil || !c.Keep {
 		return err
 	}
-	// 7. The new instance stays.
+	// 7. The new instance stays. A change needs its operation too: without it a
+	// restore could not take the instance down again.
+	ours := func(h HostState) error {
+		return must(h.Services[name].Op, op.ID, ReasonChanged, name, "operation")
+	}
 	if beside {
 		if err := s.retire(ctx, func(h HostState) error {
 			if err := replaceable(h, c.Service, was.Launch); err != nil {
 				return err
 			}
-			return steady(h, true)
+			if err := steady(h, true); err != nil {
+				return err
+			}
+			return ours(h)
 		}); err != nil {
 			return err
 		}
@@ -306,7 +313,12 @@ func (s *session) forward(ctx context.Context, c Change, result *Result) error {
 		}
 		return s.entry.retired(h)
 	}
-	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, alone); err != nil {
+	if err := s.setRestart(ctx, ctx, StepKeep, name, op.Generation, RestartNo, c.Restart, func(h HostState) error {
+		if err := alone(h); err != nil {
+			return err
+		}
+		return ours(h)
+	}); err != nil {
 		return err
 	}
 	if h, err = s.inspect(ctx); err == nil {
@@ -469,17 +481,10 @@ func (s *session) inspect(ctx context.Context) (HostState, error) {
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
 	defer cancel()
 	h, err := s.Adapter.Inspect(limited, s.entry.Host)
-	valid := err == nil && h.wellFormed()
-	if valid {
-		// Every reading comes through here, so none can show the generation of
-		// a start without it being kept. That holds for a reading that came too
-		// late as well. The next journal write has it.
-		s.entry.settleStarts(h)
-	}
 	if over := ended(ctx, limited); over != nil {
 		return HostState{}, over
 	}
-	if !valid {
+	if err != nil || !h.wellFormed() {
 		return HostState{}, errRuntime
 	}
 	return h, nil
@@ -496,8 +501,7 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 	_, _ = rand.Read(id) // It never fails.
 	op.ID, op.At, op.Restoring = hex.EncodeToString(id), s.now(), s.restoring
 	s.entry.Operations = append(s.entry.Operations, op)
-	// From here on only the entry holds the operation. A reading may add the
-	// generation to it, which a copy would lose.
+	// From here on only the entry holds the operation.
 	sent := &s.entry.Operations[len(s.entry.Operations)-1]
 	if err := s.save(); err != nil {
 		return *sent, &StepError{StepJournal, err}
@@ -521,6 +525,9 @@ func (s *session) change(ctx, limited context.Context, step Step, op Operation) 
 		sent.Seen = s.entry.sees(h, *sent)
 		switch sent.Seen {
 		case SeenPlanned:
+			if sent.Kind == KindStart {
+				sent.Generation = h.Services[sent.Service].Generation.v
+			}
 		case SeenBefore:
 			if failed = ended(ctx, limited); failed == nil {
 				failed = errNotDone

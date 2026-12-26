@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ import (
 type Clock struct {
 	mu     sync.Mutex
 	now    time.Time
-	limits []limit
+	limits []*limit
 }
 
 type limit struct {
@@ -42,8 +43,14 @@ func (c *Clock) Limit(ctx context.Context, d time.Duration) (context.Context, co
 	limited, cancel := context.WithCancel(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.limits = append(c.limits, limit{c.now.Add(d), cancel})
-	return limited, cancel
+	l := &limit{c.now.Add(d), cancel}
+	c.limits = append(c.limits, l)
+	return limited, func() {
+		cancel()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.limits = slices.DeleteFunc(c.limits, func(other *limit) bool { return other == l })
+	}
 }
 
 // Wait moves the clock by d at once, limit by limit, and stops at the one that
@@ -73,11 +80,11 @@ func (c *Clock) Wait(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// limited reports whether a limit is still ahead.
-func (c *Clock) limited() bool {
+// Limits returns how many limits are still ahead.
+func (c *Clock) Limits() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.limits) > 0
+	return len(c.limits)
 }
 
 // Received is one change that the runtime received.
@@ -200,7 +207,7 @@ func (r *Runtime) Inspect(ctx context.Context, _ string) (aiserving.HostState, e
 
 // Hang waits until the context ends, by moving the clock.
 func (r *Runtime) Hang(ctx context.Context) {
-	for ctx.Err() == nil && r.Clock.limited() {
+	for ctx.Err() == nil && r.Clock.Limits() > 0 {
 		_ = r.Clock.Wait(ctx, 1000*time.Hour)
 	}
 	<-ctx.Done()
@@ -319,6 +326,7 @@ func (r *Runtime) Start(ctx context.Context, service, launch, op string) error {
 			r.host.Services = map[string]aiserving.ServiceState{}
 		}
 		r.host.Services[service] = s
+		r.countOn() // The hook may have set the generation.
 		return nil
 	})
 }

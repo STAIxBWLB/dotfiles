@@ -94,6 +94,9 @@ func (s *session) putBack(ctx context.Context) error {
 		case ownerNone, ownerOld:
 		case ownerUnknown:
 			return &StepError{StepStartOld, &Refusal{ReasonUnknown, e.Service, "state, generation or operation"}}
+		case ownerNew:
+			// Started again after the stop. The next recovery stops it.
+			return &StepError{StepStartOld, &Refusal{ReasonChanged, e.Service, "state"}}
 		default:
 			return &StepError{StepStartOld, errForeign}
 		}
@@ -162,13 +165,8 @@ func (s *session) asBefore(h HostState, generation string) error {
 		return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Service, "state"}}
 	}
 	if e.Second != "" {
-		// Somebody else may use the second name by now, but not with a restart
-		// of the new instance.
-		whose, second := e.owner(h, e.Second)
-		if whose == ownerForeign && e.started(second) {
-			return &StepError{StepStopNew, errForeign}
-		}
-		if whose != ownerNone && whose != ownerForeign {
+		// Somebody else may use the second name by now.
+		if whose, _ := e.owner(h, e.Second); whose != ownerNone && whose != ownerForeign {
 			return &StepError{StepStopNew, &Refusal{ReasonChanged, e.Second, "state"}}
 		}
 	}
