@@ -2,6 +2,26 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.106.1
+
+`dot peer sync` no longer plans to delete files that nobody deleted when a filter rule has `**` in the middle.
+
+### Improved
+
+- New sync stores also exclude `.build/`, the SwiftPM build output. An existing `exclude.txt` stays as it is until you run `dot sync filters reset`, with `--store peer` for the store of the other Mac. (#803)
+
+### Fixed
+
+- A rule such as `/dev/**/.build/` in the peer `ignore.txt` hid files on the other Mac but not on this one. `dot peer sync` then took those files for deleted and planned to remove them here. Both sides now apply `**` the same way, and an allow rule keeps its files below a directory that a `/**` rule excludes. (#803)
+- `dot peer` commands that compare or sync files now refuse a filter rule with a character class such as `[:alpha:]` and name the rule. Such a rule can match different names on each Mac, depending on its language settings, and could cause the same false deletions. `dot sync` still accepts these rules. (#803)
+
+### Action needed
+
+- Only if a filter file in `.dotfiles/peer/` uses a class such as `[:alpha:]`: write the characters out, for example `[a-zA-Z]`. Until then `dot peer sync` stops with an error. (#803)
+- Upgrade with `dot update` or `brew upgrade dotfiles` on both Macs before you add a rule with `**` in the middle. (#803)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.106.0...v2.106.1
+
 ## v2.106.0
 
 `dot ai gateway promote` can now check which models answer after it applied a plan, and a failed Homebrew download is reported as such.
