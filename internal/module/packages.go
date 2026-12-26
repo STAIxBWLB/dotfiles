@@ -79,11 +79,10 @@ func (m *PackagesModule) Apply(ctx context.Context, rc *RunContext) (*ApplyResul
 		if err := rc.Brew.InstallBrew(ctx); err != nil {
 			return nil, fmt.Errorf("install homebrew: %w", err)
 		}
-		messages = append(messages, "installed Homebrew")
-
 		if !rc.Brew.IsAvailable() {
 			return nil, fmt.Errorf("homebrew installed but not found in PATH")
 		}
+		messages = append(messages, "installed Homebrew")
 	}
 
 	missing := rc.Brew.MissingFormulas(packages)

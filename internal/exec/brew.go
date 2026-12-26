@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	osexec "os/exec"
@@ -14,6 +15,9 @@ import (
 // Brew wraps Homebrew operations.
 type Brew struct {
 	Runner *Runner
+	// PrefixDirs are the directories to look for brew in besides PATH. Nil
+	// means those of this platform; an empty list means none.
+	PrefixDirs []string
 }
 
 var formulaTaps = map[string]string{
@@ -39,6 +43,13 @@ func brewPrefixDirs() []string {
 	return []string{"/home/linuxbrew/.linuxbrew/bin", "/home/linuxbrew/.linuxbrew/sbin"}
 }
 
+func (b *Brew) prefixDirs() []string {
+	if b.PrefixDirs != nil {
+		return b.PrefixDirs
+	}
+	return brewPrefixDirs()
+}
+
 // brewProgram resolves what to invoke brew as, or "" when brew is not installed.
 //
 // PATH is asked first and answers with the bare name, so a machine where brew is
@@ -61,7 +72,7 @@ func (b *Brew) brewProgram() string {
 	if b.Runner.CommandExists("brew") {
 		return "brew"
 	}
-	for _, dir := range brewPrefixDirs() {
+	for _, dir := range b.prefixDirs() {
 		candidate := filepath.Join(dir, "brew")
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate
@@ -334,15 +345,48 @@ func extractAppName(entry json.RawMessage) string {
 	return filepath.Base(source)
 }
 
-// InstallBrew installs Homebrew non-interactively.
+// InstallBrew installs Homebrew non-interactively. The install script runs only
+// after its download succeeded: inside a command substitution, a failed curl
+// would leave an empty script that bash runs with success.
 func (b *Brew) InstallBrew(ctx context.Context) error {
-	script := `NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`
-	_, err := b.Runner.RunShell(ctx, script)
+	const failed = "could not download the Homebrew install script. Check the network, then run `dot apply` again"
+	script, err := b.Runner.Run(ctx, "curl", "-fsSL", "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh")
+	if errors.Is(err, osexec.ErrNotFound) {
+		return fmt.Errorf("curl was not found, and the Homebrew install script is downloaded with it. Install curl, then run `dot apply` again: %w", err)
+	}
 	if err != nil {
-		return fmt.Errorf("install homebrew: %w", err)
+		return fmt.Errorf("%s: %w", failed, err)
+	}
+	if b.Runner.DryRun {
+		return nil // Nothing was downloaded.
+	}
+	if strings.TrimSpace(script.Stdout) == "" {
+		return errors.New(failed + ": the download was empty")
+	}
+	if err := b.runInstallScript(ctx, script.Stdout); err != nil {
+		return err
 	}
 	// Add brew to PATH for this process
 	b.RefreshPath()
+	return nil
+}
+
+// runInstallScript runs the script from a temporary file. As an argument, its
+// whole text would be in the log and in the error.
+func (b *Brew) runInstallScript(ctx context.Context, script string) error {
+	const notStored = "could not store the Homebrew install script. Check the free space and permissions of the temporary directory (TMPDIR), then run `dot apply` again"
+	file, err := os.CreateTemp("", "dot-homebrew-install-*.sh")
+	if err != nil {
+		return fmt.Errorf("%s: %w", notStored, err)
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(script)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("%s: %w", notStored, err)
+	}
+	if _, err := b.Runner.Run(ctx, "/usr/bin/env", "NONINTERACTIVE=1", "/bin/bash", file.Name()); err != nil {
+		return fmt.Errorf("the Homebrew install script failed. Fix the problem that it reported, then run `dot apply` again: %w", err)
+	}
 	return nil
 }
 
@@ -354,7 +398,7 @@ func (b *Brew) InstallBrew(ctx context.Context) error {
 // point. The third caller, PackagesModule.Check, was removed with BUG-06:
 // detection no longer needs this because brewProgram resolves the prefix itself.
 func (b *Brew) RefreshPath() {
-	for _, p := range brewPrefixDirs() {
+	for _, p := range b.prefixDirs() {
 		if _, err := os.Stat(p); err == nil {
 			os.Setenv("PATH", p+":"+os.Getenv("PATH"))
 		}
