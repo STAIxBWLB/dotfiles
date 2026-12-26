@@ -341,6 +341,9 @@ func (e *Entry) fits() bool {
 		if op.Kind == KindStart && op.Seen == SeenPlanned && op.Generation == "" {
 			return false
 		}
+		if op.Kind != KindStart && op.Generation == "" {
+			return false // It names no instance.
+		}
 		var ok bool
 		switch {
 		case op.Kind == KindStart && op.Restoring:

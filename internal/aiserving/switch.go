@@ -80,7 +80,7 @@ func (c Change) validate() error {
 	names := map[string]bool{}
 	for i, label := range labels {
 		if !validLabel(label) {
-			return errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, and no IP address or credential")
+			return errLabel
 		}
 		if i > 0 && names[label] {
 			return errors.New("a service is named twice in one switch. The service, the second name and all others must differ. Remove the repeated name or choose a free second name")
@@ -135,6 +135,7 @@ func (e *StepError) Error() string {
 func (e *StepError) Unwrap() error { return e.Err }
 
 var (
+	errLabel      = errors.New("invalid host or service label. Use 1 to 64 lowercase letters, digits, dots, underscores or hyphens, begin with a letter or digit, and use no IP address or credential")
 	errRuntime    = errors.New("the runtime did not give a usable answer. Check that it is reachable and reports valid IDs, then retry")
 	errNotDone    = errors.New("the change did not take effect. Check the runtime for the reason, then retry")
 	errUncertain  = errors.New("it is not certain whether the change took effect. Inspect the host before the next change")

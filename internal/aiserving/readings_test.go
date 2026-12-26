@@ -372,6 +372,28 @@ func TestFakeCountsOnFromTheStartHook(t *testing.T) {
 	}
 }
 
+// A neighbor with a number that cannot be counted on from does not matter.
+func TestFakeIgnoresGenerationsOutOfRange(t *testing.T) {
+	t.Parallel()
+	for _, far := range []string{"started-9223372036854775807", "started-99999999999999999999"} {
+		r := setup(t, fresh, true, onService("embed", func(s *service) { s.Generation = known(far) })).Runtime
+		seen := map[string]bool{far: true}
+		for range 3 {
+			if err := r.Start(t.Context(), "chat", "new", "op"); err != nil {
+				t.Fatal(err)
+			}
+			generation := get(r.Host().Services["chat"].Generation)
+			if seen[generation] {
+				t.Errorf("%s was given twice", generation)
+			}
+			seen[generation] = true
+			if err := r.Stop(t.Context(), "chat", generation, "op"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // A limit that was canceled does not hold the clock up any more.
 func TestFakeClockForgetsCanceledLimits(t *testing.T) {
 	t.Parallel()

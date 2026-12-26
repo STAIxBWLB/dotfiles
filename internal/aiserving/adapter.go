@@ -105,6 +105,9 @@ var (
 	// tokenText covers what the journal takes from the adapter. It has no room
 	// for a URL, a path or an argument.
 	tokenText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	// The parser of addresses takes neither leading zeros nor every port.
+	leadingZeros = regexp.MustCompile(`(^|[.:])0+([0-9])`)
+	portText     = regexp.MustCompile(`:[0-9]*$`)
 	// credentialText has the token forms that the model profiles refuse. This
 	// package cannot import them: they depend on packages that will import it.
 	// Any separator may stand before one, but "disk-" has no "sk-" in it.
@@ -117,12 +120,19 @@ func validLabel(s string) bool { return labelText.MatchString(s) && !isPrivate(s
 // validToken reports whether an ID, generation or policy may be kept.
 func validToken(s string) bool { return tokenText.MatchString(s) && !isPrivate(s) }
 
-// isPrivate reports whether a text is an IP address, with or without a port, or
-// has the form of a known credential. A host name cannot be told from an ID.
+// isPrivate reports whether all of a text is an IP address, with or without a
+// port, or it has the form of a known credential. An address counts with leading
+// zeros too, and with any number as its port. A host name cannot be told from
+// an ID.
 func isPrivate(s string) bool {
+	plain := leadingZeros.ReplaceAllString(s, "$1$2")
+	host := portText.ReplaceAllString(plain, "")
+	return isAddress(plain) || isAddress(host) || credentialText.MatchString(s)
+}
+
+func isAddress(s string) bool {
 	_, err := netip.ParseAddr(s)
-	_, portErr := netip.ParseAddrPort(s)
-	return err == nil || portErr == nil || credentialText.MatchString(s)
+	return err == nil
 }
 
 // wellFormed reports whether every name in a reading may enter the journal or

@@ -1664,6 +1664,7 @@ func TestStepErrorNamesTheNextStep(t *testing.T) {
 
 func TestAddressesAndCredentialsAreNoNames(t *testing.T) {
 	for _, address := range []string{"192.0.2.7", "192.0.2.7:8000", "2001:db8::7", "fe80::1",
+		"192.000.002.007", "192.0.2.07:8000", "0192.0.2.7", "192.0.2.7:99999", "192.0.2.7:", "2001:db8::7:99999", "2001:db8::192.0.2.007",
 		"sk-0123456789abcdef", "ghp_0123456789abcdef", "github_pat_0123456789abcdef", "xoxb-0123456789abcdef", "AKIA0123456789ABCDEF"} {
 		for name, edit := range map[string]func(*aiserving.Change){
 			"host":    func(c *aiserving.Change) { c.Host = address },
@@ -1684,12 +1685,25 @@ func TestAddressesAndCredentialsAreNoNames(t *testing.T) {
 			t.Errorf("read %s: %v", address, err)
 		}
 	}
-	for _, id := range []string{"sha256:0123456789abcdef", "llama-3.1-8b.q4", "1.2.3", "vllm:8000", "2026-01-01T00:00:00Z"} {
+	for _, id := range []string{"sha256:0123456789abcdef", "llama-3.1-8b.q4", "1.2.3", "vllm:8000", "2026-01-01T00:00:00Z", "1.02.3", "build.001:2", "192.0.2.700"} {
 		f := setup(t, side, true)
 		f.Edit(func(h *host) { h.Launches[id] = h.Launches["new"] })
 		f.change.Launch = id
 		if _, err := f.do(t.Context()); err != nil {
 			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
+func TestLabelRefusalNamesTheRule(t *testing.T) {
+	t.Parallel()
+	f := setup(t, side, true)
+	_, recovering := aiserving.Recover(t.Context(), f.rt, "-box", timing)
+	f.change.Second = "-chat"
+	_, switching := f.do(t.Context())
+	for _, err := range []error{recovering, switching} {
+		if err == nil || !strings.Contains(err.Error(), "begin with a letter or digit") {
+			t.Errorf("error = %v", err)
 		}
 	}
 }

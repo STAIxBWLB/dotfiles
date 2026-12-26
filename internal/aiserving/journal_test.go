@@ -54,6 +54,11 @@ func TestDamagedJournalRefuses(t *testing.T) {
 		}
 		return strings.Replace(text, old, next, 1)
 	}
+	target := "          \"generation\": \"started-1\",\n" // the last one is of the stop
+	stop := strings.LastIndex(text, target)
+	if stop < 0 {
+		t.Fatalf("no stop in %s", text)
+	}
 	entry := text[strings.Index(text, "    {") : strings.LastIndex(text, "    }")+5]
 	for name, damaged := range map[string]string{
 		"empty": "", "cut": text[:len(text)/2], "trailing": text + "{}",
@@ -67,6 +72,7 @@ func TestDamagedJournalRefuses(t *testing.T) {
 		"kind":          replace(`"kind": "start"`, `"kind": "remove"`),
 		"transition":    replace(`"transition": "side-by-side"`, `"transition": "x"`),
 		"no generation": replace(`"generation": "old-1"`, `"generation": ""`),
+		"no target":     text[:stop] + text[stop+len(target):],
 		"two entries":   replace(entry, entry+",\n"+entry),
 	} {
 		t.Run(name, func(t *testing.T) {

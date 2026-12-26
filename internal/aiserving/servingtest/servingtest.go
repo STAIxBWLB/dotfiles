@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"runtime"
 	"slices"
 	"strconv"
@@ -150,8 +151,10 @@ func (r *Runtime) countOn() {
 	for _, s := range r.host.Services {
 		generation, _ := s.Generation.Get()
 		if number, ok := strings.CutPrefix(generation, "started-"); ok {
-			n, _ := strconv.Atoi(number)
-			r.generations = max(r.generations, n)
+			// A number that Start never reaches cannot be given again.
+			if n, err := strconv.Atoi(number); err == nil && n < math.MaxInt32 {
+				r.generations = max(r.generations, n)
+			}
 		}
 	}
 }

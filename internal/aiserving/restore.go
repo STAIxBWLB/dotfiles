@@ -9,8 +9,11 @@ import (
 // restore failed. It never continues a switch. A host without an open entry is
 // left alone.
 func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (Result, error) {
-	if !validLabel(host) || !timing.valid() {
-		return Result{}, errors.New("a recovery needs a host label, an interval and all time limits")
+	if !validLabel(host) {
+		return Result{}, errLabel
+	}
+	if !timing.valid() {
+		return Result{}, errors.New("a recovery needs an interval and all time limits")
 	}
 	j, err := openJournal(rt.Dir)
 	if err != nil {
