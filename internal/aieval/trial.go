@@ -36,7 +36,39 @@ type Trial struct {
 	RequestTimeoutSecs *int64        `json:"request_timeout_seconds"`
 	TotalTimeoutSecs   *int64        `json:"total_timeout_seconds"`
 	Config             *TrialConfig  `json:"config,omitempty"`
+	Sandbox            *Sandbox      `json:"sandbox,omitempty"`
 	Cases              []TrialCase   `json:"cases"`
+}
+
+// Sandbox names the container limits every repository case runs under.
+// It is required exactly when the trial has a repository case.
+type Sandbox struct {
+	Runtime     string `json:"runtime"`
+	MemoryBytes *int64 `json:"memory_bytes"`
+	WorkBytes   *int64 `json:"work_bytes"`
+	CPUs        *int64 `json:"cpus"`
+	PIDs        *int64 `json:"pids"`
+}
+
+func (s *Sandbox) validate() error {
+	if s == nil {
+		return nil
+	}
+	if s.Runtime != "docker" {
+		return errors.New("sandbox runtime must be docker. Set it to docker")
+	}
+	for _, f := range []struct {
+		name string
+		v    *int64
+	}{{"memory_bytes", s.MemoryBytes}, {"work_bytes", s.WorkBytes}, {"cpus", s.CPUs}, {"pids", s.PIDs}} {
+		if f.v == nil || *f.v <= 0 {
+			return errors.New("sandbox " + f.name + " must be a positive integer")
+		}
+	}
+	if *s.MemoryBytes <= *s.WorkBytes {
+		return errors.New("sandbox memory_bytes must be larger than work_bytes, because the writable directory counts against the memory limit")
+	}
+	return nil
 }
 
 // TrialEndpoint names exactly one of a configured gateway or a direct
@@ -81,6 +113,24 @@ type TrialCase struct {
 	DepthPercent   *int64          `json:"depth_percent,omitempty"`
 	Requests       *int64          `json:"requests,omitempty"`
 	Concurrency    *int64          `json:"concurrency,omitempty"`
+	Repository     *RepositoryCase `json:"repository,omitempty"`
+}
+
+// RepositoryCase is the repository of a repository case. The path is
+// read by plan and run only; only the source label is stored.
+type RepositoryCase struct {
+	Source       string   `json:"source"`
+	Repository   string   `json:"repository"`
+	Base         string   `json:"base"`
+	Reference    string   `json:"reference"`
+	Prompt       string   `json:"prompt"`
+	ContextPaths []string `json:"context_paths,omitempty"`
+	EditPaths    []string `json:"edit_paths"`
+	CheckPaths   []string `json:"check_paths"`
+	Image        string   `json:"image"`
+	Command      []string `json:"command"`
+	BuildCommand []string `json:"build_command,omitempty"`
+	TimeoutSecs  *int64   `json:"timeout_seconds"`
 }
 
 type TrialTool struct {
@@ -179,9 +229,13 @@ func (t Trial) validate() error {
 	if err := t.Config.validate(); err != nil {
 		return err
 	}
+	if err := t.Sandbox.validate(); err != nil {
+		return err
+	}
 	if len(t.Cases) == 0 {
 		return errors.New("trial cases must contain at least one case")
 	}
+	hasRepository := false
 	seen := make(map[string]bool, len(t.Cases))
 	for _, c := range t.Cases {
 		if !validID.MatchString(c.ID) {
@@ -191,9 +245,18 @@ func (t Trial) validate() error {
 			return fmt.Errorf("duplicate case id %s. Give each case in the trial a unique id", c.ID)
 		}
 		seen[c.ID] = true
+		if c.Kind == "repository" {
+			hasRepository = true
+		}
 		if err := c.validate(); err != nil {
 			return fmt.Errorf("case %s: %w", c.ID, err)
 		}
+	}
+	if hasRepository && t.Sandbox == nil {
+		return errors.New("trial sandbox is required when it has a repository case. Add sandbox with runtime, memory_bytes, work_bytes, cpus and pids")
+	}
+	if !hasRepository && t.Sandbox != nil {
+		return errors.New("trial sandbox is only used by repository cases. Remove sandbox or add a repository case")
 	}
 	requests := t.Requests()
 	if requests == 0 {
@@ -241,8 +304,14 @@ func (c TrialCase) validate() error {
 		}
 		return nil
 	}
+	if c.Kind == "repository" {
+		if c.Check != c.Category {
+			return errors.New("case check must equal category. Set category to the check name")
+		}
+		return c.Repository.validate(c.Check)
+	}
 	if c.Kind != "service" {
-		return errors.New("invalid case kind. Use service for service checks or load for load trials")
+		return errors.New("invalid case kind. Use service for service checks or load for load trials, and repository for repository cases")
 	}
 	if c.Check != c.Category {
 		return errors.New("case check must equal category. Set category to the check name")
@@ -287,6 +356,9 @@ func (c TrialCase) validate() error {
 	default:
 		return errors.New("invalid case check. Use text, stream, structured, tool or retrieval")
 	}
+	if c.Repository != nil {
+		return errors.New("repository is only used by repository cases. Remove it")
+	}
 	data, err := json.Marshal(c)
 	if err != nil {
 		return errors.New("cannot encode the case. Check its JSON fields")
@@ -315,6 +387,7 @@ var caseFields = []struct {
 	{"depth_percent", []string{"retrieval"}},
 	{"requests", []string{"load"}},
 	{"concurrency", []string{"load"}},
+	{"repository", []string{"function", "patch", "build"}},
 }
 
 // unusedField refuses a field that the case's check ignores, also an empty one.

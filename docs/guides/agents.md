@@ -1080,7 +1080,7 @@ the evaluation store. The plan binds the resolved
 URL and route, the harness version, the request count, and a checksum over
 its content; `run` refuses a plan whose checksum, harness version, or
 resolved gateway URL no longer matches. `dot ai eval run PLAN-FILE` without
-`--send` previews what would be sent and exits 0; only `run --send` makes
+an action flag previews what would be sent and exits 0; only `run --send` makes
 requests, to `POST <base>/chat/completions`, and stores the finished run as
 an accepted run. Cold trials keep every request's first line unique, so no
 two requests share a prompt prefix. Every model name a reply reports must be
@@ -1119,6 +1119,80 @@ summarizes multiple requests, so dot stores no individual load replies.
 Warm-up replies are also excluded. Synthetic trials ship in
 `docs/examples/ai-eval/trial-cold.json`, `trial-warm.json`, and
 `trial-load.json`.
+
+### Repository cases
+
+A repository case asks for a change to a pinned commit of a local Git
+repository and checks it in a disposable container. This version checks
+the cases themselves: it plans them and runs their controls. It does not
+send them to a model yet, and `run --send` refuses a plan that has one
+before it writes anything.
+
+```sh
+dot ai eval plan trial.json --output trial.plan.json
+dot ai eval run trial.plan.json              # preview, no container
+dot ai eval run trial.plan.json --controls   # run both controls of each case
+```
+
+[trial-repository.json](../examples/ai-eval/trial-repository.json) is an
+example. Replace its repository, commits and image with your own. The trial
+needs a `sandbox` with the `runtime`, which is `docker`, and the limits
+of every container: `memory_bytes`, `work_bytes`, `cpus` and `pids`. The
+files live in memory and count against the memory limit, so `memory_bytes`
+must be larger than `work_bytes`.
+
+| Field of `repository` | Value |
+| --- | --- |
+| `source` | A label for the repository. Outputs show it instead of the path. |
+| `repository` | Absolute path of a local Git repository. dot never clones or fetches. |
+| `base`, `reference` | Full commit IDs: the state to change, and a commit with a working solution. |
+| `prompt` | The task. |
+| `context_paths` | Files of `base` that are sent with the prompt. |
+| `edit_paths` | Files the reply may change or create. Exactly one for `function`. |
+| `check_paths` | Files of `reference` that judge the result, for example tests. They are never sent. |
+| `image` | A local image as `name@sha256:<digest>` or `sha256:<id>`. It needs `sh`, `tar`, `rm` and `git`, and must not declare a volume. |
+| `command` | List of arguments. It passes when it exits 0. |
+| `build_command` | Only for `build`, and required there. It runs before `command`. |
+| `timeout_seconds` | Limit for one run of the commands. |
+
+`check` and `category` are `function`, `patch` or `build`. Paths name single
+files. A file may be in both `context_paths` and `edit_paths`, but a check
+file is in neither. A path that is a symbolic link or a submodule, or lies
+below one, is refused.
+
+`plan` shows the label, both commits, the image ID and platform, the commands
+and each file that will be sent to the endpoint with its size. It reads Git
+objects, not the working tree, and starts no container. `run` refuses a plan
+when a commit is gone or the image name leads to another image.
+
+`run --controls` runs two controls per case, each in a new container:
+
+- `before` is `base` with the check files. The commands must run and fail.
+- `reference` also has the edited files of `reference`. The commands must pass.
+
+A time limit, a memory kill, more than 1 MiB of output, a program that cannot
+start or a runtime failure is not a failing `before`. The report has one line
+per control. For a control that does not behave as required it also shows the
+last lines of its output, which can hold content of your check files. dot
+stores nothing and exits 1.
+
+The containers have no network, no host mount, no capability, no host
+environment and a read-only root file system. The runtime itself mounts
+`/etc/resolv.conf`, `/etc/hostname` and `/etc/hosts` read-only.
+The commands run as a non-root user with `/work` in memory as the only writable
+directory. Before a container starts, dot checks that docker took over every
+limit. It refuses a kernel that cannot enforce one, and a kernel with larger
+memory pages than dot counts with. The tree is in `/work/tree`, without `.git`. The runtime must use a local `unix://` socket.
+For `build`, dot writes the check files again after `build_command`.
+
+Two limits remain. A container shares the kernel of its Linux host and is not
+a virtual machine. And code under test runs in the same container as the
+command that judges it, so it could force the exit code: a pass is a passed
+check, not a proven solution.
+
+An interrupt and the total timeout remove the container. When dot could not
+do that, `dot ai eval run trial.plan.json --close` removes the containers of
+this plan and no others.
 
 `dot ai eval compare <baseline-id> <candidate-id>` compares two accepted runs and is read-only. It reports warnings, configuration differences, per-kind counts, paired cases, and paired medians as `dot.ai.eval.compare/v1` JSON with `--json`, or as text by default. It does not produce an overall score, a winner, or a promotion decision. Both IDs must name accepted runs; an unknown ID, or one with only a quarantined run, is refused with exit 1. Cases pair on ID and kind, with category, source, and concurrency allowed to differ only when missing on one side; unpaired cases are listed with a reason. Metric medians use only pairs that passed on both sides and have a value on both sides; pairs missing a value count as left out, never zero.
 

@@ -484,6 +484,9 @@ func (s Store) CloseRun(plan Plan) error {
 	if err := s.checkHome(); err != nil {
 		return err
 	}
+	if hasRepositoryCases(plan.Trial) {
+		return s.closeRepositories(plan)
+	}
 	none := fmt.Errorf("no journal for run %s. Nothing to close", id)
 	if _, err := os.Lstat(s.journalPath(id)); os.IsNotExist(err) {
 		return none

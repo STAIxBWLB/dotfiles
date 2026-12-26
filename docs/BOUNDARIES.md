@@ -260,12 +260,17 @@ Dot-owned state trees:
 - `~/.local/share/dotfiles/ai/eval/` stores imported evaluation records,
   run journals, and quarantine data outside the backup and sync sets, with
   owner-only files and directories. `dot ai eval import` and `dot ai eval
-  run --send` (and its `--close` recovery) write the store. Dry runs,
+  run --send` (and its `--close` recovery) write the store. For a plan with
+  repository cases, `run --controls` and `run --close` create only the lock
+  of the run ID there. They create and remove containers that carry the label
+  of the plan, through a local docker socket, and touch no others.
+  dot reads the Git objects of the named repository, and writes neither to it
+  nor its files to the host. Dry runs,
   plan, status, show, compare and export leave it untouched. Export writes
   only its explicit `--output` file when supplied and omits private case
   content by default. Trial plans are written only to the explicit
   `--output` file (mode 0600, never inside the store); `plan` sends nothing
-  and `run` without `--send` previews only. Warm-up requests and load
+  and `run` without an action flag previews only. Warm-up requests and load
   requests go to the same `<base>/chat/completions` endpoint and are
   bounded by the plan's request count and token budget.
 - `dot ai eval select` locks and atomically replaces

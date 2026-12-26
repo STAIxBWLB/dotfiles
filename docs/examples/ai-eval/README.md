@@ -42,6 +42,10 @@ streamed requests bounded by `concurrency`, stored as one row that passes
 only when every request completes. The plan counts the load case's requests
 (and a warm-up per case for a warm trial).
 
+`trial-repository.json` has a repository case. Replace its repository,
+commits and image before you plan it, and see
+[Repository cases](../../guides/agents.md#repository-cases).
+
 Plan a trial first; planning sends nothing.
 
 ```bash
