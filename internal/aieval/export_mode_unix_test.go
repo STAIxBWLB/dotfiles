@@ -14,8 +14,10 @@ import (
 // The umask belongs to the process, so the export runs in a child.
 func TestWriteExportModeIgnoresUmask(t *testing.T) {
 	if file := os.Getenv("DOT_TEST_EXPORT_FILE"); file != "" {
-		syscall.Umask(0o477)
-		if err := WriteExport(file, []byte("{}\n")); err != nil {
+		old := syscall.Umask(0o477)
+		err := WriteExport(file, []byte("{}\n"))
+		syscall.Umask(old) // The test binary still writes its coverage data.
+		if err != nil {
 			t.Fatal(err)
 		}
 		return
