@@ -44,12 +44,14 @@ func TestLockThatCannotBeRemovedIsReported(t *testing.T) {
 					}
 				}
 				call := f.do
+				owner := "end the process that ran the switch, then recover"
 				switch when {
 				case "during the function":
 					f.change.Run = func(context.Context) error { set(mode); return nil }
 				case "after a kept switch":
 					f.rt = aiserving.OnSave(f.rt, settled)
 				case "after a recovery":
+					owner = "end the process that ran this recovery, then recover"
 					f.After = func(int, servingtest.Received) { panic(errDied) }
 					if !dies(func() { _, _ = f.do(t.Context()) }) {
 						t.Fatal("the switch did not end")
@@ -61,7 +63,7 @@ func TestLockThatCannotBeRemovedIsReported(t *testing.T) {
 				if result.State != state {
 					t.Errorf("result = %+v", result)
 				}
-				if !errors.Is(err, aiserving.ErrJournal) || !strings.Contains(err.Error(), "end the process that ran the switch, then recover") || strings.Contains(err.Error(), f.rt.Dir) {
+				if !errors.Is(err, aiserving.ErrJournal) || !strings.Contains(err.Error(), owner) || strings.Contains(err.Error(), f.rt.Dir) {
 					t.Errorf("error = %v", err)
 				}
 
@@ -94,6 +96,19 @@ func TestLockThatCannotBeRemovedIsReported(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUnreadableLockDoesNotBlockRecovery(t *testing.T) {
+	f := setup(t, side, true)
+	f.change.Run = func(context.Context) error {
+		return os.Chmod(filepath.Join(f.rt.Dir, "serving.lock"), 0300)
+	}
+	if result, err := f.do(t.Context()); err != nil || result.State != aiserving.StateKept {
+		t.Fatal(result, err)
+	}
+	if result, err := f.recover(); err != nil || result.State != aiserving.StateKept {
+		t.Fatal(result, err)
 	}
 }
 
@@ -142,7 +157,7 @@ func TestFailedWriteDoesNotHideTheFailedChange(t *testing.T) {
 			}
 			result, err := f.do(t.Context())
 			failed, ok := errors.AsType[*aiserving.StepError](err)
-			if !ok || failed.Step != aiserving.StepStopOld || !errors.Is(err, aiserving.ErrLimit) || !errors.Is(err, aiserving.ErrJournal) {
+			if !ok || failed.Step != aiserving.StepStopOld || !errors.Is(failed, aiserving.ErrLimit) || !errors.Is(failed, aiserving.ErrJournal) {
 				t.Errorf("result = %+v, %v", result, err)
 			}
 			f.private(t, err)

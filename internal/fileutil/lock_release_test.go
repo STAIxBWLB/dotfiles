@@ -49,3 +49,44 @@ func TestAcquirePIDLockChecked_FailedReleaseKeepsTheLock(t *testing.T) {
 		t.Errorf("left behind: %v, %v", left, err)
 	}
 }
+
+func TestCheckedReleaseLeavesSuccessorAlone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "serving.lock")
+	release, err := AcquirePIDLockChecked(dir, LockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := AcquirePIDLockChecked(dir, LockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next()
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquirePIDLockChecked(dir, LockOptions{}); !errors.Is(err, ErrLockHeld) {
+		t.Fatalf("second release displaced the next owner: %v", err)
+	}
+}
+
+func TestCheckedReleaseLeavesStalePathAlone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "serving.lock")
+	release, err := AcquirePIDLockChecked(dir, LockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another file appeared after acquisition, at the stale takeover path.
+	other := lockTrash(dir)
+	if err := os.WriteFile(other, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(other); err != nil || string(data) != "keep" {
+		t.Fatalf("unrelated file changed: %q, %v", data, err)
+	}
+}
