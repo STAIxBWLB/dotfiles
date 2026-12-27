@@ -63,6 +63,9 @@ Icon?
 *.gshortcut
 *.gtable
 *.gmap
+*.gmaplink
+*.gnote
+*.gjam
 *.gsite
 
 # Drive in-flight artifacts

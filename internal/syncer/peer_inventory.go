@@ -586,7 +586,7 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		if !ok || isPeerDriveMetadata(rel) {
 			continue
 		}
 		if _, duplicate := out[rel]; duplicate {
@@ -595,6 +595,15 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 		out[rel] = file
 	}
 	return out, nil
+}
+
+// isPeerDriveMetadata reports whether rel or a directory above it is named as
+// Drive metadata. Both inventories leave such a path out after the filter
+// rules, so an allow rule cannot bring it in from one side alone. A directory
+// counts, as in the shipped excludes: to create it, rsync would replace the
+// other machine's file of that name, which no plan shows (#812).
+func isPeerDriveMetadata(rel string) bool {
+	return slices.ContainsFunc(strings.Split(rel, "/"), isDriveMetadata)
 }
 
 // peerInventoryNextStep ends every refusal of a damaged listing.
