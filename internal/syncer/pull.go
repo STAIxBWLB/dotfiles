@@ -112,7 +112,7 @@ func PullTracked(cfg *Config, opts PullOptions) (*PullResult, error) {
 
 		// Before the lookup: an excluded file missing from the mirror is not a
 		// deletion there.
-		if isDriveMetadata(rel) || filter.shouldSkipFileOrAncestor(rel) {
+		if filter.shouldSkipFileOrAncestor(rel) {
 			continue
 		}
 		mirrorInfo, err := os.Lstat(mirrorAbs)

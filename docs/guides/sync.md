@@ -20,6 +20,9 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
   `allow.txt`, `x` brings back a file or directory named `x`, not the files in
   that directory; write `/path/x/**` for those. A pattern with `**` can match
   across directories.
+- No rule in `allow.txt` brings back a Google Drive metadata file (`.gdoc`,
+  `.gsheet`, `.gjam` and the like) or a directory with such a name: it is only a
+  link to a Drive document. `dot sync filters show` lists the extensions.
 - `include.txt` ignores the case of ASCII letters only. In a pattern with
   wildcards, the letters inside brackets and the character after a backslash
   keep their case.

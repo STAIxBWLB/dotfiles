@@ -391,7 +391,8 @@ func patternMatchesPathOrAncestor(pattern excludePattern, path string) bool {
 // Filter order is first-match-wins, safety first:
 //  0. tombstones (paths deleted locally) — first so the include layer cannot
 //     re-admit them and the pull cannot restore what was just deleted
-//  1. always-on state paths (/.dotfiles/, /inbox/gdrive/)
+//  1. always-on excludes: state paths (/.dotfiles/, /inbox/gdrive/), VCS
+//     internals and Drive metadata files
 //  2. submodule excludes (submodules sync through Git)
 //     2b. linked-worktree excludes (peer profile only — branch checkouts whose
 //     content travels through Git)
@@ -471,7 +472,21 @@ func alwaysExcludeArgs() []string {
 	for _, root := range worktreeRoots {
 		args = append(args, "--exclude="+root)
 	}
+	for _, pattern := range driveMetadataPatterns() {
+		args = append(args, "--exclude="+rsyncCaseFoldPattern(pattern))
+	}
 	return args
+}
+
+// driveMetadataPatterns names the Drive metadata files, sorted. shouldSkip
+// applies the same rule through isDriveMetadataPath.
+func driveMetadataPatterns() []string {
+	var patterns []string
+	for ext := range driveMetadataExt {
+		patterns = append(patterns, "*"+ext)
+	}
+	slices.Sort(patterns)
+	return patterns
 }
 
 // secretsFilterArgs renders the allow.txt re-includes (with parent-dir

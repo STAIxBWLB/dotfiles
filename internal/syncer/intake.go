@@ -147,9 +147,6 @@ func Intake(ctx context.Context, runner *exec.Runner, cfg *Config, opts IntakeOp
 		if d.IsDir() {
 			return nil
 		}
-		if isDriveMetadata(rel) {
-			return nil
-		}
 		// Symlinks: stat returned by WalkDir's fs.DirEntry doesn't
 		// follow them; treat them as non-content and skip — push has
 		// --no-links anyway, so they shouldn't be there.
@@ -425,9 +422,6 @@ func refreshBaseline(cfg *Config, mode FingerprintMode, written map[string]bool)
 			return nil
 		}
 		if d.IsDir() {
-			return nil
-		}
-		if isDriveMetadata(rel) {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
