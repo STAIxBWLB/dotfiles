@@ -2,6 +2,35 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.107.0
+
+`dot sync` and `dot peer sync` now leave Google Drive metadata files alone in every direction, and recorded evaluation decisions can move to another home.
+
+### New
+
+- `dot ai eval decisions export` writes all recorded decisions to a file, and `dot ai eval decisions import FILE` adds them in another home, all of them or none. Preview the import with `--dry-run`. (#828)
+
+### Improved
+
+- One sync run now plans and transfers with the same reading of `exclude.txt` and `ignore.txt`. An edit made during a run applies to the next run. (#818)
+- `dot sync filters show` counts the include rules that apply, says when they are the built-in ones, and no longer says that every `allow.txt` rule syncs. (#817, #821, #826)
+
+### Fixed
+
+- `dot peer sync` could replace a local Google Drive metadata file (`.gdoc`, `.gsheet` and so on) with the other Mac's copy, with no conflict and no backup, or plan its deletion there. (#816)
+- `dot sync push` without deletions, `dot sync pull` from an SSH target and `dot sync fetch` moved a Google Drive metadata file named in `allow.txt`, although the preview left it out. (#825)
+- `dot sync push` could overwrite or delete a file on the mirror that the preview did not name, when its extension was a Drive one spelled with an unusual letter such as `İ`. (#825)
+- `dot sync fetch PATH` could also bring files from outside the requested path when an allow rule matched them. (#824)
+- `dot sync fetch` counted a symlink on a local mirror as fetched. It now reports it as skipped. (#824)
+- `dot peer diff` created filter files in a workspace that had no peer store. It now writes nothing. (#826)
+
+### Action needed
+
+- `allow.txt` can no longer bring back Google Drive metadata files, `.gmap` included. Remove such rules; they have no effect. (#825)
+- If a sync stops because `exclude.txt` or `ignore.txt` is missing, restore the file the message names. If it stops because a rule is too long, shorten that rule. (#818)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.106.2...v2.107.0
+
 ## v2.106.2
 
 `dot sync` and `dot peer sync` now refuse a filter rule that rsync and `dot` could read differently, before anything is transferred.
