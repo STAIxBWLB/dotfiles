@@ -432,39 +432,95 @@ func TestPeerSyncPathsStopsBeforeItCopies(t *testing.T) {
 // A rule on some of the names in the folder still applies, and does not make
 // the folder one that the regular sync leaves out.
 func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
-	for _, rule := range []string{"0*", "[0a]*", "[!z]*", "/run/0**", "*[!z]", "?"} {
+	files := map[string]string{"run/0": "a", "run/zz": "b", "run/한글": "c"}
+	for rule, held := range map[string]string{
+		"0*": "run/0", "[0a]*": "run/0", "/run/0**": "run/0", "?": "run/0",
+		"[!z]?*": "run/한글", "/run/[ -~]*": "run/0", "/run/??*": "run/zz", "/run/[ -~]**": "run/0",
+	} {
 		t.Run(rule, func(t *testing.T) {
 			cfg, here, there := peerPathsSandbox(t, "/run/\n"+rule+"\n")
-			writeTree(t, here, map[string]string{"run/0": "held", "run/zz": "z"})
+			writeTree(t, here, files)
 			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
 				t.Fatal(err)
 			}
-			got := readTree(t, there)
-			if _, ok := got["run/0"]; ok || got["run/zz"] != "z" {
+			got, copied := readTree(t, there), 0
+			for name := range files {
+				if _, ok := got[name]; ok {
+					copied++
+				}
+			}
+			if _, ok := got[held]; ok || copied == 0 {
 				t.Errorf("the other Mac has %v", got)
 			}
 		})
-		if rule == "[!z]*" || rule == "*[!z]" {
-			continue // these match the name run too, so the regular sync leaves it out
-		}
+	}
+	for _, rule := range []string{"0*", "/run/[ -~]*", "/run/??*", "/run/x/*", `/run/\*`} {
 		t.Run("regular sync "+rule, func(t *testing.T) {
 			cfg, here, _ := peerPathsSandbox(t, rule+"\n")
-			writeTree(t, here, map[string]string{"run/0": "held", "run/zz": "z"})
+			writeTree(t, here, files)
 			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "part of the regular sync") {
 				t.Errorf("err = %v", err)
 			}
 		})
 	}
-	for _, rule := range []string{"/run/*", "/run/**", "/run**", "/run/***", "/run/?*"} {
+	for _, rule := range []string{"/run/*", "/run/**", "/run**", "/r[a-z]n**", "/run/***", "/run/?*", "run/*", "**/run/**"} {
 		t.Run("whole "+rule, func(t *testing.T) {
 			cfg, here, there := peerPathsSandbox(t, rule+"\n")
-			writeTree(t, here, map[string]string{"run/0": "a", "run/zz": "z"})
+			writeTree(t, here, files)
 			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
 				t.Fatal(err)
 			}
-			if got := readTree(t, there); got["run/0"] != "a" || got["run/zz"] != "z" {
-				t.Errorf("the other Mac has %v", got)
+			got := readTree(t, there)
+			for name, text := range files {
+				if got[name] != text {
+					t.Errorf("%s was not copied; the other Mac has %v", name, got)
+				}
 			}
 		})
+	}
+}
+
+// The answer for a rule agrees with the matcher on every sample name: a rule
+// that covers the folder matches them all, and another rule misses one.
+func TestCoversPeerFolderAgreesWithTheMatcher(t *testing.T) {
+	names := []string{"xx", "x0", "0x", "run", "runx", "xrun", ".0", "0.", "한", "한글", "x한", "한x", "**", "a b", strings.Repeat("q", 40)}
+	for c := 1; c < 256; c++ {
+		if c != '/' {
+			names = append(names, string([]byte{byte(c)}))
+		}
+	}
+	tokens := []string{"*", "?", "/", "run", "x", "[ -~]", "[!x]", `\*`}
+	rules := []string{""}
+	for range 5 {
+		for _, rule := range rules[:len(rules):len(rules)] {
+			for _, token := range tokens {
+				rules = append(rules, rule+token)
+			}
+		}
+		slices.Sort(rules)
+		rules = slices.Compact(rules)
+	}
+	covering := 0
+	for _, raw := range rules {
+		rule := excludePattern{raw: raw}
+		for _, rel := range []string{"run", "x/run"} {
+			all := true
+			for _, name := range names {
+				if !rule.matches(rel+"/"+name, false) {
+					all = false
+					break
+				}
+			}
+			got := coversPeerFolder(rule, rel)
+			if got {
+				covering++
+			}
+			if got != all {
+				t.Errorf("rule %q in folder %q: covers = %v, the matcher says %v", raw, rel, got, all)
+			}
+		}
+	}
+	if covering == 0 {
+		t.Error("no rule covers a folder")
 	}
 }

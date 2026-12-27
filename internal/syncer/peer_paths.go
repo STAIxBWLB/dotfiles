@@ -354,24 +354,28 @@ func peerPathNoun(state string) string {
 	return "file"
 }
 
-// wholePeerFolder reports whether match holds for every file name in the folder
-// rel, as it does for a rule such as /folder/** or /folder/*. It tries one name
-// for each printable character, so a rule on part of the names (0*, [!a]*, *.o)
-// fails for at least one.
-func wholePeerFolder(rel string, match func(file string) bool) bool {
-	for c := '!'; c <= '~'; c++ {
-		name := string(c)
-		switch c {
-		case '/':
-			continue
-		case '.':
-			name = ".0"
-		}
-		if !match(rel + "/" + name) {
-			return false
+// coversPeerFolder reports whether rule matches every name in the folder rel,
+// as /folder/** and /folder/* do. It reads this from the form of the rule: no
+// set of sample names can tell /folder/* from a rule such as [ -~]*.
+func coversPeerFolder(rule excludePattern, rel string) bool {
+	raw := filepath.ToSlash(rule.raw)
+	head := strings.TrimRight(raw, "*?")
+	tail := raw[len(head):]
+	if !strings.Contains(tail, "*") || strings.HasSuffix(head, "\\") {
+		return false // also an escaped star, which is a plain character
+	}
+	if (head == "" || strings.HasSuffix(head, "/")) && strings.Count(tail, "?") < 2 {
+		// The stars take the whole name, so one name stands for all.
+		return rule.matches(rel+"/x", false)
+	}
+	// A rule that ends in ** and matches the folder matches all that is below.
+	// One ? after the ** takes the last character of the name.
+	for _, form := range []string{raw, strings.TrimSuffix(strings.TrimRight(raw, "*"), "?")} {
+		if strings.HasSuffix(form, "**") && (excludePattern{raw: form, base: rule.base}).matches(rel, false) {
+			return true
 		}
 	}
-	return match(rel + "/0.")
+	return false
 }
 
 // peerPathHeldBack reports whether the regular sync leaves the whole path out.
@@ -386,7 +390,11 @@ func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 			return true
 		}
 	}
-	return skipped(p.rel, p.isDir()) || p.isDir() && wholePeerFolder(p.rel, func(file string) bool { return skipped(file, false) })
+	covered := func(rules []excludePattern) bool {
+		return slices.ContainsFunc(rules, func(rule excludePattern) bool { return coversPeerFolder(rule, p.rel) })
+	}
+	return skipped(p.rel, p.isDir()) || p.isDir() && (covered(volatile) ||
+		!covered(f.allowPatterns) && (covered(f.secretPatterns) || covered(f.excludePatterns)))
 }
 
 // liftPeerPathRules leaves out, for this run, a list rule that holds back
@@ -401,7 +409,7 @@ func liftPeerPathRules(cfg *Config, paths []*peerPath) {
 		kept := make([]excludePattern, 0, len(rules))
 		for _, rule := range rules {
 			if !slices.ContainsFunc(paths, func(p *peerPath) bool {
-				return p.isDir() && wholePeerFolder(p.rel, func(file string) bool { return rule.matches(file, false) })
+				return p.isDir() && coversPeerFolder(rule, p.rel)
 			}) {
 				kept = append(kept, rule)
 			}
