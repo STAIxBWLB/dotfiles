@@ -33,6 +33,12 @@ func TestPeerSync_LeavesDriveMetadataAlone(t *testing.T) {
 		write(local, rel, "local copy")
 		write(peer, rel, "peer")
 	}
+	// A directory with such a name is left out whole, as the shipped excludes
+	// do: rsync would replace the other machine's file to create it.
+	write(local, "notes/push.gjam/export.pdf", "local copy")
+	write(peer, "notes/push.gjam", "peer")
+	write(local, "notes/pull.gnote", "local copy")
+	write(peer, "notes/pull.gnote/export.pdf", "peer")
 	write(peer, "notes/a.md", "a")
 	baseline := map[string]Fingerprint{"notes/old.GSheet": peerHomeFP(t, peer, "notes/old.GSheet")}
 	// Unchanged files keep the plan clear of the probable-reset refusal.
@@ -64,6 +70,11 @@ func TestPeerSync_LeavesDriveMetadataAlone(t *testing.T) {
 			if body, err := os.ReadFile(filepath.Join(root, rel)); err != nil || string(body) != want {
 				t.Errorf("%s = %q, %v, want %q", filepath.Join(root, rel), body, err, want)
 			}
+		}
+	}
+	for _, path := range []string{filepath.Join(peer, "notes/push.gjam"), filepath.Join(local, "notes/pull.gnote")} {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("the run replaced the file %s: %v, %v", path, info, err)
 		}
 	}
 }
