@@ -525,23 +525,31 @@ func allowParentDirs(pattern string) []string {
 	return dirs
 }
 
+// rsyncCaseFoldPattern makes the letters of a pattern match in both cases. A
+// bracket set and an escaped character stay as written.
 func rsyncCaseFoldPattern(pattern string) string {
+	wild := strings.ContainsAny(pattern, "*?[")
 	var b strings.Builder
-	for _, r := range pattern {
+	for pattern != "" {
+		c, n := pattern[0], 1
 		switch {
-		case r >= 'a' && r <= 'z':
-			b.WriteByte('[')
-			b.WriteRune(r)
-			b.WriteRune(r - 'a' + 'A')
-			b.WriteByte(']')
-		case r >= 'A' && r <= 'Z':
-			b.WriteByte('[')
-			b.WriteRune(r + 'a' - 'A')
-			b.WriteRune(r)
-			b.WriteByte(']')
+		case c == '[':
+			// A set that does not end takes the rest of the pattern with it.
+			_, rest, _ := matchBracket(pattern[1:], 0)
+			n = len(pattern) - len(rest)
+			b.WriteString(pattern[:n])
+		case c == '\\' && wild:
+			n = min(2, len(pattern))
+			b.WriteString(pattern[:n])
+		case c == '\\':
+			// Plain text until the folded letters make it a wildcard pattern.
+			b.WriteString(`[\\]`)
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+			b.WriteString("[" + strings.ToLower(pattern[:1]) + strings.ToUpper(pattern[:1]) + "]")
 		default:
-			b.WriteRune(r)
+			b.WriteByte(c)
 		}
+		pattern = pattern[n:]
 	}
 	return b.String()
 }

@@ -18,7 +18,9 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
 
 - A pattern without a slash is compared with the last part of a path. In
   `allow.txt`, `x` brings back a file or directory named `x`, not the files in
-  that directory; write `/path/x/**` for those.
+  that directory; write `/path/x/**` for those. A pattern with `**` can match
+  across directories.
+- `include.txt` ignores the case of letters, except inside brackets.
 - Wildcards compare bytes, so one `?` does not match a Korean syllable. Write
   `\[` for a literal bracket in a pattern that has wildcards. A pattern without
   `*`, `?` and `[` is plain text.
@@ -28,7 +30,8 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
   is a lone `!` or starts with `- `, `-_`, `+ ` or `+_`: rsync reads those as
   instructions, and a lone `!` clears the built-in secret excludes. It also
   refuses a line in `exclude.txt` or `ignore.txt` that starts or ends with a
-  space or tab, and in the peer profile a class such as `[:alpha:]`.
+  space or tab or holds a carriage return (save those files with LF line
+  endings), and in the peer profile a class such as `[:alpha:]`.
 
 After an edit, `dot peer diff --list` must plan no deletion that you did not
 make.

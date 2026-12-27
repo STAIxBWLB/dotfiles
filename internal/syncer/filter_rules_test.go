@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // rsyncList lists what real rsync sends, directories with a trailing slash.
@@ -128,7 +129,8 @@ func TestFilterRule_RsyncParity(t *testing.T) {
 		"/docs/?.md", "?.md", "/docs/???.md", "/docs/[日].md",
 		"/docs/report[1].md", `/docs/report\[1].md`, "/docs/open[", `back\slash`, `/docs/report\1.md`,
 		"x", "x/", "/x", "d/x", "*.pdf", "*",
-		"!bang", "!archive/**", "!archive", "-a.md", "+a.md", ";semi", "#hash", "a.md\r",
+		"!bang", "!archive/**", "!archive", "-a.md", "+a.md", ";semi", "#hash",
+		"docs/[!/]*.md", "[!/]*.md", "[!/]ocs/guides/*.md", "guides/sync.md", "a/b/docs/a.md",
 	} {
 		file := filepath.Join(t.TempDir(), "ignore.txt")
 		if err := os.WriteFile(file, []byte(line+"\n"), 0o644); err != nil {
@@ -139,7 +141,7 @@ func TestFilterRule_RsyncParity(t *testing.T) {
 			t.Fatalf("%q: %v", line, err)
 		}
 		for _, allow := range []string{"", "x", "*.pdf", "[!a-z]*", "?.md"} {
-			args := []string{"-r", "--dry-run", "--out-format=%n"}
+			args := []string{"-r", "-8", "--dry-run", "--out-format=%n"}
 			filter := &syncFilter{mode: FilterModeExclude, excludePatterns: patterns}
 			if allow != "" {
 				args = append(args, "--include="+allow)
@@ -153,17 +155,28 @@ func TestFilterRule_RsyncParity(t *testing.T) {
 	}
 }
 
-// The include layer matches the file name only: *.pdf admits a.pdf/g.pdf and
-// not a.pdf/f.txt.
+// The include layer matches the file name only, *.pdf admits a.pdf/g.pdf and not
+// a.pdf/f.txt, in both cases of a letter outside a bracket set.
 func TestFilterRule_IncludeModeParity(t *testing.T) {
 	rsync := requirePeerRsync(t)
 	source := t.TempDir()
-	writeStarStarTree(t, source, []string{"a.pdf/f.txt", "a.pdf/g.PDF", "b.txt", "c.pdf"})
-	filter := &syncFilter{mode: FilterModeInclude, includePatterns: []excludePattern{{raw: "*.pdf"}}}
-	want := rsyncList(t, rsync, source, "-r", "--dry-run", "--out-format=%n",
-		"--include=*/", "--include="+rsyncCaseFoldPattern("*.pdf"), "--exclude=*")
-	if got := goList(t, source, filter); !slices.Equal(got, want) {
-		t.Errorf("go keeps %v, rsync keeps %v", got, want)
+	writeStarStarTree(t, source, []string{"a.pdf/f.txt", "a.pdf/g.PDF", "b.txt", "c.pdf",
+		"README.md", "x.md", `back\Slash`, "[a].TXT", "É.md"})
+	for rule, name := range map[string]string{
+		"*.pdf": "a.pdf/g.PDF", "[!x]*.md": "README.md", "[Q-S]eadme.md": "README.md",
+		`Back\slash`: `back\Slash`, `\[a]*.txt`: "[a].TXT", `*\.txt`: "b.txt", "é*": "", "[x*.md": "",
+	} {
+		cfg := &Config{LocalPath: source, FilterMode: FilterModeInclude, IncludePatterns: []string{rule}}
+		filter, err := newSyncFilter(cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"-r", "-8", "--dry-run", "--out-format=%n"}, commonArgs(cfg, runtimeFilters{})...)
+		args = slices.DeleteFunc(args, func(a string) bool { return a == "-a" || a == "--stats" || a == "--human-readable" })
+		want := rsyncList(t, rsync, source, args...)
+		if got := goList(t, source, filter); !slices.Equal(got, want) || (name != "" && !slices.Contains(got, name)) {
+			t.Errorf("%q: go keeps %v, rsync keeps %v, want %q in both", rule, got, want, name)
+		}
 	}
 }
 
@@ -173,14 +186,14 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 	requirePeerRsync(t)
 	ctx := context.Background()
 	quoted := func(rule string) string { return fmt.Sprintf("%q", rule) }
-	refused := func(t *testing.T, what, rule string, err error) {
+	refused := func(t *testing.T, what, file, rule string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), quoted(rule)) {
-			t.Errorf("%s, rule %q: err = %v, want a refusal that names it", what, rule, err)
+		if err == nil || !strings.Contains(err.Error(), quoted(rule)) || !strings.Contains(err.Error(), file) {
+			t.Errorf("%s, rule %q: err = %v, want a refusal that names it and %s", what, rule, err, file)
 		}
 	}
 	prefixes := []string{"!", "- /a.md", "-_/a.md", "+ /a.md", "+_/a.md"}
-	for _, rule := range append([]string{" ", " a.md", "a.md ", "\ta.md", "a.md\t"}, prefixes...) {
+	for _, rule := range append([]string{" ", " a.md", "a.md ", "\ta.md", "a.md\t", "a.md\r", "# note\r!", "!\x00x"}, prefixes...) {
 		cfg, paths := peerDryRunSandbox(t)
 		if err := os.MkdirAll(paths.StoreDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -192,7 +205,7 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 		_, err := PeerSync(ctx, PeerSyncOptions{
 			Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), SkipHome: true,
 		})
-		refused(t, "peer sync", rule, err)
+		refused(t, "peer sync", "ignore.txt", rule, err)
 		if _, err := os.Stat(filepath.Join(cfg.LocalPath, "peer-only.txt")); !os.IsNotExist(err) {
 			t.Errorf("peer sync, rule %q: a file was transferred (err=%v)", rule, err)
 		}
@@ -200,7 +213,7 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 		f := newIntakeFixture(t)
 		f.writeLocal("notes/a.md", "a")
 		f.appendExcludes(rule)
-		refused(t, "mirror push", rule, Push(ctx, f.runner, f.cfg, false))
+		refused(t, "mirror push", "exclude.txt", rule, Push(ctx, f.runner, f.cfg, false))
 		if _, err := os.Stat(filepath.Join(f.mirror, "notes/a.md")); !os.IsNotExist(err) {
 			t.Errorf("mirror push, rule %q: a file was transferred (err=%v)", rule, err)
 		}
@@ -208,11 +221,11 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 	for _, rule := range prefixes {
 		f := newIntakeFixture(t)
 		f.cfg.AllowPatterns = []string{rule}
-		refused(t, "allow rule", rule, Push(ctx, f.runner, f.cfg, false))
+		refused(t, "allow rule", "allow.txt", rule, Push(ctx, f.runner, f.cfg, false))
 		f.cfg.AllowPatterns = nil
 		f.cfg.FilterMode = FilterModeInclude
 		f.cfg.IncludePatterns = []string{rule}
-		refused(t, "include rule", rule, Push(ctx, f.runner, f.cfg, false))
+		refused(t, "include rule", "include.txt", rule, Push(ctx, f.runner, f.cfg, false))
 	}
 }
 
@@ -224,11 +237,34 @@ func TestPullTracked_SkipsFileUnderExcludedDirectory(t *testing.T) {
 	for _, rel := range []string{"a/cache/b.bin", "build/out.bin", "keep/b.bin"} {
 		f.seedBaseline(rel, "x", f.writeMirror(rel, "x"))
 	}
+	for _, rel := range []string{"build/gone.bin", "keep/gone.bin"} {
+		f.seedBaseline(rel, "x", time.Now())
+	}
 	res, err := PullTracked(f.cfg, PullOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(res.Restored, []string{"keep/b.bin"}) {
 		t.Errorf("Restored = %v, want only keep/b.bin", res.Restored)
+	}
+	if len(res.Tombstones) != 1 || res.Tombstones[0].RelPath != "keep/gone.bin" {
+		t.Errorf("Tombstones = %v, want only keep/gone.bin", res.Tombstones)
+	}
+}
+
+// filters show counts what rsync applies and shows a line that stops every run.
+func TestFilterReport_ExcludeFiles(t *testing.T) {
+	f := newIntakeFixture(t)
+	for content, want := range map[string]string{"; note\n*.tmp\n": "1 patterns", "!\n": "REFUSED: "} {
+		if err := os.WriteFile(f.cfg.IgnoreFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		layers, err := FilterReport(f.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := layers[5].Detail[0]; !strings.HasPrefix(got, want) {
+			t.Errorf("%q: detail = %q, want prefix %q", content, got, want)
+		}
 	}
 }

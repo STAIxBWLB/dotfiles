@@ -82,6 +82,21 @@ func activePatternCount(content string) int {
 	return count
 }
 
+// filterPatternCount is activePatternCount for one filter kind: in exclude.txt
+// and ignore.txt a line that starts with ; is a comment too.
+func filterPatternCount(kind, content string) int {
+	count := activePatternCount(content)
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "exclude", "ignore":
+		for _, line := range strings.Split(content, "\n") {
+			if strings.HasPrefix(line, ";") {
+				count--
+			}
+		}
+	}
+	return count
+}
+
 func activePatternSet(content string) map[string]struct{} {
 	patterns := make(map[string]struct{})
 	for _, line := range strings.Split(content, "\n") {
@@ -118,7 +133,7 @@ func readFilterDocument(cfg *syncer.Config, kind string) (syncFilterFileJSON, er
 		Profile:       cfg.Profile,
 		Kind:          strings.ToLower(kind),
 		Path:          path,
-		ActiveCount:   activePatternCount(text),
+		ActiveCount:   filterPatternCount(kind, text),
 		Content:       text,
 	}, nil
 }
@@ -182,7 +197,7 @@ func runSyncFiltersSet(cmd *cobra.Command, args []string) error {
 	}
 	updated := current
 	updated.Content = content
-	updated.ActiveCount = activePatternCount(content)
+	updated.ActiveCount = filterPatternCount(kind, content)
 	jsonOutput, _ := cmd.Flags().GetBool("json")
 	if jsonOutput {
 		encoder := json.NewEncoder(cmd.OutOrStdout())

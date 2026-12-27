@@ -110,6 +110,11 @@ func PullTracked(cfg *Config, opts PullOptions) (*PullResult, error) {
 		mirrorAbs := filepath.Join(mirror, rel)
 		localAbs := filepath.Join(local, rel)
 
+		// Before the lookup: an excluded file missing from the mirror is not a
+		// deletion there.
+		if isDriveMetadata(rel) || filter.shouldSkipFileOrAncestor(rel) {
+			continue
+		}
 		mirrorInfo, err := os.Lstat(mirrorAbs)
 		if errors.Is(err, fs.ErrNotExist) {
 			result.Tombstones = append(result.Tombstones, Tombstone{
@@ -120,7 +125,7 @@ func PullTracked(cfg *Config, opts PullOptions) (*PullResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("stat mirror %s: %w", rel, err)
 		}
-		if shouldSkipPullCandidate(filter, rel, mirrorInfo) {
+		if mirrorInfo.IsDir() || mirrorInfo.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 
@@ -264,16 +269,6 @@ func PullTracked(cfg *Config, opts PullOptions) (*PullResult, error) {
 		}
 	}
 	return result, nil
-}
-
-func shouldSkipPullCandidate(filter *syncFilter, rel string, info os.FileInfo) bool {
-	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return true
-	}
-	if isDriveMetadata(rel) {
-		return true
-	}
-	return filter.shouldSkipFileOrAncestor(rel)
 }
 
 func pullCopy(src, dst string, dryRun bool) error {
