@@ -150,9 +150,11 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 		if here == "" || r.Decision.ID != there || here == there {
 			continue
 		}
-		theirs, fileKnowsHere := incoming.byID[here]
-		ours, hereKnowsFile := local.byID[there]
-		if !(fileKnowsHere && same(theirs, local.byID[here])) && !(hereKnowsFile && same(ours, r)) {
+		theirs, inFile := incoming.byID[here]
+		ours, inHere := local.byID[there]
+		fileKnowsHere := inFile && same(theirs, local.byID[here])
+		hereKnowsFile := inHere && same(ours, r)
+		if !fileKnowsHere && !hereKnowsFile {
 			conflicts = append(conflicts, fmt.Sprintf("scope %s has two current decisions, %s here and %s in the file. Compare both homes with dot ai eval decisions list. To use the file's choice here, record it with dot ai eval select under a new ID that supersedes %s", scope, here, there, here))
 		}
 	}
