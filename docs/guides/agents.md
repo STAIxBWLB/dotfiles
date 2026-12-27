@@ -1379,7 +1379,7 @@ This is the whole path for replacing a served model. dot does not stage a candid
    ```
 
 2. Write one trial for the current service and one for the candidate, starting from the [trial examples](../examples/ai-eval/README.md#trial-examples). Give each its own `id`, which becomes the run ID, and keep the cases, limits and `cache_state` identical. Cases pair on their ID and kind, and a cold run against a warm one says little about the models. Record the revision, quantization and devices under `config`, because dot cannot read them from the service.
-3. Start the candidate, then plan and preview both trials. Neither command sends anything.
+3. Start the candidate, then plan and preview both trials. Neither command sends anything. If the candidate has to replace the current service, do steps 3 and 4 for the baseline first, check it with `dot ai eval show BASELINE-ID`, and only then switch the service. dot copies the revision from the trial and cannot tell which build answered.
 
    ```sh
    dot ai eval plan baseline.json --output baseline.plan.json
@@ -1397,14 +1397,14 @@ This is the whole path for replacing a served model. dot does not stage a candid
    dot ai eval status
    ```
 
-   `status` lists nothing when both runs were stored. Finish a listed run with `dot ai eval run PLAN-FILE --close`, which sends nothing. To measure again, plan again under a new `id`.
+   `status` lists nothing when no run is open. Wait for a run that is still going. Finish an interrupted one with `dot ai eval run PLAN-FILE --close`, which sends nothing. Then check that `dot ai eval show` finds both IDs: closing a repository trial that stopped during its controls stores no run, and its plan can be sent again. To measure a stored run again, plan again under a new `id`.
 5. Compare the runs by ID and read the warnings first. dot names no winner.
 
    ```sh
    dot ai eval compare BASELINE-ID CANDIDATE-ID
    ```
 
-6. [Record the choice](#record-a-model-selection) in a decision. Cite the candidate run under the choice as `"primary": {"evidence": [{"run": "CANDIDATE-ID"}]}`, next to its `profile` and `routes`. The chosen model needs a [profile](#ai-model-profiles). This changes no service.
+6. [Record the choice](#record-a-model-selection) in a decision. Cite the candidate run under the choice as `"primary": {"evidence": [{"run": "CANDIDATE-ID"}]}`, next to its `profile` and `routes`, and remove a `no-evidence` exception for that profile, which the sample file has. The chosen model needs a [profile](#ai-model-profiles). This changes no service.
 
    ```sh
    dot ai eval select decision.json --dry-run
@@ -1412,14 +1412,14 @@ This is the whole path for replacing a served model. dot does not stage a candid
    ```
 
 7. Put the chosen model where it will be served from. dot does not do this step. If the trial used a temporary port or slot, stop that instance and check that the services next to it still answer.
-8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint.
+8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint. `nothing-to-do` means the gateways and clients already match, as when only the service behind an unchanged route was replaced. There is then nothing to confirm and no promotion to roll back.
 
    ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --confirm FINGERPRINT
    ```
 
-9. Check the result at any later time with `dot ai eval adopt DECISION-ID --deployment deployment.json`. To go back, take the ID from `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). Rollback restores gateways and clients only. Restart the previous model yourself before you confirm it.
+9. Check the result later with `dot ai eval adopt DECISION-ID --deployment deployment.json`, which records a match. Once the decision or its profile has been superseded, add `--observe --dry-run` to compare without recording. To go back, take the ID of this promotion from `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). Rollback restores gateways and clients only. Restart the previous model yourself before you confirm it. Without a promotion from step 8, restoring the service by hand is the whole way back: an older entry in the list would undo a different change.
 
    ```sh
    dot ai gateway rollback PROMOTION-ID --dry-run
@@ -1432,25 +1432,36 @@ The records are outside backup and sync, so export them. The same steps restore 
 
 ```sh
 umask 077
+mkdir eval-move && cd eval-move
 dot ai eval export --include-private --output runs.json
 dot ai eval export --quarantined --include-private --output quarantined.json
 dot ai models profiles export --output profiles.json
 dot ai eval decisions list
-dot ai eval decisions show DECISION-ID --json | jq '.decisions[0].decision' > decision.json
 ```
 
-`runs.json` and `quarantined.json` then hold private prompts, replies and patches. Copy them over a private channel and delete them afterwards. Leave out `--include-private` to move only the public results. A record quarantined for a private checksum mismatch cannot be exported without it.
+Then save each listed decision under its own ID. The second command stops with an error instead of leaving an empty decision file unnoticed.
 
-On the new home:
+```sh
+dot ai eval decisions show DECISION-ID --json > DECISION-ID.report.json &&
+  jq -e '.decisions[0].decision' DECISION-ID.report.json > DECISION-ID.json
+```
+
+`runs.json` and `quarantined.json` hold private prompts, replies and patches. Copy the directory over a private channel and delete it afterwards. Leave out `--include-private` to move only the public results. The export is then refused for a record whose only reason for quarantine is a private checksum mismatch.
+
+On the new home, import the runs and profiles, then select the decisions oldest first:
 
 ```sh
 dot ai eval import runs.json quarantined.json --dry-run
 dot ai eval import runs.json quarantined.json
 dot ai models profiles import profiles.json
-dot ai eval select decision.json
+dot ai eval select DECISION-ID.json
 ```
 
-Save each decision to its own file and select them oldest first. One whose `supersedes` names a decision that is not there yet is refused. To check the move, export the runs again on the new home with the same flags: the files are byte-identical.
+- **Historical decisions:** when `decisions list` shows `historical true`, use `dot ai eval select DECISION-ID.json --historical`. The decision file does not carry that flag, and without it the record can become current.
+- **Superseded profiles:** a regular decision is refused when a newer version of its profile is already in the catalog. Before `profiles.json`, import the version that decision names together with the earlier versions it superseded, and select the decision. Export them on the old home by listing their IDs, as in `dot ai models profiles export OLDER-ID PROFILE-ID --output PROFILE-ID.json`. Continue with the next decision in the same way, then import `profiles.json` for the rest.
+- **Order:** a regular decision whose `supersedes` names a decision that is not there yet is refused.
+
+To check the move, export the runs again on the new home with the same flags: the files are byte-identical. Compare the decisions with `dot ai eval decisions show`; only the recorded time differs.
 
 Adoption receipts and the promotion journal describe one machine and stay behind. Roll back a promotion on the machine that made it, and run `dot ai eval adopt` on the new one.
 
