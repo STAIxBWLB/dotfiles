@@ -26,8 +26,7 @@ The AI evaluation, profile and promotion commands now use the home that `--home`
 
 ### Action needed
 
-- Upgrade with `dot update` or `brew upgrade dotfiles`, then check the points below.
-- A script that passes an empty `--home` to one of the AI commands above now stops with exit status 2. Pass the absolute path of a home, or omit the option. (#835)
+- After you upgrade with `dot update` or `brew upgrade dotfiles`, a script that passes an empty `--home` to one of the AI commands above stops with exit status 2. Pass the absolute path of a home, or omit the option. (#835)
 - For the AI commands above, a home with `..` must exist. If `HOME` itself is such a path and names another directory once its symlink is followed, they stop. Set `HOME` to the directory that the message names. (#835)
 - If you ran one of those AI commands with a home such as `/a/link/..`, earlier records may be in `/a`. To move decisions, run `dot --home /a ai eval decisions export --output FILE`, then `dot ai eval decisions import FILE` with the right home. (#835)
 
