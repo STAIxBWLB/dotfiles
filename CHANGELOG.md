@@ -2,6 +2,33 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.107.1
+
+The AI evaluation, profile and promotion commands now use the home that `--home` really names, and four `dot sync` and `dot peer` messages say what `dot` does.
+
+### Improved
+
+- `dot ai eval decisions import` reports every conflicting ID and scope in one refusal. It reads at most 64 MiB and names the limit when a file is larger. (#835)
+- `--dry-run` of the AI evaluation, decision and profile exports also checks that the parent directory of `--output` exists. (#835)
+- `dot sync filters show` and `dot sync status` describe `allow.txt` rules as exceptions to the secret deny list, which other exclusions can still override. (#834)
+- `dot peer diff --list` and `--json` add a warning when they plan to delete the workspace `.gitignore`. The Mac that lost the file writes a new one if it runs `dot peer sync` first. (#834)
+
+### Fixed
+
+- `dot ai eval`, `dot ai models profiles`, `dot ai models recommend` and `dot ai gateway promote`, `promotions` and `rollback` could read and write another home when `--home` or `DOTFILES_HOME` held a symlink followed by `..`. (#835)
+- The same commands took an empty `--home=` as no option and used another home. They now refuse it. (#835)
+- `dot ai eval export`, `dot ai eval decisions export` and `dot ai models profiles export` could create a file that the selected home then read as its own decisions, profiles or evaluation run. They now refuse such an `--output`. (#835)
+- An export could end up readable by others on a mount that ignores file modes. It is now refused there before any data is written. (#835)
+- `dot peer diff` and `dot peer sync --dry-run` failed with an rsync error about a temporary path when `exclude.txt` or `ignore.txt` was missing. They now name the missing file and exit with status 1. (#834)
+- The command that `dot sync status` suggests for `allow.txt` rules left out `--store`, `--home` and `--filter-mode`, so it could show the filters of another store. (#834)
+
+### Action needed
+
+- A script that passes an empty `--home` to one of the AI commands above now stops with exit status 2. Pass the absolute path of a home, or omit the option. (#835)
+- If you ran one of those AI commands with a home that has `..` after a symlink, earlier records may be in the other home. `dot ai eval decisions export` and `import` move decisions. (#835)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.107.0...v2.107.1
+
 ## v2.107.0
 
 `dot sync` and the workspace pass of `dot peer sync` now leave Google Drive metadata files alone in every direction, and recorded evaluation decisions can move to another home.
