@@ -59,6 +59,7 @@ type Config struct {
 	FilterMode          FilterMode
 	IncludeFile         string   // editable include list (under .dotfiles/sync/)
 	IncludePatterns     []string // parsed include list used by Go filters + rsync args
+	includeBuiltin      bool     // IncludePatterns are the built-in ones: there was no include.txt
 	ExcludesFile        string   // materialized static exclude list (under .dotfiles/sync/)
 	IgnoreFile          string   // user-supplied ignore patterns (under .dotfiles/sync/)
 	AllowFile           string   // explicit secrets opt-in patterns (under .dotfiles/sync/)
@@ -348,7 +349,11 @@ func resolveConfig(state *config.UserState, migrate bool, home, profile string) 
 		policy = DefaultPropagationPolicy()
 	}
 	filterMode := normalizeFilterMode(localCfg.FilterMode)
-	includePatterns, err := loadPatternFileOrDefault(localPaths.IncludeFile, LoadDefaultIncludePatterns)
+	includeBuiltin := false
+	includePatterns, err := loadPatternFileOrDefault(localPaths.IncludeFile, func() ([]string, error) {
+		includeBuiltin = true
+		return LoadDefaultIncludePatterns()
+	})
 	if err != nil {
 		return nil, fmt.Errorf("loading include patterns: %w", err)
 	}
@@ -385,6 +390,7 @@ func resolveConfig(state *config.UserState, migrate bool, home, profile string) 
 		FilterMode:          filterMode,
 		IncludeFile:         localPaths.IncludeFile,
 		IncludePatterns:     includePatterns,
+		includeBuiltin:      includeBuiltin,
 		ExcludesFile:        localPaths.ExcludeFile,
 		IgnoreFile:          localPaths.IgnoreFile,
 		AllowFile:           localPaths.AllowFile,
