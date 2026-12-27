@@ -2,6 +2,27 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.106.2
+
+`dot sync` and `dot peer sync` now refuse a filter rule that rsync and `dot` could read differently, before anything is transferred.
+
+### Improved
+
+- `dot sync filters show` marks a rule that a sync would refuse. (#808)
+
+### Fixed
+
+- Some rules in `exclude.txt`, `ignore.txt`, `allow.txt` and `include.txt` selected different files in the preview than in the transfer, or on one Mac than on the other. Both sides now read them the same way. (#808)
+- A push without deletions, or `dot sync fetch`, could apply a rule with `[`, a backslash or `**` differently when it ran with the rsync that macOS ships. It now needs rsync 3.x for such a rule and names the rule when rsync 3.x is missing. (#808)
+- Rolling back an AI model deployment could restore the client settings and then fail on the gateway. It now checks the gateway first and changes nothing when the gateway would refuse. (#809)
+
+### Action needed
+
+- If a sync stops and names a filter rule, change or remove that rule. The message says what is wrong with it. (#808)
+- On a Mac without rsync 3.x, run `brew install rsync`, or write rules with plain names, single `*` and `?` only. (#808)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.106.1...v2.106.2
+
 ## v2.106.1
 
 `dot peer sync` no longer plans false deletions for an exclude rule such as `/dev/**/.build/`, which has `**` in the middle.
