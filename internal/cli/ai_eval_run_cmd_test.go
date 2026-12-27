@@ -545,7 +545,10 @@ func TestAIEvalPlanLeavesNoFileInPlaceOfTheStore(t *testing.T) {
 	if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
 		t.Fatalf("a refused plan left %v, %v", entries, err)
 	}
-	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trial, "--output", output+"-plan.json"); err != nil {
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trial, "--output", output+"-plan.json"); err == nil || !strings.Contains(err.Error(), "AI state directory") {
 		t.Fatalf("a neighbor of the store: %v", err)
+	}
+	if _, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trial, "--output", filepath.Join(home, "plan.json")); err != nil {
+		t.Fatalf("outside the state directory: %v", err)
 	}
 }

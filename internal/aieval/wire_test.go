@@ -239,8 +239,8 @@ func TestPlanIsNotWrittenIntoTheStore(t *testing.T) {
 	if loaded, err := store.load(); err != nil || len(loaded.accepted) != 1 {
 		t.Errorf("the store is not readable: %v", err)
 	}
-	if err := store.WritePlan(filepath.Join(filepath.Dir(store.dir), "a.json"), plan); err != nil {
-		t.Errorf("next to the store: %v", err)
+	if err := store.WritePlan(filepath.Join(home, "a.json"), plan); err != nil {
+		t.Errorf("outside the store: %v", err)
 	}
 }
 
@@ -318,7 +318,7 @@ func TestPlanDoesNotTakeThePlaceOfTheStore(t *testing.T) {
 	refused(filepath.Join(data, "EVAL"))
 	t.Chdir(link)
 	refused("eval")
-	for _, path := range []string{filepath.Join(data, "eval-plan.json"), filepath.Join(home, "eval")} {
+	for _, path := range []string{filepath.Join(home, "eval-plan.json"), filepath.Join(home, "eval")} {
 		if err := store.WritePlan(path, plan); err != nil {
 			t.Errorf("%s: %v", path, err)
 		}

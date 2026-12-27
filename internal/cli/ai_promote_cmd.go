@@ -19,13 +19,19 @@ func newAIPromoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "promote",
 		Short: "Preview or apply a confirmed gateway and client plan",
-		PreRunE: refuseHomeAs(func(cmd *cobra.Command, reason string) any {
-			if confirm, _ := cmd.Flags().GetString("confirm"); confirm != "" {
-				return refusedPromotion(reason, false)
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			// The mode selects the report of a refusal, so it is checked first.
+			if err := checkPromotionMode(cmd); err != nil {
+				return err
 			}
-			decision, _ := cmd.Flags().GetString("decision")
-			return refusedPromotionPlan(decision, reason)
-		}),
+			return refuseHomeAs(func(cmd *cobra.Command, reason string) any {
+				if confirm, _ := cmd.Flags().GetString("confirm"); confirm != "" {
+					return refusedPromotion(reason, false)
+				}
+				decision, _ := cmd.Flags().GetString("decision")
+				return refusedPromotionPlan(decision, reason)
+			})(cmd, args)
+		},
 		Long: `Use --dry-run to preview the ordered changes without writing.
 Use --confirm FINGERPRINT to recheck and apply a ready plan under
 the gateway change lock. Each change is recorded for rollback.
@@ -51,6 +57,19 @@ Requests can cost money. Each fallback gets a request too.`,
 	return cmd
 }
 
+func checkPromotionMode(cmd *cobra.Command) error {
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	confirm, _ := cmd.Flags().GetString("confirm")
+	send, _ := cmd.Flags().GetBool("send")
+	if send && (dry || confirm == "") {
+		return &ExitCodeError{Code: 1, Err: errors.New("--send requires --confirm. Use --dry-run alone to preview the plan")}
+	}
+	if dry == (confirm != "") || cmd.Flags().Changed("dry-run") && cmd.Flags().Changed("confirm") {
+		return &ExitCodeError{Code: 1, Err: errors.New("exactly one of --dry-run and --confirm is required. Run promote with --dry-run to see the plan, then with --confirm and its fingerprint")}
+	}
+	return nil
+}
+
 func refusedPromotion(reason string, dry bool) aideploy.PromotionReport {
 	return aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", DryRun: dry, Outcome: "refused", Reason: reason}
 }
@@ -71,15 +90,8 @@ func checkPromotionHome(home string) error {
 }
 
 func runAIPromote(cmd *cobra.Command, _ []string) error {
-	dry, _ := cmd.Flags().GetBool("dry-run")
 	confirm, _ := cmd.Flags().GetString("confirm")
 	send, _ := cmd.Flags().GetBool("send")
-	if send && (dry || confirm == "") {
-		return &ExitCodeError{Code: 1, Err: errors.New("--send requires --confirm. Use --dry-run alone to preview the plan")}
-	}
-	if dry == (confirm != "") || cmd.Flags().Changed("dry-run") && cmd.Flags().Changed("confirm") {
-		return &ExitCodeError{Code: 1, Err: fmt.Errorf("exactly one of --dry-run and --confirm is required. Run promote with --dry-run to see the plan, then with --confirm and its fingerprint")}
-	}
 	decision, _ := cmd.Flags().GetString("decision")
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)

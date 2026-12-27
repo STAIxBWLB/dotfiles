@@ -287,6 +287,28 @@ func TestRealPathResolvesLinksBeforeDotDot(t *testing.T) {
 	}
 }
 
+// The working directory can be named by a link that is gone by now.
+func TestRelativePathNeedsTheWorkingDirectory(t *testing.T) {
+	root := tree(t, "a", "b/project")
+	link := filepath.Join(root, "a", "link")
+	if err := os.Symlink(filepath.Join(root, "b", "project"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	physical, err := filepath.EvalSymlinks(filepath.Join(root, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := absIn(link, ".."); err != nil || got != physical {
+		t.Fatalf("absIn(link, ..) = %s, %v, want %s", got, err, physical)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := absIn(link, ".."); err == nil {
+		t.Fatalf("absIn(removed link, ..) = %s, want an error", got)
+	}
+}
+
 func TestCacheRootsAreJudgedNotWalked(t *testing.T) {
 	root := tree(t, "cache/deep/node_modules", ".npm/deep/node_modules", "real.noindex", "visible")
 	link := filepath.Join(root, "visible/store")

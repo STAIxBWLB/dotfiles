@@ -62,6 +62,22 @@ func TestRefusedHomeIsAJSONReport(t *testing.T) {
 	}
 }
 
+// A call that is no preview and no promotion has no report to refuse with.
+func TestPromoteChecksTheModeBeforeTheHome(t *testing.T) {
+	for want, modes := range map[string][][]string{
+		"exactly one of --dry-run and --confirm": {{}, {"--dry-run=false"}, {"--dry-run", "--confirm", "x"}},
+		"--send requires --confirm":              {{"--send"}, {"--send", "--dry-run"}},
+	} {
+		for _, mode := range modes {
+			args := append([]string{"--home=", "ai", "gateway", "promote", "--decision", "a", "--deployment", "b", "--json"}, mode...)
+			out, _, err := runDotForTest(args...)
+			if err == nil || !strings.Contains(err.Error(), want) || ErrorExitCode(err) != 1 || out != "" {
+				t.Errorf("%v: %v (exit %d)\n%s", mode, err, ErrorExitCode(err), out)
+			}
+		}
+	}
+}
+
 func TestPromoteRefusesRelativeHomeBeforeTheLock(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

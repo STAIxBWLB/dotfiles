@@ -192,7 +192,7 @@ func Resolve(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return physicalAbs(resolved), nil
+	return physicalAbs(resolved)
 }
 
 // Options configures a scan.
@@ -426,22 +426,34 @@ func realPath(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
-	return physicalAbs(path)
+	if abs, err := physicalAbs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
 }
 
 // physicalAbs makes path absolute and clean. filepath.Abs would take the
 // logical $PWD, which can name a visible link to a hidden directory, so a
 // relative path is anchored on the physical working directory instead.
-func physicalAbs(path string) string {
-	if !filepath.IsAbs(path) {
-		if wd, err := os.Getwd(); err == nil {
-			if physical, err := filepath.EvalSymlinks(wd); err == nil {
-				wd = physical
-			}
-			path = filepath.Join(wd, path)
-		}
+// It fails when that directory cannot be resolved: joining .. to a link as
+// text would give another directory.
+func physicalAbs(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
 	}
-	return filepath.Clean(path)
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return absIn(wd, path)
+}
+
+func absIn(wd, path string) (string, error) {
+	physical, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(physical, path), nil
 }
 
 // identity keys a directory by device and inode where the platform has them,

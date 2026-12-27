@@ -12,8 +12,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -304,6 +308,9 @@ func (s Store) WritePlan(path string, plan Plan) error {
 	if s.contains(path) {
 		return fmt.Errorf("plan output %s is inside the evaluation store %s or takes the place of its directory. Pass --output with another path", path, s.dir)
 	}
+	if s.HoldsOutput(path) {
+		return fmt.Errorf("plan output %s is inside the AI state directory %s, where a plan can take the place of another store. Pass --output with a path outside it", path, filepath.Dir(s.dir))
+	}
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
 		return errors.New("cannot encode the plan. Retry the plan command")
@@ -331,7 +338,7 @@ func finishPlan(file *os.File, data []byte) error {
 // contains reports whether a new file at path would lie in the store or take
 // the place of a directory that leads to it.
 func (s Store) contains(path string) bool {
-	return holdsFile(s.dir, path)
+	return s.dir != "" && holdsFile(s.dir, path)
 }
 
 // HoldsOutput is contains for the AI state directory, which also holds the
@@ -353,24 +360,68 @@ func holdsFile(target, path string) bool {
 		}
 		parent = dir + string(filepath.Separator) + parent
 	}
-	parent, err := filepath.EvalSymlinks(parent)
+	real, err := filepath.EvalSymlinks(parent)
 	if err != nil {
-		return false // Then the file cannot be created either.
+		// The file cannot be created now, but another process can create the
+		// directories of the store before it is. Only names can be compared.
+		place, store := foldName(filepath.Join(reach(parent), name)), foldName(reach(target))
+		return under(place, store) || under(store, place)
 	}
+	parent = real
 	// The home and the directories above it count too: they may not exist yet.
 	for dir := target; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if strings.EqualFold(name, filepath.Base(dir)) && SameDir(parent, filepath.Dir(dir)) {
+		if foldName(name) == foldName(filepath.Base(dir)) && SameDir(parent, filepath.Dir(dir)) {
 			return true
 		}
 	}
+	var above []os.FileInfo
 	for ; ; parent = filepath.Dir(parent) {
-		if SameDir(parent, target) {
-			return true
+		if info, err := os.Stat(parent); err == nil {
+			above = append(above, info)
 		}
 		if parent == filepath.Dir(parent) {
-			return false
+			break
 		}
 	}
+	// Each directory of target counts: a mount can give one of them another
+	// path, whose parents are not those of target.
+	if real, err := filepath.EvalSymlinks(target); err == nil {
+		target = real
+	}
+	held := false
+	_ = filepath.WalkDir(target, func(dir string, entry os.DirEntry, err error) error {
+		if entry == nil || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		info, err := os.Stat(dir)
+		if err == nil && slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, info) }) {
+			held = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return held
+}
+
+// foldName gives names that a file system may take for one name the same text.
+func foldName(name string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFD.String(name)))
+}
+
+// reach resolves the links of path as far as it exists.
+func reach(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	dir, base := filepath.Split(strings.TrimRight(path, string(filepath.Separator)))
+	if dir == "" {
+		return path
+	}
+	return filepath.Join(reach(dir), base)
+}
+
+func under(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // ReadPlan loads a plan file.
