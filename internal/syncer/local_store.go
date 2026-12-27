@@ -40,6 +40,7 @@ const (
 	localTombstonesName    = "tombstones.log"
 	localWorktreesName     = "worktrees.txt"
 	localWorktreesDynName  = "worktrees.dyn.conf"
+	localOperatorDynName   = "operator-excludes.dyn.conf"
 	localLogDirRel         = "log"
 	localLogFileName       = "sync.log"
 

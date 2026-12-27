@@ -53,6 +53,7 @@ type PushCommandResult struct {
 // no second writer can interleave with any of them.
 func PushCommand(ctx context.Context, opts PushOptions) (res *PushCommandResult, err error) {
 	cfg, runner, state := opts.Config, opts.Runner, opts.State
+	defer cfg.forgetExcludeRules()
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
@@ -380,6 +381,7 @@ type PullCommandResult struct {
 // PullCommand runs the `dot sync pull` transaction under the sync lock.
 func PullCommand(ctx context.Context, opts PullCommandOptions) (*PullCommandResult, error) {
 	cfg, runner, state := opts.Config, opts.Runner, opts.State
+	defer cfg.forgetExcludeRules()
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
@@ -464,6 +466,7 @@ type IntakeCommandResult struct {
 // IntakeCommand stages new mirror-origin files under the sync lock.
 func IntakeCommand(ctx context.Context, opts IntakeCommandOptions) (*IntakeCommandResult, error) {
 	cfg := opts.Config
+	defer cfg.forgetExcludeRules()
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {

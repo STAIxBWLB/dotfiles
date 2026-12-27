@@ -311,6 +311,8 @@ func CheckPeerUnscanned(cfg *Config, unscanned, known []string) error {
 			if cfg.IgnoreFile != "" {
 				where = cfg.IgnoreFile
 			}
+			// The run ends here and asks for an edit; a retry must see it.
+			cfg.forgetExcludeRules()
 			return fmt.Errorf("the peer cannot read %s during its linked-worktree scan; fix its permissions there (chmod u+rx), or exclude it from peer sync in %s on this Mac", rel, where)
 		}
 	}

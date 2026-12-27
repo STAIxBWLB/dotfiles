@@ -32,10 +32,15 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
   is a lone `!`, which clears the built-in secret excludes, or starts with
   `- `, `-_`, `+ ` or `+_`: `dot` reserves those, because rsync can read them
   as instructions. For a name that starts with one of those signs, write `[-]`
-  or `[+]`. It also refuses a class such as `[:alpha:]`, which depends on the
-  locale, and a line in `exclude.txt` or `ignore.txt` that starts or ends with
-  a space or tab or holds a NUL byte or a carriage return (save those files
-  with LF line endings).
+  or `[+]`. It also refuses a class inside brackets such as `[[:alpha:]]`,
+  which depends on the locale, a NUL byte, and a rule of 1024 bytes or more,
+  which rsync ignores with a warning. A rule in `include.txt` reaches that limit
+  earlier, because every letter outside brackets is sent as four bytes (`a` as
+  `[aA]`). In `exclude.txt` and `ignore.txt` it refuses a line that starts or
+  ends with a space or tab or holds a carriage return (save those files with LF
+  line endings).
+- One run uses the rules it read at its start for the plan and the transfer. An
+  edit during a run counts from the next one.
 - `dot sync fetch`, and a mirror push that does not propagate deletions, run
   with any rsync while your rules use only plain names, single `*` and `?`. A
   rule with a `[`, a backslash or a `**` needs rsync 3.x (`brew install rsync`),
