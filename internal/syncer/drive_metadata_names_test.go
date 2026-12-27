@@ -77,3 +77,23 @@ func TestPeerSync_IgnoresOldBaselineBelowDriveName(t *testing.T) {
 		t.Errorf("plan = %q, want nothing", got)
 	}
 }
+
+// A rule for a Drive name brings nothing back, so the allow layer says which
+// layer still wins.
+func TestFilterReport_AllowLayerNamesItsLimit(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.cfg.AllowPatterns = []string{"/notes/board.gjam"}
+	layers, err := FilterReport(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, layer := range layers {
+		if strings.HasPrefix(layer.Name, "3. allow.txt") {
+			if got := layer.Detail[0]; !strings.Contains(got, "unless layer 1 excludes them") {
+				t.Errorf("the allow layer promises the transfer: %q", got)
+			}
+			return
+		}
+	}
+	t.Fatal("the report has no allow layer")
+}
