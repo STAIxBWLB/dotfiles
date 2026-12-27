@@ -338,10 +338,13 @@ func finishPlan(file *os.File, data []byte) error {
 // also holds the profiles, the decisions, the promotion journal and the
 // adoption receipts, and a file there can be read as one of them.
 //
-// It compares directories by identity, so links, mounts, ".." and another
-// letter case do not hide the state directory. That needs a complete view: the
-// home and the parent of path have to exist, and each step from the home to the
-// state is a directory or is absent. Everything else is refused.
+// It compares directories by identity, so links above the state directory,
+// mounts, ".." and another letter case do not hide it. That needs a complete
+// view: the home and the parent of path have to exist, and each step from the
+// home to the stores is a directory or is absent. Everything else is refused.
+//
+// Inside the state directory a link to a directory is refused, whatever path
+// is: dot makes none there, and following it could lead through more links.
 //
 // The errors name paths from the home only, because JSON reports hold them.
 func (s Store) CheckOutput(path, artifact string) error {
@@ -371,8 +374,10 @@ func (s Store) CheckOutput(path, artifact string) error {
 	// The real path of each step that exists, by its path from the home.
 	steps := map[string]string{".": home}
 	evalDir := filepath.Join(stateDir, "eval")
-	roots := []string{stateDir, evalDir, filepath.Join(evalDir, acceptedSet), filepath.Join(evalDir, quarantineSet)}
-	for _, step := range append([]string{".local", ".local/share", ".local/share/dotfiles"}, roots...) {
+	for _, step := range []string{
+		".local", ".local/share", ".local/share/dotfiles", stateDir, evalDir,
+		filepath.Join(evalDir, acceptedSet), filepath.Join(evalDir, quarantineSet), filepath.Join(evalDir, journalDir),
+	} {
 		above, ok := steps[filepath.Dir(step)]
 		if !ok {
 			continue
@@ -382,10 +387,13 @@ func (s Store) CheckOutput(path, artifact string) error {
 		}
 		dir := filepath.Join(above, filepath.Base(step))
 		real, err := realDir(dir)
-		if err == nil {
-			steps[step] = real
-		} else if !absent(dir) {
+		_, inState := steps[stateDir]
+		switch {
+		case err != nil && absent(dir):
+		case err != nil || inState && isLink(dir):
 			return errors.New(unchecked + obstacle(step, dir, err))
+		default:
+			steps[step] = real
 		}
 	}
 	var above []os.FileInfo
@@ -399,41 +407,47 @@ func (s Store) CheckOutput(path, artifact string) error {
 			break
 		}
 	}
-	// Each directory of the state counts: a mount can give one of them another
-	// path, whose parents are not those of the state. The walk does not enter
-	// links, so the directories that hold runs are roots of their own.
-	var unread error
-	for _, root := range roots {
-		real, ok := steps[root]
-		if !ok {
-			continue
-		}
-		held := false
-		_ = filepath.WalkDir(real, func(dir string, entry os.DirEntry, err error) error {
-			if err == nil && !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
-				return nil
-			}
-			var info os.FileInfo
-			if err == nil {
-				info, err = os.Stat(dir)
-			}
-			if err != nil {
-				if unread == nil && !absent(dir) {
-					unread = errors.New(unchecked + obstacle(root+strings.TrimPrefix(dir, real), dir, err))
-				}
-				return nil
-			}
-			if slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, info) }) {
-				held = true
-				return filepath.SkipAll
-			}
-			return nil
-		})
-		if held {
-			return refused
-		}
+	real, ok := steps[stateDir]
+	if !ok {
+		return nil
 	}
-	return unread
+	held, problem := searchState(real, above)
+	if held {
+		return refused
+	}
+	if problem != "" {
+		return errors.New(unchecked + problem)
+	}
+	return nil
+}
+
+// searchState reports whether one of the directories above an output path is
+// the state directory at root or lies in it, and else the first obstacle to a
+// complete view. Each directory of the state counts: a mount can give one of
+// them another path, whose parents are not those of the state.
+func searchState(root string, above []os.FileInfo) (held bool, problem string) {
+	_ = filepath.WalkDir(root, func(dir string, entry os.DirEntry, err error) error {
+		link := entry != nil && entry.Type()&os.ModeSymlink != 0
+		if err == nil && !link && !entry.IsDir() {
+			return nil
+		}
+		var info os.FileInfo
+		if err == nil {
+			info, err = os.Stat(dir)
+		}
+		switch {
+		case err != nil && absent(dir), err == nil && link && !info.IsDir():
+		case err != nil || link:
+			if problem == "" {
+				problem = obstacle(stateDir+strings.TrimPrefix(dir, root), dir, err)
+			}
+		case slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, info) }):
+			held = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return held, problem
 }
 
 // realDir resolves the links of path, which has to lead to a directory.
@@ -455,11 +469,18 @@ func absent(path string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-// obstacle says why path is no directory that can be read, and what to do.
-// name is path as seen from the home.
+func isLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// obstacle says why path is no directory that can be read, or with no err why
+// a link to one is refused, and what to do. name is path as seen from the home.
 func obstacle(name, path string, err error) string {
 	info, statErr := os.Lstat(path)
 	switch {
+	case err == nil:
+		return fmt.Sprintf("%q in the home is a symbolic link to a directory. Links to directories are not allowed inside the AI state directory. Replace the link with the directory itself, or remove it, and retry", name)
 	case statErr != nil || errors.Is(err, os.ErrPermission):
 	case info.Mode()&os.ModeSymlink != 0:
 		return fmt.Sprintf("%q in the home is a symbolic link that does not lead to an existing directory. Repair or remove the link and retry", name)

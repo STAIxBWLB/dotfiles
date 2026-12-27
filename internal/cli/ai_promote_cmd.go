@@ -20,9 +20,13 @@ func newAIPromoteCmd() *cobra.Command {
 		Use:   "promote",
 		Short: "Preview or apply a confirmed gateway and client plan",
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			// The mode selects the report of a refusal, so it is checked first.
-			if err := checkPromotionMode(cmd); err != nil {
-				return err
+			// The mode selects the report of a refused home. Without a valid mode
+			// there is no report, and the home is still refused first.
+			if modeErr := checkPromotionMode(cmd); modeErr != nil {
+				if err := resolveAIStoreHome(cmd, args); err != nil {
+					return err
+				}
+				return modeErr
 			}
 			return refuseHomeAs(func(cmd *cobra.Command, reason string) any {
 				if confirm, _ := cmd.Flags().GetString("confirm"); confirm != "" {

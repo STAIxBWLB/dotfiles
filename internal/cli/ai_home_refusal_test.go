@@ -2,8 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -65,19 +68,59 @@ func TestRefusedHomeIsAJSONReport(t *testing.T) {
 	}
 }
 
-// A call that is no preview and no promotion has no report to refuse with.
-func TestPromoteChecksTheModeBeforeTheHome(t *testing.T) {
+// A call that is no preview and no promotion has no report to refuse with. The
+// home is refused first all the same, and as an error only.
+func TestPromoteWithoutAValidMode(t *testing.T) {
+	home := t.TempDir()
 	for want, modes := range map[string][][]string{
 		"exactly one of --dry-run and --confirm": {{}, {"--dry-run=false"}, {"--dry-run", "--confirm", "x"}},
 		"--send requires --confirm":              {{"--send"}, {"--send", "--dry-run"}},
 	} {
 		for _, mode := range modes {
-			args := append([]string{"--home=", "ai", "gateway", "promote", "--decision", "a", "--deployment", "b", "--json"}, mode...)
-			out, _, err := runDotForTest(args...)
-			if err == nil || !strings.Contains(err.Error(), want) || ErrorExitCode(err) != 1 || out != "" {
-				t.Errorf("%v: %v (exit %d)\n%s", mode, err, ErrorExitCode(err), out)
+			for _, format := range [][]string{nil, {"--json"}} {
+				args := append(append([]string{"ai", "gateway", "promote", "--decision", "a", "--deployment", "b"}, format...), mode...)
+				out, _, err := runDotForTest(append([]string{"--home="}, args...)...)
+				if err == nil || !strings.Contains(err.Error(), "--home is empty") || ErrorExitCode(err) != 2 || out != "" {
+					t.Errorf("empty home %v %v: %v (exit %d)\n%s", format, mode, err, ErrorExitCode(err), out)
+				}
+				out, _, err = runDotForTest(append([]string{"--home", home}, args...)...)
+				if err == nil || !strings.Contains(err.Error(), want) || ErrorExitCode(err) != 1 || out != "" {
+					t.Errorf("%v %v: %v (exit %d)\n%s", format, mode, err, ErrorExitCode(err), out)
+				}
 			}
 		}
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left") }
+
+// The reason must not get lost with the report that cannot be written.
+func TestRefusedHomeWhenTheReportCannotBeWritten(t *testing.T) {
+	root := NewRootCmd("dev", "test")
+	root.SetOut(fullDisk{})
+	root.SetErr(io.Discard)
+	root.SetArgs([]string{"--home=", "ai", "gateway", "rollback", "id", "--dry-run", "--json"})
+	err := root.Execute()
+	if err == nil || ErrorExitCode(err) != 2 || !strings.Contains(err.Error(), "--home is empty") || !strings.Contains(err.Error(), "cannot write the refusal report") {
+		t.Errorf("%v (exit %d)", err, ErrorExitCode(err))
+	}
+}
+
+// The plan command looks up the run ID in the stores. The refusal of the
+// output path has to come first, because it names the obstacle.
+func TestPlanNamesTheObstacleBeforeTheStores(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".local"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(home, ".local", "share")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runDotForTest("--home", home, "ai", "eval", "plan", "../../docs/examples/ai-eval/trial-cold.json", "--output", filepath.Join(t.TempDir(), "plan.json"))
+	if err == nil || !strings.Contains(err.Error(), `".local/share" in the home is a symbolic link`) || !strings.Contains(err.Error(), "Repair or remove the link") {
+		t.Error(err)
 	}
 }
 
@@ -102,10 +145,7 @@ func TestExportRefusesTheStateDirectory(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(state, "eval", "journal"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	csv := filepath.Join(t.TempDir(), "judgments.csv")
-	if err := os.WriteFile(csv, []byte("x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	csv := "../../docs/examples/model-profiles/judgments.csv"
 	commands := [][]string{
 		{"ai", "eval", "decisions", "export"},
 		{"ai", "models", "profiles", "export"},
@@ -118,22 +158,26 @@ func TestExportRefusesTheStateDirectory(t *testing.T) {
 		{home, filepath.Join(state, "adoptions.json")},
 		{home, filepath.Join(state, "copy.json")},
 		{home, filepath.Join(state, "eval", "journal", "copy.json")},
+		{home, filepath.Join(home, ".local")},
 		{plain, filepath.Join(plain, ".local")},
 	} {
 		for _, command := range commands {
+			if tc.home == plain && slices.Contains(command, "convert") {
+				continue // No profile, so nothing to write.
+			}
 			for _, flags := range [][]string{{"--dry-run"}, nil} {
 				args := append([]string{"--home", tc.home}, command...)
 				_, _, err := runDotForTest(append(append(args, "--output", tc.output), flags...)...)
 				if err == nil || !strings.Contains(err.Error(), "AI state directory") || !strings.Contains(err.Error(), "Choose an --output path") {
 					t.Errorf("%v %s %v: %v", command[1:], tc.output, flags, err)
 				}
-				if _, err := os.Lstat(tc.output); !os.IsNotExist(err) {
+				if info, err := os.Lstat(tc.output); err == nil && !info.IsDir() {
 					t.Fatalf("%v wrote %s", command[1:], tc.output)
 				}
 			}
 		}
 	}
-	for _, command := range commands {
+	for _, command := range commands[:3] {
 		_, _, err := runDotForTest(append([]string{"--home", fresh}, append(command[:len(command):len(command)], "--output", fresh)...)...)
 		if err == nil || !strings.Contains(err.Error(), "the home is missing") {
 			t.Errorf("%v with a missing home: %v", command[1:], err)

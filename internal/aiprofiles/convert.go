@@ -186,6 +186,9 @@ func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertRepor
 		return result, nil
 	}
 	if output != "" {
+		if err := aieval.NewStore(c.home).CheckOutput(output, "converted profiles output"); err != nil {
+			return refuse(err)
+		}
 		doc := Document{Schema: Schema, Profiles: make([]Profile, 0, len(order))}
 		for _, id := range order {
 			doc.Profiles = append(doc.Profiles, pendingByID[id].next)

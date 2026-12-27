@@ -136,8 +136,6 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 			if cmd.Flags().Changed("output") && output == "" {
 				err = errors.New("converted profiles output path is empty. Name a new file with --output or omit the flag for the report alone")
 				result = aiprofiles.RefuseConvert(args[0], err)
-			} else if err = checkAIOutput(cmd, "converted profiles", output); err != nil {
-				result = aiprofiles.RefuseConvert(args[0], err)
 			} else {
 				result, err = aiModelProfileCatalog(cmd).Convert(args[0], suffix, output, dryRun)
 			}
@@ -240,7 +238,7 @@ func refuseHomeAs(report func(cmd *cobra.Command, reason string) any) func(*cobr
 			reason = err.Error() // An empty --home names no path.
 		}
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(report(cmd, reason)) != nil {
-			return errors.New("cannot write the refusal report. Check the output destination and retry")
+			return errors.Join(err, errors.New("cannot write the refusal report. Check the output destination and retry"))
 		}
 		return err
 	}
