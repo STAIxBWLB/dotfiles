@@ -4,7 +4,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ## v2.107.0
 
-`dot sync` and `dot peer sync` now leave Google Drive metadata files alone in every direction, and recorded evaluation decisions can move to another home.
+`dot sync` and the workspace pass of `dot peer sync` now leave Google Drive metadata files alone in every direction, and recorded evaluation decisions can move to another home.
 
 ### New
 
@@ -23,12 +23,14 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 - `dot sync push` could overwrite or delete a file on the mirror that the preview did not name, when its extension was a Drive one spelled with an unusual letter such as `İ`. (#825)
 - `dot sync fetch PATH` could also bring files from outside the requested path when an allow rule matched them. (#824)
 - `dot sync fetch` counted a symlink on a local mirror as fetched. It now reports it as skipped. (#824)
+- A filter rule with a bracket set such as `[s[][:y:]nc.md` was refused as a locale-dependent class. It is now read as the plain set it is. (#818)
 - `dot peer diff` created filter files in a workspace that had no peer store. It now writes nothing. (#826)
 
 ### Action needed
 
 - `allow.txt` can no longer bring back Google Drive metadata files, `.gmap` included. Remove such rules; they have no effect. (#825)
-- If a sync stops because `exclude.txt` or `ignore.txt` is missing, restore the file the message names. If it stops because a rule is too long, shorten that rule. (#818)
+- If a sync stops because `exclude.txt` or `ignore.txt` is missing, restore the file the message names. If it stops because a rule is too long (1024 bytes or more) or holds a NUL byte, shorten that rule or remove the byte. This covers `allow.txt` and `include.txt` too. (#818)
+- If `dot sync fetch PATH` refuses a path that is too long or contains a line separator, fetch a folder above it, or give it a shorter, single-line path on the mirror. (#824)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.106.2...v2.107.0
 
