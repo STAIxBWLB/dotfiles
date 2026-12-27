@@ -1369,7 +1369,7 @@ Rollback leaves the decision current. The next `adopt` comparison may differ. Re
 
 ### Walkthrough: from a candidate to a promotion
 
-This is the whole path for replacing a served model. dot does not stage a candidate on a real host: you start it, dot measures its endpoint, and you stop it. Start it beside the current service on a free port when the host has room. If it has to take the place of the current service, plan the interruption and the way back yourself first.
+This is the normal path for replacing a served model, with the candidate running beside the current service on a free port. dot does not stage a candidate on a real host: you start it, dot measures its endpoint, and you stop it. A candidate that has to take the place of the current service first is not covered here. For a run or a promotion that stopped partway, and for going back, see [the end of this section](#when-a-step-stops-or-you-want-to-go-back).
 
 1. Bring in earlier results, if you have any. The dry run reports what would be stored or quarantined.
 
@@ -1379,25 +1379,22 @@ This is the whole path for replacing a served model. dot does not stage a candid
    ```
 
 2. Write one trial for the current service and one for the candidate, starting from the [trial examples](../examples/ai-eval/README.md#trial-examples). Give each its own `id`, which becomes the run ID, and keep the cases, limits and `cache_state` identical. Cases pair on their ID and kind, and a cold run against a warm one says little about the models. Record the revision, quantization and devices under `config`, because dot cannot read them from the service.
-3. Start the candidate, then plan and preview both trials. Neither command sends anything. If the candidate has to replace the current service, do steps 3 and 4 for the baseline first, check it with `dot ai eval show BASELINE-ID`, and only then switch the service. dot copies the revision from the trial and cannot tell which build answered.
+3. Start the candidate, then plan and preview both trials. Nothing is sent. Use new `--output` names: `plan` refuses an existing file, and `&&` keeps an older plan from being previewed in its place.
 
    ```sh
-   dot ai eval plan baseline.json --output baseline.plan.json
-   dot ai eval plan candidate.json --output candidate.plan.json
-   dot ai eval run baseline.plan.json
-   dot ai eval run candidate.plan.json
+   dot ai eval plan baseline.json --output baseline.plan.json && dot ai eval run baseline.plan.json
+   dot ai eval plan candidate.json --output candidate.plan.json && dot ai eval run candidate.plan.json
    ```
 
    For [repository cases](#repository-cases), also run each plan with `--controls`.
-4. Send the requests. They can cost money on a paid endpoint.
+4. Send the requests. They can cost money on a paid endpoint. Then check that both run IDs are stored.
 
    ```sh
    dot ai eval run baseline.plan.json --send
    dot ai eval run candidate.plan.json --send
-   dot ai eval status
+   dot ai eval show
    ```
 
-   `status` lists nothing when no run is open. Wait for a run that is still going. Finish an interrupted one with `dot ai eval run PLAN-FILE --close`, which sends nothing. Then check that `dot ai eval show` finds both IDs: closing a repository trial that stopped during its controls stores no run, and its plan can be sent again. To measure a stored run again, give the trial a new `id`, set its `rerun_of` to the first run ID, and plan it to a new `--output` file. Preview and send that new plan.
 5. Compare the runs by ID and read the warnings first. dot names no winner.
 
    ```sh
@@ -1411,20 +1408,29 @@ This is the whole path for replacing a served model. dot does not stage a candid
    dot ai eval select decision.json
    ```
 
-7. Put the chosen model where it will be served from. dot does not do this step. If the deployment file declares `serving`, do the first command of step 8 before you move anything, with `before` as the service is now and `after` as you want it. Only then can the check for an interruption warn you in time. Clear any blocker, and update the file after the move. If the trial used a temporary port or slot, stop that instance and check that the services next to it still answer.
-8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand if you have not yet, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint. `nothing-to-do` means the gateways and clients already match, as when only the service behind an unchanged route was replaced. There is then nothing to confirm, and this preview creates no promotion. If you already tried to confirm one, look for that attempt in `dot ai gateway promotions` before you decide how to go back.
+7. [Preview the promotion](#preview-a-promotion-from-a-decision) before you move any service, and clear every blocker. If the deployment file declares `serving`, give `before` as the service is now and `after` as you want it. Only then can the check for an interruption warn you in time.
 
    ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
+   ```
+
+8. Put the chosen model where it will be served from. dot starts and stops no service. Update the deployment file to match, stop a trial instance that is no longer needed, and preview again.
+9. [Confirm](#apply-and-roll-back-a-promotion) a `ready` plan with the fingerprint of that last preview. `nothing-to-do` means the gateways and clients already match, so there is nothing to confirm.
+
+   ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --confirm FINGERPRINT
    ```
 
-9. Check the result later with `dot ai eval adopt DECISION-ID --deployment deployment.json`, which records a match. It compares the settings of gateways and clients and asks no model, so it matches even when the old build still answers behind an unchanged route. To ask, see [which model answers](#check-which-model-answers). That compares names only: a build that reuses the old name looks the same. Once the decision or its profile has been superseded, add `--observe --dry-run` to compare without recording. To go back, find this change in `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). A promotion that stopped partway and was confirmed again has one ID per attempt, and each covers only the writes of that attempt. Look at each with `dot ai gateway promotions PROMOTION-ID` and roll back those that wrote something, newest first. Rollback restores gateways and clients only. Restart the previous model yourself before you confirm the first one. If step 8 left no promotion there, not even a pending one, restoring the service by hand is the whole way back: an older entry in the list would undo a different change.
+10. Check the result later. `adopt` compares the settings of gateways and clients and records a match, but asks no model. To ask, see [which model answers](#check-which-model-answers).
 
-   ```sh
-   dot ai gateway rollback PROMOTION-ID --dry-run
-   dot ai gateway rollback PROMOTION-ID --confirm
-   ```
+    ```sh
+    dot ai eval adopt DECISION-ID --deployment deployment.json
+    ```
+
+#### When a step stops or you want to go back
+
+- A trial run: `dot ai eval status` lists the open ones. [AI evaluation](#ai-evaluation) and, for repository cases, [Repository cases](#repository-cases) describe `--close`.
+- A promotion: follow [Recover an interrupted change](#recover-an-interrupted-change), which covers both finishing and undoing it. Rollback restores gateways and clients. dot restores no service, so bringing back the previous model is a separate step that you do by hand.
 
 ## AI model profiles
 
