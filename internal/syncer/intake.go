@@ -257,8 +257,16 @@ func hasPathSegment(rel, seg string) bool {
 		strings.HasSuffix(rel, "/"+seg) || strings.Contains(rel, "/"+seg+"/")
 }
 
+// isDriveMetadata compares as a volume that ignores letter case does: there
+// budget.gſheet, with a long s, is the file budget.gsheet.
 func isDriveMetadata(rel string) bool {
-	return driveMetadataExt[strings.ToLower(filepath.Ext(rel))]
+	ext := filepath.Ext(rel)
+	for known := range driveMetadataExt {
+		if strings.EqualFold(ext, known) {
+			return true
+		}
+	}
+	return false
 }
 
 // stageFilesToInbox runs a single rsync invocation with --files-from
