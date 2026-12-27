@@ -38,7 +38,9 @@ host paths.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			p := printerFrom(c)
-			bs, err := syncer.Bootstrap(peerBootstrapOptions(c))
+			opts := peerBootstrapOptions(c)
+			opts.ReadOnly = true
+			bs, err := syncer.Bootstrap(opts)
 			if err != nil {
 				return err
 			}
