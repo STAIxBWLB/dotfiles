@@ -1,7 +1,7 @@
 package syncer
 
 import (
-	"bufio"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,8 +9,68 @@ import (
 	"strings"
 )
 
-// posixClass is a named character class such as [:alpha:].
-var posixClass = regexp.MustCompile(`\[:[a-z]+:\]`)
+// posixClass is a named character class inside a bracket set, [[:alpha:]].
+// [:alpha:] alone is a set of ordinary characters.
+var posixClass = regexp.MustCompile(`\[[!^]?\]?(\\.|[^\]\\])*\[:[a-z]+:\]`)
+
+// rsyncDirective is a prefix rsync reads as an instruction: it turns the rest
+// of the line into an exclude or an include.
+var rsyncDirective = regexp.MustCompile(`^[-+][ _]`)
+
+// refuseFilterRule refuses a rule that rsync would read as an instruction, or
+// with the locale of its machine.
+func refuseFilterRule(rule string) error {
+	if rule == "!" {
+		return fmt.Errorf("filter rule %q: rsync would clear every earlier rule, built-in secret excludes included; remove the line", rule)
+	}
+	if rsyncDirective.MatchString(rule) {
+		return fmt.Errorf("filter rule %q: dot reserves these first two characters, which rsync can read as an instruction; put a pattern to keep in allow.txt or include.txt and a pattern to leave out in ignore.txt, without them, or write [-] or [+] for a name that starts with that sign", rule)
+	}
+	if posixClass.MatchString(rule) {
+		return fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", rule)
+	}
+	return nil
+}
+
+// CheckFilterRules refuses the operator's rules that rsync would read
+// differently from the Go filter. Both the Go filter and every rsync run go
+// through it (#804).
+func CheckFilterRules(cfg *Config) error {
+	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
+		if _, err := loadExcludeFile(path, ""); err != nil {
+			return err
+		}
+	}
+	for _, layer := range filterRuleLayers(cfg) {
+		if err := layer.check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ruleLayer is a filter file whose rules the config already holds.
+type ruleLayer struct {
+	file  string
+	rules []string
+}
+
+// filterRuleLayers returns allow.txt, then include.txt.
+func filterRuleLayers(cfg *Config) []ruleLayer {
+	return []ruleLayer{
+		{cmp.Or(cfg.AllowFile, localAllowName), cfg.AllowPatterns},
+		{cmp.Or(cfg.IncludeFile, localIncludeName), cfg.IncludePatterns},
+	}
+}
+
+func (l ruleLayer) check() error {
+	for _, rule := range l.rules {
+		if err := refuseFilterRule(strings.TrimSpace(rule)); err != nil {
+			return fmt.Errorf("%s: %w", l.file, err)
+		}
+	}
+	return nil
+}
 
 type syncFilter struct {
 	mode            FilterMode
@@ -18,7 +78,7 @@ type syncFilter struct {
 	worktrees       []string         // linked-worktree roots (peer profile only, sticky)
 	shared          []string         // shared-exclude paths, literal (dot sync shared add)
 	allowPatterns   []excludePattern // allow.txt + env-template builtins — win over the secrets layer
-	allowDirs       map[string]bool  // literal parent dirs of anchored allow patterns
+	allowParents    []excludePattern // parent-dir includes of anchored allow patterns
 	secretPatterns  []excludePattern // overridable deny-by-default secrets layer
 	excludePatterns []excludePattern
 	tracked         map[string]bool // tracked ∪ baseline — include layer
@@ -33,6 +93,9 @@ type excludePattern struct {
 // newSyncFilter builds the Go-side twin of commonArgs' rsync filter chain.
 // The two MUST agree layer for layer — PlanPush previews what rsync will do.
 func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
+	if err := CheckFilterRules(cfg); err != nil {
+		return nil, err
+	}
 	f := &syncFilter{mode: normalizeFilterMode(cfg.FilterMode)}
 
 	local := strings.TrimRight(cfg.LocalPath, "/")
@@ -47,14 +110,13 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 		f.worktrees = cfg.WorktreeExcludes
 	}
 
-	f.allowDirs = map[string]bool{}
 	for _, p := range cfg.AllowPatterns {
 		p = strings.TrimSpace(p)
 		if p == "" || strings.HasPrefix(p, "#") {
 			continue
 		}
 		for _, dir := range allowParentDirs(p) {
-			f.allowDirs[normalizeRel(dir)] = true
+			f.allowParents = append(f.allowParents, excludePattern{raw: dir})
 		}
 		f.allowPatterns = append(f.allowPatterns, excludePattern{raw: p})
 	}
@@ -90,10 +152,10 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 			if p == "" {
 				continue
 			}
-			f.includePatterns = append(f.includePatterns, excludePattern{raw: strings.ToLower(p)})
+			f.includePatterns = append(f.includePatterns, excludePattern{raw: rsyncCaseFoldPattern(p)})
 		}
 		// Tracked ∪ baseline include layer (mirrors tracked-includes.dyn.conf).
-		f.tracked = gitTrackedForSync(local)
+		f.tracked = trackedForSync(cfg)
 		if cfg.LocalPaths != nil {
 			if baseline, err := LoadBaselineManifest(cfg.LocalPaths.BaselineFile); err == nil {
 				for rel := range baseline {
@@ -120,43 +182,45 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 			f.shared = append(f.shared, rel)
 		}
 	}
-	// rsync reads a class with the locale of its machine, so the two sides of a
-	// peer transfer can disagree on a non-ASCII name and plan its deletion.
-	if cfg.Profile == PeerProfile {
-		for _, layer := range [][]excludePattern{f.allowPatterns, f.excludePatterns, f.includePatterns} {
-			for _, p := range layer {
-				if posixClass.MatchString(p.raw) {
-					return nil, fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", p.raw)
-				}
-			}
-		}
-	}
 	return f, nil
 }
 
+// loadExcludeFile reads exclude.txt or ignore.txt the way rsync reads it from
+// --exclude-from, and refuses a line the two would read differently.
 func loadExcludeFile(path, base string) ([]excludePattern, error) {
 	if path == "" {
 		return nil, nil
 	}
-	file, err := os.Open(path)
+	content, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
 
 	var out []excludePattern
-	sc := bufio.NewScanner(file)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+	for _, line := range strings.Split(string(content), "\n") {
+		// One rsync ends a line at a carriage return, so a comment can hide a
+		// rule behind it. Another takes it as part of the pattern.
+		if strings.Contains(line, "\r") {
+			return nil, fmt.Errorf("%s: line %q holds a carriage return; save the file with LF line endings", path, line)
+		}
+		if strings.Contains(line, "\x00") {
+			return nil, fmt.Errorf("%s: line %q holds a NUL byte; remove it", path, line)
+		}
+		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
+		}
+		if err := refuseFilterRule(line); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if line != strings.Trim(line, " \t") {
+			return nil, fmt.Errorf("%s: filter rule %q: rsync takes a space or tab at the start or end of a line as part of the pattern; remove it", path, line)
 		}
 		out = append(out, excludePattern{raw: line, base: base})
 	}
-	return out, sc.Err()
+	return out, nil
 }
 
 // shouldSkip mirrors the rsync filter chain in commonArgs, layer for layer:
@@ -184,9 +248,11 @@ func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
 	}
 	// Allow layer: explicit re-includes beat everything below, and their
 	// literal parent dirs stay traversable even when a later layer would
-	// exclude them (matching the rsync parent-dir includes).
-	if isDir && f.allowDirs[rel] {
-		return false
+	// exclude them (the parent-dir includes, matched as rsync gets them).
+	for _, p := range f.allowParents {
+		if p.matches(rel, isDir) {
+			return false
+		}
 	}
 	for _, p := range f.allowPatterns {
 		if p.matches(rel, isDir) {
@@ -220,9 +286,8 @@ func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
 	if f.tracked[rel] {
 		return false
 	}
-	lowerRel := strings.ToLower(rel)
 	for _, p := range f.includePatterns {
-		if p.matches(lowerRel, false) {
+		if p.matches(rel, false) {
 			return false
 		}
 	}
@@ -258,10 +323,7 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 		}
 	}
 
-	raw := strings.TrimSpace(filepath.ToSlash(p.raw))
-	if raw == "" {
-		return false
-	}
+	raw := filepath.ToSlash(p.raw)
 	anchored := strings.HasPrefix(raw, "/")
 	raw = strings.TrimPrefix(raw, "/")
 	dirOnly := strings.HasSuffix(raw, "/")
@@ -272,45 +334,31 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 	if dirOnly && !isDir {
 		return false
 	}
-	// filepath.Match stops ** at a slash; rsync lets it cross. A rule read
-	// differently here than by rsync hides paths from one inventory only, and
-	// the plan then reads them as deletions (#802).
+	// A rule read differently here than by rsync hides paths from one inventory
+	// only, and the plan then reads them as deletions (#802, #804).
 	if strings.Contains(raw, "**") {
 		return matchStarStar(raw, subRel, anchored, isDir)
 	}
-
-	candidates := []string{subRel}
-	if !anchored && !strings.Contains(raw, "/") {
-		candidates = strings.Split(subRel, "/")
+	// rsync compares a rule without wildcards as plain text, backslash included.
+	match := func(name string) bool { return name == raw }
+	if strings.ContainsAny(raw, "*?[") {
+		match = func(name string) bool { return wildmatch(raw, name) == wildYes }
 	}
-	for _, c := range candidates {
-		if c == raw {
-			return true
-		}
-		if ok, _ := filepath.Match(raw, c); ok {
-			return true
-		}
+	if anchored {
+		return match(subRel)
 	}
-	// rsync matches an unanchored pattern holding a slash against the end of
-	// the path, wildcards included: foo/*.log excludes a/foo/x.log too. The
-	// candidate loop above covers the whole subRel only, so test every
-	// component-aligned suffix here (#233).
-	if !anchored && strings.Contains(raw, "/") {
-		for candidate := subRel; ; {
-			if candidate == raw {
-				return true
-			}
-			if ok, _ := filepath.Match(raw, candidate); ok {
-				return true
-			}
-			slash := strings.IndexByte(candidate, '/')
-			if slash < 0 {
-				return false
-			}
-			candidate = candidate[slash+1:]
+	// Otherwise rsync compares as many components from the end of the path as
+	// the rule has: x the last one, foo/*.log also a/foo/x.log (#233). It counts
+	// a slash inside brackets too. What is below a matching directory is out
+	// because nothing descends into it.
+	start := len(subRel)
+	for n := strings.Count(raw, "/"); n >= 0; n-- {
+		if start < 0 {
+			return false
 		}
+		start = strings.LastIndexByte(subRel[:start], '/')
 	}
-	return false
+	return match(subRel[start+1:])
 }
 
 // matchStarStar matches a pattern holding ** the way rsync 3.x does

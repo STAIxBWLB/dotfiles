@@ -583,6 +583,9 @@ func propagationFlags(p PropagationPolicy, maxDelete int) []string {
 // none - the defect BUG-13 records. The caller must call rf.Cleanup.
 func prepareRuntimeFilters(cfg *Config, dryRun bool) (runtimeFilters, error) {
 	var rf runtimeFilters
+	if err := CheckFilterRules(cfg); err != nil {
+		return rf, err
+	}
 	dynDir := cfg.ConfigDir
 	if dryRun {
 		tmp, err := os.MkdirTemp("", "dot-preview-filters-")
@@ -629,18 +632,7 @@ func prepareRuntimeFilters(cfg *Config, dryRun bool) (runtimeFilters, error) {
 	if err != nil {
 		return rf, fmt.Errorf("loading baseline: %w", err)
 	}
-	// When submodules travel, their tracked files must be in the include layer
-	// too. Measured failure: 27 tracked build artifacts inside two submodules
-	// (committed .pyc, a pnpm index) matched an exclude pattern, never shipped,
-	// and arrived on the peer as 27 deletions - git reported a dirty tree that
-	// no one had touched.
-	tracked := gitTrackedForSync(local)
-	if cfg.IncludeSubmodules {
-		for rel := range gitTrackedInSubmodules(local, submodulePathsForScan(local)) {
-			tracked[rel] = true
-		}
-	}
-	rels := unionTrackedWithBaseline(tracked, baseline)
+	rels := unionTrackedWithBaseline(trackedForSync(cfg), baseline)
 	rf.TrackedDyn, err = MaterializeTrackedIncludesFile(dynDir, rels)
 	if err != nil {
 		return rf, err
@@ -847,6 +839,9 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 	// overwrite what is there. Same refusal as the other transfer entries.
 	if err := refuseRetiredDestinationChange(cfg); err != nil {
 		return nil, err
+	}
+	if err := ResolveFetchRsync(ctx, runner, cfg); err != nil {
+		return nil, fmt.Errorf("fetch refused: %w", err)
 	}
 	if !dryRun {
 		if err := ensureLogDir(cfg.LogFile); err != nil {

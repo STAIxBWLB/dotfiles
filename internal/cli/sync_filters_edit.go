@@ -82,6 +82,21 @@ func activePatternCount(content string) int {
 	return count
 }
 
+// filterPatternCount is activePatternCount for one filter kind: in exclude.txt
+// and ignore.txt a line that starts with ; is a comment too.
+func filterPatternCount(kind, content string) int {
+	count := activePatternCount(content)
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "exclude", "ignore":
+		for _, line := range strings.Split(content, "\n") {
+			if strings.HasPrefix(line, ";") {
+				count--
+			}
+		}
+	}
+	return count
+}
+
 func activePatternSet(content string) map[string]struct{} {
 	patterns := make(map[string]struct{})
 	for _, line := range strings.Split(content, "\n") {
@@ -104,6 +119,7 @@ func addsActivePattern(current, replacement string) bool {
 }
 
 func readFilterDocument(cfg *syncer.Config, kind string) (syncFilterFileJSON, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
 	path, err := filterPath(cfg, kind)
 	if err != nil {
 		return syncFilterFileJSON{}, err
@@ -116,9 +132,9 @@ func readFilterDocument(cfg *syncer.Config, kind string) (syncFilterFileJSON, er
 	return syncFilterFileJSON{
 		SchemaVersion: syncFilterSchemaVersion,
 		Profile:       cfg.Profile,
-		Kind:          strings.ToLower(kind),
+		Kind:          kind,
 		Path:          path,
-		ActiveCount:   activePatternCount(text),
+		ActiveCount:   filterPatternCount(kind, text),
 		Content:       text,
 	}, nil
 }
@@ -163,11 +179,11 @@ func runSyncFiltersSet(cmd *cobra.Command, args []string) error {
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	kind := strings.ToLower(args[0])
-	current, err := readFilterDocument(cfg, kind)
+	current, err := readFilterDocument(cfg, args[0])
 	if err != nil {
 		return err
 	}
+	kind := current.Kind
 	if kind == "allow" && addsActivePattern(current.Content, content) {
 		ack, _ := cmd.Flags().GetBool("ack-secret-exposure")
 		if !ack {
@@ -182,7 +198,7 @@ func runSyncFiltersSet(cmd *cobra.Command, args []string) error {
 	}
 	updated := current
 	updated.Content = content
-	updated.ActiveCount = activePatternCount(content)
+	updated.ActiveCount = filterPatternCount(kind, content)
 	jsonOutput, _ := cmd.Flags().GetBool("json")
 	if jsonOutput {
 		encoder := json.NewEncoder(cmd.OutOrStdout())

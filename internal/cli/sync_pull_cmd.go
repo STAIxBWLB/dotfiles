@@ -43,6 +43,9 @@ func runSyncPull(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	p := printerFrom(cmd)
+	if err := syncer.CheckFilterRules(cfg); err != nil && !cfg.Paused {
+		return err
+	}
 	if syncPreflight(p, cfg, bs.Runner) != nil {
 		return nil
 	}
@@ -108,6 +111,9 @@ func runSyncIntake(cmd *cobra.Command, _ []string) error {
 	}
 	cfg := bs.Config
 	p := printerFrom(cmd)
+	if err := syncer.CheckFilterRules(cfg); err != nil && !cfg.Paused {
+		return err
+	}
 	if syncPreflight(p, cfg, bs.Runner) != nil {
 		return nil
 	}
@@ -239,6 +245,9 @@ func runSyncFetch(cmd *cobra.Command, args []string) error {
 	}
 	cfg := bs.Config
 	p := printerFrom(cmd)
+	if err := syncer.ResolveFetchRsync(cmd.Context(), bs.Runner, cfg); err != nil && !cfg.Paused {
+		return fmt.Errorf("fetch refused: %w", err)
+	}
 	if syncPreflight(p, cfg, bs.Runner) != nil {
 		return nil
 	}
