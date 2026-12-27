@@ -102,9 +102,8 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 				baselineCount = len(baseline)
 			}
 		}
-		// Without include.txt the config holds the built-in patterns.
 		includeSource := cfg.IncludeFile
-		if _, err := os.Stat(cfg.IncludeFile); os.IsNotExist(err) {
+		if cfg.includeBuiltin {
 			includeSource = "built-in defaults, no " + ruleLayers[1].file
 		}
 		layers = append(layers,
