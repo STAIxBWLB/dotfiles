@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -33,6 +34,9 @@ func TestFilterReport_AllowRuleIsAnExceptionToTheDenyList(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: allow layer = %q, want %q in it", tc.profile, got, want)
 			}
+		}
+		if strings.Contains(got, "local mirror push") == tc.wantPeer {
+			t.Errorf("%s: allow layer = %q; only the mirror drops names by their ending", tc.profile, got)
 		}
 		for _, peerOnly := range []string{"linked worktree", "peer cache"} {
 			if strings.Contains(got, peerOnly) != tc.wantPeer {
@@ -85,6 +89,12 @@ func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 			if err := os.Remove(gone); err != nil {
 				t.Fatal(err)
 			}
+			// The lost rules may have covered a directory the walk cannot read.
+			locked := filepath.Join(cfg.LocalPaths.WorkspaceRoot, "locked")
+			if err := os.Mkdir(locked, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 			for name, run := range previews {
 				err := run()
 				if err == nil {
@@ -92,6 +102,11 @@ func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 				}
 				if want := "filter file " + gone + " is missing; restore it"; !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: %v\nwant %q", name, err, want)
+				}
+				// The command exits 1, not with a status of rsync.
+				var coded interface{ ExitCode() int }
+				if errors.As(err, &coded) {
+					t.Errorf("%s: exit status %d, want the general 1", name, coded.ExitCode())
 				}
 			}
 			if ran, err := os.ReadFile(calls); err == nil {
@@ -142,8 +157,11 @@ func TestPeerDiff_GitignoreDeletionSaysTheFileComesBack(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("no deletion of %s in %q", rel, planKeys(res.Items))
 		}
-		warning := res.Items.Items[i].Warning
-		if rel == ".gitignore" && !strings.Contains(warning, "writes this file again") {
+		warning, reason := res.Items.Items[i].Warning, res.Items.Items[i].Reason
+		if strings.Contains(reason, "a real sync writes") != (rel == ".gitignore") {
+			t.Errorf("%s: reason = %q", rel, reason)
+		}
+		if rel == ".gitignore" && !strings.Contains(warning, "writes the workspace .gitignore again") {
 			t.Errorf("%s: warning = %q", rel, warning)
 		} else if rel != ".gitignore" && warning != "" {
 			t.Errorf("%s: warning = %q, want none", rel, warning)

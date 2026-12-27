@@ -20,7 +20,7 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 	status := func(envHome string, args ...string) string {
 		t.Helper()
 		t.Setenv("DOTFILES_HOME", envHome)
-		out, errOut, err := runDotForTest(append([]string{"sync", "status"}, args...)...)
+		out, errOut, err := runDotForTest(append([]string{"--color=never", "sync", "status"}, args...)...)
 		if err != nil {
 			t.Fatalf("sync status %q: %v\n%s", args, err, errOut)
 		}

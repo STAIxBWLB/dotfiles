@@ -442,6 +442,10 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		remoteSkipped = status.SkippedHomePaths
 		homeSelectionsNeeded = status.HomeSelectionsNeeded
 	}
+	// Before the first walk: without its rules it enters what they exclude.
+	if err := requireFilterFiles(cfg); err != nil {
+		return nil, fmt.Errorf("peer plan: %w", err)
+	}
 	worktrees, err := MergePeerWorktreesChecked(cfg, remoteWorktrees, remoteUnscanned, false)
 	if err != nil {
 		return nil, err
@@ -680,6 +684,9 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// identical set to the local walk, the remote inventory and every
 	// transfer, or a rule only one side applies becomes a propagated delete.
 	// A real run persists the union; a preview changes nothing in the store.
+	if err := requireFilterFiles(cfg); err != nil {
+		return nil, fmt.Errorf("peer plan: %w", err)
+	}
 	worktrees, err := MergePeerWorktreesChecked(cfg, remoteStatus.Worktrees, remoteStatus.UnscannedWorktreeDirs, !dryRun)
 	if err != nil {
 		return nil, err
@@ -1293,10 +1300,6 @@ func peerPlanForRun(ctx context.Context, runner *exec.Runner, cfg *Config, dryRu
 	}
 	if err := ValidatePeerBaselineLocalTypes(cfg, baseline); err != nil {
 		return nil, err
-	}
-	// The inventory always runs rsync, so a preview cannot go on without them.
-	if err := requireFilterFiles(cfg); err != nil {
-		return nil, fmt.Errorf("peer plan: %w", err)
 	}
 	rf, err := PreparePeerPlanFilters(cfg, dryRun)
 	if err != nil {
