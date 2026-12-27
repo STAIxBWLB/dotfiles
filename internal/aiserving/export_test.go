@@ -45,7 +45,8 @@ func SaveUnfitEntry(dir, host string) error {
 	if err != nil {
 		return err
 	}
+	defer j.release()
 	e, _ := j.find(host)
 	e.Operations = nil // kept, but without its changes
-	return j.close(j.save(e, func() error { return nil }))
+	return j.save(e, func() error { return nil })
 }
