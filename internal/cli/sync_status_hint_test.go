@@ -27,6 +27,13 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 		return out
 	}
 
+	// A direct allow match wins over ignore.txt and exclude.txt, so the row
+	// names what can still stop the file (#837).
+	row := strings.Join(strings.Fields(status("")), " ")
+	if !strings.Contains(row, "an earlier exclusion or an excluded parent directory can still prevent the transfer") || strings.Contains(row, "other exclusions still apply") {
+		t.Errorf("Secrets row:\n%s", row)
+	}
+
 	home := "--home " + shellQuote(f.home) + " "
 	for _, columns := range []string{"", "80"} {
 		t.Setenv("COLUMNS", columns)

@@ -109,6 +109,35 @@ func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 	}
 }
 
+// Restoring one file with `dot sync filters set` writes a default for the
+// other, so the first refusal names both (#837).
+func TestPeerPreview_NamesBothMissingFilterFiles(t *testing.T) {
+	cfg, _, _ := driveMetadataPeers(t, nil)
+	store := t.TempDir()
+	cfg.ExcludesFile, cfg.IgnoreFile = filepath.Join(store, "exclude.txt"), filepath.Join(store, "ignore.txt")
+	_, diffErr := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false)})
+	_, syncErr := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(true), Probe: peerScheduleRunner(false), SkipHome: true, DryRun: true})
+	for name, err := range map[string]error{"peer diff": diffErr, "peer sync --dry-run": syncErr} {
+		if err == nil {
+			t.Fatalf("%s accepted a store without filter files", name)
+		}
+		for _, want := range []string{cfg.ExcludesFile, cfg.IgnoreFile, "are missing; restore both"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v\nwant %q", name, err, want)
+			}
+		}
+	}
+
+	// A file that cannot be read does not hide the missing one.
+	if err := os.Mkdir(cfg.IgnoreFile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false)})
+	if err == nil || !strings.Contains(err.Error(), cfg.ExcludesFile+" is missing") || !strings.Contains(err.Error(), cfg.IgnoreFile) {
+		t.Errorf("one missing, one unreadable: %v", err)
+	}
+}
+
 // The Mac that runs a sync writes its lost workspace .gitignore back first, so
 // a planned deletion may not happen. The item says so in both directions, and
 // only that item.
@@ -157,10 +186,10 @@ func TestPeerDiff_GitignoreDeletionSaysTheFileComesBack(t *testing.T) {
 					t.Fatalf("no deletion of %s in %q", rel, planKeys(res.Items))
 				}
 				warning, reason := res.Items.Items[i].Warning, res.Items.Items[i].Reason
-				if strings.Contains(reason, "if the Mac that lost the file runs the sync, it sends a new file instead") != (rel == ".gitignore") {
+				if strings.Contains(reason, "if the Mac that lost the file runs the sync, it can send a new file instead") != (rel == ".gitignore") {
 					t.Errorf("%s: reason = %q", rel, reason)
 				}
-				if rel == ".gitignore" && (!strings.Contains(warning, "can replace the other copy") || !strings.Contains(warning, "this deletion can happen") || !strings.Contains(warning, "Restore .gitignore on the Mac that lost it")) {
+				if rel == ".gitignore" && (!strings.Contains(warning, "it can send that new file, which can replace the other copy") || !strings.Contains(warning, "this deletion can happen") || !strings.Contains(warning, "Restore .gitignore on the Mac that lost it")) {
 					t.Errorf("%s: warning = %q", rel, warning)
 				} else if rel != ".gitignore" && warning != "" {
 					t.Errorf("%s: warning = %q, want none", rel, warning)
