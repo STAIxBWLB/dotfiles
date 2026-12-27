@@ -51,6 +51,10 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
   rsync 3.x `dot` names the rule and its file and stops before it transfers
   anything. `include.txt` counts only in a push in include mode. A push that
   propagates deletions always needs rsync 3.x, whatever the rules are.
+- `dot sync fetch` brings only what you name. A rule in `allow.txt` still lets a
+  secret below a requested directory through, but it adds nothing from beside
+  the requested paths. rsync skips symlinks, so on a local mirror `dot` reports a
+  link, or a path below one, as skipped.
 
 After an edit, `dot peer diff --list` must plan no deletion that you did not
 make.

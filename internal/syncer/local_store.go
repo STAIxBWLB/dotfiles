@@ -41,6 +41,7 @@ const (
 	localWorktreesName     = "worktrees.txt"
 	localWorktreesDynName  = "worktrees.dyn.conf"
 	localOperatorDynName   = "operator-excludes.dyn.conf"
+	localFetchDynName      = "fetch-scope.dyn.conf"
 	localLogDirRel         = "log"
 	localLogFileName       = "sync.log"
 
