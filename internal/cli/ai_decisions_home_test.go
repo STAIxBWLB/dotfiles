@@ -274,21 +274,21 @@ func TestExportRefusesTheLiveStorePath(t *testing.T) {
 		for _, command := range [][]string{decisions, profiles, runs} {
 			for _, flags := range [][]string{{"--dry-run"}, nil} {
 				err := run(command, output, flags...)
-				if err == nil || !strings.Contains(err.Error(), "live store") || !strings.Contains(err.Error(), "--output") {
+				if err == nil || !strings.Contains(err.Error(), "AI state directory") || !strings.Contains(err.Error(), "--output") {
 					t.Errorf("%v %s %v: %v", command[1:3], output, flags, err)
 				}
 			}
 		}
 	}
 	t.Chdir(state)
-	if err := run(decisions, "decisions.json"); err == nil || !strings.Contains(err.Error(), "live store") {
+	if err := run(decisions, "decisions.json"); err == nil || !strings.Contains(err.Error(), "AI state directory") {
 		t.Errorf("relative output: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(state, "decisions.json")); !os.IsNotExist(err) {
 		t.Fatal("an export became the live store")
 	}
-	// Other names there and the same name elsewhere are ordinary exports.
-	for _, output := range []string{"decisions-copy.json", filepath.Join(t.TempDir(), "decisions.json"), filepath.Join(t.TempDir(), "model-profiles.json")} {
+	// The same names elsewhere are ordinary exports.
+	for _, output := range []string{filepath.Join(t.TempDir(), "decisions.json"), filepath.Join(t.TempDir(), "model-profiles.json")} {
 		if err := run(decisions, output); err != nil {
 			t.Errorf("%s: %v", output, err)
 		}

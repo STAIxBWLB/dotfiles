@@ -169,12 +169,6 @@ func setPrivate(f interface {
 	return err == nil && info.Mode().Perm() == 0o600
 }
 
-// HoldsRecords reports whether dir is a directory of the store that holds
-// runs. Every JSON file there is read as a run.
-func (s Store) HoldsRecords(dir string) bool {
-	return SameDir(dir, s.setPath(false)) || SameDir(dir, s.setPath(true))
-}
-
 // SameDir reports whether both paths exist and name one directory.
 func SameDir(a, b string) bool {
 	first, err := os.Stat(a)

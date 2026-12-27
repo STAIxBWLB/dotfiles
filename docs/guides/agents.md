@@ -1244,6 +1244,8 @@ A new ID with `supersedes` naming the current decision replaces the entire scope
 
 All three commands accept `--json`. List omits reasons. Show includes the reusable input under `decisions[0].decision`. To take recorded decisions to another home, [move them](#move-evaluation-records-to-another-home). Review missing, superseded, changed, unverified or unreadable references before relying on the record. A refusal or storage failure exits 1.
 
+If the home itself is refused (an empty `--home`, or one that cannot be resolved), `--json` still prints a report with a refused outcome for `dot ai eval decisions import`, `dot ai gateway promote` and `dot ai gateway rollback`. The other commands that read the AI stores leave standard output empty and give the reason on standard error only. An empty `--home` exits 2.
+
 ### Move evaluation records to another home
 
 Runs, quarantined runs, model profiles and decisions each have their own export file. In the old home, write all four into a private directory:
@@ -1264,7 +1266,8 @@ dot ai models profiles import profiles.json &&
 dot ai eval decisions import decisions.json
 ```
 
-- **Private content**: with `--include-private` the two run files hold prompts, outputs and patches. Profiles and decisions hold the reasons as written. Every file is created with mode 0600; delete the copies after the import. Without `--include-private` the runs move without that content, and the quarantined export is refused if a run is quarantined only because its private checksum does not match.
+- **Private content**: with `--include-private` the two run files hold prompts, outputs and patches. Profiles and decisions hold the reasons as written. Every file is created with mode 0600, whatever the umask; delete the copies after the import. Without `--include-private` the runs move without that content, and the quarantined export is refused if a run is quarantined only because its private checksum does not match.
+- **Where the files may go**: `--output` names a new file. The exports and `dot ai models profiles convert` refuse an existing file, a missing parent directory, a path in the AI state directory of the home (`.local/share/dotfiles/ai`) and a path that would take the place of a directory leading to it. A copy there could be read as a store. With `--dry-run` they refuse the same paths and write nothing.
 - **Decisions move whole or not at all**: the import adds every decision of the file or none, keeps the recorded times and checksums, and leaves a decision alone that is already there. Repeating an import changes nothing. It refuses a decision whose content does not match its checksum, a decision whose predecessor is missing from the file (a historical decision may name a missing one), and a known ID with other content. It also refuses a scope whose current decisions differ when neither home knows the other's; if one home only continued the chain of the other, the import goes on. One refusal names all IDs with other content and all scopes in conflict.
 - **Compare after a restore**: the checks work per decision. They do not notice that the newest decisions or a whole scope were cut from the file, or that a recorded time was changed. In a home that was empty before, `dot ai eval decisions export` must print exactly the file you imported.
 - **Missing references are reported, not refused**: a decision whose run or profile is not in the new home is still added, and the report names what is missing.

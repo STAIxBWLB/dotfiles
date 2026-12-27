@@ -45,8 +45,8 @@ func (doc document) index() (chain, error) {
 		}
 		c.byID[d.ID] = r
 		if prev := d.Supersedes; prev != "" {
-			if c.successor[prev] != "" {
-				return c, errors.New("a decision can have only one successor")
+			if other := c.successor[prev]; other != "" {
+				return c, fmt.Errorf("a decision can have only one successor, but %s is named by both %s and %s", prev, other, d.ID)
 			}
 			c.successor[prev] = d.ID
 		}

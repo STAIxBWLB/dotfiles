@@ -329,9 +329,20 @@ func finishPlan(file *os.File, data []byte) error {
 }
 
 // contains reports whether a new file at path would lie in the store or take
-// the place of a directory that leads to it. It compares directories by
-// identity, so links, ".." and another letter case do not hide the store.
+// the place of a directory that leads to it.
 func (s Store) contains(path string) bool {
+	return holdsFile(s.dir, path)
+}
+
+// HoldsOutput is contains for the AI state directory, which also holds the
+// profiles, the decisions, the promotion journal and the adoption receipts.
+func (s Store) HoldsOutput(path string) bool {
+	return s.dir != "" && holdsFile(filepath.Dir(s.dir), path)
+}
+
+// holdsFile compares directories by identity, so links, ".." and another
+// letter case do not hide target. Neither target nor the home has to exist.
+func holdsFile(target, path string) bool {
 	parent, name := filepath.Split(path)
 	if !filepath.IsAbs(parent) {
 		// The working directory can be named by a link, whose own parents are not
@@ -346,32 +357,20 @@ func (s Store) contains(path string) bool {
 	if err != nil {
 		return false // Then the file cannot be created either.
 	}
-	// The home itself counts: it may not exist yet.
-	for dir := s.dir; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if strings.EqualFold(name, filepath.Base(dir)) && sameDir(parent, filepath.Dir(dir)) {
+	// The home and the directories above it count too: they may not exist yet.
+	for dir := target; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if strings.EqualFold(name, filepath.Base(dir)) && SameDir(parent, filepath.Dir(dir)) {
 			return true
-		}
-		if dir == s.home {
-			break
 		}
 	}
 	for ; ; parent = filepath.Dir(parent) {
-		if sameDir(parent, s.dir) {
+		if SameDir(parent, target) {
 			return true
 		}
 		if parent == filepath.Dir(parent) {
 			return false
 		}
 	}
-}
-
-func sameDir(a, b string) bool {
-	left, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	right, err := os.Stat(b)
-	return err == nil && os.SameFile(left, right)
 }
 
 // ReadPlan loads a plan file.

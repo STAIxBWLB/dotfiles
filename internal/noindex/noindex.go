@@ -186,7 +186,13 @@ func Resolve(path string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
 		return "", err
 	}
-	return realPath(path), nil
+	// Another process can remove a link after the check. Fail then: cleaning
+	// link/.. as text would give another directory.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return physicalAbs(resolved), nil
 }
 
 // Options configures a scan.

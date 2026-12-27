@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // tree builds a directory layout under a temp root. The root is resolved
@@ -576,6 +577,40 @@ func TestResolve(t *testing.T) {
 	t.Chdir(link)
 	if got, err := Resolve(".."); err != nil || got != filepath.Join(root, ".projects") {
 		t.Fatalf("Resolve(..) in a linked cwd = %s, %v; want %s", got, err, filepath.Join(root, ".projects"))
+	}
+}
+
+// A link that goes away while it is resolved is an error. It never turns
+// link/.. into the directory that holds the link.
+func TestResolveRefusesALinkThatGoesAway(t *testing.T) {
+	root := tree(t, "work", "other/dir")
+	link := filepath.Join(root, "work/link")
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.Symlink(filepath.Join(root, "other/dir"), link)
+				_ = os.Remove(link)
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	resolved := 0
+	for end := time.Now().Add(time.Second); time.Now().Before(end); {
+		got, err := Resolve(link + "/..")
+		if err != nil {
+			continue
+		}
+		if resolved++; got != filepath.Join(root, "other") {
+			t.Fatalf("Resolve = %s, want %s or an error", got, filepath.Join(root, "other"))
+		}
+	}
+	if resolved == 0 {
+		t.Skip("the link was never there")
 	}
 }
 

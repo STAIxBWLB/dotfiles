@@ -285,7 +285,7 @@ func TestNoindexRejectsEmptyHome(t *testing.T) {
 	calls := fakeLaunchctl(t, nil, launchctlNoSuchService)
 	for _, args := range [][]string{{"noindex"}, {"noindex", "setup"}, {"noindex", "uninstall"}} {
 		_, _, err := runDotForTest(append([]string{"--home="}, args...)...)
-		if err == nil || !strings.Contains(err.Error(), "--home") || !strings.Contains(err.Error(), "empty") {
+		if err == nil || !strings.Contains(err.Error(), "--home is empty") || !strings.Contains(err.Error(), "unset DOTFILES_HOME") {
 			t.Errorf("%v accepted empty --home or gave no repair step: %v", args, err)
 		}
 	}

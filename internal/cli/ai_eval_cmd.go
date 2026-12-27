@@ -189,10 +189,8 @@ func runAIEvalExport(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("output") && output == "" {
 		return errors.New("evaluation output path is empty. Name a new file with --output or omit the flag for stdout")
 	}
-	if output != "" {
-		if err := checkAIOutput(cmd, "evaluation", output); err != nil {
-			return err
-		}
+	if err := checkAIOutput(cmd, "evaluation", output); err != nil {
+		return err
 	}
 	data, omitted, err := aieval.NewStore(homeFromCmd(cmd)).Export(args, quarantined, includePrivate)
 	if err != nil {
