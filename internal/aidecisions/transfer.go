@@ -25,22 +25,22 @@ const (
 	maxRecordCommas = 1 << 20
 )
 
-// overLimit applies to one decision as an export writes it.
-func overLimit(raw []byte) bool {
-	return len(raw) > maxRecordBytes || bytes.Count(raw, []byte(",")) > maxRecordCommas
+// overLimit names the limit that one decision of an export passes, if any.
+func overLimit(raw []byte) string {
+	switch {
+	case len(raw) > maxRecordBytes:
+		return "larger than 64 MiB"
+	case bytes.Count(raw, []byte(",")) > maxRecordCommas:
+		return "made of more than 1048576 comma-separated parts"
+	}
+	return ""
 }
 
-// checkExportSize keeps select from recording a decision that an import would
-// refuse: the catalog values that select adds have no limit of their own.
-func (r record) checkExportSize() error {
-	data, err := aieval.CanonicalJSON(exportDocument{exportSchema, []record{r}}, true)
-	if err != nil {
-		return err
-	}
-	if overLimit(data) {
-		return errors.New("with its catalog values the decision takes more than 64 MiB or has more than 1048576 commas, so its export could not be imported. Select fewer profiles or shorten their variants in the catalog")
-	}
-	return nil
+// overLimit measures the record as an export writes it, so that select and
+// import take only what a later import takes too.
+func (r record) overLimit() string {
+	data, _ := aieval.CanonicalJSON(exportDocument{exportSchema, []record{r}}, true) // The types of digest.
+	return overLimit(bytes.TrimSpace(data[bytes.IndexByte(data, '[')+1 : bytes.LastIndexByte(data, ']')]))
 }
 
 type exportDocument struct {
@@ -156,6 +156,10 @@ func decodeExport(f io.Reader) (document, error) {
 		}
 	}
 
+	tooLarge := func(number int, limit string) error {
+		return fmt.Errorf("entry %d of the records is %s, the most an import takes for one decision. Check that the file is the one made by dot ai eval decisions export. If it is, move this store by copying the file decisions.json to the new home instead", number, limit)
+	}
+
 	var doc document
 	other := errors.New("this is not a " + exportSchema + " file. Make one with dot ai eval decisions export, or use a newer dot")
 	open, err := token()
@@ -214,8 +218,8 @@ func decodeExport(f io.Reader) (document, error) {
 					return doc, wrong
 				}
 				err := value()
-				if in.err == errValueTooLarge || err == nil && overLimit(raw) {
-					return doc, errors.New("the decision export has a decision that is larger than 64 MiB or has more than 1048576 commas, the most an import takes for one. Check that the file is the one made by dot ai eval decisions export, and make it again if it is not")
+				if in.err == errValueTooLarge {
+					return doc, tooLarge(number, "larger than 64 MiB")
 				}
 				if err != nil {
 					return doc, broken()
@@ -224,10 +228,14 @@ func decodeExport(f io.Reader) (document, error) {
 					continue
 				}
 				var r record
-				if err := decodeAs(raw, &r, exportSchema); err != nil {
+				if limit := overLimit(raw); limit != "" {
+					wrong = tooLarge(number, limit)
+				} else if err := decodeAs(raw, &r, exportSchema); err != nil {
 					wrong = fmt.Errorf("records: array entry %d: %w", number, err)
 				} else if err := r.check(number); err != nil {
 					wrong = invalidExport(err)
+				} else if limit := r.overLimit(); limit != "" {
+					wrong = tooLarge(number, limit)
 				} else {
 					doc.Records = append(doc.Records, r)
 				}

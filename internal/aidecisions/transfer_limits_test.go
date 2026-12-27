@@ -2,6 +2,7 @@ package aidecisions
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
@@ -65,7 +67,7 @@ func TestImportSizeLimitIsExact(t *testing.T) {
 			}
 			gap := "," + strings.Repeat(" \n", 1<<20)
 			_, err := (Store{t.TempDir()}).Import(exportFile(t, []byte(data[:start]+strings.Join(sized, gap)+data[end:])), true)
-			if over == 0 && err != nil || over == 1 && (err == nil || !strings.Contains(err.Error(), "a decision that is larger than 64 MiB")) {
+			if over == 0 && err != nil || over == 1 && (err == nil || !strings.Contains(err.Error(), fmt.Sprintf("entry %d of the records is larger than 64 MiB", at+1))) {
 				t.Errorf("record %d, %d over the limit: %v", at+1, over, err)
 			}
 		}
@@ -92,6 +94,7 @@ func TestImportNamesALargeForeignFile(t *testing.T) {
 		"unknown field":  {`{"runs":` + runs + `,"schema":"other/v1"}`, want},
 		"records object": {`{"records":{"runs":` + runs + `},"schema":"other/v1"}`, want},
 		"single value":   {`{"text":"` + strings.Repeat("x", 2*maxRecordBytes+1) + `","schema":"other/v1"}`, "that is no decision"},
+		"many commas":    {`{"records":[{"note":"` + strings.Repeat(",", maxRecordCommas+1) + `"}],"schema":"other/v1"}`, want},
 		"nesting":        {`{"runs":` + strings.Repeat("[", 20000), "JSON"},
 	} {
 		if _, err := (Store{t.TempDir()}).Import(exportFile(t, []byte(c.file)), true); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -107,12 +110,61 @@ func TestImportLimitsTheEntriesOfADecision(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	_, err := (Store{t.TempDir()}).Import(file, true)
 	runtime.ReadMemStats(&after)
-	if err == nil || !strings.Contains(err.Error(), "more than 1048576 commas") {
+	if err == nil || !strings.Contains(err.Error(), "entry 1 of the records is made of more than 1048576 comma") {
 		t.Fatal(err)
 	}
 	// The file and the copies of the decoder, but no list of choices.
 	if took := after.TotalAlloc - before.TotalAlloc; took > 8*maxRecordBytes {
 		t.Errorf("the import took %d MiB", took>>20)
+	}
+}
+
+// Select and import measure a decision alike: as the bytes of an export.
+func TestDecisionLimitsAreInclusive(t *testing.T) {
+	yes := true
+	r := record{Decision: example("one", ""), Historical: &yes, RecordedAt: "2026-01-01T00:00:00Z"}
+	r.Decision.Reason = ""
+	r.Checksum = r.Decision.digest()
+	file, err := aieval.CanonicalJSON(exportDocument{exportSchema, []record{r}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := file[bytes.Index(file, []byte("    {"))+4 : bytes.LastIndex(file, []byte("    }"))+5]
+	for name, c := range map[string]struct {
+		pad  string
+		room int
+	}{
+		"bytes":  {"x", maxRecordBytes - len(raw)},
+		"commas": {",", maxRecordCommas - bytes.Count(raw, []byte(","))},
+	} {
+		for _, over := range []int{0, 1} {
+			r.Decision.Reason = strings.Repeat(c.pad, c.room+over)
+			if limit := r.overLimit(); (limit != "") != (over == 1) {
+				t.Errorf("%s, %d over the limit: %q", name, over, limit)
+			}
+		}
+	}
+}
+
+// A file without indentation can be smaller than the next export of it.
+func TestImportMeasuresTheNextExport(t *testing.T) {
+	yes := true
+	r := record{Decision: example("one", ""), Historical: &yes, RecordedAt: "2026-01-01T00:00:00Z"}
+	r.Decision.Reason = strings.Repeat("long reason ", 4<<20)
+	r.Decision.Choices[0].Rejected = slices.Repeat([]Rejection{{"z", "r"}}, 300000)
+	r.Checksum = r.Decision.digest()
+	data, err := json.Marshal(exportDocument{exportSchema, []record{r}})
+	if err != nil || len(data) > maxRecordBytes {
+		t.Fatal(len(data), err)
+	}
+	s, file := Store{t.TempDir()}, exportFile(t, data)
+	for _, dry := range []bool{true, false} {
+		if _, err := s.Import(file, dry); err == nil || !strings.Contains(err.Error(), "entry 1 of the records is larger than 64 MiB") {
+			t.Errorf("dry %v: %v", dry, err)
+		}
+	}
+	if stored(t, s) != "" {
+		t.Error("a refused import wrote the store")
 	}
 }
 

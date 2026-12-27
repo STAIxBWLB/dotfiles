@@ -270,8 +270,8 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 		}
 	}
 	r := record{d, &historical, time.Now().UTC().Format(time.RFC3339Nano), d.digest()}
-	if err := r.checkExportSize(); err != nil {
-		return result, err
+	if limit := r.overLimit(); limit != "" {
+		return result, fmt.Errorf("with its catalog values the decision is %s, so its export could not be imported. Select fewer profiles or shorten their variants in the catalog", limit)
 	}
 	doc.Records = append(doc.Records, r)
 	if _, err := doc.index(); err != nil {
