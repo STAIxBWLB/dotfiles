@@ -162,11 +162,16 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 // home comes first: if a pasted line is ever cut, what runs on its own is
 // the read-only report, never an unscoped uninstall.
 func noindexCommand(cmd *cobra.Command, sub string) string {
-	line := "dot"
-	if over, _ := cmd.Flags().GetString("home"); over != "" {
-		line += " --home " + shellQuote(over)
+	return strings.TrimSpace(dotCommand(cmd, "noindex "+sub))
+}
+
+// dotCommand spells a dot command for the --home this run was given.
+func dotCommand(cmd *cobra.Command, rest string) string {
+	line := "dot "
+	if over := flagHomeOverride(cmd); over != "" {
+		line += "--home " + shellQuote(over) + " "
 	}
-	return strings.TrimSpace(line + " noindex " + sub)
+	return line + rest
 }
 
 // writeNoindexCommand prints a command the user is meant to paste on a line

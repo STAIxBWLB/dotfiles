@@ -41,6 +41,7 @@ type PeerPlanItem struct {
 	Reason    string    `json:"reason,omitempty"`
 	// Hot marks a host file both Macs rewrite on their own; Keys lists its
 	// key-level differences and Warning what newest-wins would drop (#181).
+	// Warning also marks a deletion that a real run does not perform (#829).
 	Hot     bool     `json:"hot,omitempty"`
 	Keys    []string `json:"keys,omitempty"`
 	Warning string   `json:"warning,omitempty"`
@@ -143,6 +144,11 @@ func (p *PeerRunPlan) addPlan(plan *PeerPlan, scope string, run planRun) {
 				it.Reason = reason
 			case reason != "":
 				it.Reason += "; " + reason
+			}
+			// Only a preview plans this: EnsureLocalLayout runs before the
+			// inventory of a real run.
+			if scope == PlanScopeWorkspace && rel == ".gitignore" {
+				it.Warning = "`dot peer sync` writes this file again before it compares, so it sends the new file instead of deleting it on the peer"
 			}
 			p.Items = append(p.Items, it)
 		}

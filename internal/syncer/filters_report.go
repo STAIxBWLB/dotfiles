@@ -73,7 +73,11 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 		}
 	}
 	if len(allows) > 0 {
-		allowDetail = append([]string{fmt.Sprintf("WARNING: %d secret pattern(s) sync to the target unless layer 1 excludes them:", len(allows))}, allows...)
+		limit := "unless layer 1 excludes them or layer 2 does"
+		if cfg.Profile == PeerProfile {
+			limit += ", or they are caches the peer store never carries"
+		}
+		allowDetail = append([]string{fmt.Sprintf("WARNING: %d exception(s) to the secret deny list (layer 4). Files they match sync to the target %s:", len(allows), limit)}, allows...)
 	}
 	layers = append(layers,
 		FilterLayer{Name: "3. allow.txt re-includes (secrets opt-in)", Detail: refusedOr(ruleLayers[0], allowDetail)},

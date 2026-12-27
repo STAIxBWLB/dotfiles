@@ -1294,6 +1294,10 @@ func peerPlanForRun(ctx context.Context, runner *exec.Runner, cfg *Config, dryRu
 	if err := ValidatePeerBaselineLocalTypes(cfg, baseline); err != nil {
 		return nil, err
 	}
+	// The inventory always runs rsync, so a preview cannot go on without them.
+	if err := requireFilterFiles(cfg); err != nil {
+		return nil, fmt.Errorf("peer plan: %w", err)
+	}
 	rf, err := PreparePeerPlanFilters(cfg, dryRun)
 	if err != nil {
 		return nil, fmt.Errorf("peer plan: preparing filters: %w", err)

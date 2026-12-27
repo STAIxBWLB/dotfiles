@@ -26,6 +26,18 @@ exclusion. --json exposes the equivalent versioned structured records.`,
 	return cmd
 }
 
+// filtersShowHint opens the layers of the store and home this status read.
+func filtersShowHint(cmd *cobra.Command, profile string) string {
+	line := dotCommand(cmd, "sync filters show")
+	if profile != syncer.DefaultProfile {
+		line += " --store=" + profile
+	}
+	if escapeTerminalControls(line) != line {
+		return "dot sync filters show, with the same --home and --store"
+	}
+	return line
+}
+
 func runSyncStatus(cmd *cobra.Command, _ []string) error {
 	bs, err := syncer.Bootstrap(syncBootstrapOptions(cmd, true))
 	if err != nil {
@@ -75,7 +87,7 @@ func runSyncStatus(cmd *cobra.Command, _ []string) error {
 		p.KV("Unsupported names", ui.StyleWarning.Render(fmt.Sprintf("%d in the workspace — Dropbox/Windows cannot store these; `dot sync names trim` fixes trailing whitespace, names ending in a period need a manual rename", st.UnsupportedNames)))
 	}
 	if st.AllowCount > 0 {
-		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — these sync to the target unless always excluded (dot sync filters show)", st.AllowCount)))
+		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — these sync to the target unless always excluded (%s)", st.AllowCount, filtersShowHint(cmd, cfg.Profile))))
 	} else {
 		p.KV("Secrets", "deny-by-default (allow.txt empty)")
 	}
