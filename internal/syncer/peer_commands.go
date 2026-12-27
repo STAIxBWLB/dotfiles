@@ -415,6 +415,7 @@ type PeerDiffResult struct {
 // PeerDiff reports paths where the two machines disagree.
 func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error) {
 	cfg := opts.Config
+	defer cfg.forgetExcludeRules()
 	if !cfg.Target.IsSSH() {
 		return nil, fmt.Errorf("peer target is not configured; run dot peer init first")
 	}
@@ -585,6 +586,7 @@ type PeerSyncResult struct {
 // PeerSync exchanges the workspace and the host paths with the peer.
 func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error) {
 	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
+	defer cfg.forgetExcludeRules()
 	dryRun := opts.DryRun
 	// The host-path lists this run validated serve only this run.
 	defer func() { cfg.homeLists = nil }()

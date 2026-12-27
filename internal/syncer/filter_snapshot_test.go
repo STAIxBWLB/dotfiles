@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -230,6 +231,90 @@ func TestFilterSnapshot_OrdinarySetIsNoClass(t *testing.T) {
 	for _, rule := range []string{"[s[][[:alpha:]]nc.md", `\[[[:alpha:]]nc.md`, "[a-c[:digit:]].md", "[!][:alpha:]].md", "x[[:nosuch:]]"} {
 		if err := CheckFilterRules(&Config{AllowPatterns: []string{rule}}); err == nil || !strings.Contains(err.Error(), "[a-zA-Z]") {
 			t.Errorf("%q: err = %v, want a class inside a real set refused", rule, err)
+		}
+	}
+}
+
+// A preview without one of the two files still keeps the originals from rsync:
+// the other file can change after the check, and so can the missing one.
+func TestFilterSnapshot_PreviewWithMissingFile(t *testing.T) {
+	rsync := requirePeerRsync(t)
+	source := t.TempDir()
+	writeStarStarTree(t, source, []string{"a.md", ".env"})
+	for _, missing := range []string{"exclude.txt", "ignore.txt"} {
+		cfg, paths := peerDryRunSandbox(t)
+		if err := os.MkdirAll(paths.StoreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg.ExcludesFile, cfg.IgnoreFile = paths.ExcludeFile, paths.IgnoreFile
+		present := cfg.ExcludesFile
+		if missing == "exclude.txt" {
+			present = cfg.IgnoreFile
+		}
+		if err := os.WriteFile(present, []byte("b.md\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rf, err := prepareRuntimeFilters(cfg, true)
+		if err != nil {
+			t.Fatalf("%s missing: %v", missing, err)
+		}
+		t.Cleanup(rf.Cleanup)
+		for _, file := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
+			if err := os.WriteFile(file, []byte("!\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, args := range map[string][]string{"peer": PeerFilterArgs(cfg, rf), "mirror": commonArgs(cfg, rf)} {
+			for _, file := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
+				if slices.Contains(args, "--exclude-from="+file) {
+					t.Errorf("%s missing, %s: rsync reads %s again", missing, name, file)
+				}
+			}
+			args = append([]string{"-r", "--dry-run", "--out-format=%n"}, args...)
+			out, err := osexec.Command(rsync, append(args, source+"/", t.TempDir()+"/")...).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "missing-"+missing) {
+				t.Errorf("%s missing, %s: err = %v, want rsync to fail on the missing file:\n%s", missing, name, err, out)
+			}
+		}
+	}
+}
+
+// The reading lasts one run: the next one on the same Config sees an edit.
+func TestFilterSnapshot_NextRunReadsAgain(t *testing.T) {
+	real := requirePeerRsync(t)
+	withLocalRsyncCandidates(t, real)
+	ctx := context.Background()
+	for _, op := range []string{"fetch", "push"} {
+		f := newIntakeFixture(t)
+		f.cfg.RsyncPath = real
+		f.cfg.IgnoreFile = filepath.Join(filepath.Dir(f.cfg.ExcludesFile), "ignore.txt")
+		write, root := f.writeLocal, f.mirror
+		run := func() error { return Push(ctx, f.runner, f.cfg, false) }
+		if op == "fetch" {
+			write, root = f.writeMirror, f.local
+			run = func() error {
+				_, err := Fetch(ctx, f.runner, f.cfg, []string{"notes"}, false)
+				return err
+			}
+		}
+		write("notes/a.md", "x")
+		write("notes/b.md", "x")
+		for _, step := range []struct {
+			rule string
+			b    bool // whether notes/b.md is there after the run
+		}{{"b.md\n", false}, {"", true}} {
+			if err := os.WriteFile(f.cfg.IgnoreFile, []byte(step.rule), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(); err != nil {
+				t.Fatalf("%s with %q: %v", op, step.rule, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "notes/a.md")); err != nil {
+				t.Errorf("%s with %q: %v", op, step.rule, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "notes/b.md")); (err == nil) != step.b {
+				t.Errorf("%s with %q: notes/b.md there = %v, want %v", op, step.rule, err == nil, step.b)
+			}
 		}
 	}
 }
