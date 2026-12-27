@@ -50,9 +50,11 @@ type JournalOperation struct {
 	Context  int                  `json:"context_tokens,omitempty"`
 	Steps    aigateway.ComboProof `json:"steps,omitempty"`
 	// Keep the apply evidence intact while a reverse write is in flight.
-	Rollback     string        `json:"rollback,omitempty"`
-	RollbackSeen string        `json:"rollback_seen,omitempty"`
-	Files        []JournalFile `json:"files,omitempty"`
+	Rollback     string `json:"rollback,omitempty"`
+	RollbackSeen string `json:"rollback_seen,omitempty"`
+	// The writer can verify a normalized reply that differs from the snapshot.
+	RestoredDigest string        `json:"restored_digest,omitempty"`
+	Files          []JournalFile `json:"files,omitempty"`
 }
 
 // JournalFile identifies a config without storing its directory.
@@ -232,6 +234,10 @@ func validBase(name string) bool {
 }
 
 func (op JournalOperation) valid() bool {
+	if op.RestoredDigest != "" && (op.Kind != "combo-set" || op.Status != "done" || op.Rollback != "undone" ||
+		op.RollbackSeen != "before" || !aiprofiles.ValidChecksum(op.RestoredDigest)) {
+		return false
+	}
 	if !aiprofiles.ValidChecksum(op.Before) || len(op.Targets) == 0 || op.Snapshot != "" && !validBase(op.Snapshot) {
 		return false
 	}
