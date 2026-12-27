@@ -233,3 +233,29 @@ func TestFetchScope_LongestFileRuleTransfers(t *testing.T) {
 		})
 	}
 }
+
+// A path no filter rule can name is refused with the way out, and fetching the
+// folder above it brings the file.
+func TestFetchScope_RefusalNamesTheWayOut(t *testing.T) {
+	for name, client := range map[string]func(*testing.T) string{"rsync 3.x": requirePeerRsync, "openrsync": requireOpenrsync} {
+		for kind, file := range map[string]string{"long rule": strings.Repeat("[", 200), "line separator": "a\nb"} {
+			t.Run(name+" "+kind, func(t *testing.T) {
+				f := newIntakeFixture(t)
+				f.cfg.RsyncPath = client(t)
+				dir := strings.Repeat("[", 170) + "/" + strings.Repeat("[", 170)
+				rel := dir + "/" + file
+				f.writeMirror(rel, "x")
+				_, err := Fetch(context.Background(), f.runner, f.cfg, []string{rel}, false)
+				if err == nil || !strings.Contains(err.Error(), "fetch a folder above it") {
+					t.Fatalf("err = %v, want the way out", err)
+				}
+				if _, err := Fetch(context.Background(), f.runner, f.cfg, []string{dir}, false); err != nil {
+					t.Fatal(err)
+				}
+				if got := fetchedFiles(t, f); !slices.Equal(got, []string{rel}) {
+					t.Errorf("the fetch of the folder brought %d files, want the refused one", len(got))
+				}
+			})
+		}
+	}
+}

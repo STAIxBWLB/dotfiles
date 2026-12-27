@@ -1049,6 +1049,9 @@ func fetchScopeArgs(entries []fetchEntry) ([]string, error) {
 	return args, nil
 }
 
+// fetchRefusalFix is the way out for a path that no filter rule can name.
+const fetchRefusalFix = "fetch a folder above it instead, or give it a shorter, single-line path on the mirror"
+
 // writeFetchScope writes the filter file that drops everything beside the
 // requested paths. It goes ahead of the allow includes, which would otherwise
 // bring a file from any directory rsync walks through to a requested path; what
@@ -1075,7 +1078,7 @@ next:
 		}
 		pattern, err := literalRsyncPattern(e.rel)
 		if err != nil {
-			return "", fmt.Errorf("%q cannot be fetched: %w", e.rel, err)
+			return "", fmt.Errorf("%q cannot be fetched: %w; %s", e.rel, err, fetchRefusalFix)
 		}
 		// The longest rule this path needs, here or in fetchScopeArgs: its own,
 		// the recursive one of a directory, or the exclude beside a parent.
@@ -1105,7 +1108,7 @@ next:
 			excludes.WriteString("- /" + prefix + "/*\n")
 		}
 		if longest >= rsyncRuleLimit {
-			return "", fmt.Errorf("%.60q... cannot be fetched: its filter rule is %d bytes and rsync ignores a rule of %d or more", e.rel, longest, rsyncRuleLimit)
+			return "", fmt.Errorf("%.60q... cannot be fetched: its filter rule is %d bytes and rsync ignores a rule of %d or more; %s", e.rel, longest, rsyncRuleLimit, fetchRefusalFix)
 		}
 		if e.isDir || !e.known {
 			sign := "+"
