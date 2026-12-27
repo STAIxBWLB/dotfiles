@@ -119,6 +119,7 @@ func addsActivePattern(current, replacement string) bool {
 }
 
 func readFilterDocument(cfg *syncer.Config, kind string) (syncFilterFileJSON, error) {
+	kind = strings.ToLower(strings.TrimSpace(kind))
 	path, err := filterPath(cfg, kind)
 	if err != nil {
 		return syncFilterFileJSON{}, err
@@ -131,7 +132,7 @@ func readFilterDocument(cfg *syncer.Config, kind string) (syncFilterFileJSON, er
 	return syncFilterFileJSON{
 		SchemaVersion: syncFilterSchemaVersion,
 		Profile:       cfg.Profile,
-		Kind:          strings.ToLower(kind),
+		Kind:          kind,
 		Path:          path,
 		ActiveCount:   filterPatternCount(kind, text),
 		Content:       text,
@@ -178,11 +179,11 @@ func runSyncFiltersSet(cmd *cobra.Command, args []string) error {
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	kind := strings.ToLower(strings.TrimSpace(args[0]))
-	current, err := readFilterDocument(cfg, kind)
+	current, err := readFilterDocument(cfg, args[0])
 	if err != nil {
 		return err
 	}
+	kind := current.Kind
 	if kind == "allow" && addsActivePattern(current.Content, content) {
 		ack, _ := cmd.Flags().GetBool("ack-secret-exposure")
 		if !ack {

@@ -26,6 +26,12 @@ func TestSyncFiltersSet_PaddedAllowNeedsAcknowledgement(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--ack-secret-exposure") {
 		t.Errorf("err = %v, want the acknowledgement refusal", err)
 	}
+	for _, args := range [][]string{{"get", " Allow ", "--json"}, {"set", " Allow ", "--json", "--ack-secret-exposure"}} {
+		out, _, err := runGoldenSurface(goldenCase{args: append([]string{"sync", "filters"}, args...), stdin: "id_rsa\n"})
+		if err != nil || !strings.Contains(out, `"kind": "allow"`) {
+			t.Errorf("%v = %q, %v; want kind allow", args, out, err)
+		}
+	}
 }
 
 // A refused rule is reported as an error before a missing rsync is, since

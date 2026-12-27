@@ -36,12 +36,13 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
   locale, and a line in `exclude.txt` or `ignore.txt` that starts or ends with
   a space or tab or holds a NUL byte or a carriage return (save those files
   with LF line endings).
-- A mirror push and `dot sync fetch` run with any rsync while your rules use
-  only plain names, single `*` and `?`. A rule with a `[`, a backslash or a `**`
-  needs rsync 3.x (`brew install rsync`), because openrsync, the one macOS
-  ships, can read it differently. Without rsync 3.x `dot` names the rule and
-  its file and stops before it transfers anything. `include.txt` counts only in
-  a push in include mode.
+- `dot sync fetch`, and a mirror push that does not propagate deletions, run
+  with any rsync while your rules use only plain names, single `*` and `?`. A
+  rule with a `[`, a backslash or a `**` needs rsync 3.x (`brew install rsync`),
+  because openrsync, the one macOS ships, can read it differently. Without
+  rsync 3.x `dot` names the rule and its file and stops before it transfers
+  anything. `include.txt` counts only in a push in include mode. A push that
+  propagates deletions always needs rsync 3.x, whatever the rules are.
 
 After an edit, `dot peer diff --list` must plan no deletion that you did not
 make.
