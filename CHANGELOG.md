@@ -20,8 +20,9 @@ The AI evaluation, profile and promotion commands now use the home that `--home`
 - The same commands took an empty `--home=` as no option and used another home. They now refuse it. (#835)
 - `dot ai gateway rollback --confirm` with a relative home failed but could leave a lock file under that path. It now refuses the home first; pass an absolute path. (#835)
 - `dot ai eval export`, `dot ai eval decisions export` and `dot ai models profiles export` could create a file that the selected home then read as its own decisions, profiles or evaluation run. They now refuse such an `--output`. (#835)
-- An export could end up readable by others on a mount that ignores file modes. It is now refused there before any data is written. (#835)
-- `dot peer diff` and `dot peer sync --dry-run` failed with an rsync error about a temporary path when `exclude.txt` or `ignore.txt` was missing. When the other Mac can be reached, they now name the missing file and exit with status 1. (#834)
+- An AI export to an `--output` file could end up readable by others on a mount that ignores file modes. It is now refused there before any data is written. (#835)
+- An AI export to an `--output` path with `..` after a symlink could fail because `dot` prepared the file in another directory. (#835)
+- `dot peer diff` and `dot peer sync --dry-run` failed with an rsync error about a temporary path when `exclude.txt` or `ignore.txt` was missing. When the preview gets as far as the filter check, it now names the missing file and exits with status 1. (#834)
 - The command that `dot sync status` suggests for `allow.txt` rules left out `--store`, `--home` and `--filter-mode`, so it could show the filters of another store. (#834)
 
 ### Action needed
