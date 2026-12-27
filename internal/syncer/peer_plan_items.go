@@ -120,6 +120,7 @@ func (p *PeerRunPlan) addPlan(plan *PeerPlan, scope string, run planRun) {
 		for _, rel := range plan.DeleteLocal {
 			it := item(rel, "delete", "pull")
 			it.Reason = held
+			noteLostGitignore(&it)
 			p.Items = append(p.Items, it)
 		}
 	}
@@ -145,14 +146,7 @@ func (p *PeerRunPlan) addPlan(plan *PeerPlan, scope string, run planRun) {
 			case reason != "":
 				it.Reason += "; " + reason
 			}
-			// Only a preview plans this: EnsureLocalLayout runs before the
-			// inventory of a real run. It writes the file on the Mac that runs
-			// the sync only, and a diff also runs on the other one.
-			if scope == PlanScopeWorkspace && rel == ".gitignore" {
-				it.Warning = "`dot peer sync` on this Mac writes the workspace .gitignore again before it compares, so it sends the new file instead. A sync that the other Mac runs does not write it here and can delete the file there. Restore .gitignore on this Mac to keep its content on both"
-				// The list prints the reason on the line of the deletion.
-				it.Reason = strings.TrimPrefix(it.Reason+"; a real sync from this Mac sends a new file instead, one from the other Mac can delete it", "; ")
-			}
+			noteLostGitignore(&it)
 			p.Items = append(p.Items, it)
 		}
 	}
@@ -160,6 +154,19 @@ func (p *PeerRunPlan) addPlan(plan *PeerPlan, scope string, run planRun) {
 	d.In += len(plan.DeleteLocal)
 	d.Out += len(plan.DeleteRemote)
 	p.Deletes[scope] = d
+}
+
+// noteLostGitignore qualifies a planned deletion of the workspace .gitignore.
+// EnsureLocalLayout writes the file before the inventory of a real run, but
+// only on the Mac that runs it, and a diff runs on either Mac. The text holds
+// for both directions and for both Macs.
+func noteLostGitignore(it *PeerPlanItem) {
+	if it.Scope != PlanScopeWorkspace || it.Path != ".gitignore" {
+		return
+	}
+	it.Warning = "a Mac that runs `dot peer sync` first writes its own workspace .gitignore again if the file is missing. If the Mac that lost the file runs the sync, it sends that new file, which can replace the other copy. If the other Mac runs the sync, this deletion can happen. Restore .gitignore on the Mac that lost it to keep its content on both"
+	// The list prints the reason on the line of the deletion.
+	it.Reason = strings.TrimPrefix(it.Reason+"; if the Mac that lost the file runs the sync, it sends a new file instead", "; ")
 }
 
 // sortItems orders the plan by scope (workspace, tracked, host) then path.

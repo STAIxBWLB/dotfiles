@@ -20,7 +20,7 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 	status := func(envHome string, args ...string) string {
 		t.Helper()
 		t.Setenv("DOTFILES_HOME", envHome)
-		out, errOut, err := runDotForTest(append([]string{"--color=never", "sync", "status"}, args...)...)
+		out, errOut, err := runDotForTest(append([]string{"--color=never", "--ascii", "sync", "status"}, args...)...)
 		if err != nil {
 			t.Fatalf("sync status %q: %v\n%s", args, err, errOut)
 		}
@@ -46,8 +46,9 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 			out := status(tc.env, tc.args...)
 			var commands []string
 			for _, line := range strings.Split(out, "\n") {
-				if i := strings.Index(line, "dot "); i >= 0 && strings.HasSuffix(line[:i], " ") && strings.Contains(line, "sync filters show") && !strings.Contains(line[:i], "(") {
-					commands = append(commands, line[i:])
+				// The whole line is what a user copies.
+				if line = strings.TrimSpace(line); strings.HasPrefix(line, "dot ") {
+					commands = append(commands, line)
 				}
 			}
 			if tc.want == "" {
@@ -67,7 +68,7 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 	if err := os.Symlink(f.home, odd); err != nil {
 		t.Skip(err)
 	}
-	if out := status("", "--home", odd); strings.Contains(out, "dot --home") || !strings.Contains(strings.Join(strings.Fields(out), " "), "cannot print a safe command for this home") {
+	if out := status("", "--home", odd); strings.Contains(out, "dot --home") || strings.Contains(out, "command below") || !strings.Contains(strings.Join(strings.Fields(out), " "), "(dot sync filters show with the same options)") {
 		t.Errorf("status for a home with a control character:\n%s", out)
 	}
 }

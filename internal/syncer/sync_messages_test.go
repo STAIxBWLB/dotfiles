@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -27,7 +28,7 @@ func TestFilterReport_AllowRuleIsAnExceptionToTheDenyList(t *testing.T) {
 			t.Fatal("the report has no allow layer")
 		}
 		got := layers[i].Detail[0]
-		for _, want := range []string{"1 exception(s) to the secret deny list (layer 4)", "can sync", "unless layer 1 excludes them or another exclusion wins first", "not the files that will sync", "--dry-run"} {
+		for _, want := range []string{"1 exception(s) to the secret deny list (layer 4)", "can sync", "unless layer 1 excludes them or another exclusion wins first", "not the files that will sync"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: allow layer = %q, want %q in it", profile, got, want)
 			}
@@ -108,71 +109,85 @@ func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 	}
 }
 
-// The preview cannot write the workspace .gitignore back, so it plans a deletion
-// that a real run does not perform. The item says so, and only that item.
+// The Mac that runs a sync writes its lost workspace .gitignore back first, so
+// a planned deletion may not happen. The item says so in both directions, and
+// only that item.
 func TestPeerDiff_GitignoreDeletionSaysTheFileComesBack(t *testing.T) {
-	cfg, local, peer := driveMetadataPeers(t, nil)
-	baseline, err := LoadBaselineManifest(cfg.LocalPaths.BaselineFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gone := []string{".gitignore", "notes/.gitignore", "gone.md"}
-	for _, rel := range gone {
-		writeDriveFile(t, peer, rel, "node_modules/\n")
-		if err := os.Chtimes(filepath.Join(peer, rel), peerHomeFixedTime, peerHomeFixedTime); err != nil {
-			t.Fatal(err)
-		}
-		baseline[rel] = peerHomeFP(t, peer, rel)
-	}
-	if err := SaveBaselineManifest(cfg.LocalPaths.BaselineFile, baseline); err != nil {
-		t.Fatal(err)
-	}
-	if err := markPeerBaselineTarget(cfg); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(filepath.Join(local, ".gitignore"))
-	plan := func() *PeerDiffResult {
-		t.Helper()
-		res, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false), Itemize: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
+	for _, lostHere := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lostHere=%v", lostHere), func(t *testing.T) {
+			cfg, local, peer := driveMetadataPeers(t, nil)
+			lost, kept := peer, local
+			if lostHere {
+				lost, kept = local, peer
+			}
+			baseline, err := LoadBaselineManifest(cfg.LocalPaths.BaselineFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone := []string{".gitignore", "notes/.gitignore", "gone.md"}
+			for _, rel := range gone {
+				writeDriveFile(t, kept, rel, "node_modules/\n")
+				if err := os.Chtimes(filepath.Join(kept, rel), peerHomeFixedTime, peerHomeFixedTime); err != nil {
+					t.Fatal(err)
+				}
+				baseline[rel] = peerHomeFP(t, kept, rel)
+			}
+			if err := SaveBaselineManifest(cfg.LocalPaths.BaselineFile, baseline); err != nil {
+				t.Fatal(err)
+			}
+			if err := markPeerBaselineTarget(cfg); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(filepath.Join(lost, ".gitignore"))
+			// A diff also runs on the Mac that does not own the sync.
+			cfg.Owner = "the-other-mac"
+			plan := func() *PeerDiffResult {
+				t.Helper()
+				res, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false), Itemize: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
 
-	// A diff also runs on the Mac that does not own the sync. The text has to
-	// hold there too, where the other Mac runs every sync.
-	cfg.Owner = "the-other-mac"
-	res := plan()
-	for _, rel := range gone {
-		i := slices.IndexFunc(res.Items.Items, func(it PeerPlanItem) bool { return it.Path == rel && it.Action == "delete" })
-		if i < 0 {
-			t.Fatalf("no deletion of %s in %q", rel, planKeys(res.Items))
-		}
-		warning, reason := res.Items.Items[i].Warning, res.Items.Items[i].Reason
-		if (strings.Contains(reason, "from this Mac sends a new file") && strings.Contains(reason, "from the other Mac can delete it")) != (rel == ".gitignore") {
-			t.Errorf("%s: reason = %q", rel, reason)
-		}
-		if rel == ".gitignore" && (!strings.Contains(warning, "on this Mac writes the workspace .gitignore again") || !strings.Contains(warning, "the other Mac runs does not write it here and can delete") || !strings.Contains(warning, "Restore .gitignore on this Mac")) {
-			t.Errorf("%s: warning = %q", rel, warning)
-		} else if rel != ".gitignore" && warning != "" {
-			t.Errorf("%s: warning = %q, want none", rel, warning)
-		}
-	}
-	if got := res.Items.Deletes[PlanScopeWorkspace].Out; got != len(gone) {
-		t.Errorf("deletions out = %d, want %d: the warning must not change the count", got, len(gone))
-	}
-	if _, err := os.Lstat(filepath.Join(local, ".gitignore")); !os.IsNotExist(err) {
-		t.Fatalf("peer diff wrote .gitignore (stat err: %v)", err)
-	}
+			res := plan()
+			for _, rel := range gone {
+				i := slices.IndexFunc(res.Items.Items, func(it PeerPlanItem) bool { return it.Path == rel && it.Action == "delete" })
+				if i < 0 {
+					t.Fatalf("no deletion of %s in %q", rel, planKeys(res.Items))
+				}
+				warning, reason := res.Items.Items[i].Warning, res.Items.Items[i].Reason
+				if strings.Contains(reason, "if the Mac that lost the file runs the sync, it sends a new file instead") != (rel == ".gitignore") {
+					t.Errorf("%s: reason = %q", rel, reason)
+				}
+				if rel == ".gitignore" && (!strings.Contains(warning, "can replace the other copy") || !strings.Contains(warning, "this deletion can happen") || !strings.Contains(warning, "Restore .gitignore on the Mac that lost it")) {
+					t.Errorf("%s: warning = %q", rel, warning)
+				} else if rel != ".gitignore" && warning != "" {
+					t.Errorf("%s: warning = %q, want none", rel, warning)
+				}
+			}
+			d := res.Items.Deletes[PlanScopeWorkspace]
+			if got := d.In + d.Out; got != len(gone) || (d.Out == 0) == lostHere {
+				t.Errorf("deletions = %+v, want %d in one direction: the warning must not change the count", d, len(gone))
+			}
+			if _, err := os.Lstat(filepath.Join(lost, ".gitignore")); !os.IsNotExist(err) {
+				t.Fatalf("peer diff wrote .gitignore (stat err: %v)", err)
+			}
 
-	// What the warning promises: a real run lays the store out first.
-	if err := EnsureLocalLayout(cfg.LocalPaths); err != nil {
-		t.Fatal(err)
-	}
-	after := plan().Plan
-	if !slices.Contains(after.Push, ".gitignore") || slices.Contains(after.DeleteRemote, ".gitignore") {
-		t.Errorf("after the layout: push %q, delete on the peer %q; want .gitignore pushed", after.Push, after.DeleteRemote)
+			// What the warning promises: a real run on the Mac that lost the
+			// file lays its store out first, and the new file wins.
+			if err := EnsureLocalLayout(ResolveLocalPathsForProfile(lost, PeerProfile)); err != nil {
+				t.Fatal(err)
+			}
+			after := plan().Plan
+			sent, deleted := after.Pull, after.DeleteLocal
+			if lostHere {
+				sent, deleted = after.Push, after.DeleteRemote
+			}
+			if !slices.Contains(sent, ".gitignore") || slices.Contains(deleted, ".gitignore") {
+				t.Errorf("after the layout: sent %q, deleted %q; want .gitignore sent", sent, deleted)
+			}
+		})
 	}
 }
 

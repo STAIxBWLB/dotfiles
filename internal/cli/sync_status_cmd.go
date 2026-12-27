@@ -90,12 +90,19 @@ func runSyncStatus(cmd *cobra.Command, _ []string) error {
 	if st.AllowCount > 0 {
 		const plain = "dot sync filters show"
 		show, hint := filtersShowCommand(cmd, cfg), plain
-		if show != plain {
+		paste := show != plain && escapeTerminalControls(show) == show
+		switch {
+		case paste:
 			hint = "command below"
+		case show != plain:
+			// An escaped control in a pasted --home would select a different home.
+			hint = plain + " with the same options"
 		}
-		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — these sync to the target unless always excluded (%s)", st.AllowCount, hint)))
-		if show != plain {
-			writePasteCommand(p.Out, show)
+		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — exceptions to the secret deny list; other exclusions still apply (%s)", st.AllowCount, hint)))
+		if paste {
+			// Never wrapped, and alone on its line: with --ascii the usual marker
+			// is "->", which pastes as a redirection to a file named dot.
+			_, _ = fmt.Fprintln(ui.Output(p.Out), "  "+ui.StyleAccent.Render(show))
 		}
 	} else {
 		p.KV("Secrets", "deny-by-default (allow.txt empty)")

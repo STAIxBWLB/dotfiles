@@ -98,7 +98,7 @@ func runNoindex(cmd *cobra.Command, args []string) error {
 
 	if _, err := os.Stat(noindexPlistPath(home)); err == nil {
 		p.Warn("the retired noindex LaunchAgent is still installed; remove it with:")
-		writePasteCommand(p.Err, noindexCommand(cmd, "uninstall"))
+		writeNoindexCommand(p.Err, noindexCommand(cmd, "uninstall"))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		p.Warn("cannot check the retired noindex LaunchAgent: %s. Check access to the plist and its parents with ls -ld", escapeTerminalControls(err.Error()))
 	}
@@ -173,10 +173,10 @@ func dotCommand(home, rest string) string {
 	return "dot " + rest
 }
 
-// writePasteCommand prints a command the user is meant to paste on a line
+// writeNoindexCommand prints a command the user is meant to paste on a line
 // of its own and never wraps it: a home path can make it wider than the
 // terminal, and a wrapped command pastes as two.
-func writePasteCommand(w io.Writer, command string) {
+func writeNoindexCommand(w io.Writer, command string) {
 	// An escaped control in a pasted --home would select a different home.
 	if escapeTerminalControls(command) != command {
 		ui.WriteWarning(w, "cannot print a safe command for this home. Pass --home with a path without control characters and retry")
@@ -201,8 +201,8 @@ func newNoindexSetupCmd() *cobra.Command {
 			}
 			p := printerFrom(c)
 			p.Warn("for a report, and to remove a job an older release installed, run:")
-			writePasteCommand(p.Err, noindexCommand(c, ""))
-			writePasteCommand(p.Err, noindexCommand(c, "uninstall"))
+			writeNoindexCommand(p.Err, noindexCommand(c, ""))
+			writeNoindexCommand(p.Err, noindexCommand(c, "uninstall"))
 			return errors.New("noindex setup is retired: .metadata_never_index no longer keeps Spotlight out on macOS 27, so there is nothing to schedule; the commands above report and clean up")
 		},
 	}
