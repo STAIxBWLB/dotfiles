@@ -1397,7 +1397,7 @@ This is the whole path for replacing a served model. dot does not stage a candid
    dot ai eval status
    ```
 
-   `status` lists nothing when no run is open. Wait for a run that is still going. Finish an interrupted one with `dot ai eval run PLAN-FILE --close`, which sends nothing. Then check that `dot ai eval show` finds both IDs: closing a repository trial that stopped during its controls stores no run, and its plan can be sent again. To measure a stored run again, plan again under a new `id`.
+   `status` lists nothing when no run is open. Wait for a run that is still going. Finish an interrupted one with `dot ai eval run PLAN-FILE --close`, which sends nothing. Then check that `dot ai eval show` finds both IDs: closing a repository trial that stopped during its controls stores no run, and its plan can be sent again. To measure a stored run again, give the trial a new `id`, set its `rerun_of` to the first run ID, and plan it to a new `--output` file. Preview and send that new plan.
 5. Compare the runs by ID and read the warnings first. dot names no winner.
 
    ```sh
@@ -1411,15 +1411,15 @@ This is the whole path for replacing a served model. dot does not stage a candid
    dot ai eval select decision.json
    ```
 
-7. Put the chosen model where it will be served from. dot does not do this step. If the trial used a temporary port or slot, stop that instance and check that the services next to it still answer.
-8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint. `nothing-to-do` means the gateways and clients already match, as when only the service behind an unchanged route was replaced. There is then nothing to confirm, and this preview creates no promotion. If you already tried to confirm one, look for that attempt in `dot ai gateway promotions` before you decide how to go back.
+7. Put the chosen model where it will be served from. dot does not do this step. If the deployment file declares `serving`, do the first command of step 8 before you move anything, with `before` as the service is now and `after` as you want it. Only then can the check for an interruption warn you in time. Clear any blocker, and update the file after the move. If the trial used a temporary port or slot, stop that instance and check that the services next to it still answer.
+8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand if you have not yet, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint. `nothing-to-do` means the gateways and clients already match, as when only the service behind an unchanged route was replaced. There is then nothing to confirm, and this preview creates no promotion. If you already tried to confirm one, look for that attempt in `dot ai gateway promotions` before you decide how to go back.
 
    ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --confirm FINGERPRINT
    ```
 
-9. Check the result later with `dot ai eval adopt DECISION-ID --deployment deployment.json`, which records a match. Once the decision or its profile has been superseded, add `--observe --dry-run` to compare without recording. To go back, take the ID of this promotion from `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). Rollback restores gateways and clients only. Restart the previous model yourself before you confirm it. If step 8 left no promotion there, not even a pending one, restoring the service by hand is the whole way back: an older entry in the list would undo a different change.
+9. Check the result later with `dot ai eval adopt DECISION-ID --deployment deployment.json`, which records a match. It compares the settings of gateways and clients and asks no model, so it matches even when the old build still answers behind an unchanged route. To ask, see [which model answers](#check-which-model-answers). That compares names only: a build that reuses the old name looks the same. Once the decision or its profile has been superseded, add `--observe --dry-run` to compare without recording. To go back, find this change in `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). A promotion that stopped partway and was confirmed again has one ID per attempt, and each covers only the writes of that attempt. Look at each with `dot ai gateway promotions PROMOTION-ID` and roll back those that wrote something, newest first. Rollback restores gateways and clients only. Restart the previous model yourself before you confirm the first one. If step 8 left no promotion there, not even a pending one, restoring the service by hand is the whole way back: an older entry in the list would undo a different change.
 
    ```sh
    dot ai gateway rollback PROMOTION-ID --dry-run
