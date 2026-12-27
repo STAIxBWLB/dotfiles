@@ -282,12 +282,12 @@ func TestReplayWithoutSources(t *testing.T) {
 
 func TestDecisionRecoveryGuidance(t *testing.T) {
 	for name, decisions := range map[string][]Decision{
-		"duplicate decision ID":     {example("a", ""), example("a", "")},
-		"only one successor":        {example("a", "old"), example("b", "old")},
-		"cycle":                     {example("a", "b"), example("b", "a")},
-		"no records array":          nil,
-		"incomplete selection":      {example("new", "")},
-		"missing evidence checksum": {example("trial", "")},
+		"duplicate decision ID":        {example("a", ""), example("a", "")},
+		"old is named by both a and b": {example("a", "old"), example("b", "old")},
+		"cycle":                        {example("a", "b"), example("b", "a")},
+		"no records array":             nil,
+		"incomplete selection":         {example("new", "")},
+		"missing evidence checksum":    {example("trial", "")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := seeded(t)

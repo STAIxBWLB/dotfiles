@@ -25,12 +25,15 @@ type Store struct {
 	dir  string
 }
 
+// stateDir is the AI state directory, as a path from the home.
+const stateDir = ".local/share/dotfiles/ai"
+
 func NewStore(home string) Store {
 	if !filepath.IsAbs(home) {
 		return Store{}
 	}
 	home = filepath.Clean(home)
-	return Store{home: home, dir: filepath.Join(home, ".local/share/dotfiles/ai/eval")}
+	return Store{home: home, dir: filepath.Join(home, stateDir, "eval")}
 }
 
 type StoredRun struct {

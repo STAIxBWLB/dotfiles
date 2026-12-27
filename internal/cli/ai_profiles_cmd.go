@@ -200,7 +200,6 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 // another directory than the one the kernel opens.
 func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
 	if checkNoindexHomeFlag(cmd) != nil {
-		// Without --home, DOTFILES_HOME still selects the store.
 		return usageError(cmd, errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home"))
 	}
 	home := homeFromCmd(cmd)
@@ -222,6 +221,27 @@ func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("HOME is %s, which names another directory after its symbolic link is followed. Set HOME to %s and run the command again", escapeTerminalControls(home), escapeTerminalControls(resolved))
 	}
 	return cmd.Flags().Set("home", resolved)
+}
+
+// refuseHomeAs is resolveAIStoreHome for a command whose JSON report has a
+// refused outcome: with --json a refused home is written as that report too.
+// People save and share reports, so the report does not name the home: the
+// paths are in the error text only.
+func refuseHomeAs(report func(cmd *cobra.Command, reason string) any) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		err := resolveAIStoreHome(cmd, args)
+		if asJSON, _ := cmd.Flags().GetBool("json"); err == nil || !asJSON {
+			return err
+		}
+		reason := "the home cannot be used. Check that --home, DOTFILES_HOME or HOME names an existing directory and that the directories above it can be read. Standard error has the details"
+		if checkNoindexHomeFlag(cmd) != nil {
+			reason = err.Error() // An empty --home names no path.
+		}
+		if json.NewEncoder(cmd.OutOrStdout()).Encode(report(cmd, reason)) != nil {
+			return errors.Join(err, errors.New("cannot write the refusal report. Check the output destination and retry"))
+		}
+		return err
+	}
 }
 
 func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
@@ -363,34 +383,12 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 	return runExport(cmd, "model profile", func() ([]byte, error) { return aiModelProfileCatalog(cmd).Export(args) })
 }
 
-// isLiveAIStore reports whether path names a store file of the home: the
-// decisions, the profiles or an evaluation run. An export there would be read
-// as the store from then on.
-func isLiveAIStore(cmd *cobra.Command, path string) bool {
-	parent, name := filepath.Split(path)
-	if parent == "" {
-		parent = "."
-	}
-	if aieval.NewStore(homeFromCmd(cmd)).HoldsRecords(parent) {
-		return true
-	}
-	// EqualFold, because the macOS file system ignores case.
-	if !strings.EqualFold(name, "decisions.json") && !strings.EqualFold(name, "model-profiles.json") {
-		return false
-	}
-	dir, err := aiModelProfileCatalog(cmd).StateDir(false)
-	if err != nil {
-		return false // The export reads the same directory and reports this.
-	}
-	return aieval.SameDir(dir, parent)
-}
-
-// checkAIOutput refuses an --output path that would become a live store.
+// checkAIOutput refuses an --output path in the AI state directory.
 func checkAIOutput(cmd *cobra.Command, noun, output string) error {
-	if !isLiveAIStore(cmd, output) {
+	if output == "" {
 		return nil
 	}
-	return errors.New("the " + noun + " output path is a live store of this home. Choose an --output path outside the dotfiles state directory")
+	return aieval.NewStore(homeFromCmd(cmd)).CheckOutput(output, noun+" output")
 }
 
 // runExport writes what export returns to stdout, or to the new file that
@@ -401,10 +399,8 @@ func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) e
 	if cmd.Flags().Changed("output") && output == "" {
 		return errors.New(noun + " output path is empty. Name a new file with --output or omit the flag for stdout")
 	}
-	if output != "" {
-		if err := checkAIOutput(cmd, noun, output); err != nil {
-			return err
-		}
+	if err := checkAIOutput(cmd, noun, output); err != nil {
+		return err
 	}
 	data, err := export()
 	if err != nil {

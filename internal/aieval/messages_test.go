@@ -66,7 +66,7 @@ func TestDirectEndpointErrorNamesTheTrialFile(t *testing.T) {
 	}
 }
 
-func TestPlanDoesNotTakeThePlaceOfAMissingHome(t *testing.T) {
+func TestPlanNeedsAnExistingHome(t *testing.T) {
 	parent := t.TempDir()
 	home := filepath.Join(parent, "home")
 	store := NewStore(home)
@@ -75,13 +75,16 @@ func TestPlanDoesNotTakeThePlaceOfAMissingHome(t *testing.T) {
 	if err := os.Symlink(parent, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{home, filepath.Join(link, "home")} {
-		if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "takes the place") {
+	for _, path := range []string{home, filepath.Join(link, "home"), filepath.Join(parent, "plan.json")} {
+		if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "the home is missing") {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
 	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 		t.Fatalf("something was made: %v, %v", entries, err)
+	}
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if err := store.WritePlan(filepath.Join(parent, "plan.json"), plan); err != nil {
 		t.Fatalf("a plan beside the home: %v", err)

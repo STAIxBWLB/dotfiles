@@ -49,6 +49,12 @@ whose run or profile is missing here is still added, and the report names what
 is missing.`,
 		Example: "dot ai eval decisions import decisions.json --dry-run",
 		Args:    cobra.ExactArgs(1), RunE: runImportDecisions,
+		// Cobra runs only the nearest persistent hook, so this one replaces the
+		// hook of the eval group.
+		PersistentPreRunE: refuseHomeAs(func(cmd *cobra.Command, reason string) any {
+			dry, _ := cmd.Flags().GetBool("dry-run")
+			return aidecisions.ImportReport{Schema: "dot.ai.decisions.import/v1", DryRun: dry, Outcome: "refused", Reason: reason, Decisions: []aidecisions.ImportDecision{}}
+		}),
 	}
 	importCmd.Flags().Bool("dry-run", false, "check the file without writing anything")
 	importCmd.Flags().Bool("json", false, "emit a dot.ai.decisions.import/v1 report")

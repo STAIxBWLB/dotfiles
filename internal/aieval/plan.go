@@ -12,8 +12,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -301,8 +306,8 @@ func (s Store) WritePlan(path string, plan Plan) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("plan output path is missing. Pass --output with a file path")
 	}
-	if s.contains(path) {
-		return fmt.Errorf("plan output %s is inside the evaluation store %s or takes the place of its directory. Pass --output with another path", path, s.dir)
+	if err := s.CheckOutput(path, "plan output"); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
@@ -328,50 +333,166 @@ func finishPlan(file *os.File, data []byte) error {
 	return errors.New("cannot write the plan file. Check the output directory and retry")
 }
 
-// contains reports whether a new file at path would lie in the store or take
-// the place of a directory that leads to it. It compares directories by
-// identity, so links, ".." and another letter case do not hide the store.
-func (s Store) contains(path string) bool {
+// CheckOutput refuses a new file at path that would lie in the AI state
+// directory or take the place of a directory that leads to it. That directory
+// also holds the profiles, the decisions, the promotion journal and the
+// adoption receipts, and a file there can be read as one of them.
+//
+// It compares directories by identity, so links above the state directory,
+// mounts, ".." and another letter case do not hide it. That needs a complete
+// view: the home and the parent of path have to exist, and each step from the
+// home to the stores is a directory or is absent. Everything else is refused.
+//
+// Inside the state directory a link to a directory is refused, whatever path
+// is: dot makes none there, and following it could lead through more links.
+//
+// The errors name paths from the home only, because JSON reports hold them.
+func (s Store) CheckOutput(path, artifact string) error {
+	unchecked := "cannot check that the " + artifact + " path is outside the AI state directory, because "
+	if s.dir == "" {
+		return errors.New(unchecked + "the home is not an absolute path. Pass an absolute path with --home or DOTFILES_HOME")
+	}
+	home, err := realDir(s.home)
+	if err != nil {
+		return errors.New(unchecked + "the home is missing, is not a directory or cannot be read. Create the home, or select an existing one with --home or DOTFILES_HOME")
+	}
+	refused := errors.New("the " + artifact + " path is inside the AI state directory of this home (" + stateDir + ") or takes the place of a directory that leads to it. Choose an --output path outside it")
 	parent, name := filepath.Split(path)
 	if !filepath.IsAbs(parent) {
 		// The working directory can be named by a link, whose own parents are not
 		// those of the directory. Join would drop a ".." together with a link.
 		dir, err := os.Getwd()
 		if err != nil {
-			return true
+			return errors.New("cannot read the working directory. Name an absolute --output path")
 		}
 		parent = dir + string(filepath.Separator) + parent
 	}
-	parent, err := filepath.EvalSymlinks(parent)
+	parent, err = filepath.EvalSymlinks(parent)
 	if err != nil {
-		return false // Then the file cannot be created either.
+		return errors.New("cannot write the " + artifact + ": its parent directory is missing or cannot be read. Create the directory or choose another --output path outside the AI state directory")
 	}
-	// The home itself counts: it may not exist yet.
-	for dir := s.dir; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if strings.EqualFold(name, filepath.Base(dir)) && sameDir(parent, filepath.Dir(dir)) {
-			return true
+	// The real path of each step that exists, by its path from the home.
+	steps := map[string]string{".": home}
+	evalDir := filepath.Join(stateDir, "eval")
+	for _, step := range []string{
+		".local", ".local/share", ".local/share/dotfiles", stateDir, evalDir,
+		filepath.Join(evalDir, acceptedSet), filepath.Join(evalDir, quarantineSet), filepath.Join(evalDir, journalDir),
+	} {
+		above, ok := steps[filepath.Dir(step)]
+		if !ok {
+			continue
 		}
-		if dir == s.home {
+		if foldName(name) == foldName(filepath.Base(step)) && SameDir(parent, above) {
+			return refused
+		}
+		dir := filepath.Join(above, filepath.Base(step))
+		real, err := realDir(dir)
+		_, inState := steps[stateDir]
+		switch {
+		case err != nil && absent(dir):
+		case err != nil || inState && isLink(dir):
+			return errors.New(unchecked + obstacle(step, dir, err))
+		default:
+			steps[step] = real
+		}
+	}
+	var above []os.FileInfo
+	for ; ; parent = filepath.Dir(parent) {
+		info, err := os.Stat(parent)
+		if err != nil {
+			return errors.New("cannot read a directory above the " + artifact + " path. Choose another --output path outside the AI state directory")
+		}
+		above = append(above, info)
+		if parent == filepath.Dir(parent) {
 			break
 		}
 	}
-	for ; ; parent = filepath.Dir(parent) {
-		if sameDir(parent, s.dir) {
-			return true
-		}
-		if parent == filepath.Dir(parent) {
-			return false
-		}
+	real, ok := steps[stateDir]
+	if !ok {
+		return nil
 	}
+	held, problem := searchState(real, above)
+	if held {
+		return refused
+	}
+	if problem != "" {
+		return errors.New(unchecked + problem)
+	}
+	return nil
 }
 
-func sameDir(a, b string) bool {
-	left, err := os.Stat(a)
+// searchState reports whether one of the directories above an output path is
+// the state directory at root or lies in it, and else the first obstacle to a
+// complete view. Each directory of the state counts: a mount can give one of
+// them another path, whose parents are not those of the state.
+func searchState(root string, above []os.FileInfo) (held bool, problem string) {
+	_ = filepath.WalkDir(root, func(dir string, entry os.DirEntry, err error) error {
+		link := entry != nil && entry.Type()&os.ModeSymlink != 0
+		if err == nil && !link && !entry.IsDir() {
+			return nil
+		}
+		var info os.FileInfo
+		if err == nil {
+			info, err = os.Stat(dir)
+		}
+		switch {
+		case err != nil && absent(dir), err == nil && link && !info.IsDir():
+		case err != nil || link:
+			if problem == "" {
+				problem = obstacle(stateDir+strings.TrimPrefix(dir, root), dir, err)
+			}
+		case slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, info) }):
+			held = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return held, problem
+}
+
+// realDir resolves the links of path, which has to lead to a directory.
+func realDir(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return false
+		return "", err
 	}
-	right, err := os.Stat(b)
-	return err == nil && os.SameFile(left, right)
+	info, err := os.Stat(real)
+	if err == nil && !info.IsDir() {
+		err = syscall.ENOTDIR
+	}
+	return real, err
+}
+
+// absent reports that nothing has the name path, not even a broken link.
+func absent(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func isLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+// obstacle says why path is no directory that can be read, or with no err why
+// a link to one is refused, and what to do. name is path as seen from the home.
+func obstacle(name, path string, err error) string {
+	info, statErr := os.Lstat(path)
+	switch {
+	case err == nil:
+		return fmt.Sprintf("%q in the home is a symbolic link to a directory. Links to directories are not allowed inside the AI state directory. Replace the link with the directory itself, or remove it, and retry", name)
+	case statErr != nil || errors.Is(err, os.ErrPermission):
+	case info.Mode()&os.ModeSymlink != 0:
+		return fmt.Sprintf("%q in the home is a symbolic link that does not lead to an existing directory. Repair or remove the link and retry", name)
+	case !info.IsDir():
+		return fmt.Sprintf("%q in the home is not a directory. Move it aside, or select the correct home with --home, and retry", name)
+	}
+	return fmt.Sprintf("%q in the home cannot be read. Make it and the directories above it readable for you and retry", name)
+}
+
+// foldName gives names that a file system may take for one name the same text.
+func foldName(name string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFD.String(name)))
 }
 
 // ReadPlan loads a plan file.

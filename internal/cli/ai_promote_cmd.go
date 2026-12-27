@@ -17,9 +17,25 @@ import (
 
 func newAIPromoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "promote",
-		Short:   "Preview or apply a confirmed gateway and client plan",
-		PreRunE: resolveAIStoreHome,
+		Use:   "promote",
+		Short: "Preview or apply a confirmed gateway and client plan",
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			// The mode selects the report of a refused home. Without a valid mode
+			// there is no report, and the home is still refused first.
+			if modeErr := checkPromotionMode(cmd); modeErr != nil {
+				if err := resolveAIStoreHome(cmd, args); err != nil {
+					return err
+				}
+				return modeErr
+			}
+			return refuseHomeAs(func(cmd *cobra.Command, reason string) any {
+				if confirm, _ := cmd.Flags().GetString("confirm"); confirm != "" {
+					return refusedPromotion(reason, false)
+				}
+				decision, _ := cmd.Flags().GetString("decision")
+				return refusedPromotionPlan(decision, reason)
+			})(cmd, args)
+		},
 		Long: `Use --dry-run to preview the ordered changes without writing.
 Use --confirm FINGERPRINT to recheck and apply a ready plan under
 the gateway change lock. Each change is recorded for rollback.
@@ -45,7 +61,7 @@ Requests can cost money. Each fallback gets a request too.`,
 	return cmd
 }
 
-func runAIPromote(cmd *cobra.Command, _ []string) error {
+func checkPromotionMode(cmd *cobra.Command) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	confirm, _ := cmd.Flags().GetString("confirm")
 	send, _ := cmd.Flags().GetBool("send")
@@ -53,20 +69,47 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		return &ExitCodeError{Code: 1, Err: errors.New("--send requires --confirm. Use --dry-run alone to preview the plan")}
 	}
 	if dry == (confirm != "") || cmd.Flags().Changed("dry-run") && cmd.Flags().Changed("confirm") {
-		return &ExitCodeError{Code: 1, Err: fmt.Errorf("exactly one of --dry-run and --confirm is required. Run promote with --dry-run to see the plan, then with --confirm and its fingerprint")}
+		return &ExitCodeError{Code: 1, Err: errors.New("exactly one of --dry-run and --confirm is required. Run promote with --dry-run to see the plan, then with --confirm and its fingerprint")}
 	}
+	return nil
+}
+
+func refusedPromotion(reason string, dry bool) aideploy.PromotionReport {
+	return aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", DryRun: dry, Outcome: "refused", Reason: reason}
+}
+
+func refusedPromotionPlan(decision, reason string) aideploy.PromotionPlan {
+	plan := aideploy.NewPromotionPlan(decision)
+	plan.Result, plan.Reason = "refused", reason
+	return plan
+}
+
+// checkPromotionHome refuses a relative home. Promote and rollback lock the
+// home before they read the journal that refuses it.
+func checkPromotionHome(home string) error {
+	if filepath.IsAbs(home) {
+		return nil
+	}
+	return errors.New("the home must be an absolute path. Pass it with --home or DOTFILES_HOME")
+}
+
+func runAIPromote(cmd *cobra.Command, _ []string) error {
+	confirm, _ := cmd.Flags().GetString("confirm")
+	send, _ := cmd.Flags().GetBool("send")
 	decision, _ := cmd.Flags().GetString("decision")
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
 	if err != nil {
 		err = errors.New("cannot read gateway settings. Check --config and file permissions")
+	} else {
+		err = checkPromotionHome(opts.Home)
+	}
+	if err != nil {
 		if confirm != "" {
-			return writePromotionReport(cmd, aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", Outcome: "refused", Reason: err.Error()}, err)
+			return writePromotionReport(cmd, refusedPromotion(err.Error(), false), err)
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-			plan := aideploy.NewPromotionPlan(decision)
-			plan.Result, plan.Reason = "refused", err.Error()
-			if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
+			if json.NewEncoder(cmd.OutOrStdout()).Encode(refusedPromotionPlan(decision, err.Error())) != nil {
 				return errors.New("cannot write promotion report. Check the output destination")
 			}
 			return &ExitCodeError{Code: 1, Err: err}
@@ -231,9 +274,12 @@ func runAIPromotions(cmd *cobra.Command, args []string) error {
 
 func newAIRollbackCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "rollback <id>",
-		Short:   "Undo the operations of one promotion",
-		PreRunE: resolveAIStoreHome,
+		Use:   "rollback <id>",
+		Short: "Undo the operations of one promotion",
+		PreRunE: refuseHomeAs(func(cmd *cobra.Command, reason string) any {
+			dry, _ := cmd.Flags().GetBool("dry-run")
+			return refusedPromotion(reason, dry)
+		}),
 		Long: `Use --dry-run to check all objects without writing. Use --confirm
 to repeat the checks and restore client backups and combo snapshots
 in reverse order. Added models stay listed. Undo newer changes first.
@@ -256,12 +302,11 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 	}
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
-	if err == nil && !filepath.IsAbs(opts.Home) {
-		// Rollback locks the home before it reads the journal that refuses this.
-		err = errors.New("the home must be an absolute path. Pass it with --home or DOTFILES_HOME")
+	if err == nil {
+		err = checkPromotionHome(opts.Home)
 	}
 	if err != nil {
-		return writePromotionReport(cmd, aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", DryRun: dry, Outcome: "refused", Reason: err.Error()}, err)
+		return writePromotionReport(cmd, refusedPromotion(err.Error(), dry), err)
 	}
 	store := aideploy.Store{Home: opts.Home, Getenv: getenv, Gateways: settings,
 		Manager: aigateway.New(opts.Home, runtime.GOOS, opts.ExplicitHome)}

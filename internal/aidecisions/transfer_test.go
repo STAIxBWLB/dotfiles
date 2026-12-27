@@ -230,7 +230,7 @@ func TestTransferRefusals(t *testing.T) {
 		"same ID, other flag":    {here: true, file: exportFile(t, historical(example("one", ""))), why: []string{"one", "different content", "decisions show"}},
 		"two current decisions":  {here: true, file: exportFile(t, other("three", "one", "fork")), why: []string{"team", "two", "three", "decisions list"}},
 		"unrelated chains":       {here: true, file: exportFile(t, other("alone", "", "no history")), why: []string{"team", "two", "alone", "decisions list"}},
-		"historical fork":        {here: true, file: exportFile(t, historical(example("older", "lost"))), why: []string{"only one successor", "decisions list"}},
+		"historical fork":        {here: true, file: exportFile(t, historical(example("older", "lost"))), why: []string{"only one successor", "lost is named by both", "older", "decisions list"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			homes := map[string]Store{"home with decisions": src}

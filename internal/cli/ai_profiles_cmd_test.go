@@ -618,6 +618,23 @@ func TestAIModelProfilesConvert(t *testing.T) {
 	if _, _, err := run("convert", csv); err == nil || ErrorExitCode(err) != 1 {
 		t.Fatalf("missing suffix: %v", err)
 	}
+	// The path counts only while there are profiles to write.
+	missing := filepath.Join(t.TempDir(), "gone", "converted.json")
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		args := append([]string{"convert", csv, "--id-suffix", "-converted", "--json", "--output", missing}, extra...)
+		if out, _, err := run(args...); err == nil || !strings.Contains(err.Error(), "parent directory is missing") || !strings.Contains(out, `"outcome":"refused"`) {
+			t.Fatalf("convert below a missing directory %v: %s %v", extra, out, err)
+		}
+	}
+	if _, _, err := run("import", output); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		args := append([]string{"convert", csv, "--id-suffix", "-converted", "--json", "--output", missing}, extra...)
+		if out, _, err := run(args...); err != nil || !strings.Contains(out, `"outcome":"already-recorded"`) {
+			t.Fatalf("convert after the import %v: %s %v", extra, out, err)
+		}
+	}
 }
 
 func TestAIModelProfilesEmptyImport(t *testing.T) {

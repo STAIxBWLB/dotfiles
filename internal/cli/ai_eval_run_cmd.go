@@ -69,6 +69,9 @@ func runAIEvalPlan(cmd *cobra.Command, args []string) error {
 	if !filepath.IsAbs(home) {
 		return errors.New("evaluation home must be absolute. Supply an absolute --home path")
 	}
+	if err := checkAIOutput(cmd, "plan", output); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(args[0])
 	if err != nil {
 		return errors.New("cannot read the trial file. Check its path and permissions")
