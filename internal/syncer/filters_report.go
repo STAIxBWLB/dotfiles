@@ -66,7 +66,7 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 	ruleLayers := filterRuleLayers(cfg)
 	refusedOr := func(layer ruleLayer, detail []string) []string {
 		if err := layer.check(); err != nil {
-			return append([]string{"REFUSED: " + err.Error()}, detail...)
+			return []string{"REFUSED: " + err.Error()}
 		}
 		return detail
 	}
@@ -117,7 +117,7 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 			FilterLayer{Name: "11. catch-all", Detail: []string{"--exclude=* (anything unanticipated does NOT sync)"}},
 		)
 	} else {
-		layers = append(layers, FilterLayer{Name: "8. exclude-mode tail", Detail: []string{"everything not excluded above syncs"}})
+		layers = append(layers, FilterLayer{Name: "8. exclude-mode tail", Detail: refusedOr(ruleLayers[1], []string{"everything not excluded above syncs"})})
 	}
 	return layers, nil
 }

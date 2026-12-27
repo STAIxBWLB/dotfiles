@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 )
 
 // rsync reads ; as a comment only in a file it loads itself.
@@ -21,5 +25,36 @@ func TestSyncFiltersSet_PaddedAllowNeedsAcknowledgement(t *testing.T) {
 	_, _, err := runGoldenSurface(goldenCase{args: []string{"sync", "filters", "set", " Allow "}, stdin: "id_rsa\n"})
 	if err == nil || !strings.Contains(err.Error(), "--ack-secret-exposure") {
 		t.Errorf("err = %v, want the acknowledgement refusal", err)
+	}
+}
+
+// A refused rule is reported as an error before a missing rsync is, since
+// installing rsync does not help with it. A paused sync says only that.
+func TestSyncCommands_RefuseABadRuleBeforeMissingRsync(t *testing.T) {
+	_, root := goldenSyncFixture(t)
+	t.Setenv("PATH", t.TempDir())
+	store := filepath.Join(root, ".dotfiles", "sync", "config.yaml")
+	body, err := os.ReadFile(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This machine owns the profile, so a push gets past its owner guard.
+	config := strings.Replace(string(body), goldenMachineOwner, syncer.PreferredMachineName(), 1)
+	writeCLITestFile(t, store, config)
+	writeCLITestFile(t, filepath.Join(root, ".dotfiles", "sync", "ignore.txt"), "!\n")
+	commands := [][]string{{"sync", "push"}, {"sync", "pull"}, {"sync", "intake"}, {"sync", "fetch", "a.md"}}
+	for _, args := range commands {
+		out, _, err := runGoldenSurface(goldenCase{args: args})
+		if err == nil || !strings.Contains(err.Error(), `filter rule "!"`) || strings.Contains(out+err.Error(), "brew install") {
+			t.Errorf("%v = %q, %v; want the refused rule alone", args, out, err)
+		}
+	}
+
+	writeCLITestFile(t, store, config+"paused: true\n")
+	for _, args := range commands {
+		out, _, err := runGoldenSurface(goldenCase{args: args})
+		if err != nil || !strings.Contains(out, "sync is paused") {
+			t.Errorf("paused %v = %q, %v; want the pause alone", args, out, err)
+		}
 	}
 }

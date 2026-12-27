@@ -583,7 +583,7 @@ func propagationFlags(p PropagationPolicy, maxDelete int) []string {
 // none - the defect BUG-13 records. The caller must call rf.Cleanup.
 func prepareRuntimeFilters(cfg *Config, dryRun bool) (runtimeFilters, error) {
 	var rf runtimeFilters
-	if err := checkFilterRules(cfg); err != nil {
+	if err := CheckFilterRules(cfg); err != nil {
 		return rf, err
 	}
 	dynDir := cfg.ConfigDir
@@ -840,7 +840,7 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 	if err := refuseRetiredDestinationChange(cfg); err != nil {
 		return nil, err
 	}
-	if err := resolveMirrorRsync(ctx, runner, cfg, "fetch", false, FilterModeExclude); err != nil {
+	if err := ResolveFetchRsync(ctx, runner, cfg); err != nil {
 		return nil, fmt.Errorf("fetch refused: %w", err)
 	}
 	if !dryRun {
@@ -920,6 +920,11 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 	if rf.SubmodulesDyn != "" {
 		args = append(args, "--exclude-from="+rf.SubmodulesDyn)
 	}
+	outside, err := fetchOutsideArgs(filter, entries)
+	if err != nil {
+		return res, fmt.Errorf("fetch: %w", err)
+	}
+	args = append(args, outside...)
 	args = append(args, secretsFilterArgs(cfg.AllowPatterns)...)
 	for _, f := range []string{cfg.ExcludesFile, cfg.IgnoreFile, rf.SharedDyn} {
 		if f != "" {
@@ -972,6 +977,56 @@ type fetchEntry struct {
 	rel   string
 	isDir bool
 	known bool // isDir is reliable (local target only)
+}
+
+// fetchOutsideArgs hides everything beside the requested paths. It goes before
+// the allow includes, which would otherwise bring in any path they name. A
+// requested path itself is admitted here in the forms the Go filter keeps; what
+// is below it still goes through every layer.
+func fetchOutsideArgs(f *syncFilter, entries []fetchEntry) ([]string, error) {
+	var includes, excludes []string
+	seen := map[string]bool{}
+	hideRest := func(dir string) {
+		if !seen[dir] {
+			seen[dir] = true
+			excludes = append(excludes, "--exclude="+dir+"*")
+		}
+	}
+	for _, e := range entries {
+		// A path below another requested one is in that one's scope.
+		if slices.ContainsFunc(entries, func(o fetchEntry) bool { return strings.HasPrefix(e.rel, o.rel+"/") }) {
+			continue
+		}
+		hideRest("/")
+		for i, c := range e.rel {
+			if c != '/' {
+				continue
+			}
+			pattern, err := literalRsyncPattern(e.rel[:i])
+			if err != nil {
+				return nil, err
+			}
+			prefix, err := literalRsyncPrefix(e.rel[:i])
+			if err != nil {
+				return nil, err
+			}
+			includes = append(includes, "--include=/"+pattern+"/")
+			hideRest("/" + prefix + "/")
+		}
+		pattern, err := literalRsyncPattern(e.rel)
+		if err != nil {
+			return nil, fmt.Errorf("%q cannot be fetched: %w", e.rel, err)
+		}
+		if fetchExcluded(f, e.rel, true) {
+			includes = append(includes, "--exclude=/"+pattern+"/")
+		} else {
+			includes = append(includes, "--include=/"+pattern+"/")
+		}
+		if !fetchExcluded(f, e.rel, false) {
+			includes = append(includes, "--include=/"+pattern)
+		}
+	}
+	return append(includes, excludes...), nil
 }
 
 // fetchScopeArgs builds the scope layer for Fetch: after the exclude layers

@@ -128,6 +128,9 @@ func (b *PreflightBlock) Reason() string {
 // of the refusals is what fixes each command's error precedence, so the call
 // site stays in cli even though the classification is the engine's.
 func Preflight(runner *exec.Runner, cfg *Config) *PreflightBlock {
+	if cfg.Paused {
+		return &PreflightBlock{Kind: PreflightPaused}
+	}
 	if !runner.CommandExists(cfg.rsyncBin()) {
 		return &PreflightBlock{Kind: PreflightRsyncMissing}
 	}
@@ -140,9 +143,6 @@ func Preflight(runner *exec.Runner, cfg *Config) *PreflightBlock {
 		}
 	} else if !runner.IsDir(cfg.MirrorPath) {
 		return &PreflightBlock{Kind: PreflightMirrorMissing, Path: cfg.MirrorPath}
-	}
-	if cfg.Paused {
-		return &PreflightBlock{Kind: PreflightPaused}
 	}
 	return nil
 }

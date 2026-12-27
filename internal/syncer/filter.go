@@ -31,10 +31,10 @@ func refuseFilterRule(rule string) error {
 	return nil
 }
 
-// checkFilterRules refuses the operator's rules that rsync would read
+// CheckFilterRules refuses the operator's rules that rsync would read
 // differently from the Go filter. Both the Go filter and every rsync run go
 // through it (#804).
-func checkFilterRules(cfg *Config) error {
+func CheckFilterRules(cfg *Config) error {
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
 		if _, err := loadExcludeFile(path, ""); err != nil {
 			return err
@@ -92,7 +92,7 @@ type excludePattern struct {
 // newSyncFilter builds the Go-side twin of commonArgs' rsync filter chain.
 // The two MUST agree layer for layer — PlanPush previews what rsync will do.
 func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
-	if err := checkFilterRules(cfg); err != nil {
+	if err := CheckFilterRules(cfg); err != nil {
 		return nil, err
 	}
 	f := &syncFilter{mode: normalizeFilterMode(cfg.FilterMode)}

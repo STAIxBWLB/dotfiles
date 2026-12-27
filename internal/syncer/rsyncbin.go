@@ -120,10 +120,16 @@ func ResolvePushRsync(ctx context.Context, runner *exec.Runner, cfg *Config) err
 	return resolveMirrorRsync(ctx, runner, cfg, "push", cfg.Propagation.Delete, cfg.FilterMode)
 }
 
+// ResolveFetchRsync is ResolvePushRsync for a fetch, which deletes nothing and
+// uses no include.txt.
+func ResolveFetchRsync(ctx context.Context, runner *exec.Runner, cfg *Config) error {
+	return resolveMirrorRsync(ctx, runner, cfg, "fetch", false, FilterModeExclude)
+}
+
 // resolveMirrorRsync refuses a bad filter rule, then pins rsync 3.x on cfg when
 // this run needs it. Push and fetch both start here.
 func resolveMirrorRsync(ctx context.Context, runner *exec.Runner, cfg *Config, op string, deletes bool, mode FilterMode) error {
-	if err := checkFilterRules(cfg); err != nil {
+	if err := CheckFilterRules(cfg); err != nil {
 		return err
 	}
 	if cfg.Target.IsSSH() {

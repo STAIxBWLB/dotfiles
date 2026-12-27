@@ -274,15 +274,17 @@ func TestFilterReport_ExcludeFiles(t *testing.T) {
 // A refused rule in allow.txt or include.txt shows in the report as well.
 func TestFilterReport_RefusedAllowAndInclude(t *testing.T) {
 	f := newIntakeFixture(t)
-	f.cfg.FilterMode = FilterModeInclude
 	f.cfg.AllowPatterns, f.cfg.IncludePatterns = []string{"!"}, []string{"[[:alpha:]]*.md"}
-	layers, err := FilterReport(f.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, i := range []int{2, 9} {
-		if got := layers[i].Detail[0]; !strings.HasPrefix(got, "REFUSED: ") {
-			t.Errorf("%s: detail = %q, want REFUSED", layers[i].Name, got)
+	for mode, include := range map[FilterMode]int{FilterModeInclude: 9, FilterModeExclude: 7} {
+		f.cfg.FilterMode = mode
+		layers, err := FilterReport(f.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range []int{2, include} {
+			if got := layers[i].Detail; len(got) != 1 || !strings.HasPrefix(got[0], "REFUSED: ") {
+				t.Errorf("%s mode, %s: detail = %q, want REFUSED alone", mode, layers[i].Name, got)
+			}
 		}
 	}
 }
@@ -351,6 +353,55 @@ func TestFilterRule_FetchNeedsModernRsyncToo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.local, "guides/sync.md")); !os.IsNotExist(err) {
 		t.Errorf("the excluded file was fetched (err=%v)", err)
+	}
+}
+
+// An allow rule opts a secret in, it does not widen a fetch: nothing beside the
+// requested paths comes along, and the layers still apply below them.
+func TestFilterRule_FetchStaysInRequestedPaths(t *testing.T) {
+	clients := []string{requirePeerRsync(t)}
+	if out, err := exec.Command("/usr/bin/rsync", "--version").CombinedOutput(); err == nil && strings.Contains(string(out), "openrsync") {
+		clients = append(clients, "/usr/bin/rsync")
+	}
+	for _, client := range clients {
+		f := newIntakeFixture(t)
+		f.cfg.RsyncPath = client
+		f.cfg.AllowPatterns = []string{"/guides/sync.md", "*.token", "/specs/x/.env"}
+		f.appendExcludes("*.tmp", "/shut/")
+		files := []string{
+			"specs/README.md", "specs/other.md", "specs/a.token", "specs/x/.env", "guides/sync.md", ".env.example", "top.token",
+			"dir[1]*/a.md", "dir[1]*/b.tmp", "dir[1]*/.env", "dir[1]*/in/c.token", "dir1x/c.token", "문서/가.md", "문서/나.token", "shut/a.md",
+		}
+		for _, rel := range files {
+			f.writeMirror(rel, rel)
+		}
+		if err := os.Symlink(f.mirror+"/guides", filepath.Join(f.mirror, "link")); err != nil {
+			t.Fatal(err)
+		}
+		requested := []string{"specs/README.md", "dir[1]*", "dir[1]*/a.md", "문서/가.md", "link/sync.md"}
+		if _, err := Fetch(context.Background(), f.runner, f.cfg, requested, false); err != nil {
+			t.Fatalf("%s: %v", client, err)
+		}
+		want := map[string]bool{"specs/README.md": true, "dir[1]*/a.md": true, "dir[1]*/in/c.token": true, "문서/가.md": true}
+		for _, rel := range append(files, "link/sync.md") {
+			if _, err := os.Stat(filepath.Join(f.local, rel)); (err == nil) != want[rel] {
+				t.Errorf("%s: %s fetched = %v, want %v", client, rel, err == nil, want[rel])
+			}
+		}
+
+		// Over SSH the shape is unknown, and an excluded form stays excluded.
+		filter, err := newSyncFilter(f.cfg, f.mirror)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, err := fetchOutsideArgs(filter, []fetchEntry{{rel: "shut"}, {rel: "specs/x"}, {rel: "guides/sync.md"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rsyncList(t, client, f.mirror, append([]string{"-r", "--dry-run", "--out-format=%n"}, args...)...)
+		if want := []string{"guides/", "guides/sync.md", "specs/", "specs/x/", "specs/x/.env"}; !slices.Equal(got, want) {
+			t.Errorf("%s: unknown shapes keep %v, want %v", client, got, want)
+		}
 	}
 }
 
