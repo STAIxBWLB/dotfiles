@@ -22,7 +22,7 @@ type peerNormalizeExcludes struct {
 func encodePeerNormalizeExcludes(cfg *Config) (string, error) {
 	payload := peerNormalizeExcludes{Worktrees: cfg.WorktreeExcludes, Allows: cfg.AllowPatterns}
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
-		patterns, err := loadExcludeFile(path, "")
+		patterns, err := cfg.excludeRules(path)
 		if err != nil {
 			return "", err
 		}

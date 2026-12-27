@@ -475,11 +475,7 @@ func PeerFilterArgs(cfg *Config, rf runtimeFilters) []string {
 		args = append(args, "--exclude-from="+rf.WorktreesDyn)
 	}
 	args = append(args, secretsFilterArgs(cfg.AllowPatterns)...)
-	for _, f := range []string{cfg.ExcludesFile, cfg.IgnoreFile, rf.SharedDyn} {
-		if f != "" {
-			args = append(args, "--exclude-from="+f)
-		}
-	}
+	args = append(args, rf.operatorExcludeArgs(cfg)...)
 	if normalizeFilterMode(cfg.FilterMode) == FilterModeInclude {
 		args = append(args, "--include=*/")
 		if rf.TrackedDyn != "" {

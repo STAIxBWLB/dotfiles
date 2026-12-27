@@ -69,6 +69,7 @@ func parsePatternLines(content []byte) ([]string, error) {
 // runtimeFilters bundles the per-run generated filter files that layer into
 // the rsync argv alongside the static exclude/ignore/allow files.
 type runtimeFilters struct {
+	OperatorDyn   string // exclude.txt and ignore.txt as this run read them
 	SharedDyn     string // shared-folder excludes (operator-curated)
 	SubmodulesDyn string // git submodule paths — synced via Git, never rsync
 	WorktreesDyn  string // linked-worktree roots (peer profile only, sticky)
@@ -428,13 +429,7 @@ func commonArgs(cfg *Config, rf runtimeFilters) []string {
 		args = append(args, "--exclude-from="+rf.WorktreesDyn)
 	}
 	args = append(args, secretsFilterArgs(cfg.AllowPatterns)...)
-	excludeFiles := []string{cfg.ExcludesFile, cfg.IgnoreFile, rf.SharedDyn}
-	for _, f := range excludeFiles {
-		if f == "" {
-			continue
-		}
-		args = append(args, "--exclude-from="+f)
-	}
+	args = append(args, rf.operatorExcludeArgs(cfg)...)
 	if normalizeFilterMode(cfg.FilterMode) == FilterModeInclude {
 		args = append(args, "--include=*/")
 		if rf.TrackedDyn != "" {
@@ -535,7 +530,7 @@ func rsyncCaseFoldPattern(pattern string) string {
 		switch {
 		case c == '[':
 			// A set that does not end takes the rest of the pattern with it.
-			_, rest, _ := matchBracket(pattern[1:], 0)
+			_, rest, _, _ := matchBracket(pattern[1:], 0)
 			n = len(pattern) - len(rest)
 			b.WriteString(pattern[:n])
 		case c == '\\' && wild:
@@ -552,6 +547,22 @@ func rsyncCaseFoldPattern(pattern string) string {
 		pattern = pattern[n:]
 	}
 	return b.String()
+}
+
+// operatorExcludeArgs returns the operator's exclude layer, then the shared one.
+// Without prepared filters it names the original files.
+func (rf runtimeFilters) operatorExcludeArgs(cfg *Config) []string {
+	files := []string{rf.OperatorDyn, rf.SharedDyn}
+	if rf.OperatorDyn == "" {
+		files = []string{cfg.ExcludesFile, cfg.IgnoreFile, rf.SharedDyn}
+	}
+	var args []string
+	for _, f := range files {
+		if f != "" {
+			args = append(args, "--exclude-from="+f)
+		}
+	}
+	return args
 }
 
 // Cleanup removes anything prepareRuntimeFilters created outside the workspace

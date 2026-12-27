@@ -106,6 +106,10 @@ type Config struct {
 	// Runtime-only; only the Go walk reads it, since that command runs no rsync.
 	ExtraExcludes []string
 
+	// excludeRead holds the rules of exclude.txt and ignore.txt by path, as this
+	// run first read them (excludeRules).
+	excludeRead map[string][]excludePattern
+
 	// ApproveDeletes is the deletion-plan digest a person approved for one
 	// peer run over max_delete (#269). Runtime-only, set from the CLI flag;
 	// approvedDeletes is the exact set it matched, which lifts the cap for
@@ -595,6 +599,11 @@ func prepareRuntimeFilters(cfg *Config, dryRun bool) (runtimeFilters, error) {
 		dynDir = tmp
 		rf.cleanup = func() { _ = os.RemoveAll(tmp) }
 	}
+	var err error
+	rf.OperatorDyn, err = materializeOperatorExcludes(cfg, dynDir, dryRun)
+	if err != nil {
+		return rf, err
+	}
 	entries, err := ScanShared(strings.TrimRight(cfg.MirrorPath, "/"), cfg.SharedExcludes)
 	if err != nil {
 		return rf, fmt.Errorf("scanning shared entries: %w", err)
@@ -921,11 +930,7 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 		args = append(args, "--exclude-from="+rf.SubmodulesDyn)
 	}
 	args = append(args, secretsFilterArgs(cfg.AllowPatterns)...)
-	for _, f := range []string{cfg.ExcludesFile, cfg.IgnoreFile, rf.SharedDyn} {
-		if f != "" {
-			args = append(args, "--exclude-from="+f)
-		}
-	}
+	args = append(args, rf.operatorExcludeArgs(cfg)...)
 	scope, err := fetchScopeArgs(entries)
 	if err != nil {
 		return res, fmt.Errorf("fetch: %w", err)

@@ -194,7 +194,7 @@ func modernRsyncRule(cfg *Config, mode FilterMode) (file, rule string, err error
 		return "", "", err
 	}
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
-		patterns, err := loadExcludeFile(path, "")
+		patterns, err := cfg.excludeRules(path)
 		if err != nil {
 			return "", "", err
 		}

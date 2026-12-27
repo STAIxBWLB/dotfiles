@@ -9,27 +9,53 @@ import (
 	"strings"
 )
 
-// posixClass is a named character class inside a bracket set, [[:alpha:]].
-// [:alpha:] alone is a set of ordinary characters.
-var posixClass = regexp.MustCompile(`\[[!^]?\]?(\\.|[^\]\\])*\[:[a-z]+:\]`)
+// rsyncRuleLimit is the length in bytes from which rsync drops a rule: it
+// prints a warning and still exits 0.
+const rsyncRuleLimit = 1024
 
 // rsyncDirective is a prefix rsync reads as an instruction: it turns the rest
 // of the line into an exclude or an include.
 var rsyncDirective = regexp.MustCompile(`^[-+][ _]`)
 
-// refuseFilterRule refuses a rule that rsync would read as an instruction, or
-// with the locale of its machine.
-func refuseFilterRule(rule string) error {
+// refuseFilterRule refuses a rule that rsync would read as an instruction, with
+// the locale of its machine, or not at all. sent is the rule as rsync gets it.
+func refuseFilterRule(rule, sent string) error {
+	if strings.Contains(rule, "\x00") {
+		return fmt.Errorf("filter rule %q holds a NUL byte; remove it", rule)
+	}
+	if len(sent) >= rsyncRuleLimit {
+		return fmt.Errorf("filter rule %.60q...: rsync gets it as %d bytes and ignores a rule of %d or more; shorten it or split it", rule, len(sent), rsyncRuleLimit)
+	}
 	if rule == "!" {
 		return fmt.Errorf("filter rule %q: rsync would clear every earlier rule, built-in secret excludes included; remove the line", rule)
 	}
 	if rsyncDirective.MatchString(rule) {
 		return fmt.Errorf("filter rule %q: dot reserves these first two characters, which rsync can read as an instruction; put a pattern to keep in allow.txt or include.txt and a pattern to leave out in ignore.txt, without them, or write [-] or [+] for a name that starts with that sign", rule)
 	}
-	if posixClass.MatchString(rule) {
+	if hasPosixClass(rule) {
 		return fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", rule)
 	}
 	return nil
+}
+
+// hasPosixClass reports a named character class inside a bracket set,
+// [[:alpha:]]. [:alpha:] alone is a set of ordinary characters.
+func hasPosixClass(rule string) bool {
+	for rule != "" {
+		n := 1
+		switch rule[0] {
+		case '\\':
+			n = min(2, len(rule))
+		case '[':
+			_, rest, _, class := matchBracket(rule[1:], 0)
+			if class {
+				return true
+			}
+			n = len(rule) - len(rest)
+		}
+		rule = rule[n:]
+	}
+	return false
 }
 
 // CheckFilterRules refuses the operator's rules that rsync would read
@@ -37,7 +63,7 @@ func refuseFilterRule(rule string) error {
 // through it (#804).
 func CheckFilterRules(cfg *Config) error {
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
-		if _, err := loadExcludeFile(path, ""); err != nil {
+		if _, err := cfg.excludeRules(path); err != nil {
 			return err
 		}
 	}
@@ -53,19 +79,25 @@ func CheckFilterRules(cfg *Config) error {
 type ruleLayer struct {
 	file  string
 	rules []string
+	fold  bool // rsync gets the rules through rsyncCaseFoldPattern
 }
 
 // filterRuleLayers returns allow.txt, then include.txt.
 func filterRuleLayers(cfg *Config) []ruleLayer {
 	return []ruleLayer{
-		{cmp.Or(cfg.AllowFile, localAllowName), cfg.AllowPatterns},
-		{cmp.Or(cfg.IncludeFile, localIncludeName), cfg.IncludePatterns},
+		{cmp.Or(cfg.AllowFile, localAllowName), cfg.AllowPatterns, false},
+		{cmp.Or(cfg.IncludeFile, localIncludeName), cfg.IncludePatterns, true},
 	}
 }
 
 func (l ruleLayer) check() error {
 	for _, rule := range l.rules {
-		if err := refuseFilterRule(strings.TrimSpace(rule)); err != nil {
+		rule = strings.TrimSpace(rule)
+		sent := rule
+		if l.fold {
+			sent = rsyncCaseFoldPattern(rule)
+		}
+		if err := refuseFilterRule(rule, sent); err != nil {
 			return fmt.Errorf("%s: %w", l.file, err)
 		}
 	}
@@ -128,7 +160,7 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 	}
 
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
-		patterns, err := loadExcludeFile(path, "")
+		patterns, err := cfg.excludeRules(path)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +217,60 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 	return f, nil
 }
 
+// excludeRules returns the rules of exclude.txt or ignore.txt as this run first
+// read them. An edit during the run would otherwise reach rsync unchecked, or
+// make the transfer differ from the plan (#810).
+func (c *Config) excludeRules(path string) ([]excludePattern, error) {
+	if rules, ok := c.excludeRead[path]; ok {
+		return rules, nil
+	}
+	rules, err := loadExcludeFile(path, "")
+	if err != nil {
+		return nil, err
+	}
+	if c.excludeRead == nil {
+		c.excludeRead = map[string][]excludePattern{}
+	}
+	c.excludeRead[path] = rules
+	return rules, nil
+}
+
+// materializeOperatorExcludes writes the checked rules of exclude.txt, then of
+// ignore.txt, to one file under dir. rsync reads that file, not the originals.
+// A preview can run before the store exists: it gets no file, and an rsync that
+// does run then fails on the missing original.
+func materializeOperatorExcludes(cfg *Config, dir string, dryRun bool) (string, error) {
+	var b strings.Builder
+	b.WriteString("# Auto-generated by `dot sync` — do not edit.\n")
+	b.WriteString("# The rules of exclude.txt, then of ignore.txt, as this run read them.\n")
+	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
+		rules, err := cfg.excludeRules(path)
+		if err != nil {
+			return "", err
+		}
+		if path != "" && rules == nil {
+			if dryRun {
+				return "", nil
+			}
+			return "", fmt.Errorf("filter file %s is missing; restore it, empty if it needs no rules", path)
+		}
+		for _, rule := range rules {
+			b.WriteString(rule.raw + "\n")
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("creating store dir: %w", err)
+	}
+	out := filepath.Join(dir, localOperatorDynName)
+	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
+		return "", fmt.Errorf("writing %s: %w", out, err)
+	}
+	return out, nil
+}
+
 // loadExcludeFile reads exclude.txt or ignore.txt the way rsync reads it from
-// --exclude-from, and refuses a line the two would read differently.
+// --exclude-from, and refuses a line the two would read differently. It returns
+// nil only when there is no file to read.
 func loadExcludeFile(path, base string) ([]excludePattern, error) {
 	if path == "" {
 		return nil, nil
@@ -199,20 +283,17 @@ func loadExcludeFile(path, base string) ([]excludePattern, error) {
 		return nil, err
 	}
 
-	var out []excludePattern
+	out := []excludePattern{}
 	for _, line := range strings.Split(string(content), "\n") {
 		// One rsync ends a line at a carriage return, so a comment can hide a
 		// rule behind it. Another takes it as part of the pattern.
 		if strings.Contains(line, "\r") {
 			return nil, fmt.Errorf("%s: line %q holds a carriage return; save the file with LF line endings", path, line)
 		}
-		if strings.Contains(line, "\x00") {
-			return nil, fmt.Errorf("%s: line %q holds a NUL byte; remove it", path, line)
-		}
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		if err := refuseFilterRule(line); err != nil {
+		if err := refuseFilterRule(line, line); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if line != strings.Trim(line, " \t") {
@@ -435,7 +516,7 @@ func wildmatch(pattern, text string) wildResult {
 				return wildNo
 			}
 		case '[':
-			ok, rest, closed := matchBracket(pattern[1:], text[0])
+			ok, rest, closed, _ := matchBracket(pattern[1:], text[0])
 			if !closed {
 				return wildAbort
 			}
@@ -465,7 +546,8 @@ func wildmatch(pattern, text string) wildResult {
 // matchBracket matches c against the bracket expression that p starts inside
 // of, and returns the pattern after its closing bracket. A slash never
 // matches. closed is false when the expression does not end or is not valid.
-func matchBracket(p string, c byte) (ok bool, rest string, closed bool) {
+// class reports a [:name:] in it, of a known name or not.
+func matchBracket(p string, c byte) (ok bool, rest string, closed, class bool) {
 	negated := p != "" && (p[0] == '!' || p[0] == '^')
 	if negated {
 		p = p[1:]
@@ -474,10 +556,10 @@ func matchBracket(p string, c byte) (ok bool, rest string, closed bool) {
 	var prev byte // start of a possible range, 0 when there is none
 	for first := true; ; first = false {
 		if p == "" {
-			return false, "", false
+			return false, "", false, class
 		}
 		if p[0] == ']' && !first {
-			return matched != negated && c != '/', p[1:], true
+			return matched != negated && c != '/', p[1:], true, class
 		}
 		// [:name:] ends at the first bracket; without a colon before it the
 		// characters are ordinary members. rsync gives up on the whole
@@ -485,12 +567,13 @@ func matchBracket(p string, c byte) (ok bool, rest string, closed bool) {
 		if strings.HasPrefix(p, "[:") {
 			end := strings.IndexByte(p, ']')
 			if end < 0 {
-				return false, "", false
+				return false, "", false, class
 			}
 			if end >= 3 && p[end-1] == ':' {
+				class = true
 				in, known := inPosixClass(p[2:end-1], c)
 				if !known {
-					return false, "", false
+					return false, "", false, class
 				}
 				matched = matched || in
 				p, prev = p[end+1:], 0
@@ -503,7 +586,7 @@ func matchBracket(p string, c byte) (ok bool, rest string, closed bool) {
 		}
 		if p[0] == '\\' {
 			if p = p[1:]; p == "" {
-				return false, "", false
+				return false, "", false, class
 			}
 		}
 		if isRange {
