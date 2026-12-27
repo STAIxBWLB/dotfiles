@@ -1068,6 +1068,8 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 ## AI evaluation
 
+New here? Start with the [walkthrough](#walkthrough-from-a-candidate-to-a-promotion). The sections before it describe each command in full.
+
 `dot ai eval import` stores dot.ai.eval/v1 JSON or CSV evaluation runs locally. `dot ai eval show` lists accepted runs, and `dot ai eval export` writes deterministic JSON without private prompts, outputs, or patches unless `--include-private` is given. Quarantined records stay separate: they are listed only with `--quarantined`, and `export --quarantined` writes them without private content, refusing only records quarantined solely for a private checksum mismatch.
 
 An ID is unique among accepted runs and, separately, among quarantined ones. A run that conflicts with the one stored under its ID on the same side makes `import` refuse the whole file. For an accepted run, that means different public content, or private content that differs from what is stored. Adding private content to an accepted run that has none, and importing the same run again without its private content, both work. The other side does not count: a corrected version of a quarantined run can be accepted under its original ID, and `compare` then uses the accepted run.
@@ -1364,6 +1366,93 @@ With `--send`, the journal records each request as `served-unknown` before sendi
 4. Run `dot ai gateway rollback ID --confirm` to repeat the checks and restore the changes in reverse order. Added models remain listed as `kept`. A failed write stops the run with exit 1 and state `degraded`. Review the outstanding operations, correct the cause and repeat the rollback preview and confirmation. Completed writes are skipped.
 
 Rollback leaves the decision current. The next `adopt` comparison may differ. Record a new decision for a lasting return. Add `--json` for the `dot.ai.gateway.promotion/v1` confirmation or rollback report and the `dot.ai.gateway.promotions/v1` list.
+
+### Walkthrough: from a candidate to a promotion
+
+This is the whole path for replacing a served model. dot does not stage a candidate on a real host: you start it, dot measures its endpoint, and you stop it. Start it beside the current service on a free port when the host has room. If it has to take the place of the current service, plan the interruption and the way back yourself first.
+
+1. Bring in earlier results, if you have any. The dry run reports what would be stored or quarantined.
+
+   ```sh
+   dot ai eval import history.json --dry-run
+   dot ai eval import history.json
+   ```
+
+2. Write one trial for the current service and one for the candidate, starting from the [trial examples](../examples/ai-eval/README.md#trial-examples). Give each its own `id`, which becomes the run ID, and keep the cases, limits and `cache_state` identical. Cases pair on their ID and kind, and a cold run against a warm one says little about the models. Record the revision, quantization and devices under `config`, because dot cannot read them from the service.
+3. Start the candidate, then plan and preview both trials. Neither command sends anything.
+
+   ```sh
+   dot ai eval plan baseline.json --output baseline.plan.json
+   dot ai eval plan candidate.json --output candidate.plan.json
+   dot ai eval run baseline.plan.json
+   dot ai eval run candidate.plan.json
+   ```
+
+   For [repository cases](#repository-cases), also run each plan with `--controls`.
+4. Send the requests. They can cost money on a paid endpoint.
+
+   ```sh
+   dot ai eval run baseline.plan.json --send
+   dot ai eval run candidate.plan.json --send
+   dot ai eval status
+   ```
+
+   `status` lists nothing when both runs were stored. Finish a listed run with `dot ai eval run PLAN-FILE --close`, which sends nothing. To measure again, plan again under a new `id`.
+5. Compare the runs by ID and read the warnings first. dot names no winner.
+
+   ```sh
+   dot ai eval compare BASELINE-ID CANDIDATE-ID
+   ```
+
+6. [Record the choice](#record-a-model-selection) in a decision. Cite the candidate run under the choice as `"primary": {"evidence": [{"run": "CANDIDATE-ID"}]}`, next to its `profile` and `routes`. The chosen model needs a [profile](#ai-model-profiles). This changes no service.
+
+   ```sh
+   dot ai eval select decision.json --dry-run
+   dot ai eval select decision.json
+   ```
+
+7. Put the chosen model where it will be served from. dot does not do this step. If the trial used a temporary port or slot, stop that instance and check that the services next to it still answer.
+8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint.
+
+   ```sh
+   dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
+   dot ai gateway promote --decision DECISION-ID --deployment deployment.json --confirm FINGERPRINT
+   ```
+
+9. Check the result at any later time with `dot ai eval adopt DECISION-ID --deployment deployment.json`. To go back, take the ID from `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). Rollback restores gateways and clients only. Restart the previous model yourself before you confirm it.
+
+   ```sh
+   dot ai gateway rollback PROMOTION-ID --dry-run
+   dot ai gateway rollback PROMOTION-ID --confirm
+   ```
+
+### Move evaluation records to another home
+
+The records are outside backup and sync, so export them. The same steps restore them on a new machine. On the old home, finish every run that `dot ai eval status` lists, then:
+
+```sh
+umask 077
+dot ai eval export --include-private --output runs.json
+dot ai eval export --quarantined --include-private --output quarantined.json
+dot ai models profiles export --output profiles.json
+dot ai eval decisions list
+dot ai eval decisions show DECISION-ID --json | jq '.decisions[0].decision' > decision.json
+```
+
+`runs.json` and `quarantined.json` then hold private prompts, replies and patches. Copy them over a private channel and delete them afterwards. Leave out `--include-private` to move only the public results. A record quarantined for a private checksum mismatch cannot be exported without it.
+
+On the new home:
+
+```sh
+dot ai eval import runs.json quarantined.json --dry-run
+dot ai eval import runs.json quarantined.json
+dot ai models profiles import profiles.json
+dot ai eval select decision.json
+```
+
+Save each decision to its own file and select them oldest first. One whose `supersedes` names a decision that is not there yet is refused. To check the move, export the runs again on the new home with the same flags: the files are byte-identical.
+
+Adoption receipts and the promotion journal describe one machine and stay behind. Roll back a promotion on the machine that made it, and run `dot ai eval adopt` on the new one.
 
 ## AI model profiles
 
