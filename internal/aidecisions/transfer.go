@@ -2,6 +2,7 @@ package aidecisions
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,9 +16,9 @@ import (
 
 const exportSchema = "dot.ai.decisions.export/v1"
 
-// maxExportBytes keeps a wrong or damaged file from filling the memory. A
-// decision takes about 1 KiB.
-const maxExportBytes = 64 << 20
+// maxRecordBytes keeps a wrong or damaged file from filling the memory. A
+// decision takes about 1 KiB, and select reads at most 1 MiB for one.
+const maxRecordBytes = 64 << 20
 
 type exportDocument struct {
 	Schema  string   `json:"schema"`
@@ -69,26 +70,170 @@ func readExport(path string) (document, chain, error) {
 		return document{}, chain{}, errors.New("cannot open the decision export file. Check its permissions")
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxExportBytes+1))
+	doc, err := decodeExport(f)
 	if err != nil {
-		return document{}, chain{}, errors.New("cannot read the decision export file. Check the disk and retry")
-	}
-	if len(data) > maxExportBytes {
-		return document{}, chain{}, errors.New("the decision export is larger than 64 MiB, the most an import reads. Check that the file is the one made by dot ai eval decisions export, and make it again if it is not")
-	}
-	var in exportDocument
-	if err := decodeAs(data, &in, exportSchema); err != nil {
 		return document{}, chain{}, err
 	}
-	if in.Schema != exportSchema {
-		return document{}, chain{}, errors.New("this is not a " + exportSchema + " file. Make one with dot ai eval decisions export, or use a newer dot")
-	}
-	doc := document{in.Records}
-	c, err := doc.check()
+	c, err := doc.index()
 	if err != nil {
-		return doc, c, fmt.Errorf("invalid decision export: %w. Export the whole store again with dot ai eval decisions export and import that file unchanged", err)
+		return doc, c, invalidExport(err)
 	}
 	return doc, c, nil
+}
+
+func invalidExport(err error) error {
+	return fmt.Errorf("invalid decision export: %w. Export the whole store again with dot ai eval decisions export and import that file unchanged", err)
+}
+
+// decodeExport reads one record at a time and keeps only checked ones. An
+// export has its records before its schema, so an error in the content waits
+// until the schema shows that the file is an export at all.
+func decodeExport(f io.Reader) (document, error) {
+	in := &valueReader{r: f}
+	dec := json.NewDecoder(in)
+	broken := func() error {
+		switch {
+		case in.err == errValueTooLarge:
+			return errors.New("the decision export has a decision larger than 64 MiB, the most an import reads for one. Check that the file is the one made by dot ai eval decisions export, and make it again if it is not")
+		case in.err != nil && in.err != io.EOF:
+			return errors.New("cannot read the decision export file. Check the disk and retry")
+		}
+		return errors.New("invalid decision JSON. Use UTF-8 and check the file syntax")
+	}
+	token := func() (json.Token, error) {
+		in.left = maxRecordBytes
+		return dec.Token()
+	}
+	more := func() bool {
+		in.left = maxRecordBytes
+		return dec.More()
+	}
+	var raw json.RawMessage
+	value := func() error {
+		in.left = maxRecordBytes
+		return dec.Decode(&raw)
+	}
+
+	var doc document
+	other := errors.New("this is not a " + exportSchema + " file. Make one with dot ai eval decisions export, or use a newer dot")
+	open, err := token()
+	if err != nil {
+		return doc, broken()
+	}
+	if open != json.Delim('{') {
+		return doc, other
+	}
+	seen := map[string]bool{}
+	var wrong error // the first error in the content
+	for more() {
+		if wrong != nil && seen["schema"] {
+			return doc, wrong
+		}
+		key, err := token()
+		if err != nil {
+			return doc, broken()
+		}
+		name, _ := key.(string)
+		if seen[name] {
+			return doc, fmt.Errorf("duplicate decision JSON field %s. Give each field one value", name)
+		}
+		switch name {
+		case "schema":
+			var schema string
+			if value() != nil {
+				return doc, broken()
+			}
+			if err := decodeAs(raw, &schema, exportSchema); err != nil {
+				return doc, fmt.Errorf("schema: %w", err)
+			}
+			if schema != exportSchema {
+				return doc, other
+			}
+		case "records":
+			open, err := token()
+			if err != nil {
+				return doc, broken()
+			}
+			if open == nil {
+				break // null, refused below
+			}
+			if open != json.Delim('[') {
+				return doc, errors.New("records: decision JSON expected an array. Check the " + exportSchema + " field types")
+			}
+			doc.Records = []record{}
+			for number := 1; more(); number++ {
+				if wrong != nil && seen["schema"] {
+					return doc, wrong
+				}
+				if value() != nil {
+					return doc, broken()
+				}
+				if wrong != nil {
+					continue
+				}
+				var r record
+				if err := decodeAs(raw, &r, exportSchema); err != nil {
+					wrong = fmt.Errorf("records: array entry %d: %w", number, err)
+				} else if err := r.check(number); err != nil {
+					wrong = invalidExport(err)
+				} else {
+					doc.Records = append(doc.Records, r)
+				}
+			}
+			if _, err := token(); err != nil {
+				return doc, broken()
+			}
+		default:
+			if value() != nil {
+				return doc, broken()
+			}
+			if wrong == nil {
+				wrong = errors.New("unknown decision JSON field. Use " + exportSchema + " field names or a newer dot")
+			}
+			continue // Do not keep the names of a file that is no export.
+		}
+		seen[name] = true
+	}
+	if _, err := token(); err != nil {
+		return doc, broken()
+	}
+	if _, err := token(); err != io.EOF {
+		return doc, broken()
+	}
+	if !seen["schema"] {
+		return doc, other
+	}
+	if wrong != nil {
+		return doc, wrong
+	}
+	if doc.Records == nil {
+		return doc, invalidExport(errors.New("no records array"))
+	}
+	return doc, nil
+}
+
+var errValueTooLarge = errors.New("value too large")
+
+// valueReader stops when one value takes more than left bytes. The decoder
+// reads ahead, so a value can pass with up to twice the limit.
+type valueReader struct {
+	r    io.Reader
+	left int
+	err  error
+}
+
+func (v *valueReader) Read(p []byte) (int, error) {
+	if v.err != nil {
+		return 0, v.err
+	}
+	if v.left == 0 {
+		v.err = errValueTooLarge
+		return 0, v.err
+	}
+	n, err := v.r.Read(p[:min(len(p), v.left)])
+	v.left -= n
+	v.err = err
+	return n, err
 }
 
 // Import adds the decisions of an export file, all of them or none.

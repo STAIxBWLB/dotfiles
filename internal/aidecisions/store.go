@@ -120,17 +120,25 @@ func (doc document) check() (chain, error) {
 		return chain{}, errors.New("no records array")
 	}
 	for i, r := range doc.Records {
-		if err := r.Decision.validate(); err != nil {
-			return chain{}, fmt.Errorf("record %d: %w", i+1, err)
-		}
-		if err := r.check(); err != nil {
-			return chain{}, fmt.Errorf("decision %s: %w", r.Decision.ID, err)
+		if err := r.check(i + 1); err != nil {
+			return chain{}, err
 		}
 	}
 	return doc.index()
 }
 
-func (r record) check() error {
+// check names the record by its number until its ID is known to be valid.
+func (r record) check(number int) error {
+	if err := r.Decision.validate(); err != nil {
+		return fmt.Errorf("record %d: %w", number, err)
+	}
+	if err := r.checkFields(); err != nil {
+		return fmt.Errorf("decision %s: %w", r.Decision.ID, err)
+	}
+	return nil
+}
+
+func (r record) checkFields() error {
 	if r.Historical == nil {
 		return errors.New("the historical flag is missing")
 	}
