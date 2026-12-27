@@ -1428,40 +1428,33 @@ This is the whole path for replacing a served model. dot does not stage a candid
 
 ### Move evaluation records to another home
 
-The records are outside backup and sync, so export them. The same steps restore them on a new machine. On the old home, finish every run that `dot ai eval status` lists, then:
+The records are outside backup and sync, so move them yourself. The same steps restore them on a new machine. On the old home, finish every run that `dot ai eval status` lists, then collect the records in a new directory. Go on only if every command succeeded.
 
 ```sh
 umask 077
-mkdir eval-move && cd eval-move
-dot ai eval export --include-private --output runs.json
-dot ai eval export --quarantined --include-private --output quarantined.json
-dot ai models profiles export --output profiles.json
-dot ai eval decisions list
+mkdir eval-move &&
+  dot ai eval export --include-private --output eval-move/runs.json &&
+  dot ai eval export --quarantined --include-private --output eval-move/quarantined.json &&
+  dot ai models profiles export --output eval-move/profiles.json &&
+  cp ~/.local/share/dotfiles/ai/decisions.json eval-move/
 ```
 
-Then save each listed decision under its own ID. The second command stops with an error instead of leaving an empty decision file unnoticed.
-
-```sh
-dot ai eval decisions show DECISION-ID --json > DECISION-ID.report.json &&
-  jq -e '.decisions[0].decision' DECISION-ID.report.json > DECISION-ID.json
-```
+Leave out the last line if `dot ai eval decisions list` shows none. Decisions have no export command. Their file moves whole, because selecting an old decision again needs the profile versions that were current when it was made.
 
 `runs.json` and `quarantined.json` hold private prompts, replies and patches. Copy the directory over a private channel and delete it afterwards. Leave out `--include-private` to move only the public results. The export is then refused for a record whose only reason for quarantine is a private checksum mismatch.
 
-On the new home, import the runs and profiles, then select the decisions oldest first:
+On the new home, import the runs and profiles. Then put the decisions in place, only where there is no decisions file yet:
 
 ```sh
-dot ai eval import runs.json quarantined.json --dry-run
-dot ai eval import runs.json quarantined.json
-dot ai models profiles import profiles.json
-dot ai eval select DECISION-ID.json
+dot ai eval import eval-move/runs.json eval-move/quarantined.json --dry-run
+dot ai eval import eval-move/runs.json eval-move/quarantined.json
+dot ai models profiles import eval-move/profiles.json
+test ! -e ~/.local/share/dotfiles/ai/decisions.json &&
+  install -m 600 eval-move/decisions.json ~/.local/share/dotfiles/ai/decisions.json
+dot ai eval decisions list
 ```
 
-- **Historical decisions:** when `decisions list` shows `historical true`, use `dot ai eval select DECISION-ID.json --historical`. The decision file does not carry that flag, and without it the record can become current.
-- **Superseded profiles:** a regular decision is refused when a newer version of its profile is already in the catalog. Before `profiles.json`, import the version that decision names together with the earlier versions it superseded, and select the decision. Export them on the old home by listing their IDs, as in `dot ai models profiles export OLDER-ID PROFILE-ID --output PROFILE-ID.json`. Continue with the next decision in the same way, then import `profiles.json` for the rest.
-- **Order:** a regular decision whose `supersedes` names a decision that is not there yet is refused.
-
-To check the move, export the runs again on the new home with the same flags: the files are byte-identical. Compare the decisions with `dot ai eval decisions show`; only the recorded time differs.
+dot checks the file each time it reads it, and `decisions list` reports a reference that is missing or changed. A home that already has decisions keeps its own: [record](#record-a-model-selection) the choices you still need there as new decisions. To check the runs, export them again on the new home with the same flags: the files are byte-identical.
 
 Adoption receipts and the promotion journal describe one machine and stay behind. Roll back a promotion on the machine that made it, and run `dot ai eval adopt` on the new one.
 
