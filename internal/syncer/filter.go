@@ -300,7 +300,7 @@ func loadExcludeFile(path, base string) ([]excludePattern, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w; make sure that it is a file this user can read and that this user can enter the directories above it, then retry", err)
 	}
 
 	out := []excludePattern{}

@@ -146,11 +146,12 @@ func (p *PeerRunPlan) addPlan(plan *PeerPlan, scope string, run planRun) {
 				it.Reason += "; " + reason
 			}
 			// Only a preview plans this: EnsureLocalLayout runs before the
-			// inventory of a real run.
+			// inventory of a real run. It writes the file on the Mac that runs
+			// the sync only, and a diff also runs on the other one.
 			if scope == PlanScopeWorkspace && rel == ".gitignore" {
-				it.Warning = "`dot peer sync` writes the workspace .gitignore again before it compares, so it sends the new file instead of deleting it on the peer"
+				it.Warning = "`dot peer sync` on this Mac writes the workspace .gitignore again before it compares, so it sends the new file instead. A sync that the other Mac runs does not write it here and can delete the file there. Restore .gitignore on this Mac to keep its content on both"
 				// The list prints the reason on the line of the deletion.
-				it.Reason = strings.TrimPrefix(it.Reason+"; a real sync writes and sends this file instead", "; ")
+				it.Reason = strings.TrimPrefix(it.Reason+"; a real sync from this Mac sends a new file instead, one from the other Mac can delete it", "; ")
 			}
 			p.Items = append(p.Items, it)
 		}

@@ -27,7 +27,7 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 		return out
 	}
 
-	home := "--home '" + f.home + "' "
+	home := "--home " + shellQuote(f.home) + " "
 	for _, columns := range []string{"", "80"} {
 		t.Setenv("COLUMNS", columns)
 		for _, tc := range []struct {
@@ -46,7 +46,7 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 			out := status(tc.env, tc.args...)
 			var commands []string
 			for _, line := range strings.Split(out, "\n") {
-				if i := strings.Index(line, "dot "); i >= 0 && strings.HasSuffix(line[:i], " ") && strings.Contains(line, "sync filters show") && !strings.Contains(line, "(") {
+				if i := strings.Index(line, "dot "); i >= 0 && strings.HasSuffix(line[:i], " ") && strings.Contains(line, "sync filters show") && !strings.Contains(line[:i], "(") {
 					commands = append(commands, line[i:])
 				}
 			}

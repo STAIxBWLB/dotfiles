@@ -12,15 +12,12 @@ import (
 )
 
 // An allow rule only lifts the secret deny list; the exclusions before it still
-// win, and the peer store has one more of them (#829).
+// win, in both stores (#829).
 func TestFilterReport_AllowRuleIsAnExceptionToTheDenyList(t *testing.T) {
 	f := newIntakeFixture(t)
 	f.cfg.AllowPatterns = []string{"/notes/.env"}
-	for _, tc := range []struct {
-		profile  string
-		wantPeer bool
-	}{{DefaultProfile, false}, {PeerProfile, true}} {
-		f.cfg.Profile = tc.profile
+	for _, profile := range []string{DefaultProfile, PeerProfile} {
+		f.cfg.Profile = profile
 		layers, err := FilterReport(f.cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -30,17 +27,9 @@ func TestFilterReport_AllowRuleIsAnExceptionToTheDenyList(t *testing.T) {
 			t.Fatal("the report has no allow layer")
 		}
 		got := layers[i].Detail[0]
-		for _, want := range []string{"1 exception(s) to the secret deny list (layer 4)", "can sync", "unless layer 1 excludes them", "layer 2", "does not reach into an excluded directory"} {
+		for _, want := range []string{"1 exception(s) to the secret deny list (layer 4)", "can sync", "unless layer 1 excludes them or another exclusion wins first", "not the files that will sync", "--dry-run"} {
 			if !strings.Contains(got, want) {
-				t.Errorf("%s: allow layer = %q, want %q in it", tc.profile, got, want)
-			}
-		}
-		if strings.Contains(got, "local mirror push") == tc.wantPeer {
-			t.Errorf("%s: allow layer = %q; only the mirror drops names by their ending", tc.profile, got)
-		}
-		for _, peerOnly := range []string{"linked worktree", "peer cache"} {
-			if strings.Contains(got, peerOnly) != tc.wantPeer {
-				t.Errorf("%s: allow layer = %q, names %s = %v, want %v", tc.profile, got, peerOnly, !tc.wantPeer, tc.wantPeer)
+				t.Errorf("%s: allow layer = %q, want %q in it", profile, got, want)
 			}
 		}
 	}
@@ -151,6 +140,9 @@ func TestPeerDiff_GitignoreDeletionSaysTheFileComesBack(t *testing.T) {
 		return res
 	}
 
+	// A diff also runs on the Mac that does not own the sync. The text has to
+	// hold there too, where the other Mac runs every sync.
+	cfg.Owner = "the-other-mac"
 	res := plan()
 	for _, rel := range gone {
 		i := slices.IndexFunc(res.Items.Items, func(it PeerPlanItem) bool { return it.Path == rel && it.Action == "delete" })
@@ -158,10 +150,10 @@ func TestPeerDiff_GitignoreDeletionSaysTheFileComesBack(t *testing.T) {
 			t.Fatalf("no deletion of %s in %q", rel, planKeys(res.Items))
 		}
 		warning, reason := res.Items.Items[i].Warning, res.Items.Items[i].Reason
-		if strings.Contains(reason, "a real sync writes") != (rel == ".gitignore") {
+		if (strings.Contains(reason, "from this Mac sends a new file") && strings.Contains(reason, "from the other Mac can delete it")) != (rel == ".gitignore") {
 			t.Errorf("%s: reason = %q", rel, reason)
 		}
-		if rel == ".gitignore" && !strings.Contains(warning, "writes the workspace .gitignore again") {
+		if rel == ".gitignore" && (!strings.Contains(warning, "on this Mac writes the workspace .gitignore again") || !strings.Contains(warning, "the other Mac runs does not write it here and can delete") || !strings.Contains(warning, "Restore .gitignore on this Mac")) {
 			t.Errorf("%s: warning = %q", rel, warning)
 		} else if rel != ".gitignore" && warning != "" {
 			t.Errorf("%s: warning = %q, want none", rel, warning)
@@ -181,5 +173,42 @@ func TestPeerDiff_GitignoreDeletionSaysTheFileComesBack(t *testing.T) {
 	after := plan().Plan
 	if !slices.Contains(after.Push, ".gitignore") || slices.Contains(after.DeleteRemote, ".gitignore") {
 		t.Errorf("after the layout: push %q, delete on the peer %q; want .gitignore pushed", after.Push, after.DeleteRemote)
+	}
+}
+
+// A filter file that cannot be read is named with what to check. A refused rule
+// keeps its own advice.
+func TestPeerPreview_UnreadableFilterFileSaysWhatToCheck(t *testing.T) {
+	cfg, _, _ := driveMetadataPeers(t, nil)
+	store := t.TempDir()
+	cfg.ExcludesFile, cfg.IgnoreFile = filepath.Join(store, "exclude.txt"), filepath.Join(store, "ignore.txt")
+	if err := os.WriteFile(cfg.ExcludesFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff := func() string {
+		t.Helper()
+		_, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false)})
+		if err == nil {
+			t.Fatal("peer diff accepted the filter file")
+		}
+		return err.Error()
+	}
+	const advice = "a file this user can read"
+
+	// A directory fails to read for every user, root included.
+	if err := os.Mkdir(cfg.IgnoreFile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := diff(); !strings.Contains(got, cfg.IgnoreFile) || !strings.Contains(got, advice) {
+		t.Errorf("unreadable file: %q, want its path and %q", got, advice)
+	}
+	if err := os.Remove(cfg.IgnoreFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.IgnoreFile, []byte("/a/ \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := diff(); !strings.Contains(got, "remove it") || strings.Contains(got, advice) {
+		t.Errorf("refused rule: %q, want only the advice for the rule", got)
 	}
 }
