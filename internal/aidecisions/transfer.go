@@ -7,12 +7,17 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
 const exportSchema = "dot.ai.decisions.export/v1"
+
+// maxExportBytes keeps a wrong or damaged file from filling the memory. A
+// decision takes about 1 KiB.
+const maxExportBytes = 64 << 20
 
 type exportDocument struct {
 	Schema  string   `json:"schema"`
@@ -64,9 +69,12 @@ func readExport(path string) (document, chain, error) {
 		return document{}, chain{}, errors.New("cannot open the decision export file. Check its permissions")
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxExportBytes+1))
 	if err != nil {
 		return document{}, chain{}, errors.New("cannot read the decision export file. Check the disk and retry")
+	}
+	if len(data) > maxExportBytes {
+		return document{}, chain{}, errors.New("the decision export is larger than 64 MiB, the most an import reads. Check that the file is the one made by dot ai eval decisions export, and make it again if it is not")
 	}
 	var in exportDocument
 	if err := decodeAs(data, &in, exportSchema); err != nil {
@@ -118,6 +126,7 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 		return result, err
 	}
 	known := len(doc.Records)
+	var conflicts []string
 	slices.SortFunc(in.Records, func(a, b record) int { return cmp.Compare(a.Decision.ID, b.Decision.ID) })
 	for _, r := range in.Records {
 		row := ImportDecision{ID: r.Decision.ID, Scope: r.Decision.Scope, Outcome: "stored", References: []Reference{}}
@@ -128,16 +137,12 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 		} else {
 			row.Outcome = "refused"
 			row.Reason = fmt.Sprintf("decision %s is already recorded here with different content. Compare both homes with dot ai eval decisions show %s", row.ID, row.ID)
-			if err == nil {
-				err = errors.New(row.Reason)
-			}
+			conflicts = append(conflicts, row.Reason)
 		}
 		result.Decisions = append(result.Decisions, row)
 	}
-	if err != nil {
-		return result, err
-	}
-	// Scopes in a fixed order, so the same refusal is always the one reported.
+	// A decision with an ID conflict is known on both sides, so it is not
+	// reported again as a conflict of its scope.
 	for _, r := range in.Records {
 		scope := r.Decision.Scope
 		here, there := local.current[scope], incoming.current[scope]
@@ -147,8 +152,11 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 		_, fileKnowsHere := incoming.byID[here]
 		_, hereKnowsFile := local.byID[there]
 		if !fileKnowsHere && !hereKnowsFile {
-			return result, fmt.Errorf("scope %s has two current decisions, %s here and %s in the file. Compare both homes with dot ai eval decisions list. To use the file's choice here, record it with dot ai eval select under a new ID that supersedes %s", scope, here, there, here)
+			conflicts = append(conflicts, fmt.Sprintf("scope %s has two current decisions, %s here and %s in the file. Compare both homes with dot ai eval decisions list. To use the file's choice here, record it with dot ai eval select under a new ID that supersedes %s", scope, here, there, here))
 		}
+	}
+	if len(conflicts) > 0 {
+		return result, errors.New(strings.Join(conflicts, ". "))
 	}
 	merged, err := doc.index()
 	if err != nil {

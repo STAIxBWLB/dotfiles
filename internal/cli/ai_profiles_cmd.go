@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,8 +19,9 @@ import (
 
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
-		Use:   "profiles",
-		Short: "Import, set, convert, list, show and export model profiles",
+		Use:               "profiles",
+		Short:             "Import, set, convert, list, show and export model profiles",
+		PersistentPreRunE: resolveAIStoreHome,
 		Long: `Model profiles record what was known about a model on a variant:
 routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
@@ -192,6 +196,25 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 	return nil
 }
 
+// resolveAIStoreHome runs before the commands that read or write the AI stores
+// under the home. The stores clean the path as text, which for a/link/.. names
+// another directory than the one the kernel opens.
+func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
+	if err := checkNoindexHomeFlag(cmd); err != nil {
+		return err
+	}
+	home := homeOverrideFrom(cmd)
+	// The stores refuse a relative home themselves.
+	if !filepath.IsAbs(home) || !slices.Contains(strings.Split(filepath.ToSlash(home), "/"), "..") {
+		return nil
+	}
+	resolved, err := noindexHome(cmd)
+	if err != nil {
+		return err
+	}
+	return cmd.Flags().Set("home", resolved)
+}
+
 func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
 	return aiprofiles.NewCatalog(homeFromCmd(cmd))
 }
@@ -331,6 +354,29 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 	return runExport(cmd, "model profile", func() ([]byte, error) { return aiModelProfileCatalog(cmd).Export(args) })
 }
 
+// isLiveAIStore reports whether path names a store file in the state directory
+// of the home. An export there would be read as the store from then on.
+func isLiveAIStore(cmd *cobra.Command, path string) bool {
+	parent, name := filepath.Split(path)
+	// EqualFold, because the macOS file system ignores case.
+	if !strings.EqualFold(name, "decisions.json") && !strings.EqualFold(name, "model-profiles.json") {
+		return false
+	}
+	dir, err := aiModelProfileCatalog(cmd).StateDir(false)
+	if err != nil {
+		return false // The export reads the same directory and reports this.
+	}
+	if parent == "" {
+		parent = "."
+	}
+	state, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	target, err := os.Stat(parent)
+	return err == nil && os.SameFile(state, target)
+}
+
 // runExport writes what export returns to stdout, or to the new file that
 // --output names.
 func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) error {
@@ -338,6 +384,9 @@ func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) e
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if cmd.Flags().Changed("output") && output == "" {
 		return errors.New(noun + " output path is empty. Name a new file with --output or omit the flag for stdout")
+	}
+	if output != "" && isLiveAIStore(cmd, output) {
+		return errors.New("the " + noun + " output path is a live store of this home. Choose an --output path outside the dotfiles state directory")
 	}
 	data, err := export()
 	if err != nil {

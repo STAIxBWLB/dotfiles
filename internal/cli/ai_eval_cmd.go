@@ -14,7 +14,7 @@ import (
 )
 
 func newAIEvalCmd() *cobra.Command {
-	group := &cobra.Command{Use: "eval", Short: "Manage local AI evaluation records"}
+	group := &cobra.Command{Use: "eval", Short: "Manage local AI evaluation records", PersistentPreRunE: resolveAIStoreHome}
 	importCmd := &cobra.Command{
 		Use: "import <file>...", Short: "Import dot.ai.eval/v1 JSON or CSV records",
 		Example: "dot ai eval import history.json --dry-run",
