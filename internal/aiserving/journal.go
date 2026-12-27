@@ -40,9 +40,10 @@ func (e journalError) Error() string        { return string(e) }
 func (e journalError) Is(target error) bool { return target == ErrJournal }
 
 const (
-	// Neither has the cause in it, which could name a path.
-	errUnfit journalError = "the serving journal entry does not fit the changes of the switch and was not written. The file still has the entry from before. If that one is not settled, inspect the host and recover it. Report this as a defect of dot"
-	errWrite journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
+	// None has the cause in it, which could name a path.
+	errUnfit   journalError = "the serving journal entry does not fit the changes of the switch and was not written. The file still has the entry from before. If that one is not settled, inspect the host and recover it. Report this as a defect of dot"
+	errRelease              = "the serving journal lock could not be removed. The returned state still holds. Check that the journal directory has mode 0700 and is writable, end the process that %s, then recover the host"
+	errWrite   journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
 )
 
 // errLock is about something under a name that the lock helper uses.
@@ -131,7 +132,7 @@ type journal struct {
 	document journalDocument
 	// file is what this run last read or wrote, or nil without a file.
 	file    []byte
-	release func()
+	release func() error
 }
 
 // openJournal takes the lock and reads the journal. The directory belongs to
@@ -152,19 +153,26 @@ func openJournal(dir string) (*journal, error) {
 			return nil, err
 		}
 	}
-	release, err := fileutil.AcquirePIDLock(filepath.Join(dir, lockDir), fileutil.LockOptions{Label: "another serving switch is running"})
+	release, err := fileutil.AcquirePIDLockChecked(filepath.Join(dir, lockDir), fileutil.LockOptions{Label: "another serving switch is running"})
 	if errors.Is(err, fileutil.ErrLockHeld) {
 		return nil, ErrLocked
 	}
 	if err != nil {
 		return nil, errWrite
 	}
-	document, file, err := readJournal(filepath.Join(dir, journalFile))
-	if err != nil {
-		release()
-		return nil, err
+	j := &journal{dir: dir, release: release}
+	if j.document, j.file, err = readJournal(filepath.Join(dir, journalFile)); err != nil {
+		return nil, j.close(err, "reported this error")
 	}
-	return &journal{dir: dir, document: document, file: file, release: release}, nil
+	return j, nil
+}
+
+// close releases the lock and adds to err when that fails.
+func (j *journal) close(err error, owner string) error {
+	if j.release() != nil {
+		return errors.Join(err, journalError(fmt.Sprintf(errRelease, owner))) // The cause has a path in it.
+	}
+	return err
 }
 
 // checkLockDir accepts a name that is free, or a directory with only the files

@@ -54,29 +54,34 @@ func (c *Clock) Limit(ctx context.Context, d time.Duration) (context.Context, co
 	}
 }
 
-// Wait moves the clock by d at once, limit by limit, and stops at the one that
-// ends ctx.
+// Wait moves the clock by d at once, limit by limit, and stops at the time of
+// the one that ends ctx. It ends every limit that is due by then.
 func (c *Clock) Wait(ctx context.Context, d time.Duration) error {
 	runtime.Gosched() // Let the function of a switch run.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	target := c.now.Add(d)
 	for ctx.Err() == nil {
-		next := -1
-		for i, l := range c.limits {
-			if !l.at.After(target) && (next < 0 || l.at.Before(c.limits[next].at)) {
-				next = i
+		var next *limit
+		for _, l := range c.limits {
+			if !l.at.After(target) && (next == nil || l.at.Before(next.at)) {
+				next = l
 			}
 		}
-		if next < 0 {
+		if next == nil {
 			c.now = target
 			return nil
 		}
-		if c.limits[next].at.After(c.now) {
-			c.now = c.limits[next].at
+		if next.at.After(c.now) {
+			c.now = next.at
 		}
-		c.limits[next].cancel()
-		c.limits = append(c.limits[:next], c.limits[next+1:]...)
+		c.limits = slices.DeleteFunc(c.limits, func(l *limit) bool {
+			due := !l.at.After(c.now)
+			if due {
+				l.cancel()
+			}
+			return due
+		})
 	}
 	return ctx.Err()
 }
@@ -197,11 +202,18 @@ func (r *Runtime) Received() []Received {
 	return append([]Received(nil), r.received...)
 }
 
-// Inspect implements aiserving.Adapter.
+// Inspect implements aiserving.Adapter. Without a generation left, no launch is
+// available.
 func (r *Runtime) Inspect(ctx context.Context, _ string) (aiserving.HostState, error) {
 	r.mu.Lock()
 	r.inspections++
 	n, h := r.inspections, clone(r.host)
+	if r.generations >= lastGeneration {
+		for name, l := range h.Launches {
+			l.Available = aiserving.Known(false)
+			h.Launches[name] = l
+		}
+	}
 	r.mu.Unlock()
 	if r.OnInspect != nil {
 		if err := r.OnInspect(n, &h); err != nil {

@@ -172,8 +172,9 @@ type session struct {
 // Switch replaces the instance of a service, or starts it, and runs a function
 // while the new instance is up. The error is nil when the function succeeded
 // and the host is as asked: the new instance kept, or the state from before
-// restored.
-func Switch(ctx context.Context, rt Runtime, c Change) (Result, error) {
+// restored. A lock that could not be removed is an error too, and the result
+// holds all the same.
+func Switch(ctx context.Context, rt Runtime, c Change) (result Result, err error) {
 	if err := c.validate(); err != nil {
 		return Result{}, err
 	}
@@ -182,7 +183,7 @@ func Switch(ctx context.Context, rt Runtime, c Change) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	defer j.release()
+	defer func() { err = j.close(err, "ran the switch") }()
 	if last, ok := j.find(c.Host); ok && !last.State.Settled() {
 		return Result{State: last.State}, ErrUnsettled
 	}
@@ -208,7 +209,6 @@ func Switch(ctx context.Context, rt Runtime, c Change) (Result, error) {
 	if err := s.save(); err != nil {
 		return Result{}, &StepError{StepJournal, err}
 	}
-	var result Result
 	failed := s.forward(ctx, c, &result)
 	if s.entry.State == StateKept {
 		result.State = StateKept
@@ -465,9 +465,18 @@ func callerEnded(ctx context.Context) error {
 	return nil
 }
 
+// over tells whether ctx ended. The context of a restore is its time limit, not
+// that of the caller.
+func (s *session) over(ctx context.Context) error {
+	if err := callerEnded(ctx); err == nil || !s.restoring {
+		return err
+	}
+	return ErrLimit
+}
+
 // ended tells how a context ended: the caller canceled, or a limit passed.
-func ended(ctx, limited context.Context) error {
-	if err := callerEnded(ctx); err != nil {
+func (s *session) ended(ctx, limited context.Context) error {
+	if err := s.over(ctx); err != nil {
 		return err
 	}
 	if limited.Err() != nil {
@@ -477,13 +486,13 @@ func ended(ctx, limited context.Context) error {
 }
 
 func (s *session) inspect(ctx context.Context) (HostState, error) {
-	if err := callerEnded(ctx); err != nil {
+	if err := s.over(ctx); err != nil {
 		return HostState{}, err
 	}
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
 	defer cancel()
 	h, err := s.Adapter.Inspect(limited, s.entry.Host)
-	if over := ended(ctx, limited); over != nil {
+	if over := s.ended(ctx, limited); over != nil {
 		return HostState{}, over
 	}
 	if err != nil || !h.wellFormed() {
@@ -536,7 +545,7 @@ func (s *session) change(ctx context.Context, b *budget, step Step, op Operation
 		limited, cancel = s.Clock.Limit(limited, s.timing.Probe)
 		defer cancel()
 	}
-	if err := ended(ctx, limited); err != nil {
+	if err := s.ended(ctx, limited); err != nil {
 		return op, &StepError{step, err}
 	}
 	id := make([]byte, 16)
@@ -548,7 +557,7 @@ func (s *session) change(ctx context.Context, b *budget, step Step, op Operation
 	if err := s.save(); err != nil {
 		return *sent, &StepError{StepJournal, err}
 	}
-	if err := ended(ctx, limited); err != nil {
+	if err := s.ended(ctx, limited); err != nil {
 		// Not sent. The next journal write says so.
 		sent.Seen = SeenBefore
 		return *sent, &StepError{step, err}
@@ -563,7 +572,7 @@ func (s *session) change(ctx context.Context, b *budget, step Step, op Operation
 	}
 	// A call that used up its limit ends the switch, also when it took effect.
 	// Only this moment counts: the reading after it has its own limit.
-	late, returned := ended(ctx, limited), s.Clock.Now()
+	late, returned := s.ended(ctx, limited), s.Clock.Now()
 	h, failed := s.inspect(ctx)
 	if late == nil {
 		b.resume(returned)
@@ -580,9 +589,7 @@ func (s *session) change(ctx context.Context, b *budget, step Step, op Operation
 				failed = late
 			}
 		case SeenBefore:
-			if failed = late; failed == nil {
-				failed = errNotDone
-			}
+			failed = errNotDone
 		case SeenForeign:
 			failed = errForeign
 		default:
@@ -593,6 +600,9 @@ func (s *session) change(ctx context.Context, b *budget, step Step, op Operation
 		failed = errors.Join(failed, late) // The cause first.
 	}
 	if err := s.save(); err != nil {
+		if failed != nil {
+			return *sent, &StepError{step, errors.Join(failed, err)}
+		}
 		return *sent, &StepError{StepJournal, err}
 	}
 	if failed != nil {
@@ -627,7 +637,7 @@ func (s *session) restartWithin(ctx context.Context, b *budget, step Step, servi
 	if err == nil {
 		err = check(h)
 	}
-	if over := ended(ctx, b.ctx); over != nil {
+	if over := s.ended(ctx, b.ctx); over != nil {
 		err = over
 	}
 	if err != nil {
@@ -650,7 +660,7 @@ func (s *session) poll(ctx, limited context.Context, step Step, done func(HostSt
 		if err == nil {
 			err = s.Clock.Wait(limited, s.timing.Interval)
 		}
-		if over := ended(ctx, limited); over != nil {
+		if over := s.ended(ctx, limited); over != nil {
 			err = over
 		}
 		if err != nil {
@@ -673,7 +683,7 @@ func (s *session) verify(ctx context.Context, step Step, service, generation str
 	limited, cancel := s.Clock.Limit(ctx, s.timing.Probe)
 	defer cancel()
 	answer, err := s.Adapter.Probe(limited, service, generation)
-	if over := ended(ctx, limited); over != nil {
+	if over := s.ended(ctx, limited); over != nil {
 		return &StepError{step, over}
 	}
 	if err != nil {
