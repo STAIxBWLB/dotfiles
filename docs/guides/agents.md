@@ -1410,7 +1410,7 @@ This is the normal path for replacing a served model, with the candidate running
 
 7. [Preview the promotion](#preview-a-promotion-from-a-decision) before you move any service, and clear every blocker. If the deployment file declares `serving`, give `before` as the service is now and `after` as you want it. Only then can the check for an interruption warn you in time.
 
-   Every client must already use the gateway that the deployment file names. An `other-gateway` blocker means one does not. Moving clients to another gateway is a separate change that this page does not cover, and a promotion rollback does not undo it.
+   Each client that a binding in the deployment file lists must already use the gateway of that binding. An `other-gateway` blocker names one that does not. Clients in no binding can stay on the gateway they use. Moving clients to another gateway is a separate change that this page does not cover, and a promotion rollback does not undo it.
 
    ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
