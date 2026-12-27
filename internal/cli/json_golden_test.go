@@ -122,6 +122,7 @@ func goldenCases() []goldenCase {
 		{surface: "ai eval select", args: []string{"ai", "eval", "select", "@ROOT@", "--dry-run", "--json"}, fixture: decisionFixture},
 		{surface: "ai eval decisions list", args: []string{"ai", "eval", "decisions", "list", "--json"}, fixture: storedDecisionFixture},
 		{surface: "ai eval decisions show", args: []string{"ai", "eval", "decisions", "show", "coding-v1", "--json"}, fixture: storedDecisionFixture},
+		{surface: "ai eval decisions import", args: []string{"ai", "eval", "decisions", "import", "@ROOT@", "--dry-run", "--json"}, fixture: goldenDecisionExportFixture},
 		{surface: "ai eval compare", args: []string{"ai", "eval", "compare", "lab-cold", "lab-warm", "--json"}, fixture: goldenEvalCompareFixture},
 		{surface: "ai eval plan", args: []string{"ai", "eval", "plan", "@ROOT@", "--output", "@ROOT@-plan.json", "--json"}, fixture: goldenEvalTrialFixture},
 		{surface: "ai eval plan", variant: "load-warm", args: []string{"ai", "eval", "plan", "@ROOT@", "--output", "@ROOT@-plan.json", "--json"}, fixture: func(t *testing.T) (string, string) {

@@ -63,11 +63,13 @@ type Exception struct {
 	Reason  string `json:"reason"`
 }
 
-func decode[T any](data []byte, dst *T) error {
+func decode[T any](data []byte, dst *T) error { return decodeAs(data, dst, schema) }
+
+func decodeAs[T any](data []byte, dst *T, schemaName string) error {
 	if !utf8.Valid(data) || !json.Valid(data) || !aieval.ValidJSONSurrogates(data) {
 		return errors.New("invalid decision JSON. Use UTF-8 and check the file syntax")
 	}
-	if err := aieval.CheckJSON(data, reflect.TypeFor[T](), "decision", schema); err != nil {
+	if err := aieval.CheckJSON(data, reflect.TypeFor[T](), "decision", schemaName); err != nil {
 		return err
 	}
 	if json.Unmarshal(data, dst) != nil {
