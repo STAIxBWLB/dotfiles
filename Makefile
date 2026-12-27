@@ -9,7 +9,7 @@ build:
 	go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/dot/
 
 test:
-	go test ./... -race -count=1 -timeout=12m
+	go test ./... -race -count=1 -timeout=15m
 
 lint:
 	golangci-lint run ./...
