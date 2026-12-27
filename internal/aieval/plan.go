@@ -389,7 +389,7 @@ func holdsFile(target, path string) bool {
 		target = real
 	}
 	held := false
-	_ = filepath.WalkDir(target, func(dir string, entry os.DirEntry, err error) error {
+	_ = filepath.WalkDir(target, func(dir string, entry os.DirEntry, _ error) error {
 		if entry == nil || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 			return nil
 		}
