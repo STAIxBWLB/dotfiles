@@ -120,17 +120,25 @@ func (doc document) check() (chain, error) {
 		return chain{}, errors.New("no records array")
 	}
 	for i, r := range doc.Records {
-		if err := r.Decision.validate(); err != nil {
-			return chain{}, fmt.Errorf("record %d: %w", i+1, err)
-		}
-		if err := r.check(); err != nil {
-			return chain{}, fmt.Errorf("decision %s: %w", r.Decision.ID, err)
+		if err := r.check(i + 1); err != nil {
+			return chain{}, err
 		}
 	}
 	return doc.index()
 }
 
-func (r record) check() error {
+// check names the record by its number until its ID is known to be valid.
+func (r record) check(number int) error {
+	if err := r.Decision.validate(); err != nil {
+		return fmt.Errorf("record %d: %w", number, err)
+	}
+	if err := r.checkFields(); err != nil {
+		return fmt.Errorf("decision %s: %w", r.Decision.ID, err)
+	}
+	return nil
+}
+
+func (r record) checkFields() error {
 	if r.Historical == nil {
 		return errors.New("the historical flag is missing")
 	}
@@ -262,6 +270,9 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 		}
 	}
 	r := record{d, &historical, time.Now().UTC().Format(time.RFC3339Nano), d.digest()}
+	if limit := r.overLimit(); limit != "" {
+		return result, fmt.Errorf("with its catalog values the decision is %s, so its export could not be imported. Select fewer profiles or shorten their variants in the catalog", limit)
+	}
 	doc.Records = append(doc.Records, r)
 	if _, err := doc.index(); err != nil {
 		return result, fmt.Errorf("%w. Correct supersedes using dot ai eval decisions list and retry", err)

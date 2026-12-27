@@ -158,15 +158,16 @@ func (p *PeerRunPlan) addPlan(plan *PeerPlan, scope string, run planRun) {
 
 // noteLostGitignore qualifies a planned deletion of the workspace .gitignore.
 // EnsureLocalLayout writes the file before the inventory of a real run, but
-// only on the Mac that runs it, and a diff runs on either Mac. The text holds
-// for both directions and for both Macs.
+// only on the Mac that runs it, and a diff runs on either Mac. The filters of
+// that Mac can keep the new file from going out. The text holds for both
+// directions and for both Macs.
 func noteLostGitignore(it *PeerPlanItem) {
 	if it.Scope != PlanScopeWorkspace || it.Path != ".gitignore" {
 		return
 	}
-	it.Warning = "a Mac that runs `dot peer sync` first writes its own workspace .gitignore again if the file is missing. If the Mac that lost the file runs the sync, it sends that new file, which can replace the other copy. If the other Mac runs the sync, this deletion can happen. Restore .gitignore on the Mac that lost it to keep its content on both"
+	it.Warning = "a Mac that runs `dot peer sync` first writes its own workspace .gitignore again if the file is missing. If the Mac that lost the file runs the sync, it can send that new file, which can replace the other copy. If the other Mac runs the sync, this deletion can happen. Restore .gitignore on the Mac that lost it to keep its content on both"
 	// The list prints the reason on the line of the deletion.
-	it.Reason = strings.TrimPrefix(it.Reason+"; if the Mac that lost the file runs the sync, it sends a new file instead", "; ")
+	it.Reason = strings.TrimPrefix(it.Reason+"; if the Mac that lost the file runs the sync, it can send a new file instead", "; ")
 }
 
 // sortItems orders the plan by scope (workspace, tracked, host) then path.

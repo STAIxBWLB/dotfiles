@@ -26,15 +26,24 @@ the run refuses again with the new digest. The config is never edited.
 Exits 0 when the peer is unreachable. That is what makes this safe to schedule
 on a laptop.
 
+With a path, copies only that file or folder, now. It is for work the regular
+sync leaves out: a folder in ignore.txt or exclude.txt, a worktree, a build
+folder. A path starts at the workspace root, or is absolute. The newer file wins
+on each side, nothing is deleted, and a replaced copy is kept under
+.sync-conflicts. node_modules, build output, caches, nested worktrees, .git,
+symlinks and secrets inside a named folder stay out. A path the regular sync
+carries is refused, and an unreachable peer is an error.
+
 ```
-dot peer sync [flags]
+dot peer sync [path...] [flags]
 ```
 
 ### Examples
 
 ```
-  dot peer sync
-  dot peer sync --pull-only
+  dot peer sync                                 # the regular sync
+  dot peer sync research/trial-3 --dry-run --list
+  dot peer sync research/trial-3 --push-only
 ```
 
 ### Options

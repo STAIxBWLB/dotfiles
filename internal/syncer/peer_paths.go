@@ -1,0 +1,543 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/STAIxBWLB/dotfiles/internal/exec"
+)
+
+// PeerPathsResult reports one run of PeerSyncPaths. Under a dry run the lists
+// name what a run would write.
+type PeerPathsResult struct {
+	// Pulled and Pushed are the files written here and on the peer. After an
+	// error they are the files that the run got to, written or not.
+	Pulled []string
+	Pushed []string
+	// ConflictStamp names the .sync-conflicts directory that holds the copies
+	// this run replaced.
+	ConflictStamp string
+}
+
+// The states of a named path on one Mac. peerPathProbeScript prints the same
+// words.
+const (
+	peerPathDir        = "dir"
+	peerPathFile       = "file"
+	peerPathMissing    = "missing"
+	peerPathLink       = "link"       // it, or a folder above it, is a symlink
+	peerPathBlocked    = "blocked"    // a file stands where a folder is needed
+	peerPathUnreadable = "unreadable" // a folder above it cannot be listed
+	peerPathSpelling   = "spelling"   // the disk spells the name another way
+	peerPathOther      = "other"      // a device, socket or pipe
+	peerPathNoRoot     = "noroot"
+)
+
+type peerPath struct {
+	rel         string
+	here, there string
+}
+
+func (p peerPath) isDir() bool { return p.here == peerPathDir || p.there == peerPathDir }
+
+// PeerSyncPaths copies the named paths, which the regular sync leaves out, to
+// and from the peer. The newer file wins, nothing is deleted, and a replaced
+// copy is kept under .sync-conflicts. It writes no sync state: a path the
+// regular sync carries is refused, so no file changes behind its baseline.
+func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*PeerPathsResult, error) {
+	// The run changes its filter layers, so it works on a copy. It never filters
+	// by include.txt: a named folder is wanted whole.
+	scoped := *opts.Config
+	scoped.FilterMode = FilterModeExclude
+	scoped.Tombstones = nil
+	opts.Config = &scoped
+	cfg, probe := opts.Config, opts.Probe
+	defer cfg.forgetExcludeRules()
+	if !cfg.Target.IsSSH() {
+		return nil, fmt.Errorf("peer target is not an ssh target; run: dot peer init --host <user@host>")
+	}
+	if err := CheckOwner(cfg); err != nil {
+		return nil, err
+	}
+	release, err := AcquireLockForRun(cfg.LockDir, opts.DryRun)
+	if err != nil {
+		return nil, fmt.Errorf("another peer sync is already running: %w", err)
+	}
+	defer release()
+	if opts.WhileLocked != nil {
+		defer opts.WhileLocked()()
+	}
+
+	if err := requireFilterFiles(cfg); err != nil {
+		return nil, fmt.Errorf("peer sync paths: %w", err)
+	}
+	filter, err := newSyncFilter(cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	paths, err := localPeerPaths(cfg, filter, names)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := CheckSSH(ctx, probe, cfg.Target.Host); err != nil {
+		return nil, fmt.Errorf("the other Mac cannot be reached, so nothing was copied: %w; run dot peer doctor, then retry", err)
+	}
+	if err := resolvePeerRsync(ctx, probe, cfg); err != nil {
+		return nil, err
+	}
+	remote, err := fetchRemotePeerStatus(ctx, probe, cfg)
+	if err != nil {
+		return nil, err
+	}
+	demote, err := peerFence(cfg, remote)
+	if err != nil {
+		return nil, err
+	}
+	if demote {
+		return nil, fmt.Errorf("the other Mac holds the higher owner epoch (%d > %d), so it coordinates now and nothing was copied; run dot peer sync without a path so that this Mac steps down, then copy the path from the other Mac", remote.OwnerEpoch, cfg.OwnerEpoch)
+	}
+	reportPeerDotVersion(opts)
+	cfg.WorktreeExcludes, err = MergePeerWorktreesChecked(cfg, remote.Worktrees, remote.UnscannedWorktreeDirs, false)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := probePeerPaths(ctx, probe, cfg, paths); err != nil {
+		return nil, err
+	}
+	filter.worktrees = cfg.WorktreeExcludes
+	for _, p := range paths {
+		if err := checkPeerPath(p, opts); err != nil {
+			return nil, err
+		}
+		if !peerPathHeldBack(cfg, filter, p) {
+			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it. A rule for the contents only (/folder/*) does not exclude the folder: write it as /folder/ in ignore.txt", p.rel)
+		}
+	}
+	liftPeerPathRules(cfg, paths)
+	return copyPeerPaths(ctx, opts, paths)
+}
+
+// localPeerPaths reads the names against the disk and refuses what no run may
+// copy. Every returned path has the spelling of the disk, so a rule for .git
+// also holds for .GIT.
+func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPath, error) {
+	root := strings.TrimRight(cfg.LocalPath, "/")
+	var paths []*peerPath
+	for _, name := range names {
+		rel := name
+		if filepath.IsAbs(name) {
+			var err error
+			if rel, err = filepath.Rel(root, name); err != nil {
+				return nil, fmt.Errorf("%q: %w; name a path below %s", name, err, root)
+			}
+		}
+		if rel = treeRel(filepath.ToSlash(rel)); rel == "" {
+			return nil, fmt.Errorf("%q is not a path below the workspace root; name a file or folder inside %s", name, root)
+		}
+		rel, state, err := localPeerPathState(root, rel)
+		if err != nil {
+			return nil, err
+		}
+		if err := refusePeerPath(filter, rel, state); err != nil {
+			return nil, err
+		}
+		if _, err := literalRsyncPattern(rel); err != nil {
+			return nil, fmt.Errorf("%w; rename it, or name the folder above it", err)
+		}
+		for _, p := range paths {
+			if p.rel == rel || strings.HasPrefix(p.rel, rel+"/") || strings.HasPrefix(rel, p.rel+"/") {
+				return nil, fmt.Errorf("%q and %q overlap; name them in separate runs", p.rel, rel)
+			}
+		}
+		paths = append(paths, &peerPath{rel: rel, here: state})
+	}
+	return paths, nil
+}
+
+// localPeerPathState walks rel component by component. It returns rel as the
+// disk spells it: a volume that ignores case or Unicode form finds the file
+// under another spelling, and the filter rules compare bytes.
+func localPeerPathState(root, rel string) (string, string, error) {
+	parts := strings.Split(rel, "/")
+	dir := root
+	for i, name := range parts {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return strings.Join(parts, "/"), peerPathMissing, nil
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", rel, err)
+		}
+		if parts[i], err = diskSpelling(dir, name, info); err != nil {
+			return "", "", fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", rel, err)
+		}
+		last := i == len(parts)-1
+		state := ""
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			state = peerPathLink
+		case info.IsDir() && last:
+			state = peerPathDir
+		case info.IsDir():
+			dir = filepath.Join(dir, parts[i])
+			continue
+		case !last:
+			state = peerPathBlocked
+		case info.Mode().IsRegular():
+			state = peerPathFile
+		default:
+			state = peerPathOther
+		}
+		return strings.Join(parts, "/"), state, nil
+	}
+	return rel, peerPathMissing, nil // unreachable: the last component returns
+}
+
+// diskSpelling returns the entry of dir that name opened.
+func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
+		return name, nil
+	}
+	for _, e := range entries {
+		if !strings.EqualFold(norm.NFC.String(e.Name()), norm.NFC.String(name)) {
+			continue
+		}
+		if other, err := e.Info(); err == nil && os.SameFile(info, other) {
+			return e.Name(), nil
+		}
+	}
+	return "", fmt.Errorf("%s does not list %q", dir, name)
+}
+
+// refusePeerPath refuses the paths that no operator rule can open. The fixed
+// names ignore letter case: a path that only the peer has keeps the spelling
+// the user typed, and .GIT is the Git folder on a volume that ignores case.
+func refusePeerPath(f *syncFilter, rel, state string) error {
+	parts := strings.Split(rel, "/")
+	fold := strings.ToLower(rel)
+	switch {
+	case slices.Contains(strings.Split(fold, "/"), ".git"):
+		return fmt.Errorf("%q is Git data, which peer sync never copies; use git push and git pull", rel)
+	case strings.EqualFold(parts[0], ".dotfiles"), strings.EqualFold(parts[0], conflictsDirName):
+		return fmt.Errorf("%q belongs to dot on this Mac and is never copied; name a folder outside %s", rel, parts[0])
+	case fold == "inbox/gdrive" || strings.HasPrefix(fold, "inbox/gdrive/"):
+		return fmt.Errorf("%q is the Drive intake folder of each Mac and is never copied; name a folder outside inbox/gdrive", rel)
+	case isDriveMetadataPath(rel):
+		return fmt.Errorf("%q is a Drive placeholder, which only opens on Drive; open it there, or export it to a file", rel)
+	}
+	for _, s := range f.shared {
+		if rel == s || strings.HasPrefix(rel, s+"/") {
+			return fmt.Errorf("%q is in the shared folder %q, which its own service copies; name a folder outside it", rel, s)
+		}
+	}
+	// The run's own rules open the named path ahead of the secret layer, so
+	// this check is what keeps a named secret here.
+	for i := range parts {
+		prefix, isDir := strings.Join(parts[:i+1], "/"), i < len(parts)-1
+		for _, asDir := range []bool{true, false} {
+			if (isDir || state == peerPathDir) && !asDir || state == peerPathFile && !isDir && asDir {
+				continue
+			}
+			if slices.ContainsFunc(secretExcludePatterns, func(p string) bool {
+				return excludePattern{raw: rsyncCaseFoldPattern(p)}.matches(prefix, asDir)
+			}) && !matchesAny(f.allowPatterns, prefix, asDir) && !matchesAny(f.allowParents, prefix, asDir) {
+				return fmt.Errorf("%q is held back as a secret (%q); to sync it, add it to the peer profile's allow.txt, then run dot peer sync without a path", rel, prefix)
+			}
+		}
+	}
+	return nil
+}
+
+// peerPathProbeScript prints the state of each path on the peer and writes
+// nothing. It compares each name with the listing of its folder, because a
+// volume that ignores case also finds a name that is spelled another way.
+const peerPathProbeScript = `root=$1; shift
+case "$root" in
+  "~/"*) root=$HOME/${root#\~/} ;;
+esac
+for rel do
+  dir=$root rest=$rel
+  if [ ! -d "$root" ]; then echo "@@peer noroot"; continue; fi
+  while :; do
+    name=${rest%%/*}
+    if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then state=unreadable; break; fi
+    if [ -L "$dir/$name" ]; then state=link; break; fi
+    if [ ! -e "$dir/$name" ]; then state=missing; break; fi
+    if ! LC_ALL=C ls -a "$dir/" | LC_ALL=C grep -Fxq -e "$name"; then state=spelling; break; fi
+    if [ "$rest" = "$name" ]; then
+      if [ -d "$dir/$name" ]; then state=dir
+      elif [ -f "$dir/$name" ]; then state=file
+      else state=other; fi
+      break
+    fi
+    if [ ! -d "$dir/$name" ]; then state=blocked; break; fi
+    dir=$dir/$name rest=${rest#*/}
+  done
+  echo "@@peer $state"
+done`
+
+// probePeerPaths fills in the state of each path on the peer.
+func probePeerPaths(ctx context.Context, probe *exec.Runner, cfg *Config, paths []*peerPath) error {
+	if err := validateRemoteWorkspaceRoot(cfg.Target.Path); err != nil {
+		return err
+	}
+	command := "sh -c " + shellQuote(peerPathProbeScript) + " sh " + shellQuote(strings.TrimRight(cfg.Target.Path, "/"))
+	for _, p := range paths {
+		command += " " + shellQuote(p.rel)
+	}
+	res, err := probe.Run(ctx, "ssh", "-o", "BatchMode=yes", cfg.Target.Host, command)
+	if err != nil {
+		return fmt.Errorf("reading the named paths on the other Mac: %w; run dot peer doctor, then retry", err)
+	}
+	var states []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if state, ok := strings.CutPrefix(line, "@@peer "); ok {
+			states = append(states, state)
+		}
+	}
+	if len(states) != len(paths) {
+		return fmt.Errorf("the other Mac answered for %d of %d named paths; run dot peer doctor, then retry", len(states), len(paths))
+	}
+	for i, p := range paths {
+		p.there = states[i]
+	}
+	return nil
+}
+
+// checkPeerPath refuses a pair of states that no copy can bring together.
+func checkPeerPath(p *peerPath, opts PeerSyncOptions) error {
+	for _, side := range []struct{ where, state string }{{"on this Mac", p.here}, {"on the other Mac", p.there}} {
+		switch side.state {
+		case peerPathDir, peerPathFile, peerPathMissing:
+		case peerPathLink:
+			return fmt.Errorf("%q is a symlink, or lies behind one, %s; name the real path", p.rel, side.where)
+		case peerPathBlocked:
+			return fmt.Errorf("a folder above %q is a file %s; rename one of the two, then retry", p.rel, side.where)
+		case peerPathUnreadable:
+			return fmt.Errorf("a folder above %q cannot be read %s; make it readable there, then retry", p.rel, side.where)
+		case peerPathSpelling:
+			return fmt.Errorf("%q is spelled another way (letter case or Unicode form) %s; rename one of the two, then retry", p.rel, side.where)
+		case peerPathNoRoot:
+			return fmt.Errorf("the workspace folder is missing %s; run dot peer doctor", side.where)
+		default:
+			return fmt.Errorf("%q is not a file or a folder %s; name one", p.rel, side.where)
+		}
+	}
+	switch {
+	case p.here == peerPathMissing && p.there == peerPathMissing:
+		return fmt.Errorf("%q exists on neither Mac; check the path, which starts at the workspace root", p.rel)
+	case p.here == peerPathMissing && opts.PushOnly:
+		return fmt.Errorf("%q does not exist on this Mac, so there is nothing to push; run without --push-only to copy it from the other Mac", p.rel)
+	case p.there == peerPathMissing && opts.PullOnly:
+		return fmt.Errorf("%q does not exist on the other Mac, so there is nothing to pull; run without --pull-only to copy it there", p.rel)
+	case p.here != p.there && p.here != peerPathMissing && p.there != peerPathMissing:
+		return fmt.Errorf("%q is a %s on this Mac and a %s on the other Mac; rename one of the two, then retry", p.rel, peerPathNoun(p.here), peerPathNoun(p.there))
+	}
+	return nil
+}
+
+func peerPathNoun(state string) string {
+	if state == peerPathDir {
+		return "folder"
+	}
+	return "file"
+}
+
+// coversPeerFolder reports whether rule matches every name in the folder rel,
+// as /folder/** and /folder/* do. It reads this from the form of the rule: no
+// set of sample names can tell /folder/* from a rule such as [ -~]*.
+func coversPeerFolder(rule excludePattern, rel string) bool {
+	raw := filepath.ToSlash(rule.raw)
+	head := strings.TrimRight(raw, "*?")
+	tail := raw[len(head):]
+	if !strings.Contains(tail, "*") || strings.HasSuffix(head, "\\") {
+		return false // also an escaped star, which is a plain character
+	}
+	if (head == "" || strings.HasSuffix(head, "/")) && strings.Count(tail, "?") < 2 {
+		// The stars take the whole name, so one name stands for all.
+		return rule.matches(rel+"/x", false)
+	}
+	// A rule that ends in ** and matches the folder matches all that is below.
+	// One ? after the ** takes the last character of the name.
+	for _, form := range []string{raw, strings.TrimSuffix(strings.TrimRight(raw, "*"), "?")} {
+		if strings.HasSuffix(form, "**") && (excludePattern{raw: form, base: rule.base}).matches(rel, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// peerPathHeldBack reports whether the regular sync leaves the whole path out:
+// a rule excludes the path itself or a folder above it, so rsync never enters
+// it. A rule for the contents only (/run/*) is not enough, because rsync enters
+// the folder and an allow rule can carry a file in it.
+func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
+	volatile := peerVolatilePatterns(cfg)
+	skipped := func(rel string, isDir bool) bool {
+		return matchesAny(volatile, rel, isDir) || f.shouldSkip("", rel, isDir)
+	}
+	parts := strings.Split(p.rel, "/")
+	for i := 1; i < len(parts); i++ {
+		if skipped(strings.Join(parts[:i], "/"), true) {
+			return true
+		}
+	}
+	return skipped(p.rel, p.isDir())
+}
+
+// peerPathFixedExcludes drops the names that no named copy may carry, in any
+// letter case: on a volume that ignores case, .GIT in a named folder is the Git
+// folder. The rules of the regular sync name them in lower case only.
+func peerPathFixedExcludes() []string {
+	var args []string
+	for _, name := range append([]string{".git", "/.dotfiles/", "/" + conflictsDirName + "/", "/inbox/gdrive/"}, worktreeRoots...) {
+		for _, spelling := range foldedSpellings(name) {
+			args = append(args, "--exclude="+rsyncCaseFoldPattern(spelling))
+		}
+	}
+	return args
+}
+
+// liftPeerPathRules leaves out, for this run, a list rule that holds back
+// everything in a named folder. The scope rules open the folder itself, and
+// every other rule still applies inside it.
+func liftPeerPathRules(cfg *Config, paths []*peerPath) {
+	lifted := maps.Clone(cfg.excludeRead)
+	for file, rules := range lifted {
+		if rules == nil {
+			continue // nil means that the file is missing
+		}
+		kept := make([]excludePattern, 0, len(rules))
+		for _, rule := range rules {
+			if !slices.ContainsFunc(paths, func(p *peerPath) bool {
+				return p.isDir() && coversPeerFolder(rule, p.rel)
+			}) {
+				kept = append(kept, rule)
+			}
+		}
+		lifted[file] = kept
+	}
+	cfg.excludeRead = lifted
+}
+
+// writePeerPathScope writes the rules that open the named paths and the
+// folders above them, and drop everything beside them. They go ahead of every
+// other layer. What is below a named folder is left to the later layers.
+func writePeerPathScope(dir string, paths []*peerPath) (string, error) {
+	var includes, excludes strings.Builder
+	excludes.WriteString("- /*\n")
+	seen := map[string]bool{}
+	for _, p := range paths {
+		pattern, err := literalRsyncPattern(p.rel)
+		if err != nil {
+			return "", err
+		}
+		longest := len("/" + pattern + "/")
+		for above := path.Dir(p.rel); above != "."; above = path.Dir(above) {
+			if seen[above] {
+				continue
+			}
+			seen[above] = true
+			name, err := literalRsyncPattern(above)
+			if err != nil {
+				return "", err
+			}
+			prefix, err := literalRsyncPrefix(above)
+			if err != nil {
+				return "", err
+			}
+			longest = max(longest, len("/"+prefix+"/*"))
+			includes.WriteString("+ /" + name + "/\n")
+			excludes.WriteString("- /" + prefix + "/*\n")
+		}
+		if longest >= rsyncRuleLimit {
+			return "", fmt.Errorf("%.60q... cannot be copied: its filter rule is %d bytes and rsync ignores a rule of %d or more; name a folder above it", p.rel, longest, rsyncRuleLimit)
+		}
+		if p.isDir() {
+			pattern += "/"
+		}
+		includes.WriteString("+ /" + pattern + "\n")
+	}
+	out := filepath.Join(dir, "named-paths.dyn.conf")
+	if err := os.WriteFile(out, []byte(includes.String()+excludes.String()), 0o644); err != nil {
+		return "", fmt.Errorf("writing %s: %w; check that its folder is writable and has free space, then retry", out, err)
+	}
+	return out, nil
+}
+
+// copyPeerPaths pulls, then pushes.
+func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) (*PeerPathsResult, error) {
+	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
+	// true keeps the filter files in a temporary folder: the store stays as is.
+	rf, err := prepareRuntimeFilters(cfg, true)
+	defer rf.Cleanup()
+	if err != nil {
+		return nil, err
+	}
+	scope, err := writePeerPathScope(filepath.Dir(rf.OperatorDyn), paths)
+	if err != nil {
+		return nil, err
+	}
+	conflict := NewConflictDir()
+	base := append([]string{"--exclude-from=" + scope}, peerPathFixedExcludes()...)
+	base = append(base, peerVolatileExcludeArgs(cfg)...)
+	base = append(base, commonArgs(cfg, rf)...)
+	// The secret names in the other letter cases. They come last, so an allow
+	// rule still opens the name it spells.
+	for _, p := range secretExcludePatterns {
+		base = append(base, "--exclude="+rsyncCaseFoldPattern(p))
+	}
+	base = append(base, rsyncTransportArgs(cfg)...)
+	base = append(base, "--update", "--backup", "--out-format="+writtenOutFormat)
+	if opts.DryRun {
+		// The dry-run runner skips the command; rsync itself makes the preview.
+		base, runner = append(base, "--dry-run"), probe
+	}
+	transfer := func(backupRel, from, to string) ([]string, error) {
+		out, err := runRsyncOutput(ctx, runner, cfg, append(slices.Clone(base), "--backup-dir="+backupRel, from, to))
+		// A failed transfer keeps the files it got to, so its list is returned too.
+		return slices.Sorted(maps.Keys(writtenFiles(out))), failOnPartial(opts.Progress, err)
+	}
+
+	res := &PeerPathsResult{ConflictStamp: conflict.Timestamp}
+	if !opts.PushOnly && slices.ContainsFunc(paths, func(p *peerPath) bool { return p.there != peerPathMissing }) {
+		if err := refuseUnsafeBackupDir(strings.TrimRight(cfg.LocalPath, "/"), conflict.PullBackupRel()); err != nil {
+			return nil, fmt.Errorf("%w; replace it with a folder, then retry", err)
+		}
+		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventPullStart})
+		if res.Pulled, err = transfer(conflict.PullBackupRel(), cfg.Target.RsyncDest(), cfg.LocalPath); err != nil {
+			return res, err
+		}
+	}
+	if !opts.PullOnly && slices.ContainsFunc(paths, func(p *peerPath) bool { return p.here != peerPathMissing }) {
+		if err := preflightPeerQuarantine(ctx, probe, cfg, conflict, false); err != nil {
+			return res, fmt.Errorf("%w; if it names a path on the other Mac, replace that path with a folder there, otherwise run dot peer doctor, then retry", err)
+		}
+		if !opts.DryRun {
+			if err := recheckPeerOwnerBeforeMutation(ctx, probe, cfg); err != nil {
+				return res, err
+			}
+		}
+		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventPushStart})
+		if res.Pushed, err = transfer(conflict.PushBackupRel(), cfg.LocalPath, cfg.Target.RsyncDest()); err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}

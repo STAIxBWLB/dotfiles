@@ -1215,7 +1215,7 @@ func runRsyncOutput(ctx context.Context, runner *exec.Runner, cfg *Config, args 
 const writtenOutFormat = "@@written %i %n"
 
 // writtenFiles returns the relative paths of the regular files a push with
-// writtenOutFormat sent (itemized ">f"). rsync lists a file as it starts to
+// writtenOutFormat sent (itemized ">f", or "<f" to an ssh target). rsync lists a file as it starts to
 // send it, so a file whose receive then failed is listed too: an accepted
 // limit, since it also needs that file's local twin to vanish in the same run
 // (PR #226 review record). rsync may print a name through
@@ -1230,7 +1230,7 @@ func writtenFiles(stdout string) map[string]bool {
 			continue
 		}
 		item, name, ok := strings.Cut(rest, " ")
-		if !ok || !strings.HasPrefix(item, ">f") {
+		if !ok || !strings.HasPrefix(item, ">f") && !strings.HasPrefix(item, "<f") {
 			continue
 		}
 		if rel := normalizeRel(unescapeRsyncName(name)); rel != "" {

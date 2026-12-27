@@ -1,0 +1,564 @@
+package syncer
+
+import (
+	"context"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// peerPathsSandbox is peerDryRunSandbox with operator lists in its store.
+func peerPathsSandbox(t *testing.T, ignore string, allow ...string) (cfg *Config, here, there string) {
+	t.Helper()
+	cfg, paths := peerDryRunSandbox(t)
+	cfg.ExcludesFile = filepath.Join(paths.StoreDir, "exclude.txt")
+	cfg.IgnoreFile = filepath.Join(paths.StoreDir, "ignore.txt")
+	cfg.AllowPatterns = allow
+	writeTree(t, paths.StoreDir, map[string]string{"exclude.txt": "node_modules/\n.venv/\n", "ignore.txt": ignore})
+	return cfg, strings.TrimRight(cfg.LocalPath, "/"), cfg.Target.Path
+}
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for rel, body := range files {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// readTree maps every file and symlink below root to its content.
+func readTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			got[rel] = "symlink"
+		case d.IsDir():
+			if entries, err := os.ReadDir(p); err == nil && len(entries) == 0 {
+				got[rel+"/"] = "empty"
+			}
+		default:
+			body, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			got[rel] = string(body)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func syncPaths(t *testing.T, cfg *Config, edit func(*PeerSyncOptions), names ...string) (*PeerPathsResult, error) {
+	t.Helper()
+	opts := PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false)}
+	if edit != nil {
+		edit(&opts)
+	}
+	if opts.DryRun {
+		opts.Runner = peerScheduleRunner(true)
+	}
+	return PeerSyncPaths(context.Background(), opts, names)
+}
+
+func wantTree(t *testing.T, where string, got, want map[string]string) {
+	t.Helper()
+	if maps.Equal(got, want) {
+		return
+	}
+	for _, rel := range slices.Sorted(maps.Keys(got)) {
+		if want[rel] != got[rel] {
+			t.Errorf("%s: %s = %q, want %q", where, rel, got[rel], want[rel])
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(want)) {
+		if _, ok := got[rel]; !ok {
+			t.Errorf("%s: %s is missing", where, rel)
+		}
+	}
+}
+
+// The named folder travels, and only what the inner layers let through. The
+// rule may also name the contents, or a folder above the named one.
+func TestPeerSyncPathsCopiesOnlyTheNamedFolder(t *testing.T) {
+	for _, rule := range []string{"/lab/run/", "/lab/run/\n/lab/run/**", "/lab/run", "/lab/", "/lab/**", "run/"} {
+		t.Run(rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, rule+"\n/other/\n*.tmp\n", ".env.shared")
+			writeTree(t, here, map[string]string{
+				"lab/run/a.txt":               "a",
+				"lab/run/sub/b [1].txt":       "b",
+				"lab/run/c.tmp":               "tmp",
+				"lab/run/.git/config":         "git",
+				"lab/run/.env":                "secret",
+				"lab/run/keep/.env.shared":    "allowed",
+				"lab/run/id_rsa":              "secret",
+				"lab/run/node_modules/m.js":   "module",
+				"lab/run/.cache/x":            "cache",
+				"lab/run/.worktrees/w/x.txt":  "worktree",
+				"lab/beside.txt":              "beside",
+				"other/o.txt":                 "other",
+				"regular.txt":                 "regular",
+				"scratchpad/temp/lab/run/z.x": "temp",
+			})
+			if err := os.Symlink("a.txt", filepath.Join(here, "lab/run/link")); err != nil {
+				t.Fatal(err)
+			}
+			writeTree(t, there, map[string]string{"lab/run/from-peer.txt": "peer", "lab/run/node_modules/p.js": "module"})
+			hereBefore, thereBefore := readTree(t, here), readTree(t, there)
+
+			preview, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = true }, "lab/run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantTree(t, "this Mac after a dry run", readTree(t, here), hereBefore)
+			wantTree(t, "the peer after a dry run", readTree(t, there), thereBefore)
+
+			res, err := syncPaths(t, cfg, nil, "lab/run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pushed := []string{"lab/run/a.txt", "lab/run/keep/.env.shared", "lab/run/sub/b [1].txt"}
+			for name, r := range map[string]*PeerPathsResult{"dry run": preview, "run": res} {
+				if !slices.Equal(r.Pushed, pushed) || !slices.Equal(r.Pulled, []string{"lab/run/from-peer.txt"}) {
+					t.Errorf("%s: pushed %q, pulled %q", name, r.Pushed, r.Pulled)
+				}
+			}
+			hereBefore["lab/run/from-peer.txt"] = "peer"
+			for _, rel := range pushed {
+				thereBefore[rel] = hereBefore[rel]
+			}
+			wantTree(t, "this Mac", readTree(t, here), hereBefore)
+			wantTree(t, "the peer", readTree(t, there), thereBefore)
+		})
+	}
+}
+
+// The newer copy wins on each side and the replaced one stays recoverable.
+func TestPeerSyncPathsKeepsTheReplacedCopy(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{"run/newer-here": "new", "run/newer-there": "old", "run/only-here": "h"})
+	writeTree(t, there, map[string]string{"run/newer-here": "old", "run/newer-there": "new", "run/only-there": "t"})
+	past := time.Now().Add(-time.Hour)
+	for _, p := range []string{filepath.Join(here, "run/newer-there"), filepath.Join(there, "run/newer-here")} {
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := syncPaths(t, cfg, nil, filepath.Join(here, "run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{here, there} {
+		got := readTree(t, root)
+		for rel, want := range map[string]string{"run/newer-here": "new", "run/newer-there": "new", "run/only-here": "h", "run/only-there": "t"} {
+			if got[rel] != want {
+				t.Errorf("%s = %q, want %q", filepath.Join(root, rel), got[rel], want)
+			}
+		}
+	}
+	stash := filepath.Join(".sync-conflicts", res.ConflictStamp)
+	if got := readTree(t, filepath.Join(here, stash)); len(got) != 1 || got["from-gdrive/run/newer-there"] != "old" {
+		t.Errorf("copies kept here: %v", got)
+	}
+	if got := readTree(t, filepath.Join(there, stash)); len(got) != 1 || got["from-workspace/run/newer-here"] != "old" {
+		t.Errorf("copies kept on the peer: %v", got)
+	}
+}
+
+func TestPeerSyncPathsOneWay(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		edit                func(*PeerSyncOptions)
+		wantHere, wantThere bool
+	}{
+		{"pull only", func(o *PeerSyncOptions) { o.PullOnly = true }, true, false},
+		{"push only", func(o *PeerSyncOptions) { o.PushOnly = true }, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"run/h": "h"})
+			writeTree(t, there, map[string]string{"run/t": "t"})
+			if _, err := syncPaths(t, cfg, tc.edit, "run"); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := readTree(t, here)["run/t"]; ok != tc.wantHere {
+				t.Errorf("pulled = %v", ok)
+			}
+			if _, ok := readTree(t, there)["run/h"]; ok != tc.wantThere {
+				t.Errorf("pushed = %v", ok)
+			}
+		})
+	}
+}
+
+// A path on one Mac only goes to the other, folders above it included. An
+// item an inner rule holds back travels when it is the named path itself.
+func TestPeerSyncPathsNamedItems(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n*.log\n")
+	writeTree(t, here, map[string]string{
+		"run/deep/a.txt":              "a",
+		"run/node_modules/m.js":       "m",
+		"docs/one.log":                "log",
+		"docs/two.log":                "log",
+		"repo/.worktrees/w1/file.txt": "w1",
+		"repo/.worktrees/w2/file.txt": "w2",
+		"repo/.worktrees/w1/.git":     "gitdir: x",
+	})
+	writeTree(t, there, map[string]string{"run/there/b.txt": "b"})
+	if _, err := syncPaths(t, cfg, nil, "run/deep", "run/node_modules", "docs/one.log", "repo/.worktrees/w1", "run/there"); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt":               "peer\n",
+		"run/deep/a.txt":              "a",
+		"run/node_modules/m.js":       "m",
+		"docs/one.log":                "log",
+		"repo/.worktrees/w1/file.txt": "w1",
+		"run/there/b.txt":             "b",
+	})
+	if got := readTree(t, here)["run/there/b.txt"]; got != "b" {
+		t.Errorf("run/there/b.txt here = %q", got)
+	}
+}
+
+// The regular rules name .git and .env in lower case, and a volume that ignores case
+// opens it under any spelling.
+func TestPeerSyncPathsDropsFixedNamesInAnyCase(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n/inbox/\n")
+	writeTree(t, here, map[string]string{
+		"run/a": "a", "run/.GIT/config": "g", "run/deep/.Git": "gitdir: x", "run/.Worktrees/w/f": "w", "run/.CLAUDE/worktrees/w/f": "w",
+		"run/.github/f": "f", "run/.ENV": "s", "run/.Env.local": "s", "run/.env.example": "e", "inbox/b": "b", "inbox/GDrive/f": "d",
+	})
+	writeTree(t, there, map[string]string{"run/peer/.GIT/config": "g"})
+	if _, err := syncPaths(t, cfg, nil, "run", "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt": "peer\n", "run/peer/.GIT/config": "g", "run/a": "a", "run/.github/f": "f", "run/.env.example": "e", "inbox/b": "b",
+		"run/deep/": "empty", "run/.CLAUDE/": "empty",
+	})
+	if got, ok := readTree(t, here)["run/peer/.GIT/config"]; ok {
+		t.Errorf("the Git folder of the peer arrived: %q", got)
+	}
+}
+
+// An anchored allow entry opens the folders above its file, and rsync then
+// carries the rest of the folder too: a rule for the folder itself no longer
+// holds it back.
+func TestPeerSyncPathsRefusesAFolderThatAllowOpens(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/run/\n", "/run/keep/.env")
+	writeTree(t, here, map[string]string{"run/a": "a", "run/keep/.env": "allowed"})
+	if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "part of the regular sync") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPeerSyncPathsRefusals(t *testing.T) {
+	setup := func(t *testing.T) (*Config, string, string) {
+		cfg, here, there := peerPathsSandbox(t, "/x/\n/shared/\n/inbox/gdrive/\n")
+		cfg.SharedExcludes = []string{"shared/team"}
+		writeTree(t, here, map[string]string{
+			"plain/a": "a", "x/run/a": "a", "x/run/.env": "s", "x/file": "f", "x/half": "f",
+			"x/run/.git/config": "g", ".dotfiles/peer/z": "z", ".sync-conflicts/z": "z",
+			"inbox/gdrive/a": "a", "x/doc.gdoc": "d", "shared/team/a": "a", ".maru/secrets/t": "t",
+		})
+		writeTree(t, there, map[string]string{"x/half/a": "a", "x/real/a": "a", "x/peer-secret/.env": "s"})
+		for link, target := range map[string]string{filepath.Join(here, "x/link"): "run", filepath.Join(there, "x/there-link"): "real"} {
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return cfg, here, there
+	}
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		edit  func(*PeerSyncOptions)
+		want  []string
+	}{
+		{"root", []string{"."}, nil, []string{"not a path below the workspace root", "name a file or folder inside"}},
+		{"outside", []string{"../peer"}, nil, []string{"not a path below the workspace root"}},
+		{"absolute outside", []string{"/etc"}, nil, []string{"not a path below the workspace root"}},
+		{"regular folder", []string{"plain"}, nil, []string{"part of the regular sync", "run dot peer sync without a path"}},
+		{"regular file", []string{"plain/a"}, nil, []string{"part of the regular sync"}},
+		{"git", []string{"x/run/.git"}, nil, []string{"Git data", "use git push"}},
+		{"inside git", []string{"x/run/.git/config"}, nil, []string{"Git data"}},
+		{"git of the peer in capitals", []string{"x/peer/.GIT"}, nil, []string{"Git data"}},
+		{"dot of the peer in capitals", []string{".Dotfiles/peer/only"}, nil, []string{"belongs to dot"}},
+		{"intake of the peer in capitals", []string{"inbox/GDrive/only"}, nil, []string{"Drive intake"}},
+		{"store", []string{".dotfiles/peer"}, nil, []string{"belongs to dot"}},
+		{"conflicts", []string{".sync-conflicts"}, nil, []string{"belongs to dot"}},
+		{"drive intake", []string{"inbox/gdrive/a"}, nil, []string{"Drive intake folder"}},
+		{"placeholder", []string{"x/doc.gdoc"}, nil, []string{"Drive placeholder", "export it"}},
+		{"shared", []string{"shared/team"}, nil, []string{"shared folder"}},
+		{"secret file", []string{"x/run/.env"}, nil, []string{"held back as a secret", "allow.txt"}},
+		{"secret on the peer only", []string{"x/peer-secret/.env"}, nil, []string{"held back as a secret"}},
+		{"secret in capitals", []string{"x/peer-secret/.ENV"}, nil, []string{"held back as a secret"}},
+		{"below a secret folder", []string{".maru/secrets/t"}, nil, []string{"held back as a secret"}},
+		{"symlink here", []string{"x/link"}, nil, []string{"symlink", "on this Mac", "name the real path"}},
+		{"behind a symlink here", []string{"x/link/a"}, nil, []string{"symlink", "on this Mac"}},
+		{"behind a symlink there", []string{"x/there-link/a"}, nil, []string{"symlink", "on the other Mac"}},
+		{"type mismatch", []string{"x/half"}, nil, []string{"is a file on this Mac and a folder on the other Mac"}},
+		{"file in the way", []string{"x/file/a"}, nil, []string{"a folder above", "on this Mac"}},
+		{"missing", []string{"x/none"}, nil, []string{"exists on neither Mac"}},
+		{"nothing to pull", []string{"x/run"}, func(o *PeerSyncOptions) { o.PullOnly = true }, []string{"nothing to pull", "without --pull-only"}},
+		{"nothing to push", []string{"x/real"}, func(o *PeerSyncOptions) { o.PushOnly = true }, []string{"nothing to push", "without --push-only"}},
+		{"overlap", []string{"x", "x/run"}, nil, []string{"overlap", "separate runs"}},
+		{"line separator", []string{"x/a\nb"}, nil, []string{"line separator", "rename it"}},
+		{"one bad path stops all", []string{"x/run", "plain"}, nil, []string{"part of the regular sync"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := setup(t)
+			hereBefore, thereBefore := readTree(t, here), readTree(t, there)
+			_, err := syncPaths(t, cfg, tc.edit, tc.paths...)
+			if err == nil {
+				t.Fatal("not refused")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+			wantTree(t, "this Mac", readTree(t, here), hereBefore)
+			wantTree(t, "the peer", readTree(t, there), thereBefore)
+		})
+	}
+}
+
+// A volume that ignores case opens .git under .GIT. The rules compare bytes, so
+// the name must be read as the disk spells it.
+func TestPeerSyncPathsUsesTheSpellingOfTheDisk(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/x/\n")
+	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g"})
+	if _, err := os.Lstat(filepath.Join(here, "X")); err != nil {
+		t.Skip("this volume tells letter case apart")
+	}
+	if _, err := syncPaths(t, cfg, nil, "x/run/.GIT"); err == nil || !strings.Contains(err.Error(), "Git data") {
+		t.Errorf("x/run/.GIT: %v", err)
+	}
+	if _, err := syncPaths(t, cfg, nil, "X/run"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readTree(t, there)["x/Run/a"]; !ok {
+		t.Errorf("the peer got %v", readTree(t, there))
+	}
+	writeTree(t, there, map[string]string{"x/Only/a": "a"})
+	if _, err := syncPaths(t, cfg, nil, "x/only"); err == nil || !strings.Contains(err.Error(), "spelled another way") {
+		t.Errorf("x/only: %v", err)
+	}
+}
+
+// A symlinked .sync-conflicts would carry the replaced copies elsewhere.
+func TestPeerSyncPathsRefusesAnUnsafeBackupFolder(t *testing.T) {
+	for _, side := range []string{"here", "there"} {
+		t.Run(side, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"run/a": "new"})
+			writeTree(t, there, map[string]string{"run/b": "new"})
+			root := here
+			if side == "there" {
+				root = there
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(root, ".sync-conflicts")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "with a folder") {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+// A run that stops halfway names the files it copied.
+func TestPeerSyncPathsKeepsTheListOfAPartialTransfer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, there, map[string]string{"run/a": "a", "run/b": "b"})
+	if err := os.Chmod(filepath.Join(there, "run/b"), 0); err != nil {
+		t.Fatal(err)
+	}
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err == nil || res == nil || !slices.Contains(res.Pulled, "run/a") {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+	if got := readTree(t, here)["run/a"]; got != "a" {
+		t.Errorf("run/a = %q", got)
+	}
+}
+
+func TestPeerSyncPathsStopsBeforeItCopies(t *testing.T) {
+	setup := func(t *testing.T) (*Config, string) {
+		cfg, here, there := peerPathsSandbox(t, "/run/\n")
+		writeTree(t, here, map[string]string{"run/a": "a"})
+		return cfg, there
+	}
+	t.Run("the peer holds the higher epoch", func(t *testing.T) {
+		cfg, there := setup(t)
+		installFakePeerSSH(t, `{"schemaVersion":1,"kind":"peer","dotVersion":"9.9.9 (fake)","ownerEpoch":7,"profile":{"configured":true,"owner":"other-mac","workspacePath":"`+there+`","target":{"path":"`+strings.TrimRight(cfg.LocalPath, "/")+`"}}}`)
+		_, err := syncPaths(t, cfg, nil, "run")
+		if err == nil || !strings.Contains(err.Error(), "higher owner epoch (7 > 0)") || !strings.Contains(err.Error(), "without a path") {
+			t.Fatalf("err = %v", err)
+		}
+		if _, ok := readTree(t, there)["run/a"]; ok {
+			t.Error("copied")
+		}
+	})
+	t.Run("unreachable", func(t *testing.T) {
+		cfg, _ := setup(t)
+		bin := t.TempDir()
+		writeStub(t, filepath.Join(bin, "ssh"), "#!/bin/sh\nexit 255\n")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "cannot be reached") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("another run holds the lock", func(t *testing.T) {
+		cfg, _ := setup(t)
+		release, err := AcquireLockForRun(cfg.LockDir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "already running") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a filter list is gone", func(t *testing.T) {
+		cfg, _ := setup(t)
+		if err := os.Remove(cfg.ExcludesFile); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "is missing; restore it") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+// A rule on some of the names in the folder still applies, and does not make
+// the folder one that the regular sync leaves out.
+func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
+	files := map[string]string{"run/0": "a", "run/zz": "b", "run/한글": "c"}
+	for rule, held := range map[string]string{
+		"0*": "run/0", "[0a]*": "run/0", "/run/0**": "run/0", "?": "run/0",
+		"[!z]?*": "run/한글", "/run/[ -~]*": "run/0", "/run/??*": "run/zz", "/run/[ -~]**": "run/0",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n"+rule+"\n")
+			writeTree(t, here, files)
+			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
+				t.Fatal(err)
+			}
+			got, copied := readTree(t, there), 0
+			for name := range files {
+				if _, ok := got[name]; ok {
+					copied++
+				}
+			}
+			if _, ok := got[held]; ok || copied == 0 {
+				t.Errorf("the other Mac has %v", got)
+			}
+		})
+	}
+	for _, rule := range []string{"0*", "/run/[ -~]*", "/run/??*", "/run/x/*", `/run/\*`} {
+		t.Run("regular sync "+rule, func(t *testing.T) {
+			cfg, here, _ := peerPathsSandbox(t, rule+"\n")
+			writeTree(t, here, files)
+			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "part of the regular sync") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+	// rsync enters the folder under these rules, and an allow rule can then
+	// carry a file in it.
+	for _, rule := range []string{"/run/*", "/run/**", "/run/?*", "run/*", "**/run/**"} {
+		t.Run("contents only "+rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, rule+"\n", "/run/zz")
+			writeTree(t, here, files)
+			before := readTree(t, there)
+			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "write it as /folder/ in ignore.txt") {
+				t.Errorf("err = %v", err)
+			}
+			wantTree(t, "the peer", readTree(t, there), before)
+		})
+	}
+	for _, rule := range []string{"/run/\n/run/**", "/run**", "/r[a-z]n**", "/run/***"} {
+		t.Run("whole "+rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, rule+"\n")
+			writeTree(t, here, files)
+			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
+				t.Fatal(err)
+			}
+			got := readTree(t, there)
+			for name, text := range files {
+				if got[name] != text {
+					t.Errorf("%s was not copied; the other Mac has %v", name, got)
+				}
+			}
+		})
+	}
+}
+
+// The answer for a rule agrees with the matcher on every sample name: a rule
+// that covers the folder matches them all, and another rule misses one.
+func TestCoversPeerFolderAgreesWithTheMatcher(t *testing.T) {
+	names := []string{"xx", "x0", "0x", "run", "runx", "xrun", ".0", "0.", "한", "한글", "x한", "한x", "**", "a b", strings.Repeat("q", 40)}
+	for c := 1; c < 256; c++ {
+		if c != '/' {
+			names = append(names, string([]byte{byte(c)}))
+		}
+	}
+	tokens := []string{"*", "?", "/", "run", "x", "[ -~]", "[!x]", `\*`}
+	rules := []string{""}
+	for range 5 {
+		for _, rule := range rules[:len(rules):len(rules)] {
+			for _, token := range tokens {
+				rules = append(rules, rule+token)
+			}
+		}
+		slices.Sort(rules)
+		rules = slices.Compact(rules)
+	}
+	covering := 0
+	for _, raw := range rules {
+		rule := excludePattern{raw: raw}
+		for _, rel := range []string{"run", "x/run"} {
+			all := true
+			for _, name := range names {
+				if !rule.matches(rel+"/"+name, false) {
+					all = false
+					break
+				}
+			}
+			got := coversPeerFolder(rule, rel)
+			if got {
+				covering++
+			}
+			if got != all {
+				t.Errorf("rule %q in folder %q: covers = %v, the matcher says %v", raw, rel, got, all)
+			}
+		}
+	}
+	if covering == 0 {
+		t.Error("no rule covers a folder")
+	}
+}
