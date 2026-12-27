@@ -20,7 +20,7 @@ func Recover(ctx context.Context, rt Runtime, host string, timing Timing) (resul
 	if err != nil {
 		return Result{}, err
 	}
-	defer func() { err = j.close(err) }()
+	defer func() { err = j.close(err, "ran this recovery") }()
 	last, ok := j.find(host)
 	if !ok || last.State.Settled() {
 		return Result{State: last.State}, nil

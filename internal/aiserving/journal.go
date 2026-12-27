@@ -42,7 +42,7 @@ func (e journalError) Is(target error) bool { return target == ErrJournal }
 const (
 	// None has the cause in it, which could name a path.
 	errUnfit   journalError = "the serving journal entry does not fit the changes of the switch and was not written. The file still has the entry from before. If that one is not settled, inspect the host and recover it. Report this as a defect of dot"
-	errRelease journalError = "the lock of the serving journal could not be removed, so every other switch and recovery is refused. The returned state still holds. Check that the journal directory has mode 0700 and is writable, end the process that ran the switch, then recover the host"
+	errRelease              = "the serving journal lock could not be removed. The returned state still holds. Check that the journal directory has mode 0700 and is writable, end the process that %s, then recover the host"
 	errWrite   journalError = "the serving journal or its lock could not be written. Check the free space and the write access of its directory, then retry. After a switch that has begun, recover the host"
 )
 
@@ -162,15 +162,15 @@ func openJournal(dir string) (*journal, error) {
 	}
 	j := &journal{dir: dir, release: release}
 	if j.document, j.file, err = readJournal(filepath.Join(dir, journalFile)); err != nil {
-		return nil, j.close(err)
+		return nil, j.close(err, "reported this error")
 	}
 	return j, nil
 }
 
 // close releases the lock and adds to err when that fails.
-func (j *journal) close(err error) error {
+func (j *journal) close(err error, owner string) error {
 	if j.release() != nil {
-		return errors.Join(err, errRelease) // The cause has a path in it.
+		return errors.Join(err, journalError(fmt.Sprintf(errRelease, owner))) // The cause has a path in it.
 	}
 	return err
 }

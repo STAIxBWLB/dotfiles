@@ -183,7 +183,7 @@ func Switch(ctx context.Context, rt Runtime, c Change) (result Result, err error
 	if err != nil {
 		return Result{}, err
 	}
-	defer func() { err = j.close(err) }()
+	defer func() { err = j.close(err, "ran the switch") }()
 	if last, ok := j.find(c.Host); ok && !last.State.Settled() {
 		return Result{State: last.State}, ErrUnsettled
 	}

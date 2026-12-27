@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -99,24 +100,48 @@ func AcquirePIDLockChecked(lockDir string, opts LockOptions) (func() error, erro
 	if err := acquirePIDLock(lockDir, opts); err != nil {
 		return nil, err
 	}
-	return func() error { return releasePIDLock(lockDir) }, nil
+	// Only a failed release may be retried. Once the rename succeeds the
+	// path can belong to another owner, even in this process.
+	var mu sync.Mutex
+	released := false
+	return func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if released {
+			return nil
+		}
+		err := releasePIDLock(lockDir)
+		released = err == nil
+		return err
+	}, nil
 }
 
 // releasePIDLock moves the lock aside in one step before it removes it.
 // Removing it in place could delete lock.pid and then fail on the directory,
 // and a lock without a process ID blocks everybody until it is old.
 func releasePIDLock(lockDir string) error {
-	trash := lockTrash(lockDir)
-	_ = os.RemoveAll(trash)
-	if err := os.Rename(lockDir, trash); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("releasing lock %s: %w (restore write access on %s and end this process; the next run then takes the lock over)", lockDir, err, filepath.Dir(lockDir))
+	// The stale takeover name may have been populated since acquisition.
+	// Reserve a private destination that no future takeover will consult.
+	parent := filepath.Dir(lockDir)
+	staging, err := os.MkdirTemp(parent, ".lock-release-")
+	if err == nil {
+		defer func() { _ = os.Remove(staging) }()
+		moved := filepath.Join(staging, "lock")
+		err = os.Rename(lockDir, moved)
+		if err == nil {
+			// The lock is free. Remove only our PID file, even when the
+			// directory can be searched and written but not listed.
+			_ = os.Remove(filepath.Join(moved, "lock.pid"))
+			_ = os.Remove(moved)
+		}
 	}
-	// The lock is free by now. What stays here blocks nobody.
-	_ = os.RemoveAll(trash)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("releasing lock %s: %w (restore write access on %s and end this process; the next run then takes the lock over)", lockDir, err, parent)
+	}
 	return nil
 }
 
-// lockTrash is where this process moves a lock before it removes it.
+// lockTrash is where this process moves a stale lock during takeover.
 func lockTrash(lockDir string) string {
 	return fmt.Sprintf("%s.stale.%d", lockDir, os.Getpid())
 }
