@@ -98,7 +98,7 @@ func runSyncStatus(cmd *cobra.Command, _ []string) error {
 			// An escaped control in a pasted --home would select a different home.
 			hint = plain + " with the same options"
 		}
-		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — exceptions to the secret deny list; other exclusions still apply (%s)", st.AllowCount, hint)))
+		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — exceptions to the secret deny list; an earlier exclusion or an excluded parent directory can still prevent the transfer (%s)", st.AllowCount, hint)))
 		if paste {
 			// Never wrapped, and alone on its line: with --ascii the usual marker
 			// is "->", which pastes as a redirection to a file named dot.

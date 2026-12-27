@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -239,18 +240,27 @@ func (c *Config) excludeRules(path string) ([]excludePattern, error) {
 // same Config reads the files again.
 func (c *Config) forgetExcludeRules() { c.excludeRead = nil }
 
-// requireFilterFiles refuses a store that lost exclude.txt or ignore.txt.
+// requireFilterFiles refuses a store that lost exclude.txt or ignore.txt. It
+// names both when both are gone: the command that restores one writes a default
+// for the other.
 func requireFilterFiles(cfg *Config) error {
+	var problems []error
+	var missing []string
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
 		rules, err := cfg.excludeRules(path)
 		if err != nil {
-			return err
-		}
-		if path != "" && rules == nil {
-			return fmt.Errorf("filter file %s is missing; restore it, empty if it needs no rules, before the next sync writes a default one", path)
+			problems = append(problems, err)
+		} else if path != "" && rules == nil {
+			missing = append(missing, path)
 		}
 	}
-	return nil
+	switch len(missing) {
+	case 1:
+		problems = append(problems, fmt.Errorf("filter file %s is missing; restore it, empty if it needs no rules, before the next sync writes a default one", missing[0]))
+	case 2:
+		problems = append(problems, fmt.Errorf("filter files %s and %s are missing; restore both, empty if they need no rules, before the next sync or `dot sync filters set` writes default ones", missing[0], missing[1]))
+	}
+	return errors.Join(problems...)
 }
 
 // materializeOperatorExcludes writes the checked rules of exclude.txt, then of
