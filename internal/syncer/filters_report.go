@@ -73,7 +73,7 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 		}
 	}
 	if len(allows) > 0 {
-		allowDetail = append([]string{fmt.Sprintf("WARNING: %d secret pattern(s) sync to the target:", len(allows))}, allows...)
+		allowDetail = append([]string{fmt.Sprintf("WARNING: %d secret pattern(s) sync to the target unless layer 1 excludes them:", len(allows))}, allows...)
 	}
 	layers = append(layers,
 		FilterLayer{Name: "3. allow.txt re-includes (secrets opt-in)", Detail: refusedOr(ruleLayers[0], allowDetail)},
