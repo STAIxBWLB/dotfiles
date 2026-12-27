@@ -122,7 +122,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, err
 		}
 		if !peerPathHeldBack(cfg, filter, p) {
-			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it", p.rel)
+			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it. A rule for the contents only (/folder/*) does not exclude the folder: write it as /folder/ in ignore.txt", p.rel)
 		}
 	}
 	liftPeerPathRules(cfg, paths)
@@ -254,7 +254,9 @@ func refusePeerPath(f *syncFilter, rel, state string) error {
 			if (isDir || state == peerPathDir) && !asDir || state == peerPathFile && !isDir && asDir {
 				continue
 			}
-			if matchesAny(f.secretPatterns, prefix, asDir) && !matchesAny(f.allowPatterns, prefix, asDir) && !matchesAny(f.allowParents, prefix, asDir) {
+			if slices.ContainsFunc(secretExcludePatterns, func(p string) bool {
+				return excludePattern{raw: rsyncCaseFoldPattern(p)}.matches(prefix, asDir)
+			}) && !matchesAny(f.allowPatterns, prefix, asDir) && !matchesAny(f.allowParents, prefix, asDir) {
 				return fmt.Errorf("%q is held back as a secret (%q); to sync it, add it to the peer profile's allow.txt, then run dot peer sync without a path", rel, prefix)
 			}
 		}
@@ -381,7 +383,10 @@ func coversPeerFolder(rule excludePattern, rel string) bool {
 	return false
 }
 
-// peerPathHeldBack reports whether the regular sync leaves the whole path out.
+// peerPathHeldBack reports whether the regular sync leaves the whole path out:
+// a rule excludes the path itself or a folder above it, so rsync never enters
+// it. A rule for the contents only (/run/*) is not enough, because rsync enters
+// the folder and an allow rule can carry a file in it.
 func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 	volatile := peerVolatilePatterns(cfg)
 	skipped := func(rel string, isDir bool) bool {
@@ -393,11 +398,20 @@ func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 			return true
 		}
 	}
-	covered := func(rules []excludePattern) bool {
-		return slices.ContainsFunc(rules, func(rule excludePattern) bool { return coversPeerFolder(rule, p.rel) })
+	return skipped(p.rel, p.isDir())
+}
+
+// peerPathFixedExcludes drops the names that no named copy may carry, in any
+// letter case: on a volume that ignores case, .GIT in a named folder is the Git
+// folder. The rules of the regular sync name them in lower case only.
+func peerPathFixedExcludes() []string {
+	var args []string
+	for _, name := range append([]string{".git", "/.dotfiles/", "/" + conflictsDirName + "/", "/inbox/gdrive/"}, worktreeRoots...) {
+		for _, spelling := range foldedSpellings(name) {
+			args = append(args, "--exclude="+rsyncCaseFoldPattern(spelling))
+		}
 	}
-	return skipped(p.rel, p.isDir()) || p.isDir() && (covered(volatile) ||
-		!covered(f.allowPatterns) && (covered(f.secretPatterns) || covered(f.excludePatterns)))
+	return args
 }
 
 // liftPeerPathRules leaves out, for this run, a list rule that holds back
@@ -481,8 +495,14 @@ func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath)
 		return nil, err
 	}
 	conflict := NewConflictDir()
-	base := append([]string{"--exclude-from=" + scope}, peerVolatileExcludeArgs(cfg)...)
+	base := append([]string{"--exclude-from=" + scope}, peerPathFixedExcludes()...)
+	base = append(base, peerVolatileExcludeArgs(cfg)...)
 	base = append(base, commonArgs(cfg, rf)...)
+	// The secret names in the other letter cases. They come last, so an allow
+	// rule still opens the name it spells.
+	for _, p := range secretExcludePatterns {
+		base = append(base, "--exclude="+rsyncCaseFoldPattern(p))
+	}
 	base = append(base, rsyncTransportArgs(cfg)...)
 	base = append(base, "--update", "--backup", "--out-format="+writtenOutFormat)
 	if opts.DryRun {

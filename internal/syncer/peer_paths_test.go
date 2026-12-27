@@ -97,9 +97,9 @@ func wantTree(t *testing.T, where string, got, want map[string]string) {
 }
 
 // The named folder travels, and only what the inner layers let through. The
-// rules sit in both shapes an operator writes: /folder/ and /folder/**.
+// rule may also name the contents, or a folder above the named one.
 func TestPeerSyncPathsCopiesOnlyTheNamedFolder(t *testing.T) {
-	for _, rule := range []string{"/lab/run/", "/lab/run/**", "/lab/run", "/lab/", "/lab/**", "run/"} {
+	for _, rule := range []string{"/lab/run/", "/lab/run/\n/lab/run/**", "/lab/run", "/lab/", "/lab/**", "run/"} {
 		t.Run(rule, func(t *testing.T) {
 			cfg, here, there := peerPathsSandbox(t, rule+"\n/other/\n*.tmp\n", ".env.shared")
 			writeTree(t, here, map[string]string{
@@ -239,6 +239,27 @@ func TestPeerSyncPathsNamedItems(t *testing.T) {
 	}
 }
 
+// The regular rules name .git and .env in lower case, and a volume that ignores case
+// opens it under any spelling.
+func TestPeerSyncPathsDropsFixedNamesInAnyCase(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n/inbox/\n")
+	writeTree(t, here, map[string]string{
+		"run/a": "a", "run/.GIT/config": "g", "run/deep/.Git": "gitdir: x", "run/.Worktrees/w/f": "w", "run/.CLAUDE/worktrees/w/f": "w",
+		"run/.github/f": "f", "run/.ENV": "s", "run/.Env.local": "s", "run/.env.example": "e", "inbox/b": "b", "inbox/GDrive/f": "d",
+	})
+	writeTree(t, there, map[string]string{"run/peer/.GIT/config": "g"})
+	if _, err := syncPaths(t, cfg, nil, "run", "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt": "peer\n", "run/peer/.GIT/config": "g", "run/a": "a", "run/.github/f": "f", "run/.env.example": "e", "inbox/b": "b",
+		"run/deep/": "empty", "run/.CLAUDE/": "empty",
+	})
+	if got, ok := readTree(t, here)["run/peer/.GIT/config"]; ok {
+		t.Errorf("the Git folder of the peer arrived: %q", got)
+	}
+}
+
 // An anchored allow entry opens the folders above its file, and rsync then
 // carries the rest of the folder too: a rule for the folder itself no longer
 // holds it back.
@@ -290,6 +311,7 @@ func TestPeerSyncPathsRefusals(t *testing.T) {
 		{"shared", []string{"shared/team"}, nil, []string{"shared folder"}},
 		{"secret file", []string{"x/run/.env"}, nil, []string{"held back as a secret", "allow.txt"}},
 		{"secret on the peer only", []string{"x/peer-secret/.env"}, nil, []string{"held back as a secret"}},
+		{"secret in capitals", []string{"x/peer-secret/.ENV"}, nil, []string{"held back as a secret"}},
 		{"below a secret folder", []string{".maru/secrets/t"}, nil, []string{"held back as a secret"}},
 		{"symlink here", []string{"x/link"}, nil, []string{"symlink", "on this Mac", "name the real path"}},
 		{"behind a symlink here", []string{"x/link/a"}, nil, []string{"symlink", "on this Mac"}},
@@ -466,7 +488,20 @@ func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
 			}
 		})
 	}
-	for _, rule := range []string{"/run/*", "/run/**", "/run**", "/r[a-z]n**", "/run/***", "/run/?*", "run/*", "**/run/**"} {
+	// rsync enters the folder under these rules, and an allow rule can then
+	// carry a file in it.
+	for _, rule := range []string{"/run/*", "/run/**", "/run/?*", "run/*", "**/run/**"} {
+		t.Run("contents only "+rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, rule+"\n", "/run/zz")
+			writeTree(t, here, files)
+			before := readTree(t, there)
+			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "write it as /folder/ in ignore.txt") {
+				t.Errorf("err = %v", err)
+			}
+			wantTree(t, "the peer", readTree(t, there), before)
+		})
+	}
+	for _, rule := range []string{"/run/\n/run/**", "/run**", "/r[a-z]n**", "/run/***"} {
 		t.Run("whole "+rule, func(t *testing.T) {
 			cfg, here, there := peerPathsSandbox(t, rule+"\n")
 			writeTree(t, here, files)
