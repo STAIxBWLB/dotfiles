@@ -8,7 +8,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### New
 
-- `dot peer sync <path>...` copies the named folders or files between the two Macs once, even when `ignore.txt`, the shared exclude list or a built-in rule keeps them out of the regular sync. It never deletes: the newer file wins and the replaced copy stays in `.sync-conflicts/`. `.git`, symlinks, build output and secrets inside the folder stay behind, but a secret that an `allow.txt` entry matches is copied. Check the file list with `--dry-run --list` before you copy. Add `--pull-only` or `--push-only` for one direction. A folder whose rule covers only its contents (`/run/*`) is refused; write the rule as `/run/`. (#842)
+- `dot peer sync <path>...` copies the named folders or files between the two Macs once, even when `ignore.txt`, the shared exclude list or a built-in rule keeps them out of the regular sync. It never deletes: the newer file wins and the replaced copy stays in `.sync-conflicts/`. Times count in whole seconds: with equal times, files of the same size are left alone and files of different sizes can replace each other. `.git`, symlinks, build output and secrets inside the folder stay behind, but a secret that an `allow.txt` entry matches is copied. Check the file list with `--dry-run --list` before you copy. Add `--pull-only` or `--push-only` for one direction. A folder that the regular sync can still reach is refused, also when its rule covers only its contents (`/run/*`). (#842)
 
 ### Improved
 
@@ -17,14 +17,15 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 - `dot ai eval decisions import`, `dot ai gateway promote` and `dot ai gateway rollback` with `--json` print a report when the home is refused. It holds `refused` in `outcome`, or in `result` for a `promote --dry-run`. `promote` needs exactly one of `--dry-run` and `--confirm` for that. The report does not name the home. (#840)
 - When `dot ai eval decisions import` finds two decisions that replace the same earlier one, the refusal names all three. Two different current decisions for one scope are still reported by the scope and those two. (#840)
 - `dot sync status` says which exclusions can still hold back a file that `allow.txt` allows. (#839)
-- `dot peer diff` and `dot peer sync --dry-run` name both files when `exclude.txt` and `ignore.txt` are missing. Restore both before you run `dot peer sync` without `--dry-run`: it writes default files first and then syncs without your own rules. (#839)
+- `dot peer diff` and `dot peer sync --dry-run` name both files when `exclude.txt` and `ignore.txt` are missing and the other Mac can be reached. Restore both before you run `dot peer sync` without `--dry-run`: it writes default files first and then syncs without your own rules. (#839)
 
 ### Fixed
 
 - `dot ai eval decisions import` could take more than 4 GB of memory for a damaged file below 64 MiB. It now checks each record before it keeps it in memory. (#843)
-- The AI evaluation, decision and profile exports, `dot ai models profiles convert` and `dot ai eval plan` could write a file into the AI state directory of the home (`.local/share/dotfiles/ai`), where `dot` could read it as its own record. They now refuse such an `--output`. (#840)
+- The AI evaluation, decision and profile exports, `dot ai models profiles convert` and `dot ai eval plan` could write a file into the AI state directory of the home (`.local/share/dotfiles/ai`), where `dot` could read it as its own record. They now refuse such an `--output`. `convert` does so only when it has profiles to write. (#840)
 - `dot ai gateway promote --confirm` with a relative home could create state directories under that path before it failed. (#840)
-- `dot peer diff` said that the other Mac sends a new `.gitignore` after a deletion. It now says that the other Mac can send one. (#839)
+- For a deleted workspace `.gitignore`, `dot peer diff --list` said that the Mac that lost the file sends a new one when it runs the sync. It now says that the Mac can send one, because its filters may hold the file back. (#839)
+- `dot noindex` and the AI commands could use another directory when a symbolic link in the home path disappeared while they resolved it. They now stop with an error. (#840)
 
 ### Action needed
 
