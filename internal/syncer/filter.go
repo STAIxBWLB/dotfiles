@@ -309,7 +309,7 @@ func loadExcludeFile(path, base string) ([]excludePattern, error) {
 }
 
 // shouldSkip mirrors the rsync filter chain in commonArgs, layer for layer:
-// always-excluded state paths, submodules, linked worktrees (peer only),
+// always-excluded state paths and Drive metadata, submodules, linked worktrees (peer only),
 // allow re-includes, secrets deny-by-default, static/shared excludes, then
 // (include mode) directory traversal, tracked ∪ baseline includes, the
 // binary allowlist, and the final catch-all.
@@ -318,7 +318,7 @@ func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
 	if rel == "" || rel == "." {
 		return false
 	}
-	if isAlwaysExcluded(rel) {
+	if isAlwaysExcluded(rel) || isDriveMetadataPath(rel) {
 		return true
 	}
 	for _, sub := range f.submodules {

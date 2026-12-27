@@ -93,9 +93,6 @@ func CountUnsupportedNames(cfg *Config) (int, error) {
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		if !isDir && isDriveMetadata(rel) {
-			return nil
-		}
 		if UnsupportedPathName(rel) {
 			count++
 		}

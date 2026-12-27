@@ -391,7 +391,8 @@ func patternMatchesPathOrAncestor(pattern excludePattern, path string) bool {
 // Filter order is first-match-wins, safety first:
 //  0. tombstones (paths deleted locally) — first so the include layer cannot
 //     re-admit them and the pull cannot restore what was just deleted
-//  1. always-on state paths (/.dotfiles/, /inbox/gdrive/)
+//  1. always-on excludes: state paths (/.dotfiles/, /inbox/gdrive/), VCS
+//     internals and Drive metadata files
 //  2. submodule excludes (submodules sync through Git)
 //     2b. linked-worktree excludes (peer profile only — branch checkouts whose
 //     content travels through Git)
@@ -471,7 +472,47 @@ func alwaysExcludeArgs() []string {
 	for _, root := range worktreeRoots {
 		args = append(args, "--exclude="+root)
 	}
+	for _, pattern := range driveMetadataPatterns() {
+		for _, spelling := range foldedSpellings(pattern) {
+			args = append(args, "--exclude="+rsyncCaseFoldPattern(spelling))
+		}
+	}
 	return args
+}
+
+// foldedSpellings returns the lowercase pattern with every choice of the two
+// non-ASCII letters that fold to an ASCII one: the long s and the Kelvin sign.
+// They need patterns of their own, because an rsync bracket set holds bytes.
+func foldedSpellings(pattern string) []string {
+	out := []string{""}
+	for _, r := range pattern {
+		letters := []string{string(r)}
+		switch r {
+		case 's':
+			letters = append(letters, "ſ")
+		case 'k':
+			letters = append(letters, "\u212a")
+		}
+		var next []string
+		for _, head := range out {
+			for _, letter := range letters {
+				next = append(next, head+letter)
+			}
+		}
+		out = next
+	}
+	return out
+}
+
+// driveMetadataPatterns names the Drive metadata files, sorted. shouldSkip
+// applies the same rule through isDriveMetadataPath.
+func driveMetadataPatterns() []string {
+	var patterns []string
+	for ext := range driveMetadataExt {
+		patterns = append(patterns, "*"+ext)
+	}
+	slices.Sort(patterns)
+	return patterns
 }
 
 // secretsFilterArgs renders the allow.txt re-includes (with parent-dir

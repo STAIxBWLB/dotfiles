@@ -47,6 +47,7 @@ var driveMetadataExt = map[string]bool{
 	".gtable":    true,
 	".gnote":     true,
 	".gjam":      true,
+	".gmap":      true,
 	".gmaplink":  true,
 	".gsite":     true,
 	".gshortcut": true,
@@ -145,9 +146,6 @@ func Intake(ctx context.Context, runner *exec.Runner, cfg *Config, opts IntakeOp
 			return nil
 		}
 		if d.IsDir() {
-			return nil
-		}
-		if isDriveMetadata(rel) {
 			return nil
 		}
 		// Symlinks: stat returned by WalkDir's fs.DirEntry doesn't
@@ -260,8 +258,16 @@ func hasPathSegment(rel, seg string) bool {
 		strings.HasSuffix(rel, "/"+seg) || strings.Contains(rel, "/"+seg+"/")
 }
 
+// isDriveMetadata compares as a volume that ignores letter case does: there
+// budget.gſheet, with a long s, is the file budget.gsheet.
 func isDriveMetadata(rel string) bool {
-	return driveMetadataExt[strings.ToLower(filepath.Ext(rel))]
+	ext := filepath.Ext(rel)
+	for known := range driveMetadataExt {
+		if strings.EqualFold(ext, known) {
+			return true
+		}
+	}
+	return false
 }
 
 // stageFilesToInbox runs a single rsync invocation with --files-from
@@ -425,9 +431,6 @@ func refreshBaseline(cfg *Config, mode FingerprintMode, written map[string]bool)
 			return nil
 		}
 		if d.IsDir() {
-			return nil
-		}
-		if isDriveMetadata(rel) {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {

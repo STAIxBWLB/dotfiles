@@ -34,6 +34,7 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 	for _, root := range worktreeRoots {
 		alwaysOn = append(alwaysOn, root+" (any depth, linked worktrees)")
 	}
+	alwaysOn = append(alwaysOn, strings.Join(driveMetadataPatterns(), " ")+" (Google Drive metadata; allow.txt cannot bring it back)")
 	layers := []FilterLayer{
 		{Name: "1. always-on excludes", Detail: alwaysOn},
 	}

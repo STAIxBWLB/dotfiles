@@ -377,7 +377,7 @@ func InventoryPeer(cfg *Config) (PeerSnapshot, error) {
 			}
 			return nil
 		}
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 || isPeerDriveMetadata(rel) {
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 || isDriveMetadataPath(rel) {
 			return nil
 		}
 		info, err := d.Info()

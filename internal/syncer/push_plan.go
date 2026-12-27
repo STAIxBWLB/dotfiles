@@ -402,9 +402,6 @@ func collectPlanInventory(root string, filter *syncFilter, mode FingerprintMode)
 			inv.nonFile[rel] = "directory"
 			return nil
 		}
-		if isDriveMetadata(rel) {
-			return nil
-		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			inv.nonFile[rel] = "symlink"
 			return nil
