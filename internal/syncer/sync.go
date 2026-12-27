@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	osexec "os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -818,9 +819,11 @@ func Sync(ctx context.Context, runner *exec.Runner, cfg *Config, dryRun bool) er
 
 // FetchResult reports what Fetch did per requested path.
 type FetchResult struct {
-	Fetched  []string // relpaths handed to rsync
-	Missing  []string // relpaths absent on the target (local targets only)
-	Excluded []string // relpaths a filter layer keeps out (submodules, .git, secrets, excludes, shared)
+	Fetched []string // relpaths handed to rsync
+	Missing []string // relpaths absent on the target (local targets only)
+	// Excluded are relpaths a filter layer keeps out (submodules, .git, secrets,
+	// excludes, shared), and on a local target a symlink or a path below one.
+	Excluded []string
 }
 
 // Fetch restores specific files or directories from the target into the
@@ -835,7 +838,9 @@ type FetchResult struct {
 // a fetch can never import .git or non-allowed secrets. Scoping uses an
 // include chain anchored at the transfer root (parent dirs + `/rel/**`)
 // instead of `--relative`, which Apple's openrsync does not honor — the
-// anchored filter layers stay aligned with the workspace root this way.
+// anchored filter layers stay aligned with the workspace root this way. A
+// filter file ahead of the allow includes keeps those inside the requested
+// paths (writeFetchScope).
 //
 // Paths missing on a local target are reported in Missing and skipped
 // rather than failing the run. SSH targets cannot be pre-checked; rsync
@@ -895,9 +900,23 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 		}
 		e := fetchEntry{rel: norm}
 		if !cfg.Target.IsSSH() {
-			info, err := os.Lstat(filepath.Join(mirrorRoot, norm))
+			// rsync does not follow a symlink, so a path below one has nothing
+			// to copy even though the path itself resolves.
+			var info os.FileInfo
+			var err error
+			at := mirrorRoot
+			for _, name := range strings.Split(norm, "/") {
+				at = filepath.Join(at, name)
+				if info, err = os.Lstat(at); err != nil || info.Mode()&os.ModeSymlink != 0 {
+					break
+				}
+			}
 			if err != nil {
 				res.Missing = append(res.Missing, norm)
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				res.Excluded = append(res.Excluded, norm)
 				continue
 			}
 			e.isDir = info.IsDir()
@@ -931,6 +950,11 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 	if rf.SubmodulesDyn != "" {
 		args = append(args, "--exclude-from="+rf.SubmodulesDyn)
 	}
+	scopeFile, err := writeFetchScope(filepath.Dir(rf.SubmodulesDyn), filter, entries)
+	if err != nil {
+		return res, fmt.Errorf("fetch: %w", err)
+	}
+	args = append(args, "--exclude-from="+scopeFile)
 	args = append(args, secretsFilterArgs(cfg.AllowPatterns)...)
 	args = append(args, rf.operatorExcludeArgs(cfg)...)
 	scope, err := fetchScopeArgs(entries)
@@ -1023,6 +1047,76 @@ func fetchScopeArgs(entries []fetchEntry) ([]string, error) {
 	}
 	args = append(args, "--exclude=*")
 	return args, nil
+}
+
+// writeFetchScope writes the filter file that drops everything beside the
+// requested paths. It goes ahead of the allow includes, which would otherwise
+// bring a file from any directory rsync walks through to a requested path; what
+// is below a requested directory is left to the later layers. An include here
+// also ends the decision for the requested path itself, so f, which holds every
+// layer, says whether its directory and its file form may pass. It is a file
+// because macOS limits the arguments of a command to 1 MiB.
+func writeFetchScope(dir string, f *syncFilter, entries []fetchEntry) (string, error) {
+	requested := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		requested[e.rel] = true
+	}
+	var includes, excludes strings.Builder
+	excludes.WriteString("- /*\n")
+	seen := map[string]bool{}
+next:
+	for _, e := range entries {
+		var parents []string
+		for dir := path.Dir(e.rel); dir != "."; dir = path.Dir(dir) {
+			if requested[dir] {
+				continue next // inside another requested directory
+			}
+			parents = append(parents, dir)
+		}
+		pattern, err := literalRsyncPattern(e.rel)
+		if err != nil {
+			return "", fmt.Errorf("%q cannot be fetched: %w", e.rel, err)
+		}
+		longest, err := literalRsyncPrefix(e.rel)
+		if err != nil {
+			return "", err
+		}
+		// No rule for this path or its parents is longer, here or in
+		// fetchScopeArgs.
+		if n := len("/" + longest + "/**"); n >= rsyncRuleLimit {
+			return "", fmt.Errorf("%.60q... cannot be fetched: its filter rule is %d bytes and rsync ignores a rule of %d or more", e.rel, n, rsyncRuleLimit)
+		}
+		for _, dir := range parents {
+			if seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			name, err := literalRsyncPattern(dir)
+			if err != nil {
+				return "", err
+			}
+			prefix, err := literalRsyncPrefix(dir)
+			if err != nil {
+				return "", err
+			}
+			includes.WriteString("+ /" + name + "/\n")
+			excludes.WriteString("- /" + prefix + "/*\n")
+		}
+		sign := "+"
+		if fetchExcluded(f, e.rel, true) {
+			sign = "-"
+		}
+		includes.WriteString(sign + " /" + pattern + "/\n")
+		if !fetchExcluded(f, e.rel, false) {
+			includes.WriteString("+ /" + pattern + "\n")
+		}
+	}
+	out := filepath.Join(dir, localFetchDynName)
+	body := "# Auto-generated by `dot sync fetch` — do not edit.\n" + includes.String() + excludes.String()
+	if err := atomicWrite(out, []byte(body)); err != nil {
+		return "", fmt.Errorf("writing fetch scope: %w", err)
+	}
+	return out, nil
 }
 
 // PullDirect runs a plain rsync pull (target → workspace, --update, with

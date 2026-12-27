@@ -183,3 +183,15 @@ func TestFetchScope_OldClientAlone(t *testing.T) {
 		t.Errorf("the fetch brought %v, want notes/a.md", got)
 	}
 }
+
+// rsync ignores a rule of 1024 bytes or more and exits 0, so a path whose rule
+// gets that long is refused by name instead of left out in silence.
+func TestFetchScope_RuleRsyncIgnoresIsRefused(t *testing.T) {
+	long := strings.TrimSuffix(strings.Repeat(strings.Repeat("d", 99)+"/", 11), "/")
+	for rel, refused := range map[string]bool{long[:1019]: false, long[:1020]: true} {
+		_, err := writeFetchScope(t.TempDir(), &syncFilter{}, []fetchEntry{{rel: rel}})
+		if (err != nil) != refused {
+			t.Errorf("%d bytes: err = %v, want refused = %v", len(rel), err, refused)
+		}
+	}
+}
