@@ -21,13 +21,13 @@ The AI evaluation, profile and promotion commands now use the home that `--home`
 - `dot ai gateway rollback --confirm` with a relative home failed but could leave a lock file under that path. It now refuses the home first; pass an absolute path. (#835)
 - `dot ai eval export`, `dot ai eval decisions export` and `dot ai models profiles export` could create a file that the selected home then read as its own decisions, profiles or evaluation run. They now refuse such an `--output`. (#835)
 - An export could end up readable by others on a mount that ignores file modes. It is now refused there before any data is written. (#835)
-- `dot peer diff` and `dot peer sync --dry-run` failed with an rsync error about a temporary path when `exclude.txt` or `ignore.txt` was missing. They now name the missing file and exit with status 1. (#834)
+- `dot peer diff` and `dot peer sync --dry-run` failed with an rsync error about a temporary path when `exclude.txt` or `ignore.txt` was missing. When the other Mac can be reached, they now name the missing file and exit with status 1. (#834)
 - The command that `dot sync status` suggests for `allow.txt` rules left out `--store`, `--home` and `--filter-mode`, so it could show the filters of another store. (#834)
 
 ### Action needed
 
 - After you upgrade with `dot update` or `brew upgrade dotfiles`, a script that passes an empty `--home` to one of the AI commands above stops with exit status 2. Pass the absolute path of a home, or omit the option. (#835)
-- For the AI commands above, a home with `..` must exist. If `HOME` itself is such a path and names another directory once its symlink is followed, they stop. Set `HOME` to the directory that the message names. (#835)
+- For the AI commands above, a home with `..` must exist. If neither `--home` nor `DOTFILES_HOME` is set and `HOME` itself is such a path, they stop when it names another directory once its symlink is followed. Set `HOME` to the directory that the message names. (#835)
 - If you ran one of those AI commands with a home such as `/a/link/..`, earlier records may be in `/a`. To move decisions, run `dot --home /a ai eval decisions export --output FILE`, then `dot ai eval decisions import FILE` with the right home. (#835)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.107.0...v2.107.1
