@@ -586,7 +586,9 @@ func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline 
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		// InventoryPeer leaves out Drive metadata after the filter rules, so an
+		// allow rule must not bring one in from this side alone (#812).
+		if !ok || isDriveMetadata(rel) {
 			continue
 		}
 		if _, duplicate := out[rel]; duplicate {
