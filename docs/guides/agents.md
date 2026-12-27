@@ -1410,7 +1410,7 @@ This is the normal path for replacing a served model, with the candidate running
 
 7. [Preview the promotion](#preview-a-promotion-from-a-decision) before you move any service, and clear every blocker. If the deployment file declares `serving`, give `before` as the service is now and `after` as you want it. Only then can the check for an interruption warn you in time.
 
-   This page expects every client to use the gateway of the deployment file already. An `other-gateway` blocker asks for `dot ai gateway use`, which is a switch of its own: undoing the promotion later does not undo it. Note the gateway that `dot ai gateway endpoint` shows before you switch, and keep the change record and backups that the switch reports.
+   Every client must already use the gateway that the deployment file names. An `other-gateway` blocker means one does not. Moving clients to another gateway is a separate change that this page does not cover, and a promotion rollback does not undo it.
 
    ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
@@ -1432,7 +1432,7 @@ This is the normal path for replacing a served model, with the candidate running
 #### When a step stops or you want to go back
 
 - A trial run: `dot ai eval status` lists the open ones. [AI evaluation](#ai-evaluation) and, for repository cases, [Repository cases](#repository-cases) describe `--close`.
-- A promotion: follow [Recover an interrupted change](#recover-an-interrupted-change), which covers both finishing and undoing it. Rollback restores only what that promotion changed in gateways and clients. If you switched gateways first, run `dot ai gateway use` with the earlier gateway as well. dot restores no service, so bringing back the previous model is a separate step that you do by hand.
+- A promotion: follow [Recover an interrupted change](#recover-an-interrupted-change), which covers both finishing and undoing it. Rollback restores only what that promotion changed in gateways and clients. dot restores no service, so bringing back the previous model is a separate step that you do by hand.
 
 ## AI model profiles
 
