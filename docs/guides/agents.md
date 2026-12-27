@@ -1247,23 +1247,24 @@ All three commands accept `--json`. List omits reasons. Show includes the reusab
 Runs, quarantined runs, model profiles and decisions each have their own export file. In the old home, write all four into a private directory:
 
 ```sh
-dot ai eval export --include-private --output runs.json
-dot ai eval export --quarantined --include-private --output quarantined.json
-dot ai models profiles export --output profiles.json
+dot ai eval export --include-private --output runs.json &&
+dot ai eval export --quarantined --include-private --output quarantined.json &&
+dot ai models profiles export --output profiles.json &&
 dot ai eval decisions export --output decisions.json
 ```
 
-Copy the files, then import them in the new home, runs and profiles before the decisions that name them:
+Copy the files, then import them in the new home, runs and profiles before the decisions that name them. In both blocks a refused command stops the rest. Correct its cause before you go on:
 
 ```sh
-dot ai eval import runs.json
-dot ai eval import quarantined.json
-dot ai models profiles import profiles.json
+dot ai eval import runs.json &&
+dot ai eval import quarantined.json &&
+dot ai models profiles import profiles.json &&
 dot ai eval decisions import decisions.json
 ```
 
 - **Private content**: with `--include-private` the two run files hold prompts, outputs and patches. Profiles and decisions hold the reasons as written. Every file is created with mode 0600; delete the copies after the import. Without `--include-private` the runs move without that content, and the quarantined export is refused if a run is quarantined only because its private checksum does not match.
-- **Decisions move whole or not at all**: the import adds every decision of the file or none, keeps the recorded times and checksums, and leaves a decision alone that is already there. Repeating an import changes nothing. It refuses an edited or shortened file, a known ID with other content, and a scope in which each home has its own current decision.
+- **Decisions move whole or not at all**: the import adds every decision of the file or none, keeps the recorded times and checksums, and leaves a decision alone that is already there. Repeating an import changes nothing. It refuses a decision whose content does not match its checksum, a decision whose predecessor is missing from the file, a known ID with other content, and a scope in which each home has its own current decision.
+- **Compare after a restore**: the checks work per decision. They do not notice that the newest decisions or a whole scope were cut from the file, or that a recorded time was changed. In a home that was empty before, `dot ai eval decisions export` must print exactly the file you imported.
 - **Missing references are reported, not refused**: a decision whose run or profile is not in the new home is still added, and the report names what is missing.
 - **A home that already has records**: an imported profile can supersede one that a local decision uses. That decision then lists the profile as superseded. Run `dot ai models profiles import` with `--dry-run` first, and record a new decision where one is needed. `dot ai eval decisions import` has a dry run too.
 - **What stays behind**: adoption receipts and the promotion journal describe the machine they were made on. Compare the settings again in the new home with `dot ai eval adopt`.

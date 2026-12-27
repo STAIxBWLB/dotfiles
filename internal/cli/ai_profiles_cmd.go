@@ -354,8 +354,10 @@ func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) e
 		if err := aieval.CheckExportPath(output, artifact); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Would write %ss to %s\n", noun, evalCell(output))
-		return err
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Would write %ss to %s\n", noun, evalCell(output)); err != nil {
+			return errors.New("cannot print the preview of the " + artifact + ". Check where stderr goes and retry")
+		}
+		return nil
 	}
 	return aieval.WriteExportAs(output, data, artifact)
 }

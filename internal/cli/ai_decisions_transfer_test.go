@@ -15,6 +15,7 @@ func goldenDecisionExportFixture(t *testing.T) (home, file string) {
 	src, _ := storedDecisionFixture(t)
 	home, file = t.TempDir(), filepath.Join(t.TempDir(), "decisions.json")
 	t.Setenv("HOME", home)
+	t.Setenv("DOTFILES_HOME", "")
 	if _, _, err := runDotForTest("--home", src, "ai", "eval", "decisions", "export", "--output", file); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +130,13 @@ func TestDecisionTransferOutputGuidance(t *testing.T) {
 			t.Fatalf("%v: want output guidance, got %v", args, err)
 		}
 	}
+	root := NewRootCmd("dev", "test")
+	root.SetOut(&strings.Builder{})
+	root.SetErr(closed)
+	root.SetArgs([]string{"--home", home, "ai", "eval", "decisions", "export", "--dry-run", "--output", file + ".new"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "Check where stderr goes") {
+		t.Fatalf("want guidance for the preview, got %v", err)
+	}
 }
 
 // The commands of the guide run as printed: the first block in the old home,
@@ -161,7 +169,13 @@ func TestDecisionTransferGuide(t *testing.T) {
 	}
 	run := func(block string) {
 		t.Helper()
-		for _, line := range strings.Split(strings.TrimSpace(block), "\n") {
+		lines := strings.Split(strings.TrimSpace(block), "\n")
+		for i, line := range lines {
+			// A pasted block has to stop at the first refused command.
+			line, chained := strings.CutSuffix(line, " &&")
+			if chained != (i < len(lines)-1) {
+				t.Fatalf("join the commands of a block with &&: %q", line)
+			}
 			words := strings.Fields(line)
 			if len(words) < 2 || words[0] != "dot" || strings.ContainsAny(line, `"'$|&;<>#`) {
 				t.Fatalf("this test runs plain dot commands only: %q", line)
@@ -179,6 +193,7 @@ func TestDecisionTransferGuide(t *testing.T) {
 
 	old, fresh := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", old)
+	t.Setenv("DOTFILES_HOME", "") // It would win over HOME and be written to.
 	history := filepath.Join(examples, "ai-eval/history.json")
 	dot("ai", "eval", "import", history)
 	data, err := os.ReadFile(history)
@@ -207,6 +222,9 @@ func TestDecisionTransferGuide(t *testing.T) {
 	run(blocks[0][1])
 	t.Setenv("HOME", fresh)
 	run(blocks[1][1])
+	if _, err := os.Stat(filepath.Join(fresh, ".local/share/dotfiles/ai/decisions.json")); err != nil {
+		t.Fatal("the new home has no decisions", err)
+	}
 	if got := records(); got != want {
 		t.Fatalf("the records changed on the way:\n%s\n%s", want, got)
 	}
