@@ -106,6 +106,15 @@ untracked targets, normal conflict quarantine preserves the losing copy.
 | `include_submodules` | Carries submodule working trees, so uncommitted work inside a submodule reaches the other Mac. `dot peer init` sets it for the peer profile, and the cloud mirror leaves it off (submodules travel through Git there). It is coordinator config: `dot peer doctor` checks that both Macs agree. |
 | `remote_dot` | Path of the `dot` binary to run on the other Mac (`~/` is that Mac's home). Unset, a peer run probes `~/.local/bin/dot`, `/opt/homebrew/bin/dot`, `/usr/local/bin/dot`, the Linuxbrew path and `command -v dot` there, and uses the newest release; a dev build is used only when nothing else is installed, with a warning. Set it to use a dev build; scheduled runs read it too. |
 
+To copy work that the regular peer sync leaves out (a folder in `ignore.txt` or `exclude.txt`, a worktree, a build folder), name it: `dot peer sync <path>...`. A path starts at the workspace root, or is absolute. Preview with `--dry-run --list`; use `--push-only` or `--pull-only` for one direction.
+
+- The file with the newer modification time wins. The replaced copy is kept under `.sync-conflicts/<time>/` on the Mac that received the file. Two different files with the same modification time count as equal when their sizes match; when the sizes differ, each direction can copy.
+- Nothing is deleted. A file you deleted on one Mac comes back from the other on a two-way run; use `--push-only` or `--pull-only` to avoid that.
+- `node_modules`, `.venv`, build output, caches, nested worktrees, `.git`, symlinks and secrets inside a named folder stay out. Name such a folder itself to copy it (`<folder>/node_modules`). `.git`, symlinks and secrets are never copied this way, in any letter case; a secret needs an `allow.txt` entry.
+- A worktree arrives as plain files without `.git`: a copy to read or run, not a checkout.
+- A path that the regular sync carries is refused. That includes a folder whose rule covers only its contents (`/folder/*` or `/folder/**`), because `allow.txt` can still open files in it; write the rule as `/folder/`. Two names where one lies inside the other are refused too. An unreachable peer is an error.
+- The run changes no sync state: the baseline, deletion records, run history and alerts stay as they are.
+
 A plan with more deletions than `max_delete` is refused with a digest of its exact deletion set. Review the set with `dot peer diff --list`, then run it once with `dot peer sync --approve-deletes <digest>`; a set that changed since refuses again with the new digest, and the config is never edited. Scheduled runs write dated start and exit lines to `.dotfiles/peer/log/sync.log`, which rotates at 10 MB and keeps three old files.
 
 ---

@@ -587,6 +587,17 @@ type PeerSyncResult struct {
 	Hooks []HookResult
 }
 
+// reportPeerDotVersion reports a peer whose dot is not this release.
+func reportPeerDotVersion(opts PeerSyncOptions) {
+	remote := opts.Config.remoteDot
+	switch {
+	case remote.Unreleased():
+		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventPeerDotUnreleased, Path: remote.String()})
+	case dotVersionsDiffer(opts.LocalDotVersion, remote):
+		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventDotVersionMismatch, Path: remote.String()})
+	}
+}
+
 // PeerSync exchanges the workspace and the host paths with the peer.
 func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error) {
 	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
@@ -635,12 +646,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case cfg.remoteDot.Unreleased():
-		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventPeerDotUnreleased, Path: cfg.remoteDot.String()})
-	case dotVersionsDiffer(opts.LocalDotVersion, cfg.remoteDot):
-		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventDotVersionMismatch, Path: cfg.remoteDot.String()})
-	}
+	reportPeerDotVersion(opts)
 	if demote {
 		hooks, err := demotePeer(ctx, runner, cfg, remoteStatus.Profile.Owner, remoteStatus.OwnerEpoch, dryRun)
 		// The hook outcomes return with a failed demotion too.
