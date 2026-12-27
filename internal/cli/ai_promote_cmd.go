@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -255,6 +256,10 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 	}
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
+	if err == nil && !filepath.IsAbs(opts.Home) {
+		// Rollback locks the home before it reads the journal that refuses this.
+		err = errors.New("the home must be an absolute path. Pass it with --home or DOTFILES_HOME")
+	}
 	if err != nil {
 		return writePromotionReport(cmd, aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", DryRun: dry, Outcome: "refused", Reason: err.Error()}, err)
 	}

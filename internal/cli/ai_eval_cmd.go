@@ -189,6 +189,11 @@ func runAIEvalExport(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("output") && output == "" {
 		return errors.New("evaluation output path is empty. Name a new file with --output or omit the flag for stdout")
 	}
+	if output != "" {
+		if err := checkAIOutput(cmd, "evaluation", output); err != nil {
+			return err
+		}
+	}
 	data, omitted, err := aieval.NewStore(homeFromCmd(cmd)).Export(args, quarantined, includePrivate)
 	if err != nil {
 		return err
@@ -197,10 +202,12 @@ func runAIEvalExport(cmd *cobra.Command, args []string) error {
 		if _, err := cmd.OutOrStdout().Write(data); err != nil {
 			return errors.New("cannot write the evaluation export. Check the output destination")
 		}
-	} else if !dryRun {
-		if err := aieval.WriteExport(output, data); err != nil {
+	} else if dryRun {
+		if err := aieval.CheckExportPath(output, "evaluation output"); err != nil {
 			return err
 		}
+	} else if err := aieval.WriteExport(output, data); err != nil {
+		return err
 	}
 	if !includePrivate {
 		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Private content omitted from %d cases.\n", omitted); err != nil {

@@ -137,8 +137,7 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
 	defer os.Remove(tmp.Name())
-	// CreateTemp asks for 0600, but the umask can take bits away from that.
-	if err := tmp.Chmod(0o600); err != nil {
+	if !setPrivate(tmp) {
 		_ = tmp.Close()
 		return errors.New("cannot set mode 0600 on " + artifact + ". Choose an --output path on a file system that supports file modes")
 	}
@@ -154,6 +153,36 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 		return errors.New("cannot publish " + artifact + ". Check the output directory or omit --output")
 	}
 	return nil
+}
+
+// setPrivate sets mode 0600 and reads it back. CreateTemp asks for 0600, but
+// the umask can take bits away, and some mounts report success and keep the
+// mode of the mount.
+func setPrivate(f interface {
+	Chmod(os.FileMode) error
+	Stat() (os.FileInfo, error)
+}) bool {
+	if f.Chmod(0o600) != nil {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode().Perm() == 0o600
+}
+
+// HoldsRecords reports whether dir is a directory of the store that holds
+// runs. Every JSON file there is read as a run.
+func (s Store) HoldsRecords(dir string) bool {
+	return SameDir(dir, s.setPath(false)) || SameDir(dir, s.setPath(true))
+}
+
+// SameDir reports whether both paths exist and name one directory.
+func SameDir(a, b string) bool {
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err == nil && os.SameFile(first, second)
 }
 
 // AcceptedChecksums returns the checksum of each accepted run by ID. It

@@ -37,6 +37,28 @@ func TestWriteExportModeIgnoresUmask(t *testing.T) {
 	}
 }
 
+// stuckMode acts like a mount that accepts chmod and keeps its own mode.
+type stuckMode struct{ *os.File }
+
+func (stuckMode) Chmod(os.FileMode) error { return nil }
+
+func TestSetPrivateReadsTheModeBack(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Chmod(0o644); err != nil {
+		t.Fatal(err)
+	}
+	if setPrivate(stuckMode{f}) {
+		t.Error("mode 0644 passed as private")
+	}
+	if !setPrivate(f) {
+		t.Error("mode 0600 was refused")
+	}
+}
+
 func TestExportPathChecksTheParent(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")

@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 const aiStateSubdir = ".local/share/dotfiles/ai"
@@ -129,6 +131,67 @@ func TestPromoteResolvesHomeBeforeDotDot(t *testing.T) {
 	onlyTheLink(t, lexical)
 }
 
+// The process home has no override to replace, so the command refuses it.
+func TestAIStoresRefuseDottedProcessHome(t *testing.T) {
+	home, _ := storedDecisionFixture(t)
+	path, lexical := dottedHome(t, home)
+	t.Setenv("DOTFILES_HOME", "")
+	t.Setenv("HOME", path)
+	resolved, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"ai", "eval", "decisions", "list"},
+		{"ai", "models", "profiles", "list"},
+		{"ai", "gateway", "promotions"},
+	} {
+		_, _, err := runDotForTest(args...)
+		if err == nil || !strings.Contains(err.Error(), "Set HOME to "+resolved) {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	onlyTheLink(t, lexical)
+	t.Setenv("HOME", home+"/sub/..")
+	if out, _, err := runDotForTest("ai", "eval", "decisions", "list"); err != nil || !strings.Contains(out, "coding-v1") {
+		t.Errorf("a home that is the same either way: %v\n%s", err, out)
+	}
+}
+
+// A journal holds client paths as the home was spelled, so a spelling that
+// names the same directory after cleaning must not change.
+func TestHomeKeepsAnEquivalentSpelling(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(home, alias); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{Use: "ai"}
+	cmd.Flags().String("home", "", "")
+	want := alias + "/sub/.."
+	if err := cmd.Flags().Set("home", want); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveAIStoreHome(cmd, nil); err != nil || homeFromCmd(cmd) != want {
+		t.Errorf("home = %q, want %q: %v", homeFromCmd(cmd), want, err)
+	}
+}
+
+func TestRollbackRefusesRelativeHomeBeforeTheLock(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	out, _, err := runDotForTest("--home", ".", "ai", "gateway", "rollback", "id", "--confirm", "--json")
+	if err == nil || !strings.Contains(err.Error(), "absolute path") || !strings.Contains(out, `"refused"`) {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("a refused rollback wrote %v %v", entries, err)
+	}
+}
+
 func TestAIStoresRefuseEmptyHome(t *testing.T) {
 	home, file := storedDecisionFixture(t)
 	t.Setenv("DOTFILES_HOME", home)
@@ -145,7 +208,7 @@ func TestAIStoresRefuseEmptyHome(t *testing.T) {
 		{"ai", "gateway", "rollback", "id", "--dry-run"},
 	} {
 		_, _, err := runDotForTest(append([]string{"--home="}, args...)...)
-		if err == nil || !strings.Contains(err.Error(), "--home is empty") {
+		if err == nil || !strings.Contains(err.Error(), "--home is empty") || ErrorExitCode(err) != 2 {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -191,6 +254,11 @@ func TestExportRefusesTheLiveStorePath(t *testing.T) {
 	}
 	decisions := []string{"ai", "eval", "decisions", "export"}
 	profiles := []string{"ai", "models", "profiles", "export"}
+	runs := []string{"ai", "eval", "export"}
+	accepted := filepath.Join(state, "eval", "accepted")
+	if err := os.MkdirAll(accepted, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	run := func(command []string, output string, flags ...string) error {
 		args := append([]string{"--home", home}, command...)
 		_, _, err := runDotForTest(append(append(args, "--output", output), flags...)...)
@@ -201,8 +269,9 @@ func TestExportRefusesTheLiveStorePath(t *testing.T) {
 		filepath.Join(state, "Decisions.JSON"),
 		filepath.Join(link, "decisions.json"),
 		subLink + "/../decisions.json",
+		filepath.Join(accepted, "copy.json"),
 	} {
-		for _, command := range [][]string{decisions, profiles} {
+		for _, command := range [][]string{decisions, profiles, runs} {
 			for _, flags := range [][]string{{"--dry-run"}, nil} {
 				err := run(command, output, flags...)
 				if err == nil || !strings.Contains(err.Error(), "live store") || !strings.Contains(err.Error(), "--output") {
@@ -223,6 +292,9 @@ func TestExportRefusesTheLiveStorePath(t *testing.T) {
 		if err := run(decisions, output); err != nil {
 			t.Errorf("%s: %v", output, err)
 		}
+	}
+	if err := run(runs, filepath.Join(t.TempDir(), "absent", "runs.json"), "--dry-run"); err == nil || !strings.Contains(err.Error(), "parent directory") {
+		t.Errorf("a preview with a missing parent: %v", err)
 	}
 	// A home without a state directory has no live store to protect.
 	home = t.TempDir()

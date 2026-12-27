@@ -39,6 +39,33 @@ func scoped(id, prev, scope string) Decision {
 	return d
 }
 
+// The current decision of one side can have an ID that the other side uses in
+// another scope. That is no evidence that one chain continues the other.
+func TestImportReportsScopeConflictBesideForeignID(t *testing.T) {
+	withForeign, plain := seeded(t), seeded(t)
+	selectOK(t, withForeign, scoped("yours", "", "lab"), false)
+	selectOK(t, withForeign, scoped("mine", "", "zoo"), false)
+	selectOK(t, plain, scoped("mine", "", "lab"), false)
+	for _, tc := range []struct {
+		here, there Store
+		want        string
+	}{
+		{plain, withForeign, "scope lab has two current decisions, mine here and yours in the file"},
+		{withForeign, plain, "scope lab has two current decisions, yours here and mine in the file"},
+	} {
+		file, was := exportFile(t, exported(t, tc.there)), stored(t, tc.here)
+		for _, dry := range []bool{true, false} {
+			r, err := tc.here.Import(file, dry)
+			if err == nil || !strings.Contains(r.Reason, "decision mine is already recorded here with different content") || strings.Count(r.Reason, tc.want) != 1 {
+				t.Errorf("dry %v: want the ID conflict and %q in %q", dry, tc.want, r.Reason)
+			}
+		}
+		if stored(t, tc.here) != was {
+			t.Error("a refused import changed the store")
+		}
+	}
+}
+
 func TestImportReportsAllConflicts(t *testing.T) {
 	here, there := seeded(t), seeded(t)
 	selectOK(t, here, example("same", ""), false)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -201,9 +200,9 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 // another directory than the one the kernel opens.
 func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
 	if err := checkNoindexHomeFlag(cmd); err != nil {
-		return err
+		return usageError(cmd, err)
 	}
-	home := homeOverrideFrom(cmd)
+	home := homeFromCmd(cmd)
 	// The stores refuse a relative home themselves.
 	if !filepath.IsAbs(home) || !slices.Contains(strings.Split(filepath.ToSlash(home), "/"), "..") {
 		return nil
@@ -211,6 +210,15 @@ func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
 	resolved, err := noindexHome(cmd)
 	if err != nil {
 		return err
+	}
+	// Keep a spelling that already names this directory: a promotion journal
+	// holds client paths as they were spelled, and rollback compares them.
+	if aieval.SameDir(filepath.Clean(home), resolved) {
+		return nil
+	}
+	if homeOverrideFrom(cmd) == "" {
+		// Setting --home here would make the user's own home an explicit one.
+		return fmt.Errorf("HOME is %s, which names another directory after its symbolic link is followed. Set HOME to %s and run the command again", escapeTerminalControls(home), escapeTerminalControls(resolved))
 	}
 	return cmd.Flags().Set("home", resolved)
 }
@@ -354,10 +362,17 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 	return runExport(cmd, "model profile", func() ([]byte, error) { return aiModelProfileCatalog(cmd).Export(args) })
 }
 
-// isLiveAIStore reports whether path names a store file in the state directory
-// of the home. An export there would be read as the store from then on.
+// isLiveAIStore reports whether path names a store file of the home: the
+// decisions, the profiles or an evaluation run. An export there would be read
+// as the store from then on.
 func isLiveAIStore(cmd *cobra.Command, path string) bool {
 	parent, name := filepath.Split(path)
+	if parent == "" {
+		parent = "."
+	}
+	if aieval.NewStore(homeFromCmd(cmd)).HoldsRecords(parent) {
+		return true
+	}
 	// EqualFold, because the macOS file system ignores case.
 	if !strings.EqualFold(name, "decisions.json") && !strings.EqualFold(name, "model-profiles.json") {
 		return false
@@ -366,15 +381,15 @@ func isLiveAIStore(cmd *cobra.Command, path string) bool {
 	if err != nil {
 		return false // The export reads the same directory and reports this.
 	}
-	if parent == "" {
-		parent = "."
+	return aieval.SameDir(dir, parent)
+}
+
+// checkAIOutput refuses an --output path that would become a live store.
+func checkAIOutput(cmd *cobra.Command, noun, output string) error {
+	if !isLiveAIStore(cmd, output) {
+		return nil
 	}
-	state, err := os.Stat(dir)
-	if err != nil {
-		return false
-	}
-	target, err := os.Stat(parent)
-	return err == nil && os.SameFile(state, target)
+	return errors.New("the " + noun + " output path is a live store of this home. Choose an --output path outside the dotfiles state directory")
 }
 
 // runExport writes what export returns to stdout, or to the new file that
@@ -385,8 +400,10 @@ func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) e
 	if cmd.Flags().Changed("output") && output == "" {
 		return errors.New(noun + " output path is empty. Name a new file with --output or omit the flag for stdout")
 	}
-	if output != "" && isLiveAIStore(cmd, output) {
-		return errors.New("the " + noun + " output path is a live store of this home. Choose an --output path outside the dotfiles state directory")
+	if output != "" {
+		if err := checkAIOutput(cmd, noun, output); err != nil {
+			return err
+		}
 	}
 	data, err := export()
 	if err != nil {

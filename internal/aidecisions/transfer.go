@@ -125,6 +125,7 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 	if err != nil {
 		return result, err
 	}
+	same := func(a, b record) bool { return a.Checksum == b.Checksum && *a.Historical == *b.Historical }
 	known := len(doc.Records)
 	var conflicts []string
 	slices.SortFunc(in.Records, func(a, b record) int { return cmp.Compare(a.Decision.ID, b.Decision.ID) })
@@ -132,7 +133,7 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 		row := ImportDecision{ID: r.Decision.ID, Scope: r.Decision.Scope, Outcome: "stored", References: []Reference{}}
 		if old, ok := local.byID[row.ID]; !ok {
 			doc.Records = append(doc.Records, r)
-		} else if old.Checksum == r.Checksum && *old.Historical == *r.Historical {
+		} else if same(old, r) {
 			row.Outcome = "already recorded"
 		} else {
 			row.Outcome = "refused"
@@ -141,17 +142,17 @@ func (s Store) Import(path string, dryRun bool) (result ImportReport, err error)
 		}
 		result.Decisions = append(result.Decisions, row)
 	}
-	// A decision with an ID conflict is known on both sides, so it is not
-	// reported again as a conflict of its scope.
+	// One chain continues the other only when it holds the same record. The ID
+	// alone can belong to another scope or to a changed decision.
 	for _, r := range in.Records {
 		scope := r.Decision.Scope
 		here, there := local.current[scope], incoming.current[scope]
 		if here == "" || r.Decision.ID != there || here == there {
 			continue
 		}
-		_, fileKnowsHere := incoming.byID[here]
-		_, hereKnowsFile := local.byID[there]
-		if !fileKnowsHere && !hereKnowsFile {
+		theirs, fileKnowsHere := incoming.byID[here]
+		ours, hereKnowsFile := local.byID[there]
+		if !(fileKnowsHere && same(theirs, local.byID[here])) && !(hereKnowsFile && same(ours, r)) {
 			conflicts = append(conflicts, fmt.Sprintf("scope %s has two current decisions, %s here and %s in the file. Compare both homes with dot ai eval decisions list. To use the file's choice here, record it with dot ai eval select under a new ID that supersedes %s", scope, here, there, here))
 		}
 	}
