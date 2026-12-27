@@ -9,43 +9,56 @@ import (
 	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 )
 
-// The hint opens the layers of the store and home the status was read from (#829).
+// The hint opens the filter chain the status was read from, and a command with
+// options is never wrapped: a cut --store=peer opens another store (#829).
 func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
-	t.Setenv("DOTFILES_HOME", "")
 	f := newSyncCLIFixture(t)
 	for _, profile := range []string{syncer.DefaultProfile, syncer.PeerProfile} {
 		allow := syncer.ResolveLocalPathsForProfile(f.local, profile).AllowFile
 		writeCLITestFile(t, allow, "/notes/.env\n")
 	}
-	const text = "allowed: 1 pattern(s) in allow.txt — these sync to the target unless always excluded "
-	hint := func(args ...string) string {
+	status := func(envHome string, args ...string) string {
 		t.Helper()
+		t.Setenv("DOTFILES_HOME", envHome)
 		out, errOut, err := runDotForTest(append([]string{"sync", "status"}, args...)...)
 		if err != nil {
 			t.Fatalf("sync status %q: %v\n%s", args, err, errOut)
 		}
-		for _, line := range strings.Split(out+errOut, "\n") {
-			if _, rest, ok := strings.Cut(line, text); ok {
-				return strings.TrimSpace(rest)
-			}
-		}
-		t.Fatalf("sync status %q has no secrets hint:\n%s", args, out)
-		return ""
+		return out
 	}
 
-	quoted := "'" + f.home + "'"
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{nil, "(dot sync filters show)"},
-		{[]string{"--store=" + syncer.DefaultProfile}, "(dot sync filters show)"},
-		{[]string{"--store=peer"}, "(dot sync filters show --store=peer)"},
-		{[]string{"--home", f.home}, "(dot --home " + quoted + " sync filters show)"},
-		{[]string{"--home", f.home, "--store=peer"}, "(dot --home " + quoted + " sync filters show --store=peer)"},
-	} {
-		if got := hint(tc.args...); got != tc.want {
-			t.Errorf("%q: hint = %q, want %q", tc.args, got, tc.want)
+	home := "--home '" + f.home + "' "
+	for _, columns := range []string{"", "80"} {
+		t.Setenv("COLUMNS", columns)
+		for _, tc := range []struct {
+			env  string
+			args []string
+			want string // empty: the short hint inside the sentence
+		}{
+			{"", nil, ""},
+			{"", []string{"--store=" + syncer.DefaultProfile}, ""},
+			{"", []string{"--store=peer"}, "dot sync filters show --store=peer"},
+			{"", []string{"--home", f.home}, "dot " + home + "sync filters show"},
+			{"", []string{"--home", f.home, "--store=peer"}, "dot " + home + "sync filters show --store=peer"},
+			{f.home, []string{"--store=peer"}, "dot " + home + "sync filters show --store=peer"},
+			{"", []string{"--filter-mode=exclude"}, "dot sync filters show --filter-mode=exclude"},
+		} {
+			out := status(tc.env, tc.args...)
+			var commands []string
+			for _, line := range strings.Split(out, "\n") {
+				if i := strings.Index(line, "dot "); i >= 0 && strings.HasSuffix(line[:i], " ") && strings.Contains(line, "sync filters show") && !strings.Contains(line, "(") {
+					commands = append(commands, line[i:])
+				}
+			}
+			if tc.want == "" {
+				if len(commands) != 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), "(dot sync filters show)") {
+					t.Errorf("COLUMNS=%q %q: want only the short hint in:\n%s", columns, tc.args, out)
+				}
+				continue
+			}
+			if len(commands) != 1 || commands[0] != tc.want {
+				t.Errorf("COLUMNS=%q DOTFILES_HOME=%q %q: commands = %q, want %q", columns, tc.env, tc.args, commands, tc.want)
+			}
 		}
 	}
 
@@ -54,7 +67,38 @@ func TestSyncStatus_SecretsHintNamesStoreAndHome(t *testing.T) {
 	if err := os.Symlink(f.home, odd); err != nil {
 		t.Skip(err)
 	}
-	if got := hint("--home", odd); strings.ContainsRune(got, '\x1b') || strings.Contains(got, "dot --home") {
-		t.Errorf("hint for a home with a control character = %q", got)
+	if out := status("", "--home", odd); strings.Contains(out, "dot --home") || !strings.Contains(strings.Join(strings.Fields(out), " "), "cannot print a safe command for this home") {
+		t.Errorf("status for a home with a control character:\n%s", out)
+	}
+}
+
+// A preview leaves a lost filter file lost; only a run that may write lays out
+// the default one. The refusal of the previews says so.
+func TestPeerStore_OnlyAWritingRunRestoresFilterFiles(t *testing.T) {
+	t.Setenv("DOTFILES_HOME", "")
+	f := newSyncCLIFixture(t)
+	paths := syncer.ResolveLocalPathsForProfile(f.local, syncer.PeerProfile)
+	if _, err := syncer.Bootstrap(syncer.BootstrapOptions{Profile: syncer.PeerProfile, Home: f.home}); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, paths.IgnoreFile, "/private/\n")
+	if err := os.Remove(paths.IgnoreFile); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, err := runDotForTest("sync", "filters", "show", "--store=peer"); err != nil {
+		t.Fatalf("filters show: %v\n%s%s", err, out, errOut)
+	}
+	if _, err := os.Lstat(paths.IgnoreFile); !os.IsNotExist(err) {
+		t.Fatalf("a read-only command wrote ignore.txt (stat err: %v)", err)
+	}
+	if _, err := syncer.Bootstrap(syncer.BootstrapOptions{Profile: syncer.PeerProfile, Home: f.home}); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(paths.IgnoreFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "/private/") || !strings.HasPrefix(string(body), "#") {
+		t.Errorf("the default ignore.txt = %q", body)
 	}
 }

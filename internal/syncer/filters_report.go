@@ -73,11 +73,11 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 		}
 	}
 	if len(allows) > 0 {
-		limit := "unless layer 1 excludes them or layer 2 does"
+		earlier := "the submodules in layer 2"
 		if cfg.Profile == PeerProfile {
-			limit += ", or they are caches the peer store never carries"
+			earlier += ", the linked worktree or the peer cache excludes"
 		}
-		allowDetail = append([]string{fmt.Sprintf("WARNING: %d exception(s) to the secret deny list (layer 4). Files they match sync to the target %s:", len(allows), limit)}, allows...)
+		allowDetail = append([]string{fmt.Sprintf("WARNING: %d exception(s) to the secret deny list (layer 4). Files they match can sync to the target, unless layer 1 excludes them or %s cover them. A rule that does not name the full path does not reach into an excluded directory:", len(allows), earlier)}, allows...)
 	}
 	layers = append(layers,
 		FilterLayer{Name: "3. allow.txt re-includes (secrets opt-in)", Detail: refusedOr(ruleLayers[0], allowDetail)},

@@ -3,6 +3,7 @@ package syncer
 import (
 	"context"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,8 +16,8 @@ func TestFilterReport_AllowRuleIsAnExceptionToTheDenyList(t *testing.T) {
 	f := newIntakeFixture(t)
 	f.cfg.AllowPatterns = []string{"/notes/.env"}
 	for _, tc := range []struct {
-		profile   string
-		wantCache bool
+		profile  string
+		wantPeer bool
 	}{{DefaultProfile, false}, {PeerProfile, true}} {
 		f.cfg.Profile = tc.profile
 		layers, err := FilterReport(f.cfg)
@@ -28,23 +29,32 @@ func TestFilterReport_AllowRuleIsAnExceptionToTheDenyList(t *testing.T) {
 			t.Fatal("the report has no allow layer")
 		}
 		got := layers[i].Detail[0]
-		for _, want := range []string{"1 exception(s) to the secret deny list (layer 4)", "unless layer 1 excludes them", "layer 2"} {
+		for _, want := range []string{"1 exception(s) to the secret deny list (layer 4)", "can sync", "unless layer 1 excludes them", "layer 2", "does not reach into an excluded directory"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: allow layer = %q, want %q in it", tc.profile, got, want)
 			}
 		}
-		if strings.Contains(got, "cache") != tc.wantCache {
-			t.Errorf("%s: allow layer = %q, names the peer caches = %v, want %v", tc.profile, got, !tc.wantCache, tc.wantCache)
+		for _, peerOnly := range []string{"linked worktree", "peer cache"} {
+			if strings.Contains(got, peerOnly) != tc.wantPeer {
+				t.Errorf("%s: allow layer = %q, names %s = %v, want %v", tc.profile, got, peerOnly, !tc.wantPeer, tc.wantPeer)
+			}
 		}
 	}
 }
 
-// A missing exclude.txt or ignore.txt is named before rsync runs, in both kinds
-// of preview. An empty file is not a missing one.
+// A missing exclude.txt or ignore.txt is named before the inventory, in both
+// kinds of preview. An empty file is not a missing one.
 func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 	for _, missing := range []string{"exclude.txt", "ignore.txt"} {
 		t.Run(missing, func(t *testing.T) {
 			cfg, _, _ := driveMetadataPeers(t, nil)
+			realRsync, err := osexec.LookPath(cfg.rsyncBin())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+			writeStub(t, filepath.Join(bin, "rsync"), "#!/bin/sh\ncase \"$*\" in *--version*) ;; *) echo \"$*\" >>"+shellQuote(calls)+";; esac\nexec "+shellQuote(realRsync)+" \"$@\"\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			store := t.TempDir()
 			cfg.ExcludesFile, cfg.IgnoreFile = filepath.Join(store, "exclude.txt"), filepath.Join(store, "ignore.txt")
 			for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
@@ -67,6 +77,10 @@ func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 					t.Fatalf("%s with both files empty: %v", name, err)
 				}
 			}
+			if _, err := os.Stat(calls); err != nil {
+				t.Fatalf("the previews ran no recorded inventory: %v", err)
+			}
+			_ = os.Remove(calls)
 			gone := filepath.Join(store, missing)
 			if err := os.Remove(gone); err != nil {
 				t.Fatal(err)
@@ -79,6 +93,9 @@ func TestPeerPreview_NamesAMissingFilterFile(t *testing.T) {
 				if want := "filter file " + gone + " is missing; restore it"; !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: %v\nwant %q", name, err, want)
 				}
+			}
+			if ran, err := os.ReadFile(calls); err == nil {
+				t.Errorf("an inventory ran without %s:\n%s", missing, ran)
 			}
 			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
 				t.Errorf("a preview wrote %s (stat err: %v)", gone, err)

@@ -247,7 +247,7 @@ func requireFilterFiles(cfg *Config) error {
 			return err
 		}
 		if path != "" && rules == nil {
-			return fmt.Errorf("filter file %s is missing; restore it, empty if it needs no rules", path)
+			return fmt.Errorf("filter file %s is missing; restore it, empty if it needs no rules, before the next sync writes a default one", path)
 		}
 	}
 	return nil
