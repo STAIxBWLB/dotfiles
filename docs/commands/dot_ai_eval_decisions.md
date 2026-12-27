@@ -1,6 +1,6 @@
 ## dot ai eval decisions
 
-Inspect offline model selections
+Inspect and move offline model selections
 
 ### Options
 
@@ -23,6 +23,8 @@ Inspect offline model selections
 ### SEE ALSO
 
 * [dot ai eval](dot_ai_eval.md)	 - Manage local AI evaluation records
+* [dot ai eval decisions export](dot_ai_eval_decisions_export.md)	 - Export every decision as dot.ai.decisions.export/v1 JSON
+* [dot ai eval decisions import](dot_ai_eval_decisions_import.md)	 - Add the decisions of an export file
 * [dot ai eval decisions list](dot_ai_eval_decisions_list.md)	 - List decisions by scope and ID without reasons
 * [dot ai eval decisions show](dot_ai_eval_decisions_show.md)	 - Show one decision with reasons and references
 

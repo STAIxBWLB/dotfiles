@@ -276,11 +276,14 @@ Dot-owned state trees:
   and `run` without an action flag previews only. Warm-up requests and load
   requests go to the same `<base>/chat/completions` endpoint and are
   bounded by the plan's request count and token budget.
-- `dot ai eval select` locks and atomically replaces
-  `~/.local/share/dotfiles/ai/decisions.json` (0600), outside backup and sync.
-  The transient lock is `.decisions.lock` in that directory. Dry runs and
-  `decisions list` and `decisions show` create nothing. These commands never
-  change a profile, service, gateway or client.
+- `dot ai eval select` and `dot ai eval decisions import` lock and atomically
+  replace `~/.local/share/dotfiles/ai/decisions.json` (0600), outside backup
+  and sync. The transient lock is `.decisions.lock` in that directory. An
+  import that is refused or has nothing new leaves the file as it was. Dry
+  runs, `decisions list` and `decisions show` create nothing.
+  `decisions export` writes only the new file (0600) that `--output` names and
+  refuses an existing one. These commands never change a profile, service,
+  gateway or client.
 - `dot ai eval adopt` appends dated receipts by atomically replacing
   `~/.local/share/dotfiles/ai/adoptions.json` (0600) under the transient
   `.adoptions.lock` in that directory, outside backup and sync. It reads

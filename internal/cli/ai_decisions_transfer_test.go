@@ -9,6 +9,18 @@ import (
 	"testing"
 )
 
+// The home is empty, so the report names the missing profile.
+func goldenDecisionExportFixture(t *testing.T) (home, file string) {
+	t.Helper()
+	src, _ := storedDecisionFixture(t)
+	home, file = t.TempDir(), filepath.Join(t.TempDir(), "decisions.json")
+	t.Setenv("HOME", home)
+	if _, _, err := runDotForTest("--home", src, "ai", "eval", "decisions", "export", "--output", file); err != nil {
+		t.Fatal(err)
+	}
+	return home, file
+}
+
 func TestDecisionTransfer(t *testing.T) {
 	src, _ := storedDecisionFixture(t)
 	dst, process := t.TempDir(), t.TempDir()

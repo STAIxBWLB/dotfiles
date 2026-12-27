@@ -33,5 +33,5 @@ dot ai eval decisions show coding-v1
 
 ### SEE ALSO
 
-* [dot ai eval decisions](dot_ai_eval_decisions.md)	 - Inspect offline model selections
+* [dot ai eval decisions](dot_ai_eval_decisions.md)	 - Inspect and move offline model selections
 

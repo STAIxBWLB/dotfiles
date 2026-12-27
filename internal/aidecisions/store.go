@@ -111,25 +111,52 @@ func (doc *document) decodeStored(data []byte) (chain, error) {
 	if err := decode(data, doc); err != nil {
 		return chain{}, err
 	}
+	return doc.check()
+}
+
+// check applies to a stored record and an imported one alike.
+func (doc document) check() (chain, error) {
 	if doc.Records == nil {
-		return chain{}, errors.New("decisions.json has no records array")
+		return chain{}, errors.New("no records array")
 	}
-	for _, r := range doc.Records {
+	for i, r := range doc.Records {
 		if err := r.Decision.validate(); err != nil {
-			return chain{}, err
+			return chain{}, fmt.Errorf("record %d: %w", i+1, err)
 		}
-		if r.Historical == nil || !utc(r.RecordedAt) || r.Checksum != r.Decision.digest() {
-			return chain{}, errors.New("invalid decision metadata or checksum")
-		}
-		if !*r.Historical {
-			for _, choice := range r.Decision.Choices {
-				if err := choice.checkStored(); err != nil {
-					return chain{}, err
-				}
-			}
+		if err := r.check(); err != nil {
+			return chain{}, fmt.Errorf("decision %s: %w", r.Decision.ID, err)
 		}
 	}
 	return doc.index()
+}
+
+func (r record) check() error {
+	if r.Historical == nil {
+		return errors.New("the historical flag is missing")
+	}
+	if !utc(r.RecordedAt) {
+		return errors.New("recorded_at is not a UTC time")
+	}
+	if r.Checksum != r.Decision.digest() {
+		return errors.New("the checksum does not match the content")
+	}
+	if !*r.Historical {
+		for _, choice := range r.Decision.Choices {
+			if err := choice.checkStored(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// lock keeps select and import from overwriting each other's records.
+func lock(dir string) (func(), error) {
+	release, err := fileutil.AcquirePIDLock(filepath.Join(dir, ".decisions.lock"), fileutil.LockOptions{Label: "another selection is running"})
+	if err != nil {
+		return nil, errors.New("cannot lock decisions.json. Check permissions or retry after the other selection or import finishes")
+	}
+	return release, nil
 }
 
 func readInput(file string) (Decision, error) {
@@ -203,9 +230,9 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 		return result, err
 	}
 	if !dryRun {
-		release, err := fileutil.AcquirePIDLock(filepath.Join(dir, ".decisions.lock"), fileutil.LockOptions{Label: "another selection is running"})
+		release, err := lock(dir)
 		if err != nil {
-			return result, errors.New("cannot lock decisions.json. Check permissions or retry after the other selection finishes")
+			return result, err
 		}
 		defer release()
 	}
@@ -330,11 +357,11 @@ func (c Choice) checkStored() error {
 	}
 	for _, v := range c.selections() {
 		if v.Model == "" || v.ProfileChecksum == "" || len(v.Routes) == 0 || gaps[v.Profile] != (len(v.Evidence) == 0) {
-			return errors.New("incomplete selection or inconsistent no-evidence exception in decisions.json")
+			return errors.New("incomplete selection or inconsistent no-evidence exception")
 		}
 		for _, e := range v.Evidence {
 			if e.Checksum == "" {
-				return errors.New("missing evidence checksum in decisions.json")
+				return errors.New("missing evidence checksum")
 			}
 		}
 	}

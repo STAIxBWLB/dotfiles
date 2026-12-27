@@ -25,13 +25,34 @@ decisions show prints them.`,
 	selectCmd.Flags().Bool("historical", false, "record for lookup only, without filling references or making the decision current")
 	selectCmd.Flags().Bool("dry-run", false, "check the decision without writing it")
 	selectCmd.Flags().Bool("json", false, "emit a dot.ai.decision.select/v1 report")
-	decisions := &cobra.Command{Use: "decisions", Short: "Inspect offline model selections"}
+	decisions := &cobra.Command{Use: "decisions", Short: "Inspect and move offline model selections"}
 	list := &cobra.Command{Use: "list", Short: "List decisions by scope and ID without reasons", Example: "dot ai eval decisions list", Args: cobra.NoArgs, RunE: runDecisions}
 	show := &cobra.Command{Use: "show <decision-id>", Short: "Show one decision with reasons and references", Example: "dot ai eval decisions show coding-v1", Args: cobra.ExactArgs(1), RunE: runDecisions}
 	for _, cmd := range []*cobra.Command{list, show} {
 		cmd.Flags().Bool("json", false, "emit a dot.ai.decisions/v1 report")
 	}
-	decisions.AddCommand(list, show)
+	export := &cobra.Command{
+		Use: "export", Short: "Export every decision as dot.ai.decisions.export/v1 JSON",
+		Long: `Export every recorded decision, historical ones included, for another home.
+The file contains all reasons as written. It is always the whole store, because
+an import checks each decision against the ones it supersedes.`,
+		Example: "dot ai eval decisions export --output decisions.json",
+		Args:    cobra.NoArgs, RunE: runExportDecisions,
+	}
+	export.Flags().String("output", "", "write a new owner-only file instead of stdout")
+	importCmd := &cobra.Command{
+		Use: "import <file>", Short: "Add the decisions of an export file",
+		Long: `Add the decisions of a dot.ai.decisions.export/v1 file, all of them or none.
+Times and checksums stay as recorded, and a decision that is already here is
+left alone. Import the evaluation runs and model profiles first: a decision
+whose run or profile is missing here is still added, and the report names what
+is missing.`,
+		Example: "dot ai eval decisions import decisions.json --dry-run",
+		Args:    cobra.ExactArgs(1), RunE: runImportDecisions,
+	}
+	importCmd.Flags().Bool("dry-run", false, "check the file without writing anything")
+	importCmd.Flags().Bool("json", false, "emit a dot.ai.decisions.import/v1 report")
+	decisions.AddCommand(list, show, export, importCmd)
 	group.AddCommand(selectCmd, decisions)
 }
 
@@ -63,6 +84,40 @@ func runSelectDecision(cmd *cobra.Command, args []string) error {
 		if _, writeErr := io.WriteString(w, b.String()); writeErr != nil {
 			return errDecisionOutput
 		}
+	}
+	return err
+}
+
+func runExportDecisions(cmd *cobra.Command, _ []string) error {
+	return runExport(cmd, "decision", aidecisions.Store{Home: homeFromCmd(cmd)}.Export)
+}
+
+func runImportDecisions(cmd *cobra.Command, args []string) error {
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	asJSON, _ := cmd.Flags().GetBool("json")
+	r, err := (aidecisions.Store{Home: homeFromCmd(cmd)}).Import(args[0], dry)
+	w := cmd.OutOrStdout()
+	if asJSON {
+		if json.NewEncoder(w).Encode(r) != nil {
+			return errDecisionOutput
+		}
+		return err
+	}
+	var b strings.Builder
+	if dry {
+		b.WriteString("Dry run. No decision was written.\n")
+	}
+	if r.Reason != "" {
+		fmt.Fprintln(&b, "refused:", evalCell(r.Reason))
+	} else if len(r.Decisions) == 0 {
+		b.WriteString("No decisions in the file. Nothing was changed.\n")
+	}
+	for _, d := range r.Decisions {
+		fmt.Fprintf(&b, "%s (scope %s): %s\n", evalCell(d.ID), evalCell(d.Scope), d.Outcome)
+		printReferences(&b, d.References)
+	}
+	if _, writeErr := io.WriteString(w, b.String()); writeErr != nil {
+		return errDecisionOutput
 	}
 	return err
 }

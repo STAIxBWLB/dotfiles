@@ -328,27 +328,33 @@ func hasRunEvidence(p aiprofiles.Profile) bool {
 }
 
 func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
+	return runExport(cmd, "model profile", func() ([]byte, error) { return aiModelProfileCatalog(cmd).Export(args) })
+}
+
+// runExport writes what export returns to stdout, or to the new file that
+// --output names.
+func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) error {
 	output, _ := cmd.Flags().GetString("output")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if cmd.Flags().Changed("output") && output == "" {
-		return errors.New("model profile output path is empty. Name a new file with --output or omit the flag for stdout")
+		return errors.New(noun + " output path is empty. Name a new file with --output or omit the flag for stdout")
 	}
-	data, err := aiModelProfileCatalog(cmd).Export(args)
+	data, err := export()
 	if err != nil {
 		return err
 	}
+	artifact := noun + " export"
 	if output == "" {
 		if _, err := cmd.OutOrStdout().Write(data); err != nil {
-			return errors.New("cannot write the model profile export. Check the output destination")
+			return errors.New("cannot write the " + artifact + ". Check the output destination")
 		}
 		return nil
 	}
-	const artifact = "model profile export"
 	if dryRun {
 		if err := aieval.CheckExportPath(output, artifact); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Would write model profiles to %s\n", evalCell(output))
+		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Would write %ss to %s\n", noun, evalCell(output))
 		return err
 	}
 	return aieval.WriteExportAs(output, data, artifact)
