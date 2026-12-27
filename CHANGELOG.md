@@ -8,29 +8,27 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
 ### New
 
-- `dot peer sync <path>...` copies the named folders or files between the two Macs once, even when `ignore.txt`, the shared exclude list or a built-in rule keeps them out of the regular sync. It never deletes: the newer file wins and the replaced copy stays in `.sync-conflicts/`. Times count in whole seconds: with equal times, files of the same size are left alone and files of different sizes can replace each other. `.git`, symlinks, build output and secrets inside the folder stay behind, but a secret that an `allow.txt` entry matches is copied. Check the file list with `--dry-run --list` before you copy. Add `--pull-only` or `--push-only` for one direction. A folder that the regular sync can still reach is refused, also when its rule covers only its contents (`/run/*`). (#842)
+- `dot peer sync <path>...` copies a folder or file that the regular sync leaves out, once and only when you ask. It deletes nothing. Look at the list with `--dry-run --list` first. The [sync guide](https://github.com/STAIxBWLB/dotfiles/blob/v2.108.0/docs/guides/sync.md) has the rules for what is copied, replaced and refused. (#842)
 
 ### Improved
 
-- `dot ai eval decisions import` reads a file of any size. The 64 MiB limit now applies to one decision, and one decision may hold at most 1,048,576 commas. (#843)
-- `dot ai eval select` refuses to record a new decision over these limits, also with `--dry-run`. A decision that is already recorded stays valid, but another home cannot import it; the guide "Move evaluation records to another home" tells how to move such a store. (#843)
-- `dot ai eval decisions import`, `dot ai gateway promote` and `dot ai gateway rollback` with `--json` print a report when the home is refused. It holds `refused` in `outcome`, or in `result` for a `promote --dry-run`. `promote` needs exactly one of `--dry-run` and `--confirm` for that. The report does not name the home. (#840)
-- When `dot ai eval decisions import` finds two decisions that replace the same earlier one, the refusal names all three. Two different current decisions for one scope are still reported by the scope and those two. (#840)
+- `dot ai eval decisions import` reads a file of any size. Limits now apply to each decision, and `dot ai eval select` refuses to record a new decision over them. (#843)
+- `dot ai eval decisions import`, `dot ai gateway promote` and `dot ai gateway rollback` can report a refused home with `--json`. (#840)
+- When two decisions replace the same earlier one, `dot ai eval decisions import` can name all three. (#840)
 - `dot sync status` says which exclusions can still hold back a file that `allow.txt` allows. (#839)
-- `dot peer diff` and `dot peer sync --dry-run` name both files when `exclude.txt` and `ignore.txt` are missing and the other Mac can be reached. Restore both before you run `dot peer sync` without `--dry-run`: it writes default files first and then syncs without your own rules. (#839)
+- When `exclude.txt` and `ignore.txt` are both missing, the refusal of a peer preview names both. Restore both before the next `dot peer sync`, which otherwise writes default files. (#839)
 
 ### Fixed
 
-- `dot ai eval decisions import` could take more than 4 GB of memory for a damaged file below 64 MiB. It now checks each record before it keeps it in memory. (#843)
-- The AI evaluation, decision and profile exports, `dot ai models profiles convert` and `dot ai eval plan` could write a file into the AI state directory of the home (`.local/share/dotfiles/ai`), where `dot` could read it as its own record. They now refuse such an `--output`. `convert` does so only when it has profiles to write. (#840)
+- `dot ai eval decisions import` could take more than 4 GB of memory for a damaged file below 64 MiB. (#843)
+- `--output` of the AI exports, `dot ai models profiles convert` and `dot ai eval plan` could write a file into the AI state directory of the home (`.local/share/dotfiles/ai`), where `dot` could read it as its own record. (#840)
 - `dot ai gateway promote --confirm` with a relative home could create state directories under that path before it failed. (#840)
-- For a deleted workspace `.gitignore`, `dot peer diff --list` said that the Mac that lost the file sends a new one when it runs the sync. It now says that the Mac can send one, because its filters may hold the file back. (#839)
-- `dot noindex` and the AI commands could use another directory when a symbolic link in the home path disappeared while they resolved it. They now stop with an error. (#840)
+- The warning about a deleted workspace `.gitignore` in `dot peer diff --list` said that a new file is sent. It now says that one can be sent. (#839)
+- `dot noindex` and the AI commands could use another directory when a symbolic link in the home path disappeared while they resolved it. (#840)
 
 ### Action needed
 
-- After you upgrade with `dot update` or `brew upgrade dotfiles`, a script that writes AI exports, converted profiles or plans into `.local/share/dotfiles/ai` stops with an error. Choose an `--output` outside that directory. (#840)
-- The same commands stop when the home does not exist, or when a broken link, a file or an unreadable directory lies on the way to the AI stores. The message names what to repair. They also stop when `.local/share/dotfiles/ai` holds a link to a directory: replace the link with the directory itself. (#840)
+- After you upgrade with `dot update` or `brew upgrade dotfiles`, check scripts that pass `--output` to an AI export, `convert` or `dot ai eval plan`. A path in `.local/share/dotfiles/ai` is refused when there is something to write; choose one outside it. If the command names a missing home, a broken link or a linked directory instead, repair what it names. The [agents guide](https://github.com/STAIxBWLB/dotfiles/blob/v2.108.0/docs/guides/agents.md) lists the conditions. (#840)
 
 **Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.107.1...v2.108.0
 
