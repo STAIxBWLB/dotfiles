@@ -66,17 +66,22 @@ func goList(t *testing.T, source string, filter *syncFilter) []string {
 // shows the plan does read the baseline.
 func TestPeerDiff_NewIgnoreRulePlansNoDeletion(t *testing.T) {
 	requirePeerRsync(t)
-	for rule, covered := range map[string][]string{
-		"/docs/[!0-9]*.md": {"docs/a.md"},
-		"!archive":         {"!archive/a.md"},
+	for _, tc := range []struct{ rule, covered, allow string }{
+		{"/docs/[!0-9]*.md", "docs/a.md", ""},
+		{"!archive", "!archive/a.md", ""},
+		// The parent include made for the allow rule opens nothing in rsync.
+		{"guides", "guides/sync.md", "//guides/sync.md"},
 	} {
-		t.Run(rule, func(t *testing.T) { checkNewIgnoreRulePlansNoDeletion(t, rule, covered) })
+		t.Run(tc.rule, func(t *testing.T) {
+			checkNewIgnoreRulePlansNoDeletion(t, tc.rule, []string{tc.covered}, tc.allow)
+		})
 	}
 }
 
-func checkNewIgnoreRulePlansNoDeletion(t *testing.T, rule string, covered []string) {
+func checkNewIgnoreRulePlansNoDeletion(t *testing.T, rule string, covered []string, allow string) {
 	t.Helper()
 	cfg, paths := peerDryRunSandbox(t)
+	cfg.AllowPatterns = append(cfg.AllowPatterns, allow)
 	synced := append([]string{"dev/app/main.swift", "dev/app/gone.swift"}, covered...)
 	writeStarStarTree(t, cfg.LocalPath, synced)
 	writeStarStarTree(t, cfg.Target.Path, synced)
@@ -132,6 +137,7 @@ func TestFilterRule_RsyncParity(t *testing.T) {
 		"/docs/report[1].md", `/docs/report\[1].md`, "/docs/open[", `back\slash`, `/docs/report\1.md`,
 		"x", "x/", "/x", "d/x", "*.pdf", "*",
 		"!bang", "!archive/**", "!archive", "-a.md", "+a.md", ";semi", "#hash",
+		"[:a:].md", "/docs/[:alpha:].md", `[\]:a].md`, "[a]*[:md:]",
 		"docs/[!/]*.md", "[!/]*.md", "[!/]ocs/guides/*.md", "guides/sync.md", "a/b/docs/a.md",
 	} {
 		file := filepath.Join(t.TempDir(), "ignore.txt")
@@ -157,6 +163,39 @@ func TestFilterRule_RsyncParity(t *testing.T) {
 	}
 }
 
+// The parent includes made for an allow rule open the same directories in the
+// Go filter as in rsync (#804).
+func TestFilterRule_AllowParentParity(t *testing.T) {
+	rsync := requirePeerRsync(t)
+	source := t.TempDir()
+	writeStarStarTree(t, source, []string{"guides/sync.md", "guides/x.md", "guides/sub/sync.md", `a\b/c/sync.md`, "x.md"})
+	ignore := filepath.Join(t.TempDir(), "ignore.txt")
+	if err := os.WriteFile(ignore, []byte("guides\na\\b\nsub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for allow, opened := range map[string]string{
+		"/guides/sync.md": "guides/sync.md", "/guides/sub/sync.md": "guides/sub/sync.md", `/a\b/c/sync.md`: `a\b/c/sync.md`,
+		"/guides/sub/": "guides/sub/", "/guides/*.md": "guides/x.md", "/guides//sync.md": "guides/x.md",
+		"//guides/sync.md": "", "///guides/sync.md": "", "//guides/*.md": "", "/./guides/sync.md": "", "/gu[i]des/sync.md": "",
+	} {
+		cfg := &Config{LocalPath: source, FilterMode: FilterModeExclude, IgnoreFile: ignore, AllowPatterns: []string{allow}}
+		filter, err := newSyncFilter(cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := rsyncList(t, rsync, source, listArgs(cfg)...)
+		if got := goList(t, source, filter); !slices.Equal(got, want) || (opened != "" && !slices.Contains(got, opened)) {
+			t.Errorf("allow %q: go keeps %v, rsync keeps %v, want %q in both", allow, got, want, opened)
+		}
+	}
+}
+
+// listArgs is commonArgs for rsyncList.
+func listArgs(cfg *Config) []string {
+	args := append([]string{"-r", "-8", "--dry-run", "--out-format=%n"}, commonArgs(cfg, runtimeFilters{})...)
+	return slices.DeleteFunc(args, func(a string) bool { return a == "-a" || a == "--stats" || a == "--human-readable" })
+}
+
 // The include layer matches the file name only, *.pdf admits a.pdf/g.pdf and not
 // a.pdf/f.txt, in both cases of a letter outside a bracket set.
 func TestFilterRule_IncludeModeParity(t *testing.T) {
@@ -173,9 +212,7 @@ func TestFilterRule_IncludeModeParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := append([]string{"-r", "-8", "--dry-run", "--out-format=%n"}, commonArgs(cfg, runtimeFilters{})...)
-		args = slices.DeleteFunc(args, func(a string) bool { return a == "-a" || a == "--stats" || a == "--human-readable" })
-		want := rsyncList(t, rsync, source, args...)
+		want := rsyncList(t, rsync, source, listArgs(cfg)...)
 		if got := goList(t, source, filter); !slices.Equal(got, want) || (name != "" && !slices.Contains(got, name)) {
 			t.Errorf("%q: go keeps %v, rsync keeps %v, want %q in both", rule, got, want, name)
 		}
@@ -194,7 +231,7 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 			t.Errorf("%s, rule %q: err = %v, want a refusal that names it and %s", what, rule, err, file)
 		}
 	}
-	anyFile := []string{"!", "- /a.md", "-_/a.md", "+ /a.md", "+_/a.md", "[[:alpha:]]*.md"}
+	anyFile := []string{"!", "- /a.md", "-_/a.md", "+ /a.md", "+_/a.md", "[[:alpha:]]*.md", "[]x[:alpha:]]", `[\][:alpha:]]`}
 	for _, rule := range append([]string{" ", " a.md", "a.md ", "\ta.md", "a.md\t", "a.md\r", "# note\r!", "!\x00x"}, anyFile...) {
 		cfg, paths := peerDryRunSandbox(t)
 		if err := os.MkdirAll(paths.StoreDir, 0o755); err != nil {

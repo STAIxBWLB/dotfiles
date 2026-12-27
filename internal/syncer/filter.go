@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// posixClass is a named character class such as [:alpha:].
-var posixClass = regexp.MustCompile(`\[:[a-z]+:\]`)
+// posixClass is a named character class inside a bracket set, [[:alpha:]].
+// [:alpha:] alone is a set of ordinary characters.
+var posixClass = regexp.MustCompile(`\[[!^]?\]?(\\.|[^\]\\])*\[:[a-z]+:\]`)
 
 // rsyncDirective is a prefix rsync reads as an instruction: it turns the rest
 // of the line into an exclude or an include.
@@ -77,7 +78,7 @@ type syncFilter struct {
 	worktrees       []string         // linked-worktree roots (peer profile only, sticky)
 	shared          []string         // shared-exclude paths, literal (dot sync shared add)
 	allowPatterns   []excludePattern // allow.txt + env-template builtins — win over the secrets layer
-	allowDirs       map[string]bool  // literal parent dirs of anchored allow patterns
+	allowParents    []excludePattern // parent-dir includes of anchored allow patterns
 	secretPatterns  []excludePattern // overridable deny-by-default secrets layer
 	excludePatterns []excludePattern
 	tracked         map[string]bool // tracked ∪ baseline — include layer
@@ -109,14 +110,13 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 		f.worktrees = cfg.WorktreeExcludes
 	}
 
-	f.allowDirs = map[string]bool{}
 	for _, p := range cfg.AllowPatterns {
 		p = strings.TrimSpace(p)
 		if p == "" || strings.HasPrefix(p, "#") {
 			continue
 		}
 		for _, dir := range allowParentDirs(p) {
-			f.allowDirs[normalizeRel(dir)] = true
+			f.allowParents = append(f.allowParents, excludePattern{raw: dir})
 		}
 		f.allowPatterns = append(f.allowPatterns, excludePattern{raw: p})
 	}
@@ -248,9 +248,11 @@ func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
 	}
 	// Allow layer: explicit re-includes beat everything below, and their
 	// literal parent dirs stay traversable even when a later layer would
-	// exclude them (matching the rsync parent-dir includes).
-	if isDir && f.allowDirs[rel] {
-		return false
+	// exclude them (the parent-dir includes, matched as rsync gets them).
+	for _, p := range f.allowParents {
+		if p.matches(rel, isDir) {
+			return false
+		}
 	}
 	for _, p := range f.allowPatterns {
 		if p.matches(rel, isDir) {
