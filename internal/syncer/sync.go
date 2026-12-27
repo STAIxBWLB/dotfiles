@@ -1077,14 +1077,15 @@ next:
 		if err != nil {
 			return "", fmt.Errorf("%q cannot be fetched: %w", e.rel, err)
 		}
-		longest, err := literalRsyncPrefix(e.rel)
-		if err != nil {
-			return "", err
-		}
-		// No rule for this path or its parents is longer, here or in
-		// fetchScopeArgs.
-		if n := len("/" + longest + "/**"); n >= rsyncRuleLimit {
-			return "", fmt.Errorf("%.60q... cannot be fetched: its filter rule is %d bytes and rsync ignores a rule of %d or more", e.rel, n, rsyncRuleLimit)
+		// The longest rule this path needs, here or in fetchScopeArgs: its own,
+		// the recursive one of a directory, or the exclude beside a parent.
+		longest := len("/" + pattern)
+		if e.isDir || !e.known {
+			prefix, err := literalRsyncPrefix(e.rel)
+			if err != nil {
+				return "", err
+			}
+			longest = len("/" + prefix + "/**")
 		}
 		for _, dir := range parents {
 			if seen[dir] {
@@ -1099,15 +1100,21 @@ next:
 			if err != nil {
 				return "", err
 			}
+			longest = max(longest, len("/"+prefix+"/*"))
 			includes.WriteString("+ /" + name + "/\n")
 			excludes.WriteString("- /" + prefix + "/*\n")
 		}
-		sign := "+"
-		if fetchExcluded(f, e.rel, true) {
-			sign = "-"
+		if longest >= rsyncRuleLimit {
+			return "", fmt.Errorf("%.60q... cannot be fetched: its filter rule is %d bytes and rsync ignores a rule of %d or more", e.rel, longest, rsyncRuleLimit)
 		}
-		includes.WriteString(sign + " /" + pattern + "/\n")
-		if !fetchExcluded(f, e.rel, false) {
+		if e.isDir || !e.known {
+			sign := "+"
+			if fetchExcluded(f, e.rel, true) {
+				sign = "-"
+			}
+			includes.WriteString(sign + " /" + pattern + "/\n")
+		}
+		if (!e.isDir || !e.known) && !fetchExcluded(f, e.rel, false) {
 			includes.WriteString("+ /" + pattern + "\n")
 		}
 	}

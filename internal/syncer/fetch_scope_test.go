@@ -185,13 +185,51 @@ func TestFetchScope_OldClientAlone(t *testing.T) {
 }
 
 // rsync ignores a rule of 1024 bytes or more and exits 0, so a path whose rule
-// gets that long is refused by name instead of left out in silence.
+// gets that long is refused by name instead of left out in silence. Only the
+// rules a path needs count: a file has no recursive one.
 func TestFetchScope_RuleRsyncIgnoresIsRefused(t *testing.T) {
 	long := strings.TrimSuffix(strings.Repeat(strings.Repeat("d", 99)+"/", 11), "/")
-	for rel, refused := range map[string]bool{long[:1019]: false, long[:1020]: true} {
-		_, err := writeFetchScope(t.TempDir(), &syncFilter{}, []fetchEntry{{rel: rel}})
-		if (err != nil) != refused {
-			t.Errorf("%d bytes: err = %v, want refused = %v", len(rel), err, refused)
+	backslashes := strings.Repeat(`\`, 510)
+	for _, c := range []struct {
+		name    string
+		entry   fetchEntry
+		refused bool
+	}{
+		{"unknown shape below the limit", fetchEntry{rel: long[:1019]}, false},
+		{"unknown shape at the limit", fetchEntry{rel: long[:1020]}, true},
+		{"directory at the limit", fetchEntry{rel: long[:1020], known: true, isDir: true}, true},
+		{"file below the limit", fetchEntry{rel: long[:1022], known: true}, false},
+		{"file at the limit", fetchEntry{rel: long[:1023], known: true}, true},
+		{"file whose parent rule is below the limit", fetchEntry{rel: backslashes + "/f", known: true}, false},
+		{"file whose parent rule is over the limit", fetchEntry{rel: backslashes + `\/f`, known: true}, true},
+	} {
+		_, err := writeFetchScope(t.TempDir(), &syncFilter{}, []fetchEntry{c.entry})
+		if (err != nil) != c.refused {
+			t.Errorf("%s: err = %v, want refused = %v", c.name, err, c.refused)
 		}
+	}
+}
+
+// A file whose escaped path is 1022 bytes, the longest rsync still reads, is
+// fetched, and the secret beside it stays out.
+func TestFetchScope_LongestFileRuleTransfers(t *testing.T) {
+	for name, client := range map[string]func(*testing.T) string{"rsync 3.x": requirePeerRsync, "openrsync": requireOpenrsync} {
+		t.Run(name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			f.cfg.RsyncPath = client(t)
+			dir := strings.Repeat("[", 170) + "/" + strings.Repeat("[", 170)
+			rel := dir + "/" + strings.Repeat("[", 170)
+			if pattern, err := literalRsyncPattern(rel); err != nil || len("/"+pattern) != 1023 {
+				t.Fatalf("the rule is %d bytes, %v", len("/"+pattern), err)
+			}
+			f.writeMirror(rel, "x")
+			f.writeMirror(dir+"/.env.example", "x")
+			if _, err := Fetch(context.Background(), f.runner, f.cfg, []string{rel}, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := fetchedFiles(t, f); !slices.Equal(got, []string{rel}) {
+				t.Errorf("the fetch brought %d files, want the requested one", len(got))
+			}
+		})
 	}
 }
