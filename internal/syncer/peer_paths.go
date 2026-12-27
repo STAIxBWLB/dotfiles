@@ -225,15 +225,18 @@ func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
 	return "", fmt.Errorf("%s does not list %q", dir, name)
 }
 
-// refusePeerPath refuses the paths that no operator rule can open.
+// refusePeerPath refuses the paths that no operator rule can open. The fixed
+// names ignore letter case: a path that only the peer has keeps the spelling
+// the user typed, and .GIT is the Git folder on a volume that ignores case.
 func refusePeerPath(f *syncFilter, rel, state string) error {
 	parts := strings.Split(rel, "/")
+	fold := strings.ToLower(rel)
 	switch {
-	case slices.Contains(parts, ".git"):
+	case slices.Contains(strings.Split(fold, "/"), ".git"):
 		return fmt.Errorf("%q is Git data, which peer sync never copies; use git push and git pull", rel)
-	case parts[0] == ".dotfiles", parts[0] == conflictsDirName:
+	case strings.EqualFold(parts[0], ".dotfiles"), strings.EqualFold(parts[0], conflictsDirName):
 		return fmt.Errorf("%q belongs to dot on this Mac and is never copied; name a folder outside %s", rel, parts[0])
-	case rel == "inbox/gdrive" || strings.HasPrefix(rel, "inbox/gdrive/"):
+	case fold == "inbox/gdrive" || strings.HasPrefix(fold, "inbox/gdrive/"):
 		return fmt.Errorf("%q is the Drive intake folder of each Mac and is never copied; name a folder outside inbox/gdrive", rel)
 	case isDriveMetadataPath(rel):
 		return fmt.Errorf("%q is a Drive placeholder, which only opens on Drive; open it there, or export it to a file", rel)
