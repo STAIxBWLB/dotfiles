@@ -840,6 +840,9 @@ func Fetch(ctx context.Context, runner *exec.Runner, cfg *Config, rels []string,
 	if err := refuseRetiredDestinationChange(cfg); err != nil {
 		return nil, err
 	}
+	if err := resolveMirrorRsync(ctx, runner, cfg, "fetch", false, FilterModeExclude); err != nil {
+		return nil, fmt.Errorf("fetch refused: %w", err)
+	}
 	if !dryRun {
 		if err := ensureLogDir(cfg.LogFile); err != nil {
 			return nil, err

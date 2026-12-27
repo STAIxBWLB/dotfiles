@@ -114,22 +114,32 @@ func localRsyncPath(ctx context.Context, runner *exec.Runner, candidates []strin
 
 // ResolvePushRsync pins a modern client for a local mirror push that needs one:
 // deletes with backups require rsync 3.x, and so does a filter rule an older
-// client reads differently (#804). Any other push keeps its client. It runs
+// client can read differently (#804). Any other push keeps its client. It runs
 // before planning or normalization can change anything.
 func ResolvePushRsync(ctx context.Context, runner *exec.Runner, cfg *Config) error {
+	return resolveMirrorRsync(ctx, runner, cfg, "push", cfg.Propagation.Delete, cfg.FilterMode)
+}
+
+// resolveMirrorRsync refuses a bad filter rule, then pins rsync 3.x on cfg when
+// this run needs it. Push and fetch both start here.
+func resolveMirrorRsync(ctx context.Context, runner *exec.Runner, cfg *Config, op string, deletes bool, mode FilterMode) error {
+	if err := checkFilterRules(cfg); err != nil {
+		return err
+	}
 	if cfg.Target.IsSSH() {
 		return nil
 	}
-	need := "to delete with a backup"
-	if !cfg.Propagation.Delete {
-		rule, err := modernRsyncRule(cfg)
+	need, remedy := "to delete with a backup", "brew install rsync"
+	if !deletes {
+		file, rule, err := modernRsyncRule(cfg, mode)
 		if err != nil || rule == "" {
 			return err
 		}
-		need = fmt.Sprintf("for filter rule %q", rule)
+		need = fmt.Sprintf("for filter rule %q in %s", rule, file)
+		remedy += ", or write the rule with plain names, single * and ? only"
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("push interrupted: %w", err)
+		return fmt.Errorf("%s interrupted: %w", op, err)
 	}
 	candidates := localRsyncCandidates
 	if cfg.RsyncPath != "" {
@@ -137,44 +147,60 @@ func ResolvePushRsync(ctx context.Context, runner *exec.Runner, cfg *Config) err
 	}
 	path, _, err := localRsyncPath(ctx, runner, candidates)
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("push interrupted: %w", err)
+		return fmt.Errorf("%s interrupted: %w", op, err)
 	}
 	if err != nil {
-		return fmt.Errorf("rsync 3.x is needed %s; brew install rsync: %w", need, err)
+		return fmt.Errorf("rsync 3.x is needed %s; %s: %w", need, remedy, err)
 	}
 	cfg.RsyncPath = path
 	return nil
 }
 
-// modernRsyncRule returns the first rule of the operator that openrsync can read
-// differently from rsync 3.x and the Go filter: a bracket set, or ** after a
-// name that is not anchored. The rules dot ships give the same result in both.
-func modernRsyncRule(cfg *Config) (string, error) {
+// simpleRule reports whether every rsync client reads the rule the same way:
+// plain names, single * and ?. openrsync differs in some of the other forms, and
+// nobody has a full list of those, so any other form needs rsync 3.x.
+func simpleRule(rule string) bool {
+	return !strings.ContainsAny(rule, `[\`) && !strings.Contains(rule, "**")
+}
+
+// modernRsyncRule returns the first rule of this run that is not simple, with
+// its file. A shipped rule does not count while the plain rule that covers it,
+// such as .git for **/.git/, is there too.
+func modernRsyncRule(cfg *Config, mode FilterMode) (file, rule string, err error) {
+	layers := filterRuleLayers(cfg)
+	if normalizeFilterMode(mode) != FilterModeInclude {
+		layers = layers[:1]
+	}
+	for _, layer := range layers {
+		for _, rule := range layer.rules {
+			if rule = strings.TrimSpace(rule); !strings.HasPrefix(rule, "#") && !simpleRule(rule) {
+				return layer.file, rule, nil
+			}
+		}
+	}
+
 	content, err := template.NewEngine().ReadStatic(excludesTemplatePath)
 	if err != nil {
-		return "", fmt.Errorf("reading embedded excludes: %w", err)
+		return "", "", fmt.Errorf("reading embedded excludes: %w", err)
 	}
 	shipped, err := parsePatternLines(content)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	rules := slices.Concat(cfg.AllowPatterns, cfg.IncludePatterns)
 	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
 		patterns, err := loadExcludeFile(path, "")
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		for _, p := range patterns {
-			rules = append(rules, p.raw)
+			plain := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(p.raw, "**/"), "/**"), "/")
+			covered := slices.Contains(shipped, p.raw) && slices.ContainsFunc(patterns, func(o excludePattern) bool { return o.raw == plain })
+			if !simpleRule(p.raw) && !covered {
+				return path, p.raw, nil
+			}
 		}
 	}
-	for _, rule := range rules {
-		unanchored := !strings.HasPrefix(rule, "/") && !strings.HasPrefix(rule, "**")
-		if (strings.Contains(rule, "[") || unanchored && strings.Contains(rule, "**")) && !slices.Contains(shipped, rule) {
-			return rule, nil
-		}
-	}
-	return "", nil
+	return "", "", nil
 }
 
 // rsyncBin is the local rsync client for this run: the binary a peer run

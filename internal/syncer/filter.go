@@ -23,7 +23,7 @@ func refuseFilterRule(rule string) error {
 		return fmt.Errorf("filter rule %q: rsync would clear every earlier rule, built-in secret excludes included; remove the line", rule)
 	}
 	if rsyncDirective.MatchString(rule) {
-		return fmt.Errorf("filter rule %q: rsync reads the first two characters as an instruction; put a pattern to keep in allow.txt or include.txt and a pattern to leave out in ignore.txt, without them, or write [-] or [+] for a name that starts with that sign", rule)
+		return fmt.Errorf("filter rule %q: dot reserves these first two characters, which rsync can read as an instruction; put a pattern to keep in allow.txt or include.txt and a pattern to leave out in ignore.txt, without them, or write [-] or [+] for a name that starts with that sign", rule)
 	}
 	if posixClass.MatchString(rule) {
 		return fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", rule)
@@ -40,17 +40,32 @@ func checkFilterRules(cfg *Config) error {
 			return err
 		}
 	}
-	for _, layer := range []struct {
-		file  string
-		rules []string
-	}{
+	for _, layer := range filterRuleLayers(cfg) {
+		if err := layer.check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ruleLayer is a filter file whose rules the config already holds.
+type ruleLayer struct {
+	file  string
+	rules []string
+}
+
+// filterRuleLayers returns allow.txt, then include.txt.
+func filterRuleLayers(cfg *Config) []ruleLayer {
+	return []ruleLayer{
 		{cmp.Or(cfg.AllowFile, localAllowName), cfg.AllowPatterns},
 		{cmp.Or(cfg.IncludeFile, localIncludeName), cfg.IncludePatterns},
-	} {
-		for _, rule := range layer.rules {
-			if err := refuseFilterRule(strings.TrimSpace(rule)); err != nil {
-				return fmt.Errorf("%s: %w", layer.file, err)
-			}
+	}
+}
+
+func (l ruleLayer) check() error {
+	for _, rule := range l.rules {
+		if err := refuseFilterRule(strings.TrimSpace(rule)); err != nil {
+			return fmt.Errorf("%s: %w", l.file, err)
 		}
 	}
 	return nil

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/STAIxBWLB/dotfiles/internal/template"
 )
 
 // rsyncList lists what real rsync sends, directories with a trailing slash.
@@ -269,12 +271,28 @@ func TestFilterReport_ExcludeFiles(t *testing.T) {
 	}
 }
 
+// A refused rule in allow.txt or include.txt shows in the report as well.
+func TestFilterReport_RefusedAllowAndInclude(t *testing.T) {
+	f := newIntakeFixture(t)
+	f.cfg.FilterMode = FilterModeInclude
+	f.cfg.AllowPatterns, f.cfg.IncludePatterns = []string{"!"}, []string{"[[:alpha:]]*.md"}
+	layers, err := FilterReport(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{2, 9} {
+		if got := layers[i].Detail[0]; !strings.HasPrefix(got, "REFUSED: ") {
+			t.Errorf("%s: detail = %q, want REFUSED", layers[i].Name, got)
+		}
+	}
+}
+
 // openrsync reads some bracket sets and some ** rules differently, also when no
 // delete is propagated. A push without deletes takes rsync 3.x when there is one
 // and otherwise refuses such a rule before it transfers anything.
 func TestMirrorPush_OldRsyncRefusesRuleItReadsDifferently(t *testing.T) {
 	real := requirePeerRsync(t)
-	for _, rule := range []string{"/guides/[!/]*.md", "guides/**"} {
+	for _, rule := range []string{"/guides/[!/]*.md", "guides/**", "**/sync.md", `/guides/\s*.md`} {
 		f := newIntakeFixture(t)
 		stub := openrsyncOnPath(t, "")
 		f.cfg.RsyncPath = stub
@@ -301,6 +319,142 @@ func TestMirrorPush_OldRsyncRefusesRuleItReadsDifferently(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(f.mirror, "guides/sync.md")); !os.IsNotExist(err) {
 			t.Errorf("%s: the excluded file was sent (err=%v)", rule, err)
 		}
+	}
+}
+
+// A fetch applies the same check (#804).
+func TestFilterRule_FetchNeedsModernRsyncToo(t *testing.T) {
+	real := requirePeerRsync(t)
+	ctx := context.Background()
+	f := newIntakeFixture(t)
+	stub := openrsyncOnPath(t, "")
+	f.cfg.RsyncPath = stub
+	f.writeMirror("guides/sync.md", "a")
+	f.writeMirror("guides/b.txt", "b")
+	f.appendExcludes("/guides/[!/]ync.md")
+
+	withLocalRsyncCandidates(t, stub)
+	if _, err := Fetch(ctx, f.runner, f.cfg, []string{"guides"}, false); err == nil ||
+		!strings.Contains(err.Error(), `rsync 3.x is needed for filter rule "/guides/[!/]ync.md" in `+f.cfg.ExcludesFile) {
+		t.Errorf("err = %v, want a refusal that names the rule and its file", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.local, "guides")); !os.IsNotExist(err) {
+		t.Errorf("the refused fetch transferred a file (err=%v)", err)
+	}
+
+	withLocalRsyncCandidates(t, stub, real)
+	if _, err := Fetch(ctx, f.runner, f.cfg, []string{"guides"}, false); err != nil {
+		t.Fatalf("fetch with rsync 3.x: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.local, "guides/b.txt")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.local, "guides/sync.md")); !os.IsNotExist(err) {
+		t.Errorf("the excluded file was fetched (err=%v)", err)
+	}
+}
+
+// Which rules of a run call for rsync 3.x, and what an operator without it reads.
+func TestFilterRule_WhichRunsNeedModernRsync(t *testing.T) {
+	stub := openrsyncOnPath(t, "")
+	withLocalRsyncCandidates(t, stub)
+	for _, c := range []struct {
+		name, exclude string
+		edit          func(*Config)
+		want          string
+	}{
+		{name: "shipped rules", exclude: ".git\n.git/**\n**/.git\n**/.git/\n"},
+		{name: "shipped rule alone", exclude: "**/.git/\n", want: "rsync 3.x is needed for filter rule"},
+		{name: "simple rules", exclude: "*.tmp\n/a?/b*\n", edit: func(c *Config) { c.AllowPatterns = []string{"# [x]", "/keep/*.md"} }},
+		{name: "allow.txt", edit: func(c *Config) { c.AllowPatterns = []string{"/a/**"} }, want: `for filter rule "/a/**" in `},
+		{name: "include.txt in exclude mode", edit: func(c *Config) { c.IncludePatterns = []string{"[ab].md"} }},
+		{name: "include.txt in include mode", edit: func(c *Config) {
+			c.FilterMode, c.IncludePatterns = FilterModeInclude, []string{"[ab].md"}
+		}, want: `for filter rule "[ab].md" in `},
+		{name: "refused rule", edit: func(c *Config) { c.AllowPatterns = []string{"[[:alpha:]]*.md"} }, want: "write the characters out"},
+		{name: "refused rule with deletes", edit: func(c *Config) {
+			c.Propagation.Delete, c.AllowPatterns = true, []string{"!"}
+		}, want: "remove the line"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			f.cfg.RsyncPath = stub
+			if err := os.WriteFile(f.cfg.ExcludesFile, []byte(c.exclude), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.edit != nil {
+				c.edit(f.cfg)
+			}
+			err := ResolvePushRsync(context.Background(), f.runner, f.cfg)
+			if c.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+			if !strings.Contains(c.want, " in ") && !strings.Contains(c.want, "3.x") && strings.Contains(err.Error(), "install") {
+				t.Errorf("err = %v; installing rsync does not help with a refused rule", err)
+			}
+		})
+	}
+}
+
+// The rules any client may run, and the arguments dot makes itself, select the
+// same paths in the real openrsync as in the Go filter. macOS only.
+func TestFilterRule_OpenrsyncReadsSimpleRulesTheSame(t *testing.T) {
+	const openrsync = "/usr/bin/rsync"
+	if out, err := exec.Command(openrsync, "--version").CombinedOutput(); err != nil || !strings.Contains(string(out), "openrsync") {
+		t.Skipf("%s is not openrsync", openrsync)
+	}
+	source := t.TempDir()
+	writeStarStarTree(t, source, []string{
+		"a.md", "1.md", "keep.txt", "x/f", "x/x", "d/x/f", "d/.git/config", "d/a.PDF", "a.pdf/f.txt", "a.pdf/g.pdf",
+		"docs/a.md", "docs/guides/sync.md", "docs/guides-sync.md", "docs/open[1]*.md", "docs/open1x.md",
+		"!bang", ";semi", ".git/HEAD", ".claude/settings.local.json", "d/.claude/settings.local.json", "d/app.token", "문서/가.md",
+	})
+	shipped, err := template.NewEngine().ReadStatic(excludesTemplatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := []string{"-r", "--dry-run", "--out-format=%n"}
+	check := func(what string, cfg *Config, args []string) {
+		t.Helper()
+		filter, err := newSyncFilter(cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := rsyncList(t, openrsync, source, append(slices.Clone(flags), args...)...)
+		if got := goList(t, source, filter); !slices.Equal(got, want) {
+			t.Errorf("%s\n  go keeps        %v\n  openrsync keeps %v", what, got, want)
+		}
+	}
+	for _, rule := range []string{
+		"", "x", "x/", "/x", "d/x", "*.pdf", "*", "?.md", "/docs/?.md", "/docs/*.md", "docs/*", "/d*/x",
+		"guides/sync.md", "/*/guides/", "!bang", "문서", "/문서/???.md", "a*d",
+	} {
+		file := filepath.Join(t.TempDir(), "exclude.txt")
+		if err := os.WriteFile(file, append(slices.Clone(shipped), "\n"+rule+"\n"...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, allow := range [][]string{nil, {"x"}, {"/docs/guides/*.md"}, {"*.token"}} {
+			for _, mode := range []FilterMode{FilterModeExclude, FilterModeInclude} {
+				cfg := &Config{LocalPath: source, ExcludesFile: file, AllowPatterns: allow, FilterMode: mode, IncludePatterns: []string{"*.pdf", "?.md"}}
+				args := slices.DeleteFunc(commonArgs(cfg, runtimeFilters{}), func(a string) bool { return !strings.HasPrefix(a, "--include") && !strings.HasPrefix(a, "--exclude") })
+				check(fmt.Sprintf("%q allow %v mode %s", rule, allow, mode), cfg, args)
+			}
+		}
+	}
+
+	scope, err := fetchScopeArgs([]fetchEntry{{rel: "docs/open[1]*.md", known: true}, {rel: "docs/guides", isDir: true, known: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"docs/", "docs/guides/", "docs/guides/sync.md", "docs/open[1]*.md"}
+	if got := rsyncList(t, openrsync, source, append(flags, scope...)...); !slices.Equal(got, want) {
+		t.Errorf("fetch scope: openrsync keeps %v, want %v", got, want)
 	}
 }
 

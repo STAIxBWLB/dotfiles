@@ -20,21 +20,28 @@ pattern per line, in the `dot sync` and the `dot peer` profile alike.
   `allow.txt`, `x` brings back a file or directory named `x`, not the files in
   that directory; write `/path/x/**` for those. A pattern with `**` can match
   across directories.
-- `include.txt` ignores the case of ASCII letters only, and not inside brackets
-  or after a backslash.
+- `include.txt` ignores the case of ASCII letters only. In a pattern with
+  wildcards, the letters inside brackets and the character after a backslash
+  keep their case.
 - Wildcards compare bytes, so one `?` does not match a Korean syllable. Write
   `\[` for a literal bracket in a pattern that has wildcards. A pattern without
   `*`, `?` and `[` is plain text.
 - A line that starts with `#` is a comment, and in `exclude.txt` and
   `ignore.txt` also one that starts with `;`.
 - `dot` refuses a rule by name, before it plans or transfers anything, when it
-  is a lone `!` or starts with `- `, `-_`, `+ ` or `+_`: rsync reads those as
-  instructions, and a lone `!` clears the built-in secret excludes. For a name
-  that starts with one of those signs, write `[-]` or `[+]`. It also refuses a
-  class such as `[:alpha:]`, which depends on the locale, and a line in
-  `exclude.txt` or `ignore.txt` that starts or ends with a space or tab or
-  holds a NUL byte or a carriage return (save those files with LF line
-  endings).
+  is a lone `!`, which clears the built-in secret excludes, or starts with
+  `- `, `-_`, `+ ` or `+_`: `dot` reserves those, because rsync can read them
+  as instructions. For a name that starts with one of those signs, write `[-]`
+  or `[+]`. It also refuses a class such as `[:alpha:]`, which depends on the
+  locale, and a line in `exclude.txt` or `ignore.txt` that starts or ends with
+  a space or tab or holds a NUL byte or a carriage return (save those files
+  with LF line endings).
+- A mirror push and `dot sync fetch` run with any rsync while your rules use
+  only plain names, single `*` and `?`. A rule with a `[`, a backslash or a `**`
+  needs rsync 3.x (`brew install rsync`), because openrsync, the one macOS
+  ships, can read it differently. Without rsync 3.x `dot` names the rule and
+  its file and stops before it transfers anything. `include.txt` counts only in
+  a push in include mode.
 
 After an edit, `dot peer diff --list` must plan no deletion that you did not
 make.
@@ -92,7 +99,7 @@ A plan with more deletions than `max_delete` is refused with a digest of its exa
 
 ## Sync and peer operating model
 
-`dot sync` sends a Git-aware union: root-repository tracked files plus approved untracked binary extensions, minus submodules, junk, and deny-by-default secrets. `allow.txt` records an explicit secret exception. A baseline-unknown mirror file stages under `inbox/gdrive/` for manual routing. The baseline also records every file a mirror push sent, even when rsync then stops with an error (a `--max-delete` stop comes after every transfer), so a file a live process removes while the push runs is a workspace deletion on the next push rather than a baseline-unknown mirror file. A push that leaves a planned deletion in the mirror fails. Local mirror pushes with delete propagation select rsync 3.x from PATH or the Homebrew fallback paths. Delete propagation refuses before any transfer when no modern client is available (`brew install rsync`). Pushes without deletes can still use an older client, unless one of your filter rules has a `[`, or a `**` without a `/` or `**` at its start: openrsync can read those differently, so such a push needs rsync 3.x too. Status shows the selected binary path and version. A deletion can still remain after an I/O error or because a filter protects the name. `dot sync status` shows `Push stalled` when the last push run refused (a preflight block such as a missing mirror included, a pause excepted) or failed, or when the scheduler is on and no push completed within three intervals; a run that skipped files after an error (rsync exit 23) does not count as completed.
+`dot sync` sends a Git-aware union: root-repository tracked files plus approved untracked binary extensions, minus submodules, junk, and deny-by-default secrets. `allow.txt` records an explicit secret exception. A baseline-unknown mirror file stages under `inbox/gdrive/` for manual routing. The baseline also records every file a mirror push sent, even when rsync then stops with an error (a `--max-delete` stop comes after every transfer), so a file a live process removes while the push runs is a workspace deletion on the next push rather than a baseline-unknown mirror file. A push that leaves a planned deletion in the mirror fails. Local mirror pushes with delete propagation select rsync 3.x from PATH or the Homebrew fallback paths. Delete propagation refuses before any transfer when no modern client is available (`brew install rsync`). Pushes without deletes, and `dot sync fetch`, can still use an older client, unless a filter rule needs rsync 3.x (see Filter rules above). Status shows the selected binary path and version. A deletion can still remain after an I/O error or because a filter protects the name. `dot sync status` shows `Push stalled` when the last push run refused (a preflight block such as a missing mirror included, a pause excepted) or failed, or when the scheduler is on and no push completed within three intervals; a run that skipped files after an error (rsync exit 23) does not count as completed.
 
 Run `dot sync names normalize --store=peer --dry-run` and then `--yes` for selected NFC-to-NFD names. It refuses invalid UTF-8, symlinks, and canonical collisions, moves deepest paths first, and rolls back completed moves on error. Names Dropbox and Windows cannot store (a segment ending in a space or period) are excluded from push plans and uploads; a mirror-only copy of such a name that the baseline proves the workspace put there (left by a rename) is a leftover, which a push with delete propagation moves into the workspace's `.sync-conflicts/<ts>/from-mirror/` when there are no more than `max_delete` of them (a budget apart from the push's own deletions). Any other mirror-only path with such a name may be a cloud file and is only listed. A push never sends symlinks, so a workspace file replaced by a symlink is treated like a deletion. With delete propagation on, the push moves the mirror copy into the same `from-mirror/` folder while the baseline proves it; an unproven copy is a conflict that only `--mode=force` moves. `dot sync names trim --dry-run` and then `--yes` renames the trailing-whitespace ones under the same preflight and rollback rules. Profiles use stores below `<workspace>/.dotfiles/<profile>/`; the peer profile shares the cloud workspace lock while other custom profiles do not.
 
