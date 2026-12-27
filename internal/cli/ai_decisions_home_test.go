@@ -208,7 +208,7 @@ func TestAIStoresRefuseEmptyHome(t *testing.T) {
 		{"ai", "gateway", "rollback", "id", "--dry-run"},
 	} {
 		_, _, err := runDotForTest(append([]string{"--home="}, args...)...)
-		if err == nil || !strings.Contains(err.Error(), "--home is empty") || ErrorExitCode(err) != 2 {
+		if err == nil || !strings.Contains(err.Error(), "--home is empty") || !strings.Contains(err.Error(), "unset DOTFILES_HOME") || ErrorExitCode(err) != 2 {
 			t.Errorf("%v: %v", args, err)
 		}
 	}

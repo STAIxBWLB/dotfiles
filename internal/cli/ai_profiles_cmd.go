@@ -199,8 +199,9 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 // under the home. The stores clean the path as text, which for a/link/.. names
 // another directory than the one the kernel opens.
 func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
-	if err := checkNoindexHomeFlag(cmd); err != nil {
-		return usageError(cmd, err)
+	if checkNoindexHomeFlag(cmd) != nil {
+		// Without --home, DOTFILES_HOME still selects the store.
+		return usageError(cmd, errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home"))
 	}
 	home := homeFromCmd(cmd)
 	// The stores refuse a relative home themselves.
