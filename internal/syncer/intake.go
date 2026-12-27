@@ -47,6 +47,7 @@ var driveMetadataExt = map[string]bool{
 	".gtable":    true,
 	".gnote":     true,
 	".gjam":      true,
+	".gmap":      true,
 	".gmaplink":  true,
 	".gsite":     true,
 	".gshortcut": true,
