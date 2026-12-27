@@ -201,8 +201,8 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 // under the home. The stores clean the path as text, which for a/link/.. names
 // another directory than the one the kernel opens.
 func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
-	if err := checkNoindexHomeFlag(cmd); err != nil {
-		return usageError(cmd, err)
+	if checkNoindexHomeFlag(cmd) != nil {
+		return usageError(cmd, errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home"))
 	}
 	home := homeFromCmd(cmd)
 	// The stores refuse a relative home themselves.
@@ -379,13 +379,12 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 	return runExport(cmd, "model profile", func() ([]byte, error) { return aiModelProfileCatalog(cmd).Export(args) })
 }
 
-// checkAIOutput refuses an --output path in the AI state directory. A file
-// there can be read as a store from then on, or keep the store from opening.
+// checkAIOutput refuses an --output path in the AI state directory.
 func checkAIOutput(cmd *cobra.Command, noun, output string) error {
-	if output == "" || !aieval.NewStore(homeFromCmd(cmd)).HoldsOutput(output) {
+	if output == "" {
 		return nil
 	}
-	return errors.New("the " + noun + " output path is inside the AI state directory of this home (.local/share/dotfiles/ai) or takes the place of a directory that leads to it. Choose an --output path outside it")
+	return aieval.NewStore(homeFromCmd(cmd)).CheckOutput(output, noun+" output")
 }
 
 // runExport writes what export returns to stdout, or to the new file that

@@ -336,7 +336,7 @@ func guiTarget() string {
 
 func checkNoindexHomeFlag(cmd *cobra.Command) error {
 	if cmd.Flags().Changed("home") && flagHomeOverride(cmd) == "" {
-		return errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home")
+		return errors.New("--home is empty. Pass the absolute path of a home, or omit --home to use your own home")
 	}
 	return nil
 }

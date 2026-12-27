@@ -228,7 +228,7 @@ func TestPlanIsNotWrittenIntoTheStore(t *testing.T) {
 	for _, dir := range []string{accepted, link} {
 		t.Chdir(dir)
 		for _, path := range paths {
-			if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "inside the evaluation store") {
+			if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "inside the AI state directory") {
 				t.Errorf("%s from %s: %v", path, dir, err)
 			}
 		}

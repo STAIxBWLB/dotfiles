@@ -305,11 +305,8 @@ func (s Store) WritePlan(path string, plan Plan) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("plan output path is missing. Pass --output with a file path")
 	}
-	if s.contains(path) {
-		return fmt.Errorf("plan output %s is inside the evaluation store %s or takes the place of its directory. Pass --output with another path", path, s.dir)
-	}
-	if s.HoldsOutput(path) {
-		return fmt.Errorf("plan output %s is inside the AI state directory %s, where a plan can take the place of another store. Pass --output with a path outside it", path, filepath.Dir(s.dir))
+	if err := s.CheckOutput(path, "plan output"); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
@@ -335,43 +332,43 @@ func finishPlan(file *os.File, data []byte) error {
 	return errors.New("cannot write the plan file. Check the output directory and retry")
 }
 
-// contains reports whether a new file at path would lie in the store or take
-// the place of a directory that leads to it.
-func (s Store) contains(path string) bool {
-	return s.dir != "" && holdsFile(s.dir, path)
-}
-
-// HoldsOutput is contains for the AI state directory, which also holds the
-// profiles, the decisions, the promotion journal and the adoption receipts.
-func (s Store) HoldsOutput(path string) bool {
-	return s.dir != "" && holdsFile(filepath.Dir(s.dir), path)
-}
-
-// holdsFile compares directories by identity, so links, ".." and another
-// letter case do not hide target. Neither target nor the home has to exist.
-func holdsFile(target, path string) bool {
+// CheckOutput refuses a new file at path that would lie in the AI state
+// directory or take the place of a directory that leads to it. That directory
+// also holds the profiles, the decisions, the promotion journal and the
+// adoption receipts, and a file there can be read as one of them.
+//
+// It compares directories by identity, so links, mounts, ".." and another
+// letter case do not hide the state directory. The parent of path has to exist:
+// one that another process makes after this check could be a store.
+func (s Store) CheckOutput(path, artifact string) error {
+	if s.dir == "" {
+		return nil // the store has no home, so every command on it is refused
+	}
+	state := filepath.Dir(s.dir)
+	refused := errors.New("the " + artifact + " path is inside the AI state directory of this home (.local/share/dotfiles/ai) or takes the place of a directory that leads to it. Choose an --output path outside it")
 	parent, name := filepath.Split(path)
 	if !filepath.IsAbs(parent) {
 		// The working directory can be named by a link, whose own parents are not
 		// those of the directory. Join would drop a ".." together with a link.
 		dir, err := os.Getwd()
 		if err != nil {
-			return true
+			return errors.New("cannot read the working directory. Name an absolute --output path")
 		}
 		parent = dir + string(filepath.Separator) + parent
 	}
-	real, err := filepath.EvalSymlinks(parent)
+	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
-		// The file cannot be created now, but another process can create the
-		// directories of the store before it is. Only names can be compared.
-		place, store := foldName(filepath.Join(reach(parent), name)), foldName(reach(target))
-		return under(place, store) || under(store, place)
+		return errors.New("cannot write the " + artifact + ": its parent directory is missing or cannot be read. Create the directory or choose another --output path outside the AI state directory")
 	}
-	parent = real
+	// The walk below does not enter links, so the directories that hold runs are
+	// roots of their own.
+	roots := []string{state, s.dir, s.setPath(false), s.setPath(true)}
 	// The home and the directories above it count too: they may not exist yet.
-	for dir := target; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if foldName(name) == foldName(filepath.Base(dir)) && SameDir(parent, filepath.Dir(dir)) {
-			return true
+	for _, root := range roots {
+		for dir := reach(root, 40); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			if foldName(name) == foldName(filepath.Base(dir)) && SameDir(parent, filepath.Dir(dir)) {
+				return refused
+			}
 		}
 	}
 	var above []os.FileInfo
@@ -383,24 +380,43 @@ func holdsFile(target, path string) bool {
 			break
 		}
 	}
-	// Each directory of target counts: a mount can give one of them another
-	// path, whose parents are not those of target.
-	if real, err := filepath.EvalSymlinks(target); err == nil {
-		target = real
-	}
-	held := false
-	_ = filepath.WalkDir(target, func(dir string, entry os.DirEntry, _ error) error {
-		if entry == nil || !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+	// Each directory of the state counts: a mount can give one of them another
+	// path, whose parents are not those of the state.
+	unread := ""
+	for _, root := range roots {
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				unread = root
+			}
+			continue
+		}
+		held := false
+		_ = filepath.WalkDir(real, func(dir string, entry os.DirEntry, err error) error {
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					unread = dir
+				}
+				return nil
+			}
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+				return nil
+			}
+			info, err := os.Stat(dir)
+			if err == nil && slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, info) }) {
+				held = true
+				return filepath.SkipAll
+			}
 			return nil
+		})
+		if held {
+			return refused
 		}
-		info, err := os.Stat(dir)
-		if err == nil && slices.ContainsFunc(above, func(a os.FileInfo) bool { return os.SameFile(a, info) }) {
-			held = true
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return held
+	}
+	if unread != "" {
+		return fmt.Errorf("cannot check that the %s path is outside the AI state directory, because %s cannot be read. Make that directory readable for you and retry", artifact, unread)
+	}
+	return nil
 }
 
 // foldName gives names that a file system may take for one name the same text.
@@ -408,20 +424,24 @@ func foldName(name string) string {
 	return norm.NFC.String(cases.Fold().String(norm.NFD.String(name)))
 }
 
-// reach resolves the links of path as far as it exists.
-func reach(path string) string {
+// reach resolves the links of path as far as it exists. A link whose target is
+// missing gives that target: a file there would take the place of the target.
+func reach(path string, steps int) string {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		return real
 	}
-	dir, base := filepath.Split(strings.TrimRight(path, string(filepath.Separator)))
-	if dir == "" {
+	path = strings.TrimRight(path, string(filepath.Separator))
+	dir, base := filepath.Split(path)
+	if dir == "" || steps == 0 {
 		return path
 	}
-	return filepath.Join(reach(dir), base)
-}
-
-func under(path, dir string) bool {
-	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+	if link, err := os.Readlink(path); err == nil {
+		if !filepath.IsAbs(link) {
+			link = dir + link
+		}
+		return reach(link, steps-1)
+	}
+	return filepath.Join(reach(dir, steps-1), base)
 }
 
 // ReadPlan loads a plan file.

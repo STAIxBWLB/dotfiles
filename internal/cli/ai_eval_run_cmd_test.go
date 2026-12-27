@@ -539,7 +539,7 @@ func TestAIEvalPlanLeavesNoFileInPlaceOfTheStore(t *testing.T) {
 	}
 	output := filepath.Join(data, "eval")
 	_, _, err := runDotForTest("--home", home, "ai", "eval", "plan", trial, "--output", output)
-	if err == nil || !strings.Contains(err.Error(), output) || !strings.Contains(err.Error(), "Pass --output with another path") {
+	if err == nil || !strings.Contains(err.Error(), "AI state directory") || !strings.Contains(err.Error(), "Choose an --output path") {
 		t.Fatalf("err = %v", err)
 	}
 	if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
