@@ -270,6 +270,9 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 		}
 	}
 	r := record{d, &historical, time.Now().UTC().Format(time.RFC3339Nano), d.digest()}
+	if err := r.checkExportSize(); err != nil {
+		return result, err
+	}
 	doc.Records = append(doc.Records, r)
 	if _, err := doc.index(); err != nil {
 		return result, fmt.Errorf("%w. Correct supersedes using dot ai eval decisions list and retry", err)

@@ -1,6 +1,7 @@
 package aidecisions
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,31 @@ import (
 
 const exportSchema = "dot.ai.decisions.export/v1"
 
-// maxRecordBytes keeps a wrong or damaged file from filling the memory. A
-// decision takes about 1 KiB, and select reads at most 1 MiB for one.
-const maxRecordBytes = 64 << 20
+// These limits keep a wrong or damaged file from filling the memory. A decision
+// takes about 1 KiB. Each list entry needs a comma, and an entry of three bytes
+// can take a hundred times as much in memory.
+const (
+	maxRecordBytes  = 64 << 20
+	maxRecordCommas = 1 << 20
+)
+
+// overLimit applies to one decision as an export writes it.
+func overLimit(raw []byte) bool {
+	return len(raw) > maxRecordBytes || bytes.Count(raw, []byte(",")) > maxRecordCommas
+}
+
+// checkExportSize keeps select from recording a decision that an import would
+// refuse: the catalog values that select adds have no limit of their own.
+func (r record) checkExportSize() error {
+	data, err := aieval.CanonicalJSON(exportDocument{exportSchema, []record{r}}, true)
+	if err != nil {
+		return err
+	}
+	if overLimit(data) {
+		return errors.New("with its catalog values the decision takes more than 64 MiB or has more than 1048576 commas, so its export could not be imported. Select fewer profiles or shorten their variants in the catalog")
+	}
+	return nil
+}
 
 type exportDocument struct {
 	Schema  string   `json:"schema"`
@@ -89,12 +112,13 @@ func invalidExport(err error) error {
 // export has its records before its schema, so an error in the content waits
 // until the schema shows that the file is an export at all.
 func decodeExport(f io.Reader) (document, error) {
-	in := &valueReader{r: f}
+	in := &exportReader{r: f}
 	dec := json.NewDecoder(in)
+	dec.UseNumber()
 	broken := func() error {
 		switch {
 		case in.err == errValueTooLarge:
-			return errors.New("the decision export has a decision larger than 64 MiB, the most an import reads for one. Check that the file is the one made by dot ai eval decisions export, and make it again if it is not")
+			return errors.New("the file has a value larger than 64 MiB that is no decision. Name the file made by dot ai eval decisions export")
 		case in.err != nil && in.err != io.EOF:
 			return errors.New("cannot read the decision export file. Check the disk and retry")
 		}
@@ -110,8 +134,26 @@ func decodeExport(f io.Reader) (document, error) {
 	}
 	var raw json.RawMessage
 	value := func() error {
-		in.left = maxRecordBytes
+		in.left = maxRecordBytes + 2 // with the comma and the space before it
 		return dec.Decode(&raw)
+	}
+	// skip reads the rest of a value token by token, whatever its size.
+	skip := func(t json.Token) error {
+		for depth := 0; ; {
+			switch t {
+			case json.Delim('{'), json.Delim('['):
+				depth++
+			case json.Delim('}'), json.Delim(']'):
+				depth--
+			}
+			if depth == 0 {
+				return nil
+			}
+			var err error
+			if t, err = token(); err != nil || depth > 10000 { // the depth Decode allows
+				return broken()
+			}
+		}
 	}
 
 	var doc document
@@ -158,14 +200,24 @@ func decodeExport(f io.Reader) (document, error) {
 				break // null, refused below
 			}
 			if open != json.Delim('[') {
-				return doc, errors.New("records: decision JSON expected an array. Check the " + exportSchema + " field types")
+				if err := skip(open); err != nil {
+					return doc, err
+				}
+				if wrong == nil {
+					wrong = errors.New("records: decision JSON expected an array. Check the " + exportSchema + " field types")
+				}
+				break
 			}
 			doc.Records = []record{}
 			for number := 1; more(); number++ {
 				if wrong != nil && seen["schema"] {
 					return doc, wrong
 				}
-				if value() != nil {
+				err := value()
+				if in.err == errValueTooLarge || err == nil && overLimit(raw) {
+					return doc, errors.New("the decision export has a decision that is larger than 64 MiB or has more than 1048576 commas, the most an import takes for one. Check that the file is the one made by dot ai eval decisions export, and make it again if it is not")
+				}
+				if err != nil {
 					return doc, broken()
 				}
 				if wrong != nil {
@@ -184,8 +236,12 @@ func decodeExport(f io.Reader) (document, error) {
 				return doc, broken()
 			}
 		default:
-			if value() != nil {
+			first, err := token()
+			if err != nil {
 				return doc, broken()
+			}
+			if err := skip(first); err != nil {
+				return doc, err
 			}
 			if wrong == nil {
 				wrong = errors.New("unknown decision JSON field. Use " + exportSchema + " field names or a newer dot")
@@ -214,15 +270,19 @@ func decodeExport(f io.Reader) (document, error) {
 
 var errValueTooLarge = errors.New("value too large")
 
-// valueReader stops when one value takes more than left bytes. The decoder
-// reads ahead, so a value can pass with up to twice the limit.
-type valueReader struct {
+// exportReader stops when one value takes more than left bytes. The decoder
+// reads ahead, so it can hold up to twice the limit. White space between the
+// records becomes one space, so that it counts for none of them.
+type exportReader struct {
 	r    io.Reader
 	left int
 	err  error
+
+	depth                  int
+	quoted, escaped, space bool // the state after the last byte
 }
 
-func (v *valueReader) Read(p []byte) (int, error) {
+func (v *exportReader) Read(p []byte) (int, error) {
 	if v.err != nil {
 		return 0, v.err
 	}
@@ -230,10 +290,43 @@ func (v *valueReader) Read(p []byte) (int, error) {
 		v.err = errValueTooLarge
 		return 0, v.err
 	}
-	n, err := v.r.Read(p[:min(len(p), v.left)])
-	v.left -= n
-	v.err = err
-	return n, err
+	for {
+		n, err := v.r.Read(p[:min(len(p), v.left)])
+		kept := v.squeeze(p[:n])
+		v.left -= kept
+		v.err = err
+		if kept > 0 || n == 0 || err != nil {
+			return kept, err
+		}
+	}
+}
+
+func (v *exportReader) squeeze(p []byte) int {
+	n := 0
+	for _, c := range p {
+		space := false
+		switch {
+		case v.escaped:
+			v.escaped = false
+		case v.quoted:
+			v.escaped, v.quoted = c == '\\', c != '"'
+		case c == '"':
+			v.quoted = true
+		case c == '{' || c == '[':
+			v.depth++
+		case c == '}' || c == ']':
+			v.depth--
+		case v.depth < 3 && (c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			if v.space {
+				continue
+			}
+			c, space = ' ', true
+		}
+		v.space = space
+		p[n] = c
+		n++
+	}
+	return n
 }
 
 // Import adds the decisions of an export file, all of them or none.

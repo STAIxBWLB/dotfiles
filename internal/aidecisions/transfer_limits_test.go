@@ -2,10 +2,15 @@ package aidecisions
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
 // The limit applies to one decision, so every export can be imported again.
@@ -39,6 +44,110 @@ func TestImportSizeLimit(t *testing.T) {
 	}
 	if !bytes.Equal(exported(t, dst), data) {
 		t.Fatal("the import changed the decisions")
+	}
+}
+
+// The limit counts the bytes of the decision itself, wherever it is in the file.
+func TestImportSizeLimitIsExact(t *testing.T) {
+	data := string(exported(t, moved(t)))
+	start := strings.Index(data, "[") + 1
+	end := strings.LastIndex(data, "\n  ]")
+	records := strings.Split(strings.TrimSpace(data[start:end]), "\n    },\n    ")
+	for i := range records[:len(records)-1] {
+		records[i] += "\n    }"
+	}
+	for _, at := range []int{0, len(records) - 1} {
+		for _, over := range []int{0, 1} {
+			sized := slices.Clone(records)
+			sized[at] = "{" + strings.Repeat("\n", maxRecordBytes+over-len(sized[at])) + sized[at][1:]
+			if len(sized[at]) != maxRecordBytes+over {
+				t.Fatal(len(sized[at]))
+			}
+			gap := "," + strings.Repeat(" \n", 1<<20)
+			_, err := (Store{t.TempDir()}).Import(exportFile(t, []byte(data[:start]+strings.Join(sized, gap)+data[end:])), true)
+			if over == 0 && err != nil || over == 1 && (err == nil || !strings.Contains(err.Error(), "a decision that is larger than 64 MiB")) {
+				t.Errorf("record %d, %d over the limit: %v", at+1, over, err)
+			}
+		}
+	}
+}
+
+// White space inside a string is content, also after an escaped quote.
+func TestExportReaderKeepsStrings(t *testing.T) {
+	const in = "{ \n \"a \\\"  b\\\\\" :\t\n [ {  \"c\":  1 } ,\n\n {} ] }"
+	const want = "{ \"a \\\"  b\\\\\" : [ {  \"c\":  1 } , {} ] }"
+	for _, r := range []io.Reader{strings.NewReader(in), iotest.OneByteReader(strings.NewReader(in))} {
+		if got, err := io.ReadAll(&exportReader{r: r, left: maxRecordBytes}); err != nil || string(got) != want {
+			t.Errorf("got %q %v", got, err)
+		}
+	}
+}
+
+// A larger file of another kind can lie beside the export.
+func TestImportNamesALargeForeignFile(t *testing.T) {
+	const entry = `{"output":"0123456789"},`
+	runs := "[" + strings.Repeat(entry, maxRecordBytes/len(entry)+1) + "{}]"
+	want := "this is not a " + exportSchema + " file"
+	for name, c := range map[string]struct{ file, want string }{
+		"unknown field":  {`{"runs":` + runs + `,"schema":"other/v1"}`, want},
+		"records object": {`{"records":{"runs":` + runs + `},"schema":"other/v1"}`, want},
+		"single value":   {`{"text":"` + strings.Repeat("x", 2*maxRecordBytes+1) + `","schema":"other/v1"}`, "that is no decision"},
+		"nesting":        {`{"runs":` + strings.Repeat("[", 20000), "JSON"},
+	} {
+		if _, err := (Store{t.TempDir()}).Import(exportFile(t, []byte(c.file)), true); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+// One damaged decision can name millions of choices as well.
+func TestImportLimitsTheEntriesOfADecision(t *testing.T) {
+	file := exportFile(t, []byte(`{"records":[{"decision":{"choices":[`+strings.Repeat("null,", 12<<20)+`null]}}],"schema":"`+exportSchema+`"}`))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := (Store{t.TempDir()}).Import(file, true)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "more than 1048576 commas") {
+		t.Fatal(err)
+	}
+	// The file and the copies of the decoder, but no list of choices.
+	if took := after.TotalAlloc - before.TotalAlloc; took > 8*maxRecordBytes {
+		t.Errorf("the import took %d MiB", took>>20)
+	}
+}
+
+// Select adds the variant of the catalog to each choice. It must not record
+// what an import would refuse.
+func TestSelectRefusesWhatImportWould(t *testing.T) {
+	s := seeded(t)
+	devices := make([]string, 300000)
+	for i := range devices {
+		devices[i] = fmt.Sprintf("gpu%d", i)
+	}
+	p := aiprofiles.Profile{ID: "wide", Model: "same", Variant: &aiprofiles.Variant{Devices: devices}, Routes: []aiprofiles.Route{{Gateway: "lab", Model: "a-1"}}}
+	if _, err := aiprofiles.NewCatalog(s.Home).Import(input(t, aiprofiles.Document{Schema: aiprofiles.Schema, Profiles: []aiprofiles.Profile{p}}), false); err != nil {
+		t.Fatal(err)
+	}
+	d := example("wide", "")
+	c := Choice{Primary: Selection{Profile: "wide", Routes: []Route{{Gateway: "lab", Model: "a-1"}}}, Exceptions: []Exception{{"wide", "no-evidence", "trial"}}}
+	d.Choices = nil
+	for _, task := range []string{"coding", "bug-fix", "review", "long-context"} {
+		c.Task = task
+		d.Choices = append(d.Choices, c)
+	}
+	was := stored(t, s)
+	for _, dry := range []bool{true, false} {
+		if r, err := s.Select(input(t, d), false, dry); err == nil || r.Outcome != "refused" || !strings.Contains(r.Reason, "could not be imported") {
+			t.Fatalf("dry %v: %s %v", dry, r.Outcome, err)
+		}
+	}
+	if stored(t, s) != was {
+		t.Fatal("a refused selection was recorded")
+	}
+	d.Choices = d.Choices[:1]
+	selectOK(t, s, d, false)
+	if _, err := (Store{t.TempDir()}).Import(exportFile(t, exported(t, s)), true); err != nil {
+		t.Fatal(err)
 	}
 }
 
