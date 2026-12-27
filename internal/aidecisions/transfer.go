@@ -19,8 +19,8 @@ const exportSchema = "dot.ai.decisions.export/v1"
 
 // These limits keep a wrong or damaged file from filling the memory. A decision
 // takes about 1 KiB. Each list entry needs a comma, and an entry of three bytes
-// can take a hundred times as much in memory.
-const (
+// can take a hundred times as much in memory. Only tests change them.
+var (
 	maxRecordBytes  = 64 << 20
 	maxRecordCommas = 1 << 20
 )

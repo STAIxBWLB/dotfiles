@@ -10,14 +10,33 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unsafe"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
 )
 
+// lowLimits keeps the tests at a limit fast. The race detector makes a file of
+// the full size take minutes.
+const lowerBy = 16
+
+func lowLimits(t *testing.T) {
+	size, commas := maxRecordBytes, maxRecordCommas
+	t.Cleanup(func() { maxRecordBytes, maxRecordCommas = size, commas })
+	maxRecordBytes, maxRecordCommas = size/lowerBy, commas/lowerBy
+}
+
+// The messages name the limits in words.
+func TestImportLimits(t *testing.T) {
+	if maxRecordBytes != 64<<20 || maxRecordCommas != 1048576 {
+		t.Fatal(maxRecordBytes, maxRecordCommas)
+	}
+}
+
 // The limit applies to one decision, so every export can be imported again.
 func TestImportSizeLimit(t *testing.T) {
-	const limit = 64 << 20
+	lowLimits(t)
+	limit := maxRecordBytes
 	data := exported(t, moved(t))
 	pad := func(size int, at string) string {
 		i := bytes.Index(data, []byte(at)) + len(at)
@@ -36,7 +55,7 @@ func TestImportSizeLimit(t *testing.T) {
 	}
 
 	// Three records with space between them: more than the limit in one file.
-	gap := slices.Concat([]byte("\n    },"), bytes.Repeat([]byte("\n"), 40<<20), []byte("{"))
+	gap := slices.Concat([]byte("\n    },"), bytes.Repeat([]byte("\n"), 40<<20/lowerBy), []byte("{"))
 	file := bytes.ReplaceAll(data, []byte("\n    },\n    {"), gap)
 	if len(file) < limit {
 		t.Fatal(len(file))
@@ -51,6 +70,7 @@ func TestImportSizeLimit(t *testing.T) {
 
 // The limit counts the bytes of the decision itself, wherever it is in the file.
 func TestImportSizeLimitIsExact(t *testing.T) {
+	lowLimits(t)
 	data := string(exported(t, moved(t)))
 	start := strings.Index(data, "[") + 1
 	end := strings.LastIndex(data, "\n  ]")
@@ -87,6 +107,7 @@ func TestExportReaderKeepsStrings(t *testing.T) {
 
 // A larger file of another kind can lie beside the export.
 func TestImportNamesALargeForeignFile(t *testing.T) {
+	lowLimits(t)
 	const entry = `{"output":"0123456789"},`
 	runs := "[" + strings.Repeat(entry, maxRecordBytes/len(entry)+1) + "{}]"
 	want := "this is not a " + exportSchema + " file"
@@ -105,7 +126,8 @@ func TestImportNamesALargeForeignFile(t *testing.T) {
 
 // One damaged decision can name millions of choices as well.
 func TestImportLimitsTheEntriesOfADecision(t *testing.T) {
-	file := exportFile(t, []byte(`{"records":[{"decision":{"choices":[`+strings.Repeat("null,", 12<<20)+`null]}}],"schema":"`+exportSchema+`"}`))
+	lowLimits(t)
+	file := exportFile(t, []byte(`{"records":[{"decision":{"choices":[`+strings.Repeat("null,", 12<<20/lowerBy)+`null]}}],"schema":"`+exportSchema+`"}`))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	_, err := (Store{t.TempDir()}).Import(file, true)
@@ -114,13 +136,14 @@ func TestImportLimitsTheEntriesOfADecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The file and the copies of the decoder, but no list of choices.
-	if took := after.TotalAlloc - before.TotalAlloc; took > 8*maxRecordBytes {
+	if took := after.TotalAlloc - before.TotalAlloc; took > 8*uint64(maxRecordBytes) {
 		t.Errorf("the import took %d MiB", took>>20)
 	}
 }
 
 // Select and import measure a decision alike: as the bytes of an export.
 func TestDecisionLimitsAreInclusive(t *testing.T) {
+	lowLimits(t)
 	yes := true
 	r := record{Decision: example("one", ""), Historical: &yes, RecordedAt: "2026-01-01T00:00:00Z"}
 	r.Decision.Reason = ""
@@ -148,10 +171,11 @@ func TestDecisionLimitsAreInclusive(t *testing.T) {
 
 // A file without indentation can be smaller than the next export of it.
 func TestImportMeasuresTheNextExport(t *testing.T) {
+	lowLimits(t)
 	yes := true
 	r := record{Decision: example("one", ""), Historical: &yes, RecordedAt: "2026-01-01T00:00:00Z"}
-	r.Decision.Reason = strings.Repeat("long reason ", 4<<20)
-	r.Decision.Choices[0].Rejected = slices.Repeat([]Rejection{{"z", "r"}}, 300000)
+	r.Decision.Reason = strings.Repeat("long reason ", 4<<20/lowerBy)
+	r.Decision.Choices[0].Rejected = slices.Repeat([]Rejection{{"z", "r"}}, 300000/lowerBy)
 	r.Checksum = r.Decision.digest()
 	data, err := json.Marshal(exportDocument{exportSchema, []record{r}})
 	if err != nil || len(data) > maxRecordBytes {
@@ -171,8 +195,9 @@ func TestImportMeasuresTheNextExport(t *testing.T) {
 // Select adds the variant of the catalog to each choice. It must not record
 // what an import would refuse.
 func TestSelectRefusesWhatImportWould(t *testing.T) {
+	lowLimits(t)
 	s := seeded(t)
-	devices := make([]string, 300000)
+	devices := make([]string, 300000/lowerBy)
 	for i := range devices {
 		devices[i] = fmt.Sprintf("gpu%d", i)
 	}
@@ -220,7 +245,7 @@ func TestImportTakesTheLargestInput(t *testing.T) {
 
 // A small file can name millions of records. Only checked ones may be kept.
 func TestImportChecksRecordsBeforeKeepingThem(t *testing.T) {
-	const count = 4 << 20
+	const count = 1 << 18
 	nulls := strings.Repeat("null,", count) + "null"
 	for name, c := range map[string]struct{ file, want string }{
 		"schema first": {`{"schema":"` + exportSchema + `","records":[` + nulls + `]}`, "record 1: "},
@@ -235,8 +260,8 @@ func TestImportChecksRecordsBeforeKeepingThem(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", name, c.want, err)
 		}
-		// A kept record takes more than 100 bytes.
-		if took := after.TotalAlloc - before.TotalAlloc; took > 100*count {
+		// The race detector makes the decoder allocate about 100 bytes for each.
+		if took := after.TotalAlloc - before.TotalAlloc; took > uint64(unsafe.Sizeof(record{}))*count {
 			t.Errorf("%s: the import took %d MiB", name, took>>20)
 		} else {
 			t.Logf("%s: %d KiB", name, took>>10)
