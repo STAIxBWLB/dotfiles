@@ -1068,6 +1068,8 @@ Portable AI snapshots exclude skill roots, auth by default, caches, histories, d
 
 ## AI evaluation
 
+New here? Start with the [walkthrough](#walkthrough-from-a-candidate-to-a-promotion). The sections before it describe each command in full.
+
 `dot ai eval import` stores dot.ai.eval/v1 JSON or CSV evaluation runs locally. `dot ai eval show` lists accepted runs, and `dot ai eval export` writes deterministic JSON without private prompts, outputs, or patches unless `--include-private` is given. Quarantined records stay separate: they are listed only with `--quarantined`, and `export --quarantined` writes them without private content, refusing only records quarantined solely for a private checksum mismatch.
 
 An ID is unique among accepted runs and, separately, among quarantined ones. A run that conflicts with the one stored under its ID on the same side makes `import` refuse the whole file. For an accepted run, that means different public content, or private content that differs from what is stored. Adding private content to an accepted run that has none, and importing the same run again without its private content, both work. The other side does not count: a corrected version of a quarantined run can be accepted under its original ID, and `compare` then uses the accepted run.
@@ -1391,6 +1393,73 @@ With `--send`, the journal records each request as `served-unknown` before sendi
 4. Run `dot ai gateway rollback ID --confirm` to repeat the checks and restore the changes in reverse order. Added models remain listed as `kept`. A failed write stops the run with exit 1 and state `degraded`. Review the outstanding operations, correct the cause and repeat the rollback preview and confirmation. Completed writes are skipped.
 
 Rollback leaves the decision current. The next `adopt` comparison may differ. Record a new decision for a lasting return. Add `--json` for the `dot.ai.gateway.promotion/v1` confirmation or rollback report and the `dot.ai.gateway.promotions/v1` list.
+
+### Walkthrough: from a candidate to a promotion
+
+This is the normal path for replacing a served model, with the candidate running beside the current service on a free port. dot does not stage a candidate on a real host: you start it, dot measures its endpoint, and you stop it. A candidate that has to take the place of the current service first is not covered here. For a run or a promotion that stopped partway, and for going back, see [the end of this section](#when-a-step-stops-or-you-want-to-go-back).
+
+1. Bring in earlier results, if you have any. The dry run reports what would be stored or quarantined.
+
+   ```sh
+   dot ai eval import history.json --dry-run
+   dot ai eval import history.json
+   ```
+
+2. Write one trial for the current service and one for the candidate, starting from the [trial examples](../examples/ai-eval/README.md#trial-examples). Give each its own `id`, which becomes the run ID, and keep the cases, limits and `cache_state` identical. Cases pair on their ID and kind, and a cold run against a warm one says little about the models. Record the revision, quantization and devices under `config`, because dot cannot read them from the service.
+3. Start the candidate, then plan and preview both trials. Nothing is sent. Use new `--output` names: `plan` refuses an existing file, and `&&` keeps an older plan from being previewed in its place.
+
+   ```sh
+   dot ai eval plan baseline.json --output baseline.plan.json && dot ai eval run baseline.plan.json
+   dot ai eval plan candidate.json --output candidate.plan.json && dot ai eval run candidate.plan.json
+   ```
+
+   For [repository cases](#repository-cases), also run each plan with `--controls`.
+4. Send the requests. They can cost money on a paid endpoint. Then check that both run IDs are stored.
+
+   ```sh
+   dot ai eval run baseline.plan.json --send
+   dot ai eval run candidate.plan.json --send
+   dot ai eval show
+   ```
+
+5. Compare the runs by ID and read the warnings first. dot names no winner.
+
+   ```sh
+   dot ai eval compare BASELINE-ID CANDIDATE-ID
+   ```
+
+6. [Record the choice](#record-a-model-selection) in a decision. Cite the candidate run under the choice as `"primary": {"evidence": [{"run": "CANDIDATE-ID"}]}`, next to its `profile` and `routes`, and remove a `no-evidence` exception for that profile, which the sample file has. The chosen model needs a [profile](#ai-model-profiles). This changes no service.
+
+   ```sh
+   dot ai eval select decision.json --dry-run
+   dot ai eval select decision.json
+   ```
+
+7. [Preview the promotion](#preview-a-promotion-from-a-decision) before you move any service, and clear every blocker. If the deployment file declares `serving`, give `before` as the service is now and `after` as you want it. Only then can the check for an interruption warn you in time.
+
+   Each client that a binding in the deployment file lists must already use the gateway of that binding. An `other-gateway` blocker names one that does not. Clients in no binding can stay on the gateway they use. Moving clients to another gateway is a separate change that this page does not cover, and a promotion rollback does not undo it.
+
+   ```sh
+   dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
+   ```
+
+8. Put the chosen model where it will be served from. dot starts and stops no service. Update the deployment file to match, stop a trial instance that is no longer needed, and preview again.
+9. [Confirm](#apply-and-roll-back-a-promotion) a `ready` plan with the fingerprint of that last preview. `nothing-to-do` means the gateways and clients already match, so there is nothing to confirm.
+
+   ```sh
+   dot ai gateway promote --decision DECISION-ID --deployment deployment.json --confirm FINGERPRINT
+   ```
+
+10. Check the result later. `adopt` compares the settings of gateways and clients and records a match, but asks no model. To ask, see [which model answers](#check-which-model-answers).
+
+    ```sh
+    dot ai eval adopt DECISION-ID --deployment deployment.json
+    ```
+
+#### When a step stops or you want to go back
+
+- A trial run: `dot ai eval status` lists the open ones. [AI evaluation](#ai-evaluation) and, for repository cases, [Repository cases](#repository-cases) describe `--close`.
+- A promotion: follow [Recover an interrupted change](#recover-an-interrupted-change), which covers both finishing and undoing it. Rollback restores only what that promotion changed in gateways and clients. dot restores no service, so bringing back the previous model is a separate step that you do by hand.
 
 ## AI model profiles
 
