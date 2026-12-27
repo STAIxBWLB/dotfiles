@@ -20,14 +20,6 @@ type FilterLayer struct {
 func FilterReport(cfg *Config) ([]FilterLayer, error) {
 	local := strings.TrimRight(cfg.LocalPath, "/")
 
-	countPatterns := func(path string) int {
-		patterns, err := loadPatternFileOrDefault(path, func() ([]string, error) { return nil, nil })
-		if err != nil {
-			return 0
-		}
-		return len(patterns)
-	}
-
 	// The two exclude files count as rsync reads them, and a line that stops
 	// every run shows here.
 	excludeDetail := func(path string) []string {
@@ -110,10 +102,18 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 				baselineCount = len(baseline)
 			}
 		}
+		// Without include.txt the config holds the built-in patterns.
+		includeSource := cfg.IncludeFile
+		if _, err := os.Stat(cfg.IncludeFile); os.IsNotExist(err) {
+			includeSource = "built-in defaults, no " + ruleLayers[1].file
+		}
 		layers = append(layers,
 			FilterLayer{Name: "8. directory traversal", Detail: []string{"--include=*/"}},
 			FilterLayer{Name: "9. tracked ∪ baseline includes (tracked-includes.dyn.conf)", Detail: []string{fmt.Sprintf("%d git-tracked + %d baseline entries", trackedCount, baselineCount)}},
-			FilterLayer{Name: "10. binary allowlist (include.txt)", Detail: refusedOr(ruleLayers[1], []string{fmt.Sprintf("%d patterns, case-insensitive — %s", countPatterns(cfg.IncludeFile), cfg.IncludeFile)})},
+			FilterLayer{Name: "10. binary allowlist (include.txt)", Detail: refusedOr(ruleLayers[1], []string{
+				fmt.Sprintf("%d patterns — %s", len(ruleLayers[1].rules), includeSource),
+				"ignores the case of ASCII letters; in a pattern with wildcards, letters inside brackets and the character after a backslash keep theirs",
+			})},
 			FilterLayer{Name: "11. catch-all", Detail: []string{"--exclude=* (anything unanticipated does NOT sync)"}},
 		)
 	} else {
