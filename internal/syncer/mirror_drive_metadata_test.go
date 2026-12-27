@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// driveMetadataTree lists the files below root, without the sync store and the
-// .gitignore dot writes for it.
+// driveMetadataTree lists the files below root, without the sync store, the
+// backups and the .gitignore dot writes.
 func driveMetadataTree(t *testing.T, root string) []string {
 	t.Helper()
 	got := []string{}
@@ -19,7 +19,7 @@ func driveMetadataTree(t *testing.T, root string) []string {
 		if err != nil {
 			return err
 		}
-		if d.Name() == ".dotfiles" {
+		if d.Name() == ".dotfiles" || d.Name() == ".sync-conflicts" {
 			return filepath.SkipDir
 		}
 		if !d.IsDir() && d.Name() != ".gitignore" {
@@ -44,13 +44,21 @@ func driveMetadataClients(t *testing.T) map[string]string {
 	return clients
 }
 
+// useOnlyRsync makes the run fail, not pick another client, when the rules need
+// more than the given one can read.
+func useOnlyRsync(t *testing.T, f *intakeFixture, client string) {
+	t.Helper()
+	f.cfg.RsyncPath = client
+	withLocalRsyncCandidates(t, client)
+}
+
 // driveMetadataFixture allows three Drive names: a file, one in other letter
 // case, and a directory. It returns the files to write and those that may move.
 func driveMetadataFixture(t *testing.T, client string) (f *intakeFixture, files, moves []string) {
 	t.Helper()
 	f = newIntakeFixture(t)
-	f.cfg.RsyncPath = client
-	f.cfg.AllowPatterns = []string{"/notes/board.gjam", "/notes/plan.GDoc", "/notes/dir.gsheet/", "/notes/dir.gsheet/**"}
+	useOnlyRsync(t, f, client)
+	f.cfg.AllowPatterns = []string{"/notes/board.gjam", "/notes/plan.GDoc", "/notes/dir.gsheet/", "/notes/dir.gsheet/export.pdf"}
 	moves = []string{"notes/a.md", "notes/gdoc", "notes/x.gdoc.md"}
 	return f, append([]string{"notes/board.gjam", "notes/plan.GDoc", "notes/dir.gsheet/export.pdf"}, moves...), moves
 }
@@ -101,6 +109,82 @@ func TestFetch_AllowedDriveMetadataStaysThere(t *testing.T) {
 				t.Errorf("the workspace got %v, want %v", got, moves)
 			}
 		})
+	}
+}
+
+// A volume that ignores letter case takes the long s for an s and the Kelvin
+// sign for a k, so the first names are the plain extensions there. The dotted
+// capital I of the last one is no i to it.
+var (
+	foldedDriveNames = []string{"notes/budget.gſheet", "notes/deck.GSLIDEſ", "notes/map.gmaplin\u212a", "notes/site.gſite/export.pdf"}
+	otherSiteName    = "notes/test.gSİte"
+)
+
+// The preview and rsync read odd letters in an extension the same way (#823).
+func TestMirrorPush_FoldedDriveNamesStayHere(t *testing.T) {
+	for name, client := range driveMetadataClients(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			useOnlyRsync(t, f, client)
+			f.cfg.Propagation.Delete = false
+			f.cfg.AllowPatterns = append([]string{"/notes/site.gſite/"}, foldedDriveNames...)
+			moves := []string{"notes/a.md", "notes/gſheet"}
+			for _, rel := range append(slices.Clone(moves), foldedDriveNames...) {
+				f.writeLocal(rel, "local")
+			}
+			plan, err := PlanPush(f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := append([]string{".gitignore"}, moves...); !slices.Equal(plan.Creates, want) {
+				t.Errorf("preview creates %q, want %q", plan.Creates, want)
+			}
+			if err := Push(context.Background(), f.runner, f.cfg, false); err != nil {
+				t.Fatal(err)
+			}
+			if got := driveMetadataTree(t, f.mirror); !slices.Equal(got, moves) {
+				t.Errorf("the mirror got %q, want %q", got, moves)
+			}
+		})
+	}
+}
+
+// A push that deletes removes what its preview names, and no Drive name.
+func TestMirrorPush_DeletesNoFoldedDriveName(t *testing.T) {
+	f := newIntakeFixture(t)
+	useOnlyRsync(t, f, requirePeerRsync(t))
+	f.cfg.Propagation.Delete = true
+	f.writeLocal("notes/a.md", "same")
+	gone := []string{"notes/gone.md", otherSiteName}
+	stays := append([]string{"notes/plain.gsheet"}, foldedDriveNames...)
+	baseline := map[string]Fingerprint{}
+	for _, rel := range append(slices.Clone(gone), stays...) {
+		f.writeMirror(rel, "mirror")
+		fp, err := FingerprintFile(filepath.Join(f.mirror, rel), FingerprintStrict)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline[rel] = fp
+	}
+	if err := SaveBaselineManifest(f.cfg.LocalPaths.BaselineFile, baseline); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanPush(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plan.Deletes, gone) || len(plan.Conflicts) != 0 {
+		t.Errorf("preview deletes %q with conflicts %v, want %q and none", plan.Deletes, plan.Conflicts, gone)
+	}
+	if err := Push(context.Background(), f.runner, f.cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"notes/a.md"}, stays...)
+	slices.Sort(want)
+	got := driveMetadataTree(t, f.mirror)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the mirror holds %q, want %q", got, want)
 	}
 }
 
