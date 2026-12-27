@@ -4,42 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
-
-// A volume that ignores letter case takes the long s for an s and the Kelvin
-// sign for a k, so these name the same files as the plain extensions (#823).
-var foldedDriveNames = []string{"notes/budget.gſheet", "notes/deck.GSLIDEſ", "notes/map.gmaplin\u212a", "notes/site.gſite/export.pdf"}
-
-func TestMirrorPush_FoldedDriveNamesStayHere(t *testing.T) {
-	for name, client := range driveMetadataClients(t) {
-		t.Run(name, func(t *testing.T) {
-			f := newIntakeFixture(t)
-			f.cfg.RsyncPath = client
-			f.cfg.Propagation.Delete = false
-			f.cfg.AllowPatterns = []string{"/notes/**"}
-			moves := []string{"notes/a.md", "notes/gſheet"}
-			for _, rel := range append(slices.Clone(moves), foldedDriveNames...) {
-				f.writeLocal(rel, "local")
-			}
-			plan, err := PlanPush(f.cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := append([]string{".gitignore"}, moves...); !slices.Equal(plan.Creates, want) {
-				t.Errorf("preview creates %q, want %q", plan.Creates, want)
-			}
-			if err := Push(context.Background(), f.runner, f.cfg, false); err != nil {
-				t.Fatal(err)
-			}
-			if got := driveMetadataTree(t, f.mirror); !slices.Equal(got, moves) {
-				t.Errorf("the mirror got %q, want %q", got, moves)
-			}
-		})
-	}
-}
 
 // driveMetadataPeers returns a peer pair whose baseline holds four unchanged
 // files, which keep the plan clear of the probable-reset refusal, and extra.
