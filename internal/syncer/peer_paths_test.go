@@ -428,3 +428,43 @@ func TestPeerSyncPathsStopsBeforeItCopies(t *testing.T) {
 		}
 	})
 }
+
+// A rule on some of the names in the folder still applies, and does not make
+// the folder one that the regular sync leaves out.
+func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
+	for _, rule := range []string{"0*", "[0a]*", "[!z]*", "/run/0**", "*[!z]", "?"} {
+		t.Run(rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n"+rule+"\n")
+			writeTree(t, here, map[string]string{"run/0": "held", "run/zz": "z"})
+			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
+				t.Fatal(err)
+			}
+			got := readTree(t, there)
+			if _, ok := got["run/0"]; ok || got["run/zz"] != "z" {
+				t.Errorf("the other Mac has %v", got)
+			}
+		})
+		if rule == "[!z]*" || rule == "*[!z]" {
+			continue // these match the name run too, so the regular sync leaves it out
+		}
+		t.Run("regular sync "+rule, func(t *testing.T) {
+			cfg, here, _ := peerPathsSandbox(t, rule+"\n")
+			writeTree(t, here, map[string]string{"run/0": "held", "run/zz": "z"})
+			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "part of the regular sync") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+	for _, rule := range []string{"/run/*", "/run/**", "/run**", "/run/***", "/run/?*"} {
+		t.Run("whole "+rule, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, rule+"\n")
+			writeTree(t, here, map[string]string{"run/0": "a", "run/zz": "z"})
+			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
+				t.Fatal(err)
+			}
+			if got := readTree(t, there); got["run/0"] != "a" || got["run/zz"] != "z" {
+				t.Errorf("the other Mac has %v", got)
+			}
+		})
+	}
+}

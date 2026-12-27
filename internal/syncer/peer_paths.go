@@ -354,9 +354,25 @@ func peerPathNoun(state string) string {
 	return "file"
 }
 
-// peerPathChild stands for an arbitrary file in a named folder. A rule that
-// matches it, such as /folder/** or /folder/*, holds back everything there.
-const peerPathChild = "/0 any file in this folder"
+// wholePeerFolder reports whether match holds for every file name in the folder
+// rel, as it does for a rule such as /folder/** or /folder/*. It tries one name
+// for each printable character, so a rule on part of the names (0*, [!a]*, *.o)
+// fails for at least one.
+func wholePeerFolder(rel string, match func(file string) bool) bool {
+	for c := '!'; c <= '~'; c++ {
+		name := string(c)
+		switch c {
+		case '/':
+			continue
+		case '.':
+			name = ".0"
+		}
+		if !match(rel + "/" + name) {
+			return false
+		}
+	}
+	return match(rel + "/0.")
+}
 
 // peerPathHeldBack reports whether the regular sync leaves the whole path out.
 func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
@@ -370,7 +386,7 @@ func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 			return true
 		}
 	}
-	return skipped(p.rel, p.isDir()) || p.isDir() && skipped(p.rel+peerPathChild, false)
+	return skipped(p.rel, p.isDir()) || p.isDir() && wholePeerFolder(p.rel, func(file string) bool { return skipped(file, false) })
 }
 
 // liftPeerPathRules leaves out, for this run, a list rule that holds back
@@ -385,7 +401,7 @@ func liftPeerPathRules(cfg *Config, paths []*peerPath) {
 		kept := make([]excludePattern, 0, len(rules))
 		for _, rule := range rules {
 			if !slices.ContainsFunc(paths, func(p *peerPath) bool {
-				return p.isDir() && rule.matches(p.rel+peerPathChild, false)
+				return p.isDir() && wholePeerFolder(p.rel, func(file string) bool { return rule.matches(file, false) })
 			}) {
 				kept = append(kept, rule)
 			}
