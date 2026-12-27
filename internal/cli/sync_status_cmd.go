@@ -26,6 +26,19 @@ exclusion. --json exposes the equivalent versioned structured records.`,
 	return cmd
 }
 
+// filtersShowCommand opens the filter chain this status read: the same home,
+// store and filter mode.
+func filtersShowCommand(cmd *cobra.Command, cfg *syncer.Config) string {
+	line := dotCommand(homeOverrideFrom(cmd), "sync filters show")
+	if cfg.Profile != syncer.DefaultProfile {
+		line += " --store=" + cfg.Profile
+	}
+	if cmd.Flags().Changed("filter-mode") {
+		line += " --filter-mode=" + cfg.FilterMode.String()
+	}
+	return line
+}
+
 func runSyncStatus(cmd *cobra.Command, _ []string) error {
 	bs, err := syncer.Bootstrap(syncBootstrapOptions(cmd, true))
 	if err != nil {
@@ -75,7 +88,22 @@ func runSyncStatus(cmd *cobra.Command, _ []string) error {
 		p.KV("Unsupported names", ui.StyleWarning.Render(fmt.Sprintf("%d in the workspace — Dropbox/Windows cannot store these; `dot sync names trim` fixes trailing whitespace, names ending in a period need a manual rename", st.UnsupportedNames)))
 	}
 	if st.AllowCount > 0 {
-		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — these sync to the target unless always excluded (dot sync filters show)", st.AllowCount)))
+		const plain = "dot sync filters show"
+		show, hint := filtersShowCommand(cmd, cfg), plain
+		paste := show != plain && escapeTerminalControls(show) == show
+		switch {
+		case paste:
+			hint = "command below"
+		case show != plain:
+			// An escaped control in a pasted --home would select a different home.
+			hint = plain + " with the same options"
+		}
+		p.KV("Secrets", ui.StyleWarning.Render(fmt.Sprintf("allowed: %d pattern(s) in allow.txt — exceptions to the secret deny list; other exclusions still apply (%s)", st.AllowCount, hint)))
+		if paste {
+			// Never wrapped, and alone on its line: with --ascii the usual marker
+			// is "->", which pastes as a redirection to a file named dot.
+			_, _ = fmt.Fprintln(ui.Output(p.Out), "  "+ui.StyleAccent.Render(show))
+		}
 	} else {
 		p.KV("Secrets", "deny-by-default (allow.txt empty)")
 	}

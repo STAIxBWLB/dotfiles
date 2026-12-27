@@ -73,7 +73,9 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 		}
 	}
 	if len(allows) > 0 {
-		allowDetail = append([]string{fmt.Sprintf("WARNING: %d secret pattern(s) sync to the target unless layer 1 excludes them:", len(allows))}, allows...)
+		// The text does not list what else can win: the store, the target and
+		// the directories above a file all count, and a partial list misleads.
+		allowDetail = append([]string{fmt.Sprintf("WARNING: %d exception(s) to the secret deny list (layer 4). Files they match can sync to the target, unless layer 1 excludes them or another exclusion wins first. This report lists rules, not the files that will sync:", len(allows))}, allows...)
 	}
 	layers = append(layers,
 		FilterLayer{Name: "3. allow.txt re-includes (secrets opt-in)", Detail: refusedOr(ruleLayers[0], allowDetail)},
