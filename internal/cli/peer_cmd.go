@@ -174,6 +174,8 @@ func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string,
 		written := "copied"
 		if dryRun {
 			written = "would be copied"
+		} else if err != nil {
+			written = "may have been copied"
 		}
 		for _, way := range []struct {
 			to    string
@@ -187,7 +189,7 @@ func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string,
 			}
 		}
 		if !dryRun && len(res.Pulled)+len(res.Pushed) > 0 {
-			p.Line("An older copy this run replaced is under .sync-conflicts/%s on the Mac that received the file.", res.ConflictStamp)
+			p.Line("If this run replaced an older copy, that copy is under .sync-conflicts/%s on the Mac that received the file.", res.ConflictStamp)
 		}
 	}
 	return err
@@ -246,6 +248,9 @@ carries is refused, and an unreachable peer is an error.`,
 			if len(args) > 0 {
 				if jsonOut || skipHome || c.Flags().Changed("approve-deletes") {
 					return fmt.Errorf("--json, --skip-home and --approve-deletes belong to the regular sync; drop the flag, or run dot peer sync without a path")
+				}
+				if pushOnly && pullOnly {
+					return fmt.Errorf("--push-only and --pull-only together copy nothing; pass one of them, or neither to copy both ways")
 				}
 				return syncPeerPaths(c, bs, args, pushOnly, pullOnly, list, dryRun)
 			}

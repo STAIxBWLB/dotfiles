@@ -355,10 +355,29 @@ func TestPeerSyncPathsRefusesAnUnsafeBackupFolder(t *testing.T) {
 			if err := os.Symlink(t.TempDir(), filepath.Join(root, ".sync-conflicts")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := syncPaths(t, cfg, nil, "run"); err == nil {
-				t.Fatal("not refused")
+			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "with a folder") {
+				t.Fatalf("err = %v", err)
 			}
 		})
+	}
+}
+
+// A run that stops halfway names the files it copied.
+func TestPeerSyncPathsKeepsTheListOfAPartialTransfer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, there, map[string]string{"run/a": "a", "run/b": "b"})
+	if err := os.Chmod(filepath.Join(there, "run/b"), 0); err != nil {
+		t.Fatal(err)
+	}
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err == nil || res == nil || !slices.Contains(res.Pulled, "run/a") {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+	if got := readTree(t, here)["run/a"]; got != "a" {
+		t.Errorf("run/a = %q", got)
 	}
 }
 

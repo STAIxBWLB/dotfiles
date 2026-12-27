@@ -20,7 +20,8 @@ import (
 // PeerPathsResult reports one run of PeerSyncPaths. Under a dry run the lists
 // name what a run would write.
 type PeerPathsResult struct {
-	// Pulled and Pushed are the files written here and on the peer.
+	// Pulled and Pushed are the files written here and on the peer. After an
+	// error they are the files that the run got to, written or not.
 	Pulled []string
 	Pushed []string
 	// ConflictStamp names the .sync-conflicts directory that holds the copies
@@ -463,10 +464,8 @@ func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath)
 	}
 	transfer := func(backupRel, from, to string) ([]string, error) {
 		out, err := runRsyncOutput(ctx, runner, cfg, append(slices.Clone(base), "--backup-dir="+backupRel, from, to))
-		if err := failOnPartial(opts.Progress, err); err != nil {
-			return nil, err
-		}
-		return slices.Sorted(maps.Keys(writtenFiles(out))), nil
+		// A failed transfer keeps the files it got to, so its list is returned too.
+		return slices.Sorted(maps.Keys(writtenFiles(out))), failOnPartial(opts.Progress, err)
 	}
 
 	res := &PeerPathsResult{ConflictStamp: conflict.Timestamp}
@@ -481,7 +480,7 @@ func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath)
 	}
 	if !opts.PullOnly && slices.ContainsFunc(paths, func(p *peerPath) bool { return p.here != peerPathMissing }) {
 		if err := preflightPeerQuarantine(ctx, probe, cfg, conflict, false); err != nil {
-			return res, err
+			return res, fmt.Errorf("%w; if it names a path on the other Mac, replace that path with a folder there, otherwise run dot peer doctor, then retry", err)
 		}
 		if !opts.DryRun {
 			if err := recheckPeerOwnerBeforeMutation(ctx, probe, cfg); err != nil {

@@ -14,6 +14,10 @@ func TestPeerSyncWithAPathRefusesRegularSyncFlags(t *testing.T) {
 			t.Errorf("%s: err = %v", flag, err)
 		}
 	}
+	_, _, err := runDotForTest("--home", filepath.Dir(root), "peer", "sync", "lab", "--push-only", "--pull-only")
+	if err == nil || !strings.Contains(err.Error(), "pass one of them") {
+		t.Errorf("both directions: err = %v", err)
+	}
 }
 
 // The regular sync exits 0 when the peer is away. A named copy that did not
