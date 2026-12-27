@@ -54,7 +54,13 @@ func (p peerPath) isDir() bool { return p.here == peerPathDir || p.there == peer
 // copy is kept under .sync-conflicts. It writes no sync state: a path the
 // regular sync carries is refused, so no file changes behind its baseline.
 func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*PeerPathsResult, error) {
-	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
+	// The run changes its filter layers, so it works on a copy. It never filters
+	// by include.txt: a named folder is wanted whole.
+	scoped := *opts.Config
+	scoped.FilterMode = FilterModeExclude
+	scoped.Tombstones = nil
+	opts.Config = &scoped
+	cfg, probe := opts.Config, opts.Probe
 	defer cfg.forgetExcludeRules()
 	if !cfg.Target.IsSSH() {
 		return nil, fmt.Errorf("peer target is not an ssh target; run: dot peer init --host <user@host>")
@@ -74,7 +80,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := requireFilterFiles(cfg); err != nil {
 		return nil, fmt.Errorf("peer sync paths: %w", err)
 	}
-	filter, err := newSyncFilter(peerPathsConfig(cfg), "")
+	filter, err := newSyncFilter(cfg, "")
 	if err != nil {
 		return nil, err
 	}
@@ -118,16 +124,8 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it", p.rel)
 		}
 	}
-	return copyPeerPaths(ctx, opts, runner, probe, liftPeerPathRules(cfg, paths), paths)
-}
-
-// peerPathsConfig is the config whose filter layers a named-path run uses. It
-// never filters by include.txt: a named folder is wanted whole.
-func peerPathsConfig(cfg *Config) *Config {
-	c := *cfg
-	c.FilterMode = FilterModeExclude
-	c.Tombstones = nil
-	return &c
+	liftPeerPathRules(cfg, paths)
+	return copyPeerPaths(ctx, opts, paths)
 }
 
 // localPeerPaths reads the names against the disk and refuses what no run may
@@ -374,13 +372,12 @@ func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 	return skipped(p.rel, p.isDir()) || p.isDir() && skipped(p.rel+peerPathChild, false)
 }
 
-// liftPeerPathRules returns the config of the transfer. A list rule that holds
-// back everything in a named folder is left out for this run; the scope rules
-// open the folder itself, and every other rule still applies inside it.
-func liftPeerPathRules(cfg *Config, paths []*peerPath) *Config {
-	c := peerPathsConfig(cfg)
-	c.excludeRead = maps.Clone(cfg.excludeRead)
-	for file, rules := range c.excludeRead {
+// liftPeerPathRules leaves out, for this run, a list rule that holds back
+// everything in a named folder. The scope rules open the folder itself, and
+// every other rule still applies inside it.
+func liftPeerPathRules(cfg *Config, paths []*peerPath) {
+	lifted := maps.Clone(cfg.excludeRead)
+	for file, rules := range lifted {
 		if rules == nil {
 			continue // nil means that the file is missing
 		}
@@ -392,9 +389,9 @@ func liftPeerPathRules(cfg *Config, paths []*peerPath) *Config {
 				kept = append(kept, rule)
 			}
 		}
-		c.excludeRead[file] = kept
+		lifted[file] = kept
 	}
-	return c
+	cfg.excludeRead = lifted
 }
 
 // writePeerPathScope writes the rules that open the named paths and the
@@ -442,8 +439,9 @@ func writePeerPathScope(dir string, paths []*peerPath) (string, error) {
 	return out, nil
 }
 
-// copyPeerPaths pulls, then pushes. cfg is the config of the transfer.
-func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, runner, probe *exec.Runner, cfg *Config, paths []*peerPath) (*PeerPathsResult, error) {
+// copyPeerPaths pulls, then pushes.
+func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) (*PeerPathsResult, error) {
+	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
 	// true keeps the filter files in a temporary folder: the store stays as is.
 	rf, err := prepareRuntimeFilters(cfg, true)
 	defer rf.Cleanup()
