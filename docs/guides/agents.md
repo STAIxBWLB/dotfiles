@@ -1412,51 +1412,19 @@ This is the whole path for replacing a served model. dot does not stage a candid
    ```
 
 7. Put the chosen model where it will be served from. dot does not do this step. If the trial used a temporary port or slot, stop that instance and check that the services next to it still answer.
-8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint. `nothing-to-do` means the gateways and clients already match, as when only the service behind an unchanged route was replaced. There is then nothing to confirm and no promotion to roll back.
+8. [Preview the promotion](#preview-a-promotion-from-a-decision). For a `serving-change` result, make the listed changes by hand, update the deployment file and preview again. Confirm a `ready` plan with its fingerprint. `nothing-to-do` means the gateways and clients already match, as when only the service behind an unchanged route was replaced. There is then nothing to confirm, and this preview creates no promotion. If you already tried to confirm one, look for that attempt in `dot ai gateway promotions` before you decide how to go back.
 
    ```sh
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --dry-run
    dot ai gateway promote --decision DECISION-ID --deployment deployment.json --confirm FINGERPRINT
    ```
 
-9. Check the result later with `dot ai eval adopt DECISION-ID --deployment deployment.json`, which records a match. Once the decision or its profile has been superseded, add `--observe --dry-run` to compare without recording. To go back, take the ID of this promotion from `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). Rollback restores gateways and clients only. Restart the previous model yourself before you confirm it. Without a promotion from step 8, restoring the service by hand is the whole way back: an older entry in the list would undo a different change.
+9. Check the result later with `dot ai eval adopt DECISION-ID --deployment deployment.json`, which records a match. Once the decision or its profile has been superseded, add `--observe --dry-run` to compare without recording. To go back, take the ID of this promotion from `dot ai gateway promotions` and [roll back](#recover-an-interrupted-change). Rollback restores gateways and clients only. Restart the previous model yourself before you confirm it. If step 8 left no promotion there, not even a pending one, restoring the service by hand is the whole way back: an older entry in the list would undo a different change.
 
    ```sh
    dot ai gateway rollback PROMOTION-ID --dry-run
    dot ai gateway rollback PROMOTION-ID --confirm
    ```
-
-### Move evaluation records to another home
-
-The records are outside backup and sync, so move them yourself. The same steps restore them on a new machine. On the old home, finish every run that `dot ai eval status` lists, then collect the records in a new directory. Go on only if every command succeeded.
-
-```sh
-umask 077
-mkdir eval-move &&
-  dot ai eval export --include-private --output eval-move/runs.json &&
-  dot ai eval export --quarantined --include-private --output eval-move/quarantined.json &&
-  dot ai models profiles export --output eval-move/profiles.json &&
-  cp ~/.local/share/dotfiles/ai/decisions.json eval-move/
-```
-
-Leave out the last line if `dot ai eval decisions list` shows none. Decisions have no export command. Their file moves whole, because selecting an old decision again needs the profile versions that were current when it was made.
-
-`runs.json` and `quarantined.json` hold private prompts, replies and patches. Copy the directory over a private channel and delete it afterwards. Leave out `--include-private` to move only the public results. The export is then refused for a record whose only reason for quarantine is a private checksum mismatch.
-
-On the new home, import the runs and profiles. Then put the decisions in place, only where there is no decisions file yet:
-
-```sh
-dot ai eval import eval-move/runs.json eval-move/quarantined.json --dry-run
-dot ai eval import eval-move/runs.json eval-move/quarantined.json
-dot ai models profiles import eval-move/profiles.json
-test ! -e ~/.local/share/dotfiles/ai/decisions.json &&
-  install -m 600 eval-move/decisions.json ~/.local/share/dotfiles/ai/decisions.json
-dot ai eval decisions list
-```
-
-dot checks the file each time it reads it, and `decisions list` reports a reference that is missing or changed. A home that already has decisions keeps its own: [record](#record-a-model-selection) the choices you still need there as new decisions. To check the runs, export them again on the new home with the same flags: the files are byte-identical.
-
-Adoption receipts and the promotion journal describe one machine and stay behind. Roll back a promotion on the machine that made it, and run `dot ai eval adopt` on the new one.
 
 ## AI model profiles
 
