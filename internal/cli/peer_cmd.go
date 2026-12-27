@@ -154,13 +154,52 @@ func reportPartial(p *Printer, err error) {
 	p.Line("  Peer transaction stopped; baseline unchanged. Re-run to retry it.")
 }
 
+// syncPeerPaths copies the named paths. It keeps no run history and raises no
+// alert: a person started it and reads the outcome here.
+func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string, pushOnly, pullOnly, list, dryRun bool) error {
+	p := printerFrom(c)
+	res, err := syncer.PeerSyncPaths(context.Background(), syncer.PeerSyncOptions{
+		Config:   bs.Config,
+		Runner:   bs.Runner,
+		Probe:    probeRunner(),
+		PushOnly: pushOnly,
+		PullOnly: pullOnly,
+		DryRun:   dryRun,
+		Progress: renderPeerEvent(p),
+
+		LocalDotVersion: c.Root().Version,
+		WhileLocked:     backgroundLease(dryRun, "peer sync"),
+	}, names)
+	if res != nil {
+		written := "copied"
+		if dryRun {
+			written = "would be copied"
+		}
+		for _, way := range []struct {
+			to    string
+			files []string
+		}{{"this Mac", res.Pulled}, {"the other Mac", res.Pushed}} {
+			p.Line("%d file(s) %s to %s", len(way.files), written, way.to)
+			if list {
+				for _, f := range way.files {
+					p.Line("  %s", f)
+				}
+			}
+		}
+		if !dryRun && len(res.Pulled)+len(res.Pushed) > 0 {
+			p.Line("An older copy this run replaced is under .sync-conflicts/%s on the Mac that received the file.", res.ConflictStamp)
+		}
+	}
+	return err
+}
+
 func newPeerSyncCmd() *cobra.Command {
 	var pushOnly, pullOnly, skipHome, list, jsonOut bool
 	var approve string
 	cmd := &cobra.Command{
-		Use:   "sync",
+		Use:   "sync [path...]",
 		Short: "Exchange workspace and host paths with the peer",
-		Args:  cobra.NoArgs,
+		Args:  cobra.ArbitraryArgs,
 		Long: `Build one baseline-aware plan, accept one-sided peer changes, then
 publish coordinator changes. Routine updates are backup-free; only simultaneous
 conflicts and propagated deletes create quarantine copies.
@@ -181,8 +220,19 @@ set for one run with --approve-deletes <digest>; if the set changed since,
 the run refuses again with the new digest. The config is never edited.
 
 Exits 0 when the peer is unreachable. That is what makes this safe to schedule
-on a laptop.`,
-		RunE: func(c *cobra.Command, _ []string) (runErr error) {
+on a laptop.
+
+With a path, copies only that file or folder, now. It is for work the regular
+sync leaves out: a folder in ignore.txt or exclude.txt, a worktree, a build
+folder. A path starts at the workspace root, or is absolute. The newer file wins
+on each side, nothing is deleted, and a replaced copy is kept under
+.sync-conflicts. node_modules, build output, caches, nested worktrees, .git,
+symlinks and secrets inside a named folder stay out. A path the regular sync
+carries is refused, and an unreachable peer is an error.`,
+		Example: `  dot peer sync                                 # the regular sync
+  dot peer sync research/trial-3 --dry-run --list
+  dot peer sync research/trial-3 --push-only`,
+		RunE: func(c *cobra.Command, args []string) (runErr error) {
 			p := printerFrom(c)
 			bs, err := syncer.Bootstrap(peerBootstrapOptions(c))
 			if err != nil {
@@ -193,6 +243,12 @@ on a laptop.`,
 				return err
 			}
 			dryRun, _ := c.Flags().GetBool("dry-run")
+			if len(args) > 0 {
+				if jsonOut || skipHome || c.Flags().Changed("approve-deletes") {
+					return fmt.Errorf("--json, --skip-home and --approve-deletes belong to the regular sync; drop the flag, or run dot peer sync without a path")
+				}
+				return syncPeerPaths(c, bs, args, pushOnly, pullOnly, list, dryRun)
+			}
 			finish := openScheduledPeerLog(bs, dryRun)
 			defer func() { finish(runErr) }()
 			if approve != "" {

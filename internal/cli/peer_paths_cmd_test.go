@@ -1,0 +1,47 @@
+package cli
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPeerSyncWithAPathRefusesRegularSyncFlags(t *testing.T) {
+	_, root := goldenPeerPlanFixture(t)
+	for _, flag := range []string{"--json", "--skip-home", "--approve-deletes=0123456789abcdef", "--approve-deletes="} {
+		_, _, err := runDotForTest("--home", filepath.Dir(root), "peer", "sync", "lab", flag)
+		if err == nil || !strings.Contains(err.Error(), "without a path") {
+			t.Errorf("%s: err = %v", flag, err)
+		}
+	}
+}
+
+// The regular sync exits 0 when the peer is away. A named copy that did not
+// happen is an error, and it leaves no history and no alert.
+func TestPeerSyncWithAPathFailsWhenThePeerIsAway(t *testing.T) {
+	_, root := goldenPeerPlanFixture(t)
+	store := filepath.Join(root, ".dotfiles", "peer")
+	writeCLITestFile(t, filepath.Join(store, "exclude.txt"), "node_modules/\n")
+	writeCLITestFile(t, filepath.Join(store, "ignore.txt"), "/lab/\n")
+	writeCLITestFile(t, filepath.Join(root, "lab", "a.txt"), "a")
+	if _, _, err := runDotForTest("peer", "sync", "lab", "--dry-run"); err == nil || !strings.Contains(err.Error(), "cannot be reached") {
+		t.Fatalf("dry run: err = %v", err)
+	}
+	// The first command on a new store creates its missing files.
+	if _, _, err := runDotForTest("peer", "sync", "lab"); err == nil {
+		t.Fatal("a missing peer is not an error")
+	}
+	before := treeOf(t, root)
+	if _, _, err := runDotForTest("peer", "sync", "lab"); err == nil || !strings.Contains(err.Error(), "cannot be reached") {
+		t.Fatalf("err = %v", err)
+	}
+	after := treeOf(t, root)
+	for path, body := range after {
+		if before[path] != body && !strings.HasSuffix(path, ".lock") {
+			t.Errorf("%s changed: %q", path, body)
+		}
+	}
+	if _, _, err := runDotForTest("peer", "sync"); err != nil {
+		t.Errorf("the regular sync: %v", err)
+	}
+}
