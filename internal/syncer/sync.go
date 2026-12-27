@@ -632,18 +632,7 @@ func prepareRuntimeFilters(cfg *Config, dryRun bool) (runtimeFilters, error) {
 	if err != nil {
 		return rf, fmt.Errorf("loading baseline: %w", err)
 	}
-	// When submodules travel, their tracked files must be in the include layer
-	// too. Measured failure: 27 tracked build artifacts inside two submodules
-	// (committed .pyc, a pnpm index) matched an exclude pattern, never shipped,
-	// and arrived on the peer as 27 deletions - git reported a dirty tree that
-	// no one had touched.
-	tracked := gitTrackedForSync(local)
-	if cfg.IncludeSubmodules {
-		for rel := range gitTrackedInSubmodules(local, submodulePathsForScan(local)) {
-			tracked[rel] = true
-		}
-	}
-	rels := unionTrackedWithBaseline(tracked, baseline)
+	rels := unionTrackedWithBaseline(trackedForSync(cfg), baseline)
 	rf.TrackedDyn, err = MaterializeTrackedIncludesFile(dynDir, rels)
 	if err != nil {
 		return rf, err

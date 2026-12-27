@@ -178,7 +178,7 @@ func runSyncFiltersSet(cmd *cobra.Command, args []string) error {
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	kind := strings.ToLower(args[0])
+	kind := strings.ToLower(strings.TrimSpace(args[0]))
 	current, err := readFilterDocument(cfg, kind)
 	if err != nil {
 		return err

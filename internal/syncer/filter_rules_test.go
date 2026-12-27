@@ -24,7 +24,7 @@ func rsyncList(t *testing.T, rsync, source string, args ...string) []string {
 	var kept []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line != "" && line != "./" {
-			kept = append(kept, line)
+			kept = append(kept, decodeRsyncHighBytes(line))
 		}
 	}
 	slices.Sort(kept)
@@ -180,8 +180,8 @@ func TestFilterRule_IncludeModeParity(t *testing.T) {
 	}
 }
 
-// Rules that rsync reads as an instruction, or with their outer whitespace, are
-// refused by name before a plan or a transfer, in both profiles (#804).
+// Rules that rsync reads as an instruction, with their outer whitespace or with
+// the locale of its machine are refused by name before a plan or a transfer, in both profiles (#804).
 func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 	requirePeerRsync(t)
 	ctx := context.Background()
@@ -192,8 +192,8 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 			t.Errorf("%s, rule %q: err = %v, want a refusal that names it and %s", what, rule, err, file)
 		}
 	}
-	prefixes := []string{"!", "- /a.md", "-_/a.md", "+ /a.md", "+_/a.md"}
-	for _, rule := range append([]string{" ", " a.md", "a.md ", "\ta.md", "a.md\t", "a.md\r", "# note\r!", "!\x00x"}, prefixes...) {
+	anyFile := []string{"!", "- /a.md", "-_/a.md", "+ /a.md", "+_/a.md", "[[:alpha:]]*.md"}
+	for _, rule := range append([]string{" ", " a.md", "a.md ", "\ta.md", "a.md\t", "a.md\r", "# note\r!", "!\x00x"}, anyFile...) {
 		cfg, paths := peerDryRunSandbox(t)
 		if err := os.MkdirAll(paths.StoreDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -218,7 +218,7 @@ func TestFilterRule_RefusedBeforeAnyRun(t *testing.T) {
 			t.Errorf("mirror push, rule %q: a file was transferred (err=%v)", rule, err)
 		}
 	}
-	for _, rule := range prefixes {
+	for _, rule := range anyFile {
 		f := newIntakeFixture(t)
 		f.cfg.AllowPatterns = []string{rule}
 		refused(t, "allow rule", "allow.txt", rule, Push(ctx, f.runner, f.cfg, false))
@@ -266,5 +266,62 @@ func TestFilterReport_ExcludeFiles(t *testing.T) {
 		if got := layers[5].Detail[0]; !strings.HasPrefix(got, want) {
 			t.Errorf("%q: detail = %q, want prefix %q", content, got, want)
 		}
+	}
+}
+
+// openrsync reads some bracket sets and some ** rules differently, also when no
+// delete is propagated. A push without deletes takes rsync 3.x when there is one
+// and otherwise refuses such a rule before it transfers anything.
+func TestMirrorPush_OldRsyncRefusesRuleItReadsDifferently(t *testing.T) {
+	real := requirePeerRsync(t)
+	for _, rule := range []string{"/guides/[!/]*.md", "guides/**"} {
+		f := newIntakeFixture(t)
+		stub := openrsyncOnPath(t, "")
+		f.cfg.RsyncPath = stub
+		f.writeLocal("guides/sync.md", "a")
+		f.writeLocal("notes/a.md", "a")
+		f.appendExcludes(".git/**", rule)
+		push := PushOptions{Config: f.cfg, Runner: f.runner, Mode: ModeClean}
+
+		withLocalRsyncCandidates(t, stub)
+		if _, err := PushCommand(context.Background(), push); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("rsync 3.x is needed for filter rule %q", rule)) {
+			t.Errorf("%s: err = %v, want a refusal that names the rule", rule, err)
+		}
+		if _, err := os.Stat(filepath.Join(f.mirror, "notes/a.md")); !os.IsNotExist(err) {
+			t.Errorf("%s: the refused push transferred a file (err=%v)", rule, err)
+		}
+
+		withLocalRsyncCandidates(t, stub, real)
+		if _, err := PushCommand(context.Background(), push); err != nil {
+			t.Fatalf("%s: push with rsync 3.x: %v", rule, err)
+		}
+		if _, err := os.Stat(filepath.Join(f.mirror, "notes/a.md")); err != nil {
+			t.Error(err)
+		}
+		if _, err := os.Stat(filepath.Join(f.mirror, "guides/sync.md")); !os.IsNotExist(err) {
+			t.Errorf("%s: the excluded file was sent (err=%v)", rule, err)
+		}
+	}
+}
+
+// With submodules included, the Go filter admits their tracked files as the
+// include layer of rsync does.
+func TestSyncFilter_AdmitsTrackedFileInSubmodule(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sites", "inner")
+	mustMkdir(t, sub)
+	gitInit(t, sub)
+	writeFile(t, filepath.Join(sub, "main.go"), "x")
+	gitAddCommit(t, sub, "seed")
+	gitInit(t, root)
+	writeFile(t, filepath.Join(root, ".gitmodules"), "[submodule \"inner\"]\n\tpath = sites/inner\n\turl = ./inner\n")
+	gitAddCommit(t, root, "root")
+	cfg := &Config{LocalPath: root, FilterMode: FilterModeInclude, IncludeSubmodules: true}
+	filter, err := newSyncFilter(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filter.shouldSkip("", "sites/inner/main.go", false) {
+		t.Error("a tracked file of an included submodule is skipped")
 	}
 }

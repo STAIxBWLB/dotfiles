@@ -7,10 +7,12 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/template"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
 
@@ -110,12 +112,21 @@ func localRsyncPath(ctx context.Context, runner *exec.Runner, candidates []strin
 	return "", "", fmt.Errorf("local rsync is openrsync or 2.x: %s; sync needs rsync 3.x (brew install rsync)", strings.Join(rejected, "; "))
 }
 
-// ResolvePushRsync pins a modern client for a local mirror push. Without
-// delete propagation an older client remains usable; with backups, deletes
-// require rsync 3.x before planning or normalization can change anything.
+// ResolvePushRsync pins a modern client for a local mirror push that needs one:
+// deletes with backups require rsync 3.x, and so does a filter rule an older
+// client reads differently (#804). Any other push keeps its client. It runs
+// before planning or normalization can change anything.
 func ResolvePushRsync(ctx context.Context, runner *exec.Runner, cfg *Config) error {
-	if cfg.Target.IsSSH() || !cfg.Propagation.Delete {
+	if cfg.Target.IsSSH() {
 		return nil
+	}
+	need := "to delete with a backup"
+	if !cfg.Propagation.Delete {
+		rule, err := modernRsyncRule(cfg)
+		if err != nil || rule == "" {
+			return err
+		}
+		need = fmt.Sprintf("for filter rule %q", rule)
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("push interrupted: %w", err)
@@ -129,10 +140,41 @@ func ResolvePushRsync(ctx context.Context, runner *exec.Runner, cfg *Config) err
 		return fmt.Errorf("push interrupted: %w", err)
 	}
 	if err != nil {
-		return fmt.Errorf("rsync 3.x is needed to delete with a backup; brew install rsync: %w", err)
+		return fmt.Errorf("rsync 3.x is needed %s; brew install rsync: %w", need, err)
 	}
 	cfg.RsyncPath = path
 	return nil
+}
+
+// modernRsyncRule returns the first rule of the operator that openrsync can read
+// differently from rsync 3.x and the Go filter: a bracket set, or ** after a
+// name that is not anchored. The rules dot ships give the same result in both.
+func modernRsyncRule(cfg *Config) (string, error) {
+	content, err := template.NewEngine().ReadStatic(excludesTemplatePath)
+	if err != nil {
+		return "", fmt.Errorf("reading embedded excludes: %w", err)
+	}
+	shipped, err := parsePatternLines(content)
+	if err != nil {
+		return "", err
+	}
+	rules := slices.Concat(cfg.AllowPatterns, cfg.IncludePatterns)
+	for _, path := range []string{cfg.ExcludesFile, cfg.IgnoreFile} {
+		patterns, err := loadExcludeFile(path, "")
+		if err != nil {
+			return "", err
+		}
+		for _, p := range patterns {
+			rules = append(rules, p.raw)
+		}
+	}
+	for _, rule := range rules {
+		unanchored := !strings.HasPrefix(rule, "/") && !strings.HasPrefix(rule, "**")
+		if (strings.Contains(rule, "[") || unanchored && strings.Contains(rule, "**")) && !slices.Contains(shipped, rule) {
+			return rule, nil
+		}
+	}
+	return "", nil
 }
 
 // rsyncBin is the local rsync client for this run: the binary a peer run

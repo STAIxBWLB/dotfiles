@@ -16,12 +16,17 @@ var posixClass = regexp.MustCompile(`\[:[a-z]+:\]`)
 // of the line into an exclude or an include.
 var rsyncDirective = regexp.MustCompile(`^[-+][ _]`)
 
-func refuseRsyncDirective(rule string) error {
+// refuseFilterRule refuses a rule that rsync would read as an instruction, or
+// with the locale of its machine.
+func refuseFilterRule(rule string) error {
 	if rule == "!" {
 		return fmt.Errorf("filter rule %q: rsync would clear every earlier rule, built-in secret excludes included; remove the line", rule)
 	}
 	if rsyncDirective.MatchString(rule) {
-		return fmt.Errorf("filter rule %q: rsync reads the first two characters as an instruction; write the pattern without them", rule)
+		return fmt.Errorf("filter rule %q: rsync reads the first two characters as an instruction; put a pattern to keep in allow.txt or include.txt and a pattern to leave out in ignore.txt, without them, or write [-] or [+] for a name that starts with that sign", rule)
+	}
+	if posixClass.MatchString(rule) {
+		return fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", rule)
 	}
 	return nil
 }
@@ -43,7 +48,7 @@ func checkFilterRules(cfg *Config) error {
 		{cmp.Or(cfg.IncludeFile, localIncludeName), cfg.IncludePatterns},
 	} {
 		for _, rule := range layer.rules {
-			if err := refuseRsyncDirective(strings.TrimSpace(rule)); err != nil {
+			if err := refuseFilterRule(strings.TrimSpace(rule)); err != nil {
 				return fmt.Errorf("%s: %w", layer.file, err)
 			}
 		}
@@ -135,7 +140,7 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 			f.includePatterns = append(f.includePatterns, excludePattern{raw: rsyncCaseFoldPattern(p)})
 		}
 		// Tracked ∪ baseline include layer (mirrors tracked-includes.dyn.conf).
-		f.tracked = gitTrackedForSync(local)
+		f.tracked = trackedForSync(cfg)
 		if cfg.LocalPaths != nil {
 			if baseline, err := LoadBaselineManifest(cfg.LocalPaths.BaselineFile); err == nil {
 				for rel := range baseline {
@@ -162,17 +167,6 @@ func newSyncFilter(cfg *Config, _ string) (*syncFilter, error) {
 			f.shared = append(f.shared, rel)
 		}
 	}
-	// rsync reads a class with the locale of its machine, so the two sides of a
-	// peer transfer can disagree on a non-ASCII name and plan its deletion.
-	if cfg.Profile == PeerProfile {
-		for _, layer := range [][]excludePattern{f.allowPatterns, f.excludePatterns, f.includePatterns} {
-			for _, p := range layer {
-				if posixClass.MatchString(p.raw) {
-					return nil, fmt.Errorf("filter rule %q: a class like [:alpha:] can match different names on each machine; write the characters out, such as [a-zA-Z]", p.raw)
-				}
-			}
-		}
-	}
 	return f, nil
 }
 
@@ -194,13 +188,16 @@ func loadExcludeFile(path, base string) ([]excludePattern, error) {
 	for _, line := range strings.Split(string(content), "\n") {
 		// One rsync ends a line at a carriage return, so a comment can hide a
 		// rule behind it. Another takes it as part of the pattern.
-		if strings.ContainsAny(line, "\r\x00") {
-			return nil, fmt.Errorf("%s: line %q holds a carriage return or a NUL byte; save the file with LF line endings", path, line)
+		if strings.Contains(line, "\r") {
+			return nil, fmt.Errorf("%s: line %q holds a carriage return; save the file with LF line endings", path, line)
+		}
+		if strings.Contains(line, "\x00") {
+			return nil, fmt.Errorf("%s: line %q holds a NUL byte; remove it", path, line)
 		}
 		if line == "" || line[0] == '#' || line[0] == ';' {
 			continue
 		}
-		if err := refuseRsyncDirective(line); err != nil {
+		if err := refuseFilterRule(line); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if line != strings.Trim(line, " \t") {

@@ -197,6 +197,22 @@ func submodulePathsForScan(root string) []string {
 	return gitSubmodulePaths(root)
 }
 
+// trackedForSync is the tracked part of the include layer, for the Go filter and
+// for rsync alike. When submodules travel, their tracked files belong to it too.
+// Measured failure: 27 tracked build artifacts inside two submodules (committed
+// .pyc, a pnpm index) matched an exclude pattern, never shipped, and arrived on
+// the peer as 27 deletions - git reported a dirty tree that no one had touched.
+func trackedForSync(cfg *Config) map[string]bool {
+	local := strings.TrimRight(cfg.LocalPath, "/")
+	tracked := gitTrackedForSync(local)
+	if cfg.IncludeSubmodules {
+		for rel := range gitTrackedInSubmodules(local, submodulePathsForScan(local)) {
+			tracked[rel] = true
+		}
+	}
+	return tracked
+}
+
 // gitTrackedInSubmodules collects tracked files inside each submodule, keyed by
 // path relative to the outer workspace, recursing to any depth.
 //
