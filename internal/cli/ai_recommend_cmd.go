@@ -29,8 +29,9 @@ func newAIRecommendCmd() *cobra.Command {
 	var first, rate float64
 	var asJSON, refresh bool
 	cmd := &cobra.Command{
-		Use:   "recommend --task <task>",
-		Short: "Recommend a model from stored profiles for a task",
+		Use:     "recommend --task <task>",
+		Short:   "Recommend a model from stored profiles for a task",
+		PreRunE: resolveAIStoreHome,
 		Long: `Filter current profiles by task, capabilities and configured routes.
 Rank by task role, fit, judgment specificity, date and profile ID.
 Without --refresh this reads local records only and does not check health.

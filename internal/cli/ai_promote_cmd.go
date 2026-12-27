@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -16,8 +17,9 @@ import (
 
 func newAIPromoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "promote",
-		Short: "Preview or apply a confirmed gateway and client plan",
+		Use:     "promote",
+		Short:   "Preview or apply a confirmed gateway and client plan",
+		PreRunE: resolveAIStoreHome,
 		Long: `Use --dry-run to preview the ordered changes without writing.
 Use --confirm FINGERPRINT to recheck and apply a ready plan under
 the gateway change lock. Each change is recorded for rollback.
@@ -186,6 +188,7 @@ func newAIPromotionsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "promotions [<id>]",
 		Short:   "List confirmed promotions from the journal",
+		PreRunE: resolveAIStoreHome,
 		Long:    "List the journal of confirmed promotions, newest first.\nIt works offline and writes nothing.",
 		Example: "dot ai gateway promotions --json",
 		Args:    cobra.MaximumNArgs(1),
@@ -228,8 +231,9 @@ func runAIPromotions(cmd *cobra.Command, args []string) error {
 
 func newAIRollbackCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "rollback <id>",
-		Short: "Undo the operations of one promotion",
+		Use:     "rollback <id>",
+		Short:   "Undo the operations of one promotion",
+		PreRunE: resolveAIStoreHome,
 		Long: `Use --dry-run to check all objects without writing. Use --confirm
 to repeat the checks and restore client backups and combo snapshots
 in reverse order. Added models stay listed. Undo newer changes first.
@@ -252,6 +256,10 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 	}
 	opts, getenv := aiModelOptions(cmd)
 	settings, err := gatewaySettingsForCmd(cmd)
+	if err == nil && !filepath.IsAbs(opts.Home) {
+		// Rollback locks the home before it reads the journal that refuses this.
+		err = errors.New("the home must be an absolute path. Pass it with --home or DOTFILES_HOME")
+	}
 	if err != nil {
 		return writePromotionReport(cmd, aideploy.PromotionReport{Schema: "dot.ai.gateway.promotion/v1", DryRun: dry, Outcome: "refused", Reason: err.Error()}, err)
 	}

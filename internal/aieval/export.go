@@ -97,14 +97,28 @@ func (r Run) Aggregate(total Total) bool {
 	return count == 0
 }
 
-// CheckExportPath checks for an existing destination without creating a file.
+// CheckExportPath checks for an existing destination and a missing parent
+// without creating anything.
 func CheckExportPath(path, artifact string) error {
 	if _, err := os.Lstat(path); err == nil {
 		return errors.New(artifact + " already exists. Choose a new --output path")
 	} else if !os.IsNotExist(err) {
 		return errors.New("cannot inspect " + artifact + ". Check its parent directory and permissions")
 	}
+	if info, err := os.Stat(exportParent(path)); err != nil || !info.IsDir() {
+		return errors.New("cannot write " + artifact + ": its parent directory is missing or cannot be read. Create the directory or choose another --output path")
+	}
 	return nil
+}
+
+// exportParent keeps the path as written. For a/link/../f the kernel uses the
+// parent of the link's target, where filepath.Dir would give a.
+func exportParent(path string) string {
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		return "."
+	}
+	return dir
 }
 
 // WriteExport publishes an evaluation document exclusively.
@@ -118,11 +132,15 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 	if err := CheckExportPath(path, artifact); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".dot-eval-*")
+	tmp, err := os.CreateTemp(exportParent(path), ".dot-eval-*")
 	if err != nil {
 		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
 	defer os.Remove(tmp.Name())
+	if !setPrivate(tmp) {
+		_ = tmp.Close()
+		return errors.New("cannot set mode 0600 on " + artifact + ". Choose an --output path on a file system that supports file modes")
+	}
 	_, err = tmp.Write(data)
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil {
@@ -135,6 +153,36 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 		return errors.New("cannot publish " + artifact + ". Check the output directory or omit --output")
 	}
 	return nil
+}
+
+// setPrivate sets mode 0600 and reads it back. CreateTemp asks for 0600, but
+// the umask can take bits away, and some mounts report success and keep the
+// mode of the mount.
+func setPrivate(f interface {
+	Chmod(os.FileMode) error
+	Stat() (os.FileInfo, error)
+}) bool {
+	if f.Chmod(0o600) != nil {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode().Perm() == 0o600
+}
+
+// HoldsRecords reports whether dir is a directory of the store that holds
+// runs. Every JSON file there is read as a run.
+func (s Store) HoldsRecords(dir string) bool {
+	return SameDir(dir, s.setPath(false)) || SameDir(dir, s.setPath(true))
+}
+
+// SameDir reports whether both paths exist and name one directory.
+func SameDir(a, b string) bool {
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err == nil && os.SameFile(first, second)
 }
 
 // AcceptedChecksums returns the checksum of each accepted run by ID. It

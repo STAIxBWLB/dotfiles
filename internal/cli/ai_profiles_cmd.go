@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,8 +18,9 @@ import (
 
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
-		Use:   "profiles",
-		Short: "Import, set, convert, list, show and export model profiles",
+		Use:               "profiles",
+		Short:             "Import, set, convert, list, show and export model profiles",
+		PersistentPreRunE: resolveAIStoreHome,
 		Long: `Model profiles record what was known about a model on a variant:
 routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
@@ -192,6 +195,35 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 	return nil
 }
 
+// resolveAIStoreHome runs before the commands that read or write the AI stores
+// under the home. The stores clean the path as text, which for a/link/.. names
+// another directory than the one the kernel opens.
+func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
+	if checkNoindexHomeFlag(cmd) != nil {
+		// Without --home, DOTFILES_HOME still selects the store.
+		return usageError(cmd, errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home"))
+	}
+	home := homeFromCmd(cmd)
+	// The stores refuse a relative home themselves.
+	if !filepath.IsAbs(home) || !slices.Contains(strings.Split(filepath.ToSlash(home), "/"), "..") {
+		return nil
+	}
+	resolved, err := noindexHome(cmd)
+	if err != nil {
+		return err
+	}
+	// Keep a spelling that already names this directory: a promotion journal
+	// holds client paths as they were spelled, and rollback compares them.
+	if aieval.SameDir(filepath.Clean(home), resolved) {
+		return nil
+	}
+	if homeOverrideFrom(cmd) == "" {
+		// Setting --home here would make the user's own home an explicit one.
+		return fmt.Errorf("HOME is %s, which names another directory after its symbolic link is followed. Set HOME to %s and run the command again", escapeTerminalControls(home), escapeTerminalControls(resolved))
+	}
+	return cmd.Flags().Set("home", resolved)
+}
+
 func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
 	return aiprofiles.NewCatalog(homeFromCmd(cmd))
 }
@@ -331,6 +363,36 @@ func runAIModelProfileExport(cmd *cobra.Command, args []string) error {
 	return runExport(cmd, "model profile", func() ([]byte, error) { return aiModelProfileCatalog(cmd).Export(args) })
 }
 
+// isLiveAIStore reports whether path names a store file of the home: the
+// decisions, the profiles or an evaluation run. An export there would be read
+// as the store from then on.
+func isLiveAIStore(cmd *cobra.Command, path string) bool {
+	parent, name := filepath.Split(path)
+	if parent == "" {
+		parent = "."
+	}
+	if aieval.NewStore(homeFromCmd(cmd)).HoldsRecords(parent) {
+		return true
+	}
+	// EqualFold, because the macOS file system ignores case.
+	if !strings.EqualFold(name, "decisions.json") && !strings.EqualFold(name, "model-profiles.json") {
+		return false
+	}
+	dir, err := aiModelProfileCatalog(cmd).StateDir(false)
+	if err != nil {
+		return false // The export reads the same directory and reports this.
+	}
+	return aieval.SameDir(dir, parent)
+}
+
+// checkAIOutput refuses an --output path that would become a live store.
+func checkAIOutput(cmd *cobra.Command, noun, output string) error {
+	if !isLiveAIStore(cmd, output) {
+		return nil
+	}
+	return errors.New("the " + noun + " output path is a live store of this home. Choose an --output path outside the dotfiles state directory")
+}
+
 // runExport writes what export returns to stdout, or to the new file that
 // --output names.
 func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) error {
@@ -338,6 +400,11 @@ func runExport(cmd *cobra.Command, noun string, export func() ([]byte, error)) e
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if cmd.Flags().Changed("output") && output == "" {
 		return errors.New(noun + " output path is empty. Name a new file with --output or omit the flag for stdout")
+	}
+	if output != "" {
+		if err := checkAIOutput(cmd, noun, output); err != nil {
+			return err
+		}
 	}
 	data, err := export()
 	if err != nil {
