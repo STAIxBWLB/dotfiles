@@ -227,13 +227,19 @@ func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
 
 // refuseHomeAs is resolveAIStoreHome for a command whose JSON report has a
 // refused outcome: with --json a refused home is written as that report too.
+// People save and share reports, so the report does not name the home: the
+// paths are in the error text only.
 func refuseHomeAs(report func(cmd *cobra.Command, reason string) any) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		err := resolveAIStoreHome(cmd, args)
 		if asJSON, _ := cmd.Flags().GetBool("json"); err == nil || !asJSON {
 			return err
 		}
-		if json.NewEncoder(cmd.OutOrStdout()).Encode(report(cmd, err.Error())) != nil {
+		reason := "the home cannot be used. Check that --home, DOTFILES_HOME or HOME names an existing directory and that the directories above it can be read. Standard error has the details"
+		if checkNoindexHomeFlag(cmd) != nil {
+			reason = err.Error() // An empty --home names no path.
+		}
+		if json.NewEncoder(cmd.OutOrStdout()).Encode(report(cmd, reason)) != nil {
 			return errors.New("cannot write the refusal report. Check the output destination and retry")
 		}
 		return err

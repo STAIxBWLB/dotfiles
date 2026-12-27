@@ -26,11 +26,11 @@ func TestRefusedHomeIsAJSONReport(t *testing.T) {
 		{"rollback", "dot.ai.gateway.promotion/v1", "outcome", false, []string{"ai", "gateway", "rollback", "id", "--confirm"}},
 	} {
 		for selected, want := range map[string]struct {
-			code int
-			text string
+			code         int
+			text, reason string
 		}{
-			"":                                      {2, "--home is empty"},
-			filepath.Join(home, "absent") + "/../x": {1, "cannot use home"},
+			"":                                      {2, "--home is empty", "--home is empty"},
+			filepath.Join(home, "absent") + "/../x": {1, "cannot use home", "Check that --home"},
 		} {
 			t.Run(tc.name+" "+want.text, func(t *testing.T) {
 				before := treeOf(t, home)
@@ -48,8 +48,11 @@ func TestRefusedHomeIsAJSONReport(t *testing.T) {
 					t.Fatalf("%v\n%q", err, out)
 				}
 				reason, _ := report["reason"].(string)
-				if report["schema"] != tc.schema || report[tc.state] != "refused" || report["dry_run"] != tc.dryRun || !strings.Contains(reason, want.text) {
+				if report["schema"] != tc.schema || report[tc.state] != "refused" || report["dry_run"] != tc.dryRun || !strings.Contains(reason, want.reason) {
 					t.Errorf("%v", report)
+				}
+				if strings.Contains(out, home) || strings.Contains(out, "absent") {
+					t.Errorf("the report names the home: %s", out)
 				}
 				if list, ok := report["decisions"].([]any); strings.Contains(tc.name, "import") && (!ok || len(list) != 0) {
 					t.Errorf("decisions: %v", report["decisions"])
@@ -109,14 +112,13 @@ func TestExportRefusesTheStateDirectory(t *testing.T) {
 		{"ai", "eval", "export"},
 		{"ai", "models", "profiles", "convert", csv, "--id-suffix", "-b"},
 	}
-	fresh := filepath.Join(t.TempDir(), "fresh")
+	fresh, plain := filepath.Join(t.TempDir(), "fresh"), t.TempDir()
 	for _, tc := range []struct{ home, output string }{
 		{home, filepath.Join(state, "promotions.json")},
 		{home, filepath.Join(state, "adoptions.json")},
 		{home, filepath.Join(state, "copy.json")},
 		{home, filepath.Join(state, "eval", "journal", "copy.json")},
-		{fresh, fresh},
-		{filepath.Join(fresh, "home"), fresh},
+		{plain, filepath.Join(plain, ".local")},
 	} {
 		for _, command := range commands {
 			for _, flags := range [][]string{{"--dry-run"}, nil} {
@@ -131,8 +133,24 @@ func TestExportRefusesTheStateDirectory(t *testing.T) {
 			}
 		}
 	}
+	for _, command := range commands {
+		_, _, err := runDotForTest(append([]string{"--home", fresh}, append(command[:len(command):len(command)], "--output", fresh)...)...)
+		if err == nil || !strings.Contains(err.Error(), "the home is missing") {
+			t.Errorf("%v with a missing home: %v", command[1:], err)
+		}
+		if _, err := os.Lstat(fresh); !os.IsNotExist(err) {
+			t.Fatalf("%v wrote %s", command[1:], fresh)
+		}
+	}
 	out, _, err := runDotForTest("--home", home, "ai", "models", "profiles", "convert", csv, "--id-suffix", "-b", "--output", filepath.Join(state, "copy.json"), "--json")
 	if err == nil || !strings.Contains(out, `"outcome":"refused"`) {
 		t.Errorf("convert --json: %v\n%s", err, out)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(state, "link")); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runDotForTest("--home", home, "ai", "models", "profiles", "convert", csv, "--id-suffix", "-b", "--output", filepath.Join(t.TempDir(), "copy.json"), "--json")
+	if err == nil || !strings.Contains(out, "Repair or remove the link") || strings.Contains(out, home) {
+		t.Errorf("convert --json with a broken link: %v\n%s", err, out)
 	}
 }

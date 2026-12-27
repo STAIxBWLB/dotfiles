@@ -34,23 +34,21 @@ func TestOutputInADirectoryOfTheStoreByAnotherPath(t *testing.T) {
 }
 
 // A file system can take two spellings of a missing name for one name.
-func TestOutputTakesThePlaceOfAMissingHomeInAnotherSpelling(t *testing.T) {
-	parent := t.TempDir()
+func TestOutputTakesThePlaceOfAMissingStepInAnotherSpelling(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{".local", ".LOCAL", ".Local"} {
+		if err := NewStore(home).CheckOutput(filepath.Join(home, name), "copy"); err == nil || !strings.Contains(err.Error(), "takes the place") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	composed, decomposed := norm.NFC.String("café"), norm.NFD.String("café")
-	for home, names := range map[string][]string{
-		composed:   {decomposed, strings.ToUpper(composed), strings.ToUpper(decomposed)},
-		decomposed: {composed},
-		"straße":   {"STRASSE"},
-	} {
-		store := NewStore(filepath.Join(parent, home))
-		for _, name := range names {
-			if store.CheckOutput(filepath.Join(parent, name), "copy") == nil {
-				t.Errorf("%+q takes the place of the home %+q", name, home)
-			}
+	for _, pair := range [][2]string{{composed, decomposed}, {composed, strings.ToUpper(decomposed)}, {"straße", "STRASSE"}} {
+		if foldName(pair[0]) != foldName(pair[1]) {
+			t.Errorf("%+q and %+q can be one name", pair[0], pair[1])
 		}
-		if store.CheckOutput(filepath.Join(parent, "cafe"), "copy") != nil {
-			t.Errorf("cafe is not the home %+q", home)
-		}
+	}
+	if foldName("cafe") == foldName(composed) {
+		t.Error("an accent makes another name")
 	}
 }
 
@@ -71,7 +69,10 @@ func TestOutputInAStoreThatDoesNotExistYet(t *testing.T) {
 		link + "/../" + filepath.Base(root) + "/home/.LOCAL/share/dotfiles/ai/promotions.json",
 		filepath.Dir(state), // the place of a directory that leads to it
 	}
-	for _, made := range []string{root, home, filepath.Dir(state), state, store.setPath(false)} {
+	if err := store.CheckOutput(filepath.Join(root, "copy.json"), "copy"); err == nil || !strings.Contains(err.Error(), "the home is missing") || !strings.Contains(err.Error(), "--home") {
+		t.Errorf("a missing home: %v", err)
+	}
+	for _, made := range []string{home, filepath.Dir(state), state, store.setPath(false)} {
 		if err := os.MkdirAll(made, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -89,40 +90,70 @@ func TestOutputInAStoreThatDoesNotExistYet(t *testing.T) {
 	}
 }
 
-// A home can be a link that is made before its target.
-func TestOutputTakesThePlaceOfAMissingLinkTarget(t *testing.T) {
+// Where the state will be is unknown while a step to it cannot be followed, so
+// every path is refused, and the refusal names the step.
+func TestOutputWithAStepThatCannotBeFollowed(t *testing.T) {
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// The second link leads to the first one, so the order counts.
-	for _, tc := range [][2]string{
-		{"absolute", filepath.Join(root, "new-home")}, {"relative", "sub/../new-home"}, {"second", "absolute"},
-		{"loop", "loop/x"}, {"self", "self"},
+	output := filepath.Join(root, "copy.json")
+	deep := strings.Repeat("/a", 36)
+	for name, target := range map[string]string{
+		"absolute": filepath.Join(root, "new-home"), "relative": "new-home", "dotdot": "staging/../home", "self": "self", "file": "plain",
 	} {
-		name, target := tc[0], tc[1]
+		if err := os.WriteFile(filepath.Join(root, "plain"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(root, "home"), 0o700); err != nil && !os.IsExist(err) {
+			t.Fatal(err)
+		}
 		link := filepath.Join(root, name)
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
-		err := NewStore(link).CheckOutput(filepath.Join(root, "new-home"), "copy")
-		if loop := name == "loop" || name == "self"; !loop && (err == nil || !strings.Contains(err.Error(), "takes the place")) {
-			t.Errorf("%s: %v", name, err)
+		for _, home := range []string{link, link + deep} {
+			for _, path := range []string{output, filepath.Join(root, "new-home"), filepath.Join(root, "staging")} {
+				if err := NewStore(home).CheckOutput(path, "copy"); err == nil || !strings.Contains(err.Error(), "the home is missing, is not a directory") || strings.Contains(err.Error(), root) {
+					t.Errorf("home %s, output %s: %v", name, path, err)
+				}
+			}
 		}
 	}
-	if err := NewStore(filepath.Join(root, "absolute")).CheckOutput(filepath.Join(root, "copy.json"), "copy"); err != nil {
-		t.Error(err)
+	if err := NewStore("relative").CheckOutput(output, "copy"); err == nil || !strings.Contains(err.Error(), "not an absolute path") {
+		t.Errorf("a relative home: %v", err)
 	}
-	// The same holds for a link inside the state directory.
-	store := NewStore(filepath.Join(root, "home"))
-	if err := os.MkdirAll(filepath.Dir(store.dir), 0o700); err != nil {
+	for _, step := range []string{".local", ".local/share", ".local/share/dotfiles", stateDir, stateDir + "/eval", stateDir + "/eval/accepted", stateDir + "/eval/quarantine"} {
+		for _, tc := range []struct{ name, target, want string }{
+			{"broken link", filepath.Join(root, "runs"), "Repair or remove the link"},
+			{"loop", filepath.Base(step), "Repair or remove the link"},
+			{"file", "", "is not a directory. Move it aside"},
+		} {
+			home := t.TempDir()
+			path := filepath.Join(home, step)
+			err := os.MkdirAll(filepath.Dir(path), 0o700)
+			if err == nil && tc.target != "" {
+				err = os.Symlink(tc.target, path)
+			} else if err == nil {
+				err = os.WriteFile(path, nil, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, output := range []string{output, filepath.Join(root, "runs")} {
+				if err := NewStore(home).CheckOutput(output, "copy"); err == nil || !strings.Contains(err.Error(), `"`+step+`" in the home`) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), home) {
+					t.Errorf("%s at %s: %v", tc.name, step, err)
+				}
+			}
+		}
+	}
+	// A broken link beside the stores can be one of them later.
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, stateDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(root, "runs"), store.dir); err != nil {
+	if err := os.Symlink(filepath.Join(root, "runs"), filepath.Join(home, stateDir, "decisions.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CheckOutput(filepath.Join(root, "runs"), "copy"); err == nil || !strings.Contains(err.Error(), "takes the place") {
-		t.Errorf("the target of the evaluation link: %v", err)
+	if err := NewStore(home).CheckOutput(filepath.Join(root, "runs"), "copy"); err == nil || !strings.Contains(err.Error(), `"`+stateDir+`/decisions.json" in the home`) {
+		t.Errorf("the target of a store link: %v", err)
 	}
 }
 
@@ -147,8 +178,15 @@ func TestOutputBesideAStateDirectoryThatCannotBeListed(t *testing.T) {
 	if err := store.CheckOutput(filepath.Join(runs, "copy.json"), "copy"); err == nil || !strings.Contains(err.Error(), "is inside the AI state directory") {
 		t.Errorf("a file among the runs: %v", err)
 	}
-	if err := store.CheckOutput(filepath.Join(t.TempDir(), "copy.json"), "copy"); err == nil || !strings.Contains(err.Error(), state+" cannot be read") || !strings.Contains(err.Error(), "readable") {
+	if err := store.CheckOutput(filepath.Join(t.TempDir(), "copy.json"), "copy"); err == nil || !strings.Contains(err.Error(), `"`+stateDir+`" in the home cannot be read`) || !strings.Contains(err.Error(), "readable") {
 		t.Errorf("an incomplete check: %v", err)
+	}
+	// Without the right to enter it, the runs cannot be found at all.
+	if err := os.Chmod(state, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckOutput(filepath.Join(runs, "copy.json"), "copy"); err == nil || !strings.Contains(err.Error(), `"`+stateDir+`/eval" in the home cannot be read`) {
+		t.Errorf("a state directory that cannot be entered: %v", err)
 	}
 }
 
