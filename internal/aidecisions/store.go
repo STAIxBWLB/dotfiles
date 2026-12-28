@@ -19,6 +19,8 @@ import (
 
 type Store struct{ Home string }
 
+var now = time.Now // Only tests change it.
+
 type record struct {
 	Decision   Decision `json:"decision"`
 	Historical *bool    `json:"historical"`
@@ -269,7 +271,7 @@ func (s Store) Select(file string, historical, dryRun bool) (result SelectReport
 			}
 		}
 	}
-	r := record{d, &historical, time.Now().UTC().Format(time.RFC3339Nano), d.digest()}
+	r := record{d, &historical, now().UTC().Format(time.RFC3339Nano), d.digest()}
 	if limit := r.overLimit(); limit != "" {
 		return result, fmt.Errorf("with its catalog values the decision is %s, so its export could not be imported. Select fewer profiles or shorten their variants in the catalog", limit)
 	}
