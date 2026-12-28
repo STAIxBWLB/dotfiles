@@ -126,7 +126,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 		if !peerPathHeldBack(cfg, filter, p) {
 			advice := ""
 			if !slices.ContainsFunc(cfg.AllowPatterns, func(rule string) bool { return allowReachesInto(rule, p.rel) }) {
-				advice = ". A rule for the contents only (/folder/*) does not exclude the folder: write it as /folder/ in ignore.txt, then check with dot peer diff --list what the regular sync carries"
+				advice = ". A rule for the contents only (/folder/*) does not exclude the folder: keep it and add /folder/ to ignore.txt, then check with dot peer diff --list what the regular sync carries"
 			}
 			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it%s", p.rel, advice)
 		}

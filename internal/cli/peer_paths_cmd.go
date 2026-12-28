@@ -51,11 +51,12 @@ func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string,
 	return err
 }
 
-// peerPathsLines lists the names of one direction, each on one line.
+// peerPathsLines lists the names of one direction, each on one line. Control
+// characters are escaped, and so is a backslash, to keep two names apart.
 func peerPathsLines(names []string) []string {
 	lines := make([]string, len(names))
 	for i, name := range names {
-		lines[i] = "  " + escapeTerminalControls(name)
+		lines[i] = "  " + escapeTerminalControls(strings.ReplaceAll(name, `\`, `\\`))
 	}
 	return lines
 }
