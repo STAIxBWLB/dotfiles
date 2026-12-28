@@ -647,3 +647,52 @@ func TestAIModelProfilesEmptyImport(t *testing.T) {
 		t.Fatalf("%q %v", out, err)
 	}
 }
+
+// These commands write before they report, so a lost report must not hide the
+// result.
+// With standard error closed, the text report is all that names a temporary
+// file that could not be removed.
+func TestConvertTextNamesALeftoverFile(t *testing.T) {
+	var out strings.Builder
+	err := printAIModelProfileConvert(&out, aiprofiles.ConvertReport{File: "j.csv", Outcome: "converted", Reason: "wrote it\ncannot remove a file. Delete .dot-eval-1 there"})
+	if err != nil || !strings.Contains(out.String(), "\nwrote it. cannot remove a file. Delete .dot-eval-1 there\n") {
+		t.Fatal(err, out.String())
+	}
+}
+
+func TestLostProfileReportSaysWhatHappened(t *testing.T) {
+	home, output := t.TempDir(), filepath.Join(t.TempDir(), "converted.json")
+	examples := "../../docs/examples/model-profiles/"
+	var document struct{ Profiles []struct{ ID string } }
+	data, err := os.ReadFile(examples + "profiles.json")
+	if err != nil || json.Unmarshal(data, &document) != nil || len(document.Profiles) == 0 {
+		t.Fatal(err)
+	}
+	last := document.Profiles[len(document.Profiles)-1].ID
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{"the import is done", []string{"import", examples + "profiles.json"}},
+		{"cannot open the model profile input", []string{"import", filepath.Join(home, "absent.json")}},
+		{"wrote the converted profiles", []string{"convert", examples + "judgments.csv", "--id-suffix", "-b", "--output", output}},
+		{"already exists", []string{"convert", examples + "judgments.csv", "--id-suffix", "-b", "--output", output}},
+		{"stored " + last + "-c", []string{"set", last, "--new-id", last + "-c", "--clear-roles"}},
+		{"superseded", []string{"set", last, "--new-id", last + "-d", "--clear-roles"}},
+	} {
+		for _, format := range [][]string{{"--dry-run"}, nil} {
+			root := NewRootCmd("dev", "test")
+			root.SetOut(fullDisk{})
+			root.SetErr(io.Discard)
+			root.SetArgs(append(append([]string{"--home", home, "ai", "models", "profiles"}, tc.args...), format...))
+			err := root.Execute()
+			if err == nil || !strings.Contains(err.Error(), "report. Check the output destination") {
+				t.Fatalf("%v %v: %v", tc.args, format, err)
+			}
+			done := strings.HasPrefix(tc.want, "the import") || strings.HasPrefix(tc.want, "wrote") || strings.HasPrefix(tc.want, "stored")
+			if got := strings.Contains(err.Error(), tc.want); got != (format == nil || !done) {
+				t.Errorf("%v %v: %v", tc.args, format, err)
+			}
+		}
+	}
+}

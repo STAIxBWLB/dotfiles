@@ -108,6 +108,94 @@ func TestRefusedHomeWhenTheReportCannotBeWritten(t *testing.T) {
 	}
 }
 
+// The same holds for a home that promote itself refuses.
+func TestRelativeHomeWhenThePromotionReportCannotBeWritten(t *testing.T) {
+	t.Chdir(t.TempDir())
+	promote := []string{"--home", ".", "ai", "gateway", "promote", "--decision", "a", "--deployment", "b"}
+	for _, args := range [][]string{
+		append(promote[:len(promote):len(promote)], "--dry-run", "--json"),
+		append(promote[:len(promote):len(promote)], "--confirm", "x", "--json"),
+		append(promote[:len(promote):len(promote)], "--confirm", "x"),
+		{"--home", ".", "ai", "gateway", "rollback", "id", "--dry-run", "--json"},
+	} {
+		root := NewRootCmd("dev", "test")
+		root.SetOut(fullDisk{})
+		root.SetErr(io.Discard)
+		root.SetArgs(args)
+		err := root.Execute()
+		if err == nil || ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "the home must be an absolute path") || !strings.Contains(err.Error(), "cannot write promotion report") {
+			t.Errorf("%v: %v (exit %d)", args[4:], err, ErrorExitCode(err))
+		}
+	}
+}
+
+// A preview that ends in blocked or serving-change is a refusal too.
+func TestPreviewResultWhenThePromotionReportCannotBeWritten(t *testing.T) {
+	home, file := promoteFixtureCLI(t)
+	data, err := os.ReadFile("../../docs/examples/ai-decisions/deployment-serving.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last port in the file belongs to the state after the change.
+	cut := strings.LastIndex(string(data), "8000")
+	changed := string(data[:cut]) + "8001" + string(data[cut+len("8000"):])
+	serving := filepath.Join(t.TempDir(), "deployment.json")
+	writeCLITestFile(t, serving, changed)
+	for _, tc := range []struct{ result, file, token string }{
+		{"serving-change", serving, "oma_synthetic_only"},
+		{"blocked", file, ""},
+	} {
+		t.Setenv("FAKE_PROMOTE_TOKEN", tc.token)
+		for _, format := range [][]string{nil, {"--json"}} {
+			root := NewRootCmd("dev", "test")
+			root.SetOut(fullDisk{})
+			root.SetErr(io.Discard)
+			root.SetArgs(append([]string{"--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", tc.file, "--dry-run"}, format...))
+			err := root.Execute()
+			if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "promotion plan is "+tc.result) || !strings.Contains(err.Error(), "cannot write promotion report") {
+				t.Errorf("%s %v: %v (exit %d)", tc.result, format, err, ErrorExitCode(err))
+			}
+			// Nothing was listed, so the advice must not point at the list.
+			if err != nil && (!strings.Contains(err.Error(), "repeat --dry-run") || strings.Contains(err.Error(), "above") || strings.Contains(err.Error(), "listed")) {
+				t.Errorf("%s %v: advice for a report nobody saw: %v", tc.result, format, err)
+			}
+		}
+	}
+}
+
+// A confirmed change is done even when its report is lost.
+func TestConfirmedOutcomeWhenThePromotionReportCannotBeWritten(t *testing.T) {
+	for _, format := range [][]string{nil, {"--json"}} {
+		home, file := promoteFixtureCombos(t, `{"combos":[]}`, true)
+		t.Setenv("FAKE_PROMOTE_TOKEN", "oma_synthetic_only")
+		gateway := []string{"--home", home, "ai", "gateway"}
+		promote := append(gateway[:len(gateway):len(gateway)], "promote", "--decision", "coding-v1", "--deployment", file)
+		out, _, err := runDotForTest(append(promote[:len(promote):len(promote)], "--dry-run", "--json")...)
+		var plan struct{ Fingerprint string }
+		if err != nil || json.Unmarshal([]byte(out), &plan) != nil || plan.Fingerprint == "" {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		lost := func(outcome string, args ...string) {
+			t.Helper()
+			root := NewRootCmd("dev", "test")
+			root.SetOut(fullDisk{})
+			root.SetErr(io.Discard)
+			root.SetArgs(append(args, format...))
+			err := root.Execute()
+			if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), outcome) || !strings.Contains(err.Error(), "cannot write promotion report") || !strings.Contains(err.Error(), "dot ai gateway promotions") {
+				t.Errorf("%v: want %s, got %v (exit %d)", format, outcome, err, ErrorExitCode(err))
+			}
+		}
+		lost("applied", append(promote[:len(promote):len(promote)], "--confirm", plan.Fingerprint)...)
+		out, _, err = runDotForTest(append(gateway[:len(gateway):len(gateway)], "promotions", "--json")...)
+		var journal struct{ Promotions []struct{ ID, State string } }
+		if err != nil || json.Unmarshal([]byte(out), &journal) != nil || len(journal.Promotions) != 1 || journal.Promotions[0].State != "applied" {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		lost("rolled-back", append(gateway[:len(gateway):len(gateway)], "rollback", journal.Promotions[0].ID, "--confirm")...)
+	}
+}
+
 // The plan command looks up the run ID in the stores. The refusal of the
 // output path has to come first, because it names the obstacle.
 func TestPlanNamesTheObstacleBeforeTheStores(t *testing.T) {

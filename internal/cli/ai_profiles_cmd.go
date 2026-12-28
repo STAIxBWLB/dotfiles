@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -18,9 +21,15 @@ import (
 
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
-		Use:               "profiles",
-		Short:             "Import, set, convert, list, show and export model profiles",
-		PersistentPreRunE: resolveAIStoreHome,
+		Use:   "profiles",
+		Short: "Import, set, convert, list, show and export model profiles",
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			switch cmd.Name() {
+			case "import", "set", "convert":
+				catchClosedPipe() // before the home is refused
+			}
+			return resolveAIStoreHome(cmd, args)
+		},
 		Long: `Model profiles record what was known about a model on a variant:
 routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
@@ -98,7 +107,10 @@ available. For model IDs containing commas use export and import.`,
 				_, writeErr = fmt.Fprintf(w, "Stored %s superseding %s.\n", result.ID, result.Supersedes)
 			}
 			if writeErr != nil {
-				return errors.New("cannot write the model profile set report. Check the output destination")
+				if err == nil && !opts.DryRun {
+					err = fmt.Errorf("stored %s", result.ID)
+				}
+				return errors.Join(err, errors.New("cannot write the model profile set report. Check the output destination"))
 			}
 			return err
 		},
@@ -147,7 +159,10 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 				writeErr = printAIModelProfileConvert(w, result)
 			}
 			if writeErr != nil {
-				return errors.New("cannot write the model profile convert report. Check the output destination")
+				if err == nil && output != "" && !dryRun && result.Outcome == "converted" {
+					err = errors.New("wrote the converted profiles")
+				}
+				return errors.Join(err, errors.New("cannot write the model profile convert report. Check the output destination"))
 			}
 			if err != nil {
 				if result.Outcome == "unresolved" {
@@ -180,6 +195,11 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 			return err
 		}
 	}
+	if result.Reason != "" {
+		if _, err := fmt.Fprintln(w, evalCell(strings.ReplaceAll(result.Reason, "\n", ". "))); err != nil {
+			return err
+		}
+	}
 	for _, d := range result.Details {
 		line := fmt.Sprintf("row %d: %s %s", d.Row, d.Outcome, evalCell(d.Code))
 		if d.Name != "" {
@@ -194,6 +214,16 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 	}
 	return nil
 }
+
+// closedPipe takes the SIGPIPE after catchClosedPipe. Nobody reads it.
+var closedPipe = make(chan os.Signal, 1)
+
+// catchClosedPipe is for a command whose error says what became of a report
+// that could not be written. Without it a write to a pipe whose reader has gone
+// ends the process, also between two changes. Every other command keeps that
+// default. Notify and not Ignore: a child process would inherit an ignored
+// signal.
+func catchClosedPipe() { signal.Notify(closedPipe, syscall.SIGPIPE) }
 
 // resolveAIStoreHome runs before the commands that read or write the AI stores
 // under the home. The stores clean the path as text, which for a/link/.. names
@@ -260,7 +290,14 @@ func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
 		writeErr = printAIModelProfileImport(w, result)
 	}
 	if writeErr != nil {
-		return errors.New("cannot write the model profile import report. Check the output destination")
+		if err == nil && !dryRun {
+			err = errors.New("the import is done")
+		}
+		if errors.Is(err, aiprofiles.ErrRefused) {
+			// It points to the report for the cause, and that report is lost.
+			err = errors.New(evalCell(result.Reason))
+		}
+		return errors.Join(err, errors.New("cannot write the model profile import report. Check the output destination"))
 	}
 	return err
 }

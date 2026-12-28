@@ -313,24 +313,7 @@ func (s Store) WritePlan(path string, plan Plan) error {
 	if err != nil {
 		return errors.New("cannot encode the plan. Retry the plan command")
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return fmt.Errorf("cannot write plan %s exclusively. Choose a new --output path", path)
-	}
-	return finishPlan(file, append(data, '\n'))
-}
-
-// finishPlan writes the file that this call has created. A part of a plan must
-// not stay: it would also stand in the way of the next try.
-func finishPlan(file *os.File, data []byte) error {
-	_, err := file.Write(data)
-	if err = errors.Join(err, file.Close()); err == nil {
-		return nil
-	}
-	if os.Remove(file.Name()) != nil {
-		return fmt.Errorf("cannot write the plan file, and the incomplete file %s could not be removed. Check the output directory, remove the file and retry", file.Name())
-	}
-	return errors.New("cannot write the plan file. Check the output directory and retry")
+	return WriteExportAs(path, append(data, '\n'), "the plan file")
 }
 
 // CheckOutput refuses a new file at path that would lie in the AI state

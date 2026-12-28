@@ -20,6 +20,7 @@ func newAIPromoteCmd() *cobra.Command {
 		Use:   "promote",
 		Short: "Preview or apply a confirmed gateway and client plan",
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			catchClosedPipe()
 			// The mode selects the report of a refused home. Without a valid mode
 			// there is no report, and the home is still refused first.
 			if modeErr := checkPromotionMode(cmd); modeErr != nil {
@@ -60,6 +61,10 @@ Requests can cost money. Each fallback gets a request too.`,
 	_ = cmd.MarkFlagRequired("deployment")
 	return cmd
 }
+
+// errPromotionWrite is joined to the error of the command itself: a report
+// that cannot be written must not hide why the command was refused.
+var errPromotionWrite = errors.New("cannot write promotion report. Check the output destination")
 
 func checkPromotionMode(cmd *cobra.Command) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
@@ -110,7 +115,7 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			if json.NewEncoder(cmd.OutOrStdout()).Encode(refusedPromotionPlan(decision, err.Error())) != nil {
-				return errors.New("cannot write promotion report. Check the output destination")
+				return errors.Join(err, errPromotionWrite)
 			}
 			return &ExitCodeError{Code: 1, Err: err}
 		}
@@ -122,13 +127,20 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	planOpts := aideploy.PlanOptions{Decision: decision, Deployment: deployment, Models: opts, Getenv: getenv}
 	if confirm != "" {
 		planOpts.Send = send
+		var announceErr error
 		planOpts.Announce = func(names []string) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Sending %d model requests:\n", len(names))
+			var text strings.Builder
+			fmt.Fprintf(&text, "Sending %d model requests:\n", len(names))
 			for _, name := range names {
-				fmt.Fprintln(cmd.ErrOrStderr(), " ", evalCell(name))
+				fmt.Fprintln(&text, " ", evalCell(name))
 			}
+			_, announceErr = io.WriteString(cmd.ErrOrStderr(), text.String())
 		}
 		report, err := store.ApplyPromotion(cmd.Context(), planOpts, confirm)
+		if announceErr != nil {
+			// The changes are applied by then, so the report has to say it.
+			report.Reason += ". The list of model requests could not be written to standard error. The checks of this promotion name each request, also in dot ai gateway promotions"
+		}
 		return writePromotionReport(cmd, report, err)
 	}
 	plan, err := store.PlanPromotion(cmd.Context(), planOpts)
@@ -205,25 +217,33 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		fmt.Fprintf(&text, "%s\n", evalCell(plan.Reason))
 	}
+	var writeErr error
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
-		}
+		writeErr = json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 	} else {
-		if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+		_, writeErr = io.WriteString(cmd.OutOrStdout(), text.String())
+	}
+	if writeErr != nil {
+		if err == nil {
+			err = errors.New("promotion plan is " + plan.Result)
 		}
+		return errors.Join(err, errPromotionWrite, errors.New("then repeat --dry-run to see the details"))
 	}
 	if err != nil {
 		return err
 	}
-	switch plan.Result {
+	return promotionPlanError(plan.Result)
+}
+
+// promotionPlanError is nil when the plan can go on to a confirmation.
+func promotionPlanError(result string) error {
+	switch result {
 	case "ready", "nothing-to-do":
 		return nil
 	case "serving-change":
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is serving-change. Carry out the listed serving changes, then set before and after equal in the deployment file and rerun the dry run")}
 	default:
-		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is %s. Review the blockers above", plan.Result)}
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is %s. Review the blockers above", result)}
 	}
 }
 
@@ -257,7 +277,7 @@ func runAIPromotions(cmd *cobra.Command, args []string) error {
 			Promotions []aideploy.Promotion `json:"promotions"`
 		}{Schema: "dot.ai.gateway.promotions/v1", Promotions: rows}
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(doc) != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+			return errPromotionWrite
 		}
 		return nil
 	}
@@ -267,7 +287,7 @@ func runAIPromotions(cmd *cobra.Command, args []string) error {
 		writePromotionOperations(&text, p)
 	}
 	if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
-		return errors.New("cannot write promotion report. Check the output destination")
+		return errPromotionWrite
 	}
 	return nil
 }
@@ -276,10 +296,13 @@ func newAIRollbackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rollback <id>",
 		Short: "Undo the operations of one promotion",
-		PreRunE: refuseHomeAs(func(cmd *cobra.Command, reason string) any {
-			dry, _ := cmd.Flags().GetBool("dry-run")
-			return refusedPromotion(reason, dry)
-		}),
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			catchClosedPipe()
+			return refuseHomeAs(func(cmd *cobra.Command, reason string) any {
+				dry, _ := cmd.Flags().GetBool("dry-run")
+				return refusedPromotion(reason, dry)
+			})(cmd, args)
+		},
 		Long: `Use --dry-run to check all objects without writing. Use --confirm
 to repeat the checks and restore client backups and combo snapshots
 in reverse order. Added models stay listed. Undo newer changes first.
@@ -315,9 +338,24 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 }
 
 func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, err error) error {
+	// The change is made before its report, so a lost report must not hide it.
+	confirmed := report.Promotion != nil && !report.DryRun
+	lost := func() error {
+		if confirmed {
+			return errors.Join(fmt.Errorf("%s %s. %s", report.Outcome, report.Promotion.ID, report.Reason), errPromotionWrite,
+				errors.New("run dot ai gateway promotions to see the recorded state before you retry, with the same --home or DOTFILES_HOME if you set one"))
+		}
+		if report.Promotion != nil {
+			if err == nil {
+				err = errors.New("rollback preview completed and changed nothing")
+			}
+			return errors.Join(err, errPromotionWrite, errors.New("then repeat rollback --dry-run to see the checks"))
+		}
+		return errors.Join(err, errPromotionWrite)
+	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(report) != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+			return lost()
 		}
 	} else {
 		var text strings.Builder
@@ -328,8 +366,8 @@ func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, e
 		if report.Reason != "" {
 			fmt.Fprintf(&text, "%s\n", evalCell(report.Reason))
 		}
-		if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+		if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
+			return lost()
 		}
 	}
 	if err != nil {

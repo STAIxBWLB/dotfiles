@@ -126,9 +126,16 @@ func WriteExport(path string, data []byte) error {
 	return WriteExportAs(path, data, "evaluation output")
 }
 
+// PublishedError names an artifact that was written before the error. A caller
+// must not report it as refused.
+type PublishedError string
+
+func (e PublishedError) Error() string { return "wrote " + string(e) }
+
 // WriteExportAs names the artifact in errors. Link makes the existence
 // check atomic with publication, including against dangling links.
-func WriteExportAs(path string, data []byte, artifact string) error {
+// An error after publication holds a PublishedError.
+func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err := CheckExportPath(path, artifact); err != nil {
 		return err
 	}
@@ -136,7 +143,15 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 	if err != nil {
 		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
-	defer os.Remove(tmp.Name())
+	defer func() {
+		if removeErr := os.Remove(tmp.Name()); removeErr == nil || os.IsNotExist(removeErr) {
+			return
+		}
+		if err == nil {
+			err = PublishedError(artifact)
+		}
+		err = errors.Join(err, errors.New("cannot remove a temporary file from its directory. Delete "+filepath.Base(tmp.Name())+" there"))
+	}()
 	if !setPrivate(tmp) {
 		_ = tmp.Close()
 		return errors.New("cannot set mode 0600 on " + artifact + ". Choose an --output path on a file system that supports file modes")
@@ -146,13 +161,29 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 	if err != nil || closeErr != nil {
 		return errors.New("cannot write " + artifact + ". Check disk space and permissions")
 	}
-	if err := os.Link(tmp.Name(), path); err != nil {
-		if os.IsExist(err) {
-			return errors.New(artifact + " already exists. Choose a new --output path")
-		}
-		return errors.New("cannot publish " + artifact + ". Check the output directory or omit --output")
+	return checkLink(tmp.Name(), path, artifact, os.Link(tmp.Name(), path))
+}
+
+// checkLink turns the result of linking path to tmp into the error of the
+// export. A network file system can make the link and lose the reply, or repeat
+// the request and find its own link there, so the file decides.
+func checkLink(tmp, path, artifact string, err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	info, pathErr := os.Lstat(path)
+	own, tmpErr := os.Lstat(tmp)
+	if pathErr == nil && tmpErr == nil && os.SameFile(own, info) {
+		return nil
+	}
+	// Only a missing path, or two files that differ, rule out the own link.
+	if pathErr != nil && !os.IsNotExist(pathErr) || pathErr == nil && tmpErr != nil {
+		return errors.New(artifact + " may have been written: its directory cannot be read any more. Check the --output path before you retry")
+	}
+	if os.IsExist(err) {
+		return errors.New(artifact + " already exists. Choose a new --output path")
+	}
+	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
 }
 
 // setPrivate sets mode 0600 and reads it back. CreateTemp asks for 0600, but
