@@ -698,9 +698,10 @@ func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
 		})
 	}
 	// rsync enters the folder under these rules, and an allow rule can then
-	// carry a file in it. Rewriting the rule helps only when no allow rule
-	// reaches into the folder.
-	const advice = "write it as /folder/ in ignore.txt"
+	// carry a file in it. A second rule for the folder helps only when no allow
+	// rule reaches into it. The rule itself stays, since it can cover a folder of
+	// the same name elsewhere.
+	const advice = "keep it and add /folder/ to ignore.txt"
 	for _, tc := range []struct {
 		rule    string
 		allow   []string
@@ -722,6 +723,7 @@ func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
 		{"/run/*", []string{"/[!/]un/zz"}, false},
 		{"/run/*", []string{`/r\un/zz`}, false},
 		{"/run/*", []string{"/other/[a]"}, true},
+		{"run/*", []string{"/other/run/zz"}, true},
 	} {
 		t.Run(fmt.Sprintf("contents only %s allow %s", tc.rule, tc.allow), func(t *testing.T) {
 			cfg, here, there := peerPathsSandbox(t, tc.rule+"\n", tc.allow...)
@@ -738,6 +740,17 @@ func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
 				t.Errorf("no check after the change: %v", err)
 			}
 			wantTree(t, "the peer", readTree(t, there), before)
+			if !tc.advised {
+				return
+			}
+			cfg, here, there = peerPathsSandbox(t, tc.rule+"\n/run/\n", tc.allow...)
+			writeTree(t, here, files)
+			if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
+				t.Fatalf("the advice does not help: %v", err)
+			}
+			if got := readTree(t, there); got["run/0"] != "a" {
+				t.Errorf("the other Mac has %v", got)
+			}
 		})
 	}
 	for _, rule := range []string{"/run/\n/run/**", "/run**", "/r[a-z]n**", "/run/***"} {
@@ -799,5 +812,16 @@ func TestCoversPeerFolderAgreesWithTheMatcher(t *testing.T) {
 	}
 	if covering == 0 {
 		t.Error("no rule covers a folder")
+	}
+}
+
+// A name that is not UTF-8 must keep its bytes in the filter rule.
+func TestEscapeRsyncPatternKeepsTheBytes(t *testing.T) {
+	for name, want := range map[string]string{
+		"run/caf\xe9*": "run/caf\xe9\\*", "run/한글?": "run/한글\\?", `a\b`: `a\b`, `a\b[`: `a\\b\[`,
+	} {
+		if got := escapeRsyncPattern(name); got != want {
+			t.Errorf("%q: got %q, want %q", name, got, want)
+		}
 	}
 }

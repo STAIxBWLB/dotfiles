@@ -64,8 +64,8 @@ func TestPeerPathsCountNamesEmptyFolders(t *testing.T) {
 }
 
 func TestPeerPathsLinesKeepANameOnOneLine(t *testing.T) {
-	got := peerPathsLines([]string{"lab/a b", "lab/c\nd/", "lab/e\r/"})
-	if want := []string{"  lab/a b", `  lab/c\nd/`, `  lab/e\r/`}; !slices.Equal(got, want) {
+	got := peerPathsLines([]string{"lab/a b", "lab/c\nd/", `lab/c\nd/`, "lab/e\r/"})
+	if want := []string{"  lab/a b", `  lab/c\nd/`, `  lab/c\\nd/`, `  lab/e\r/`}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
