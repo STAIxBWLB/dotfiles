@@ -39,8 +39,8 @@ func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string,
 		}{{"this Mac", res.Pulled}, {"the other Mac", res.Pushed}} {
 			p.Line("%s %s to %s", peerPathsCount(way.names), written, way.to)
 			if list {
-				for _, f := range way.names {
-					p.Line("  %s", f)
+				for _, line := range peerPathsLines(way.names) {
+					p.Line("%s", line)
 				}
 			}
 		}
@@ -49,6 +49,15 @@ func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string,
 		}
 	}
 	return err
+}
+
+// peerPathsLines lists the names of one direction, each on one line.
+func peerPathsLines(names []string) []string {
+	lines := make([]string, len(names))
+	for i, name := range names {
+		lines[i] = "  " + escapeTerminalControls(name)
+	}
+	return lines
 }
 
 // peerPathsCount counts the names of one direction. A name with a trailing

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,12 @@ func TestPeerPathsCountNamesEmptyFolders(t *testing.T) {
 		if got := peerPathsCount(names); got != want {
 			t.Errorf("%v: got %q, want %q", names, got, want)
 		}
+	}
+}
+
+func TestPeerPathsLinesKeepANameOnOneLine(t *testing.T) {
+	got := peerPathsLines([]string{"lab/a b", "lab/c\nd/", "lab/e\r/"})
+	if want := []string{"  lab/a b", `  lab/c\nd/`, `  lab/e\r/`}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
