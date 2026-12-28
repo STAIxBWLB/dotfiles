@@ -21,9 +21,15 @@ import (
 
 func newAIModelProfilesCmd() *cobra.Command {
 	group := &cobra.Command{
-		Use:               "profiles",
-		Short:             "Import, set, convert, list, show and export model profiles",
-		PersistentPreRunE: resolveAIStoreHome,
+		Use:   "profiles",
+		Short: "Import, set, convert, list, show and export model profiles",
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			switch cmd.Name() {
+			case "import", "set", "convert":
+				catchClosedPipe() // before the home is refused
+			}
+			return resolveAIStoreHome(cmd, args)
+		},
 		Long: `Model profiles record what was known about a model on a variant:
 routes, roles, declared capabilities, judgments, observations and limitations.
 They say nothing about current health. All profile commands are
@@ -81,7 +87,6 @@ available. For model IDs containing commas use export and import.`,
 		Example: "dot ai models profiles set lab-a --new-id lab-a-v2 --role task=coding,role=primary",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			catchClosedPipe()
 			if cmd.Flags().Changed("judgment") {
 				opts.Judgment = &judgment
 			}
@@ -137,7 +142,6 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 		Example: "dot ai models profiles convert judgments.csv --id-suffix -converted --output converted.json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			catchClosedPipe()
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			var result aiprofiles.ConvertReport
 			var err error
@@ -275,7 +279,6 @@ func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
 }
 
 func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
-	catchClosedPipe()
 	asJSON, _ := cmd.Flags().GetBool("json")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	result, err := aiModelProfileCatalog(cmd).Import(args[0], dryRun)

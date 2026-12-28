@@ -346,6 +346,9 @@ func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, e
 				errors.New("run dot ai gateway promotions to see the recorded state before you retry, with the same --home or DOTFILES_HOME if you set one"))
 		}
 		if report.Promotion != nil {
+			if err == nil {
+				err = errors.New("rollback preview completed and changed nothing")
+			}
 			return errors.Join(err, errPromotionWrite, errors.New("then repeat rollback --dry-run to see the checks"))
 		}
 		return errors.Join(err, errPromotionWrite)
