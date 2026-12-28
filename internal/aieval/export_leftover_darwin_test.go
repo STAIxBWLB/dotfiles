@@ -46,7 +46,7 @@ func TestExportNamesTheTemporaryFileItCannotRemove(t *testing.T) {
 	path := filepath.Join(dir, "plan.json")
 	err = WriteExportAs(path, []byte("{}\n"), "the plan file")
 	name = leftover()
-	if err == nil || !strings.Contains(err.Error(), "the plan file was written") || !strings.Contains(err.Error(), "Delete "+name) {
+	if err == nil || !strings.Contains(err.Error(), "wrote the plan file") || !strings.Contains(err.Error(), "Delete "+name) {
 		t.Errorf("a finished write does not name %s: %v", name, err)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{}\n" {

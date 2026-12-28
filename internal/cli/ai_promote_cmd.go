@@ -209,17 +209,22 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		fmt.Fprintf(&text, "%s\n", evalCell(plan.Reason))
 	}
-	if err == nil {
-		err = promotionPlanError(plan.Result)
-	}
+	var writeErr error
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
-		if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
-			return errors.Join(err, errPromotionWrite)
-		}
-	} else if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
-		return errors.Join(err, errPromotionWrite)
+		writeErr = json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
+	} else {
+		_, writeErr = io.WriteString(cmd.OutOrStdout(), text.String())
 	}
-	return err
+	if writeErr != nil {
+		if err == nil {
+			err = errors.New("promotion plan is " + plan.Result)
+		}
+		return errors.Join(err, errPromotionWrite, errors.New("then repeat --dry-run to see the details"))
+	}
+	if err != nil {
+		return err
+	}
+	return promotionPlanError(plan.Result)
 }
 
 // promotionPlanError is nil when the plan can go on to a confirmation.
@@ -322,9 +327,19 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 }
 
 func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, err error) error {
+	// The change is made before its report, so a lost report must not hide it.
+	lost := func() error {
+		if report.Promotion == nil {
+			return errors.Join(err, errPromotionWrite)
+		}
+		if err == nil {
+			err = fmt.Errorf("%s %s. %s", report.Outcome, report.Promotion.ID, report.Reason)
+		}
+		return errors.Join(err, errPromotionWrite, errors.New("run dot ai gateway promotions to see the recorded state before you retry"))
+	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(report) != nil {
-			return errors.Join(err, errPromotionWrite)
+			return lost()
 		}
 	} else {
 		var text strings.Builder
@@ -336,7 +351,7 @@ func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, e
 			fmt.Fprintf(&text, "%s\n", evalCell(report.Reason))
 		}
 		if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
-			return errors.Join(err, errPromotionWrite)
+			return lost()
 		}
 	}
 	if err != nil {

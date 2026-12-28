@@ -128,7 +128,7 @@ func WriteExport(path string, data []byte) error {
 
 // WriteExportAs names the artifact in errors. Link makes the existence
 // check atomic with publication, including against dangling links.
-func WriteExportAs(path string, data []byte, artifact string) error {
+func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err := CheckExportPath(path, artifact); err != nil {
 		return err
 	}
@@ -136,7 +136,15 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 	if err != nil {
 		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
-	defer os.Remove(tmp.Name())
+	defer func() {
+		if removeErr := os.Remove(tmp.Name()); removeErr == nil || os.IsNotExist(removeErr) {
+			return
+		}
+		if err == nil {
+			err = errors.New("wrote " + artifact)
+		}
+		err = errors.Join(err, errors.New("cannot remove a temporary file from its directory. Delete "+filepath.Base(tmp.Name())+" there"))
+	}()
 	if !setPrivate(tmp) {
 		_ = tmp.Close()
 		return errors.New("cannot set mode 0600 on " + artifact + ". Choose an --output path on a file system that supports file modes")
