@@ -290,18 +290,20 @@ func TestLinkErrorIsCheckedAgainstTheFile(t *testing.T) {
 		t.Skip(err)
 	}
 	for _, tc := range []struct {
-		name, path string
-		err        error
-		want       string
+		name, tmp, path string
+		err             error
+		want            string
 	}{
-		{"made", linked, nil, ""},
-		{"made, reply lost", linked, syscall.EIO, ""},
-		{"made, request repeated", linked, syscall.EEXIST, ""},
-		{"taken by another file", other, syscall.EEXIST, "already exists"},
-		{"not made", filepath.Join(dir, "absent"), syscall.EPERM, "cannot publish"},
-		{"cannot be checked", filepath.Join(tmp, "x"), syscall.EIO, "may have been written"},
+		{"made", tmp, linked, nil, ""},
+		{"made, reply lost", tmp, linked, syscall.EIO, ""},
+		{"made, request repeated", tmp, linked, syscall.EEXIST, ""},
+		{"taken by another file", tmp, other, syscall.EEXIST, "already exists"},
+		{"not made", tmp, filepath.Join(dir, "absent"), syscall.EPERM, "cannot publish"},
+		{"cannot be checked", tmp, filepath.Join(tmp, "x"), syscall.EIO, "may have been written"},
+		{"request repeated, cannot be checked", tmp, filepath.Join(tmp, "x"), syscall.EEXIST, "may have been written"},
+		{"own file cannot be checked", filepath.Join(tmp, "x"), linked, syscall.EIO, "may have been written"},
 	} {
-		err := checkLink(tmp, tc.path, "the plan file", tc.err)
+		err := checkLink(tc.tmp, tc.path, "the plan file", tc.err)
 		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}

@@ -2,10 +2,13 @@ package cli
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -71,6 +74,7 @@ func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 		PrintError(os.Stderr, err)
 		os.Exit(ErrorExitCode(err))
 	}
+	t.Setenv("COLUMNS", "") // the children must not wrap the messages below
 	home, file := storedDecisionFixture(t)
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -109,5 +113,42 @@ func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 				t.Errorf("closed standard error: exit %d\n%s", code, got)
 			}
 		})
+	}
+}
+
+// The other commands keep the default: the list of model requests that nobody
+// can read ends adopt before it sends one.
+func TestClosedPipeEndsAdoptBeforeItsRequests(t *testing.T) {
+	if args := os.Getenv("DOT_TEST_ADOPT_PIPE"); args != "" {
+		cmd := NewRootCmd("test", "test")
+		cmd.SetArgs(strings.Split(args, "\n"))
+		os.Exit(ErrorExitCode(cmd.Execute()))
+	}
+	t.Setenv("LAB_INFERENCE_KEY", adoptionKey)
+	var requests atomic.Int32
+	home, _ := adoptionGateway(t, `{"combos":[]}`, `{"models":[{"fullModel":"example/model-a-gpu0","provider":"example"}]}`, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, `{"model":"example/model-a","choices":[{"finish_reason":"stop","message":{"content":"x"}}]}`)
+	})
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	defer func() { _ = w.Close() }()
+	args := []string{"--home=" + home, "ai", "eval", "adopt", "coding-v1", "--deployment", "../../docs/examples/ai-decisions/deployment-send.json", "--send"}
+	for _, closed := range []bool{true, false} {
+		requests.Store(0)
+		var stdout, stderr strings.Builder
+		cmd := exec.Command(os.Args[0], "-test.run=^TestClosedPipeEndsAdoptBeforeItsRequests$")
+		cmd.Env = append(os.Environ(), "DOT_TEST_ADOPT_PIPE="+strings.Join(args, "\n"))
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if closed {
+			cmd.Stderr = w
+		}
+		_ = cmd.Run()
+		if got := requests.Load(); (got == 0) != closed {
+			t.Errorf("closed standard error %t: %d requests, exit %d\n%s%s", closed, got, cmd.ProcessState.ExitCode(), stdout.String(), stderr.String())
+		}
 	}
 }

@@ -650,6 +650,16 @@ func TestAIModelProfilesEmptyImport(t *testing.T) {
 
 // These commands write before they report, so a lost report must not hide the
 // result.
+// With standard error closed, the text report is all that names a temporary
+// file that could not be removed.
+func TestConvertTextNamesALeftoverFile(t *testing.T) {
+	var out strings.Builder
+	err := printAIModelProfileConvert(&out, aiprofiles.ConvertReport{File: "j.csv", Outcome: "converted", Reason: "wrote it\ncannot remove a file. Delete .dot-eval-1 there"})
+	if err != nil || !strings.Contains(out.String(), "\nwrote it. cannot remove a file. Delete .dot-eval-1 there\n") {
+		t.Fatal(err, out.String())
+	}
+}
+
 func TestLostProfileReportSaysWhatHappened(t *testing.T) {
 	home, output := t.TempDir(), filepath.Join(t.TempDir(), "converted.json")
 	examples := "../../docs/examples/model-profiles/"
@@ -664,7 +674,7 @@ func TestLostProfileReportSaysWhatHappened(t *testing.T) {
 		args []string
 	}{
 		{"the import is done", []string{"import", examples + "profiles.json"}},
-		{"cannot", []string{"import", filepath.Join(home, "absent.json")}},
+		{"cannot open the model profile input", []string{"import", filepath.Join(home, "absent.json")}},
 		{"wrote the converted profiles", []string{"convert", examples + "judgments.csv", "--id-suffix", "-b", "--output", output}},
 		{"already exists", []string{"convert", examples + "judgments.csv", "--id-suffix", "-b", "--output", output}},
 		{"stored " + last + "-c", []string{"set", last, "--new-id", last + "-c", "--clear-roles"}},
