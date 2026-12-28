@@ -49,3 +49,15 @@ func TestPeerSyncWithAPathFailsWhenThePeerIsAway(t *testing.T) {
 		t.Errorf("the regular sync: %v", err)
 	}
 }
+
+func TestPeerPathsCountNamesEmptyFolders(t *testing.T) {
+	for want, names := range map[string][]string{
+		"0 file(s)":                       nil,
+		"2 file(s)":                       {"lab/a", "lab/b"},
+		"1 file(s) and 2 empty folder(s)": {"lab/a", "lab/b/", "lab/c/"},
+	} {
+		if got := peerPathsCount(names); got != want {
+			t.Errorf("%v: got %q, want %q", names, got, want)
+		}
+	}
+}

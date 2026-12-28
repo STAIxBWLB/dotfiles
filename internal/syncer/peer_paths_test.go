@@ -218,6 +218,7 @@ func TestPeerSyncPathsPreviewMatchesTheRun(t *testing.T) {
 		{"a file here, an empty folder there", files(map[string]string{"run/x": "a"}), folder("run/x"), []string{"run/x/"}, nil, "from-gdrive/run/x"},
 		{"a link here, an empty folder there", link, folder("run/x"), []string{"run/x/"}, nil, "from-gdrive/run/x"},
 		{"a link here, a folder with only filtered files there", link, files(map[string]string{"run/x/.env": "s"}), []string{"run/x/"}, nil, "from-gdrive/run/x"},
+		{"a link here, a file there", link, files(map[string]string{"run/x": "b"}), []string{"run/x"}, nil, "from-gdrive/run/x"},
 		{"a link there, an empty folder here", folder("run/x"), link, nil, []string{"run/x/"}, "from-workspace/run/x"},
 		{"a link there, a folder with a file here", files(map[string]string{"run/x/y": "a"}), link, nil, []string{"run/x/y"}, "from-workspace/run/x"},
 		{"a file here, a folder in a folder there", files(map[string]string{"run/x": "a"}), folder("run/x/deep"), []string{"run/x/deep/"}, nil, "from-gdrive/run/x"},

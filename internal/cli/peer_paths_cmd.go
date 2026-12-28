@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -33,18 +35,34 @@ func syncPeerPaths(c *cobra.Command, bs *syncer.BootstrapResult, names []string,
 		}
 		for _, way := range []struct {
 			to    string
-			files []string
+			names []string
 		}{{"this Mac", res.Pulled}, {"the other Mac", res.Pushed}} {
-			p.Line("%d file(s) %s to %s", len(way.files), written, way.to)
+			p.Line("%s %s to %s", peerPathsCount(way.names), written, way.to)
 			if list {
-				for _, f := range way.files {
+				for _, f := range way.names {
 					p.Line("  %s", f)
 				}
 			}
 		}
 		if !dryRun && len(res.Pulled)+len(res.Pushed) > 0 {
-			p.Line("If this run replaced an older copy, that copy is under .sync-conflicts/%s on the Mac that received the file.", res.ConflictStamp)
+			p.Line("If this run replaced an older copy, that copy is under .sync-conflicts/%s on the Mac that received the new one.", res.ConflictStamp)
 		}
 	}
 	return err
+}
+
+// peerPathsCount counts the names of one direction. A name with a trailing
+// slash is a folder that was created with nothing in it.
+func peerPathsCount(names []string) string {
+	folders := 0
+	for _, name := range names {
+		if strings.HasSuffix(name, "/") {
+			folders++
+		}
+	}
+	count := fmt.Sprintf("%d file(s)", len(names)-folders)
+	if folders > 0 {
+		count += fmt.Sprintf(" and %d empty folder(s)", folders)
+	}
+	return count
 }
