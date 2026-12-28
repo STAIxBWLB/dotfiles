@@ -39,9 +39,9 @@ func TestLostPromotionReportSaysWhatHappened(t *testing.T) {
 		{"rolled back", aideploy.PromotionReport{Outcome: "rolled-back", Reason: "The decision stays current", Promotion: promotion}, nil,
 			[]string{"rolled-back promotion-1. The decision stays current", "same --home"}, nil},
 		{"preview", aideploy.PromotionReport{DryRun: true, Outcome: "dry-run", Reason: "Rollback checks passed. Use --confirm to undo", Promotion: promotion}, nil,
-			[]string{"rollback --dry-run"}, []string{"--confirm", "checks passed"}},
+			[]string{"rollback preview completed and changed nothing", "rollback --dry-run"}, []string{"--confirm", "checks passed"}},
 		{"refused preview", aideploy.PromotionReport{DryRun: true, Outcome: "refused", Reason: "drift", Promotion: promotion}, errors.New("drift"),
-			[]string{"drift", "rollback --dry-run"}, []string{"--confirm"}},
+			[]string{"drift", "rollback --dry-run"}, []string{"--confirm", "completed"}},
 	} {
 		for _, asJSON := range []bool{false, true} {
 			cmd := promotionReportCmd(asJSON)
@@ -93,7 +93,14 @@ func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 		{"promotion preview", home, "then repeat --dry-run", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--dry-run")},
 		{"rollback preview", home, "Unknown promotion", "cannot write promotion report", []string{"ai", "gateway", "rollback", "absent", "--dry-run"}},
 		{"conversion", home, "cannot open the judgments CSV", "cannot write the model profile convert report", []string{"ai", "models", "profiles", "convert", filepath.Join(home, "absent.csv"), "--id-suffix", "-x", "--json"}},
+		{"empty home, import", "", "--home is empty", "", []string{"ai", "models", "profiles", "import", file, "--json"}},
+		{"empty home, set", "", "--home is empty", "", []string{"ai", "models", "profiles", "set", "a", "--new-id", "b", "--json"}},
+		{"empty home, convert", "", "--home is empty", "", []string{"ai", "models", "profiles", "convert", file, "--id-suffix", "-x", "--json"}},
 	} {
+		wantCode := 1
+		if tc.home == "" {
+			wantCode = 2 // a usage error, without a report on standard output
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			run := func(closeStdout bool) (string, int) {
 				var open strings.Builder
@@ -106,10 +113,10 @@ func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 				_ = cmd.Run()
 				return open.String(), cmd.ProcessState.ExitCode()
 			}
-			if got, code := run(true); code != 1 || !strings.Contains(got, tc.want) || !strings.Contains(got, tc.lost) {
+			if got, code := run(true); code != wantCode || !strings.Contains(got, tc.want) || !strings.Contains(got, tc.lost) {
 				t.Errorf("closed standard output: exit %d, want %q and %q in:\n%s", code, tc.want, tc.lost, got)
 			}
-			if got, code := run(false); code != 1 || got == "" {
+			if got, code := run(false); code != wantCode || (got == "") != (tc.home == "") {
 				t.Errorf("closed standard error: exit %d\n%s", code, got)
 			}
 		})
