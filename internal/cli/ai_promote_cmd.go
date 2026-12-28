@@ -61,6 +61,10 @@ Requests can cost money. Each fallback gets a request too.`,
 	return cmd
 }
 
+// errPromotionWrite is joined to the error of the command itself: a report
+// that cannot be written must not hide why the command was refused.
+var errPromotionWrite = errors.New("cannot write promotion report. Check the output destination")
+
 func checkPromotionMode(cmd *cobra.Command) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	confirm, _ := cmd.Flags().GetString("confirm")
@@ -110,7 +114,7 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			if json.NewEncoder(cmd.OutOrStdout()).Encode(refusedPromotionPlan(decision, err.Error())) != nil {
-				return errors.New("cannot write promotion report. Check the output destination")
+				return errors.Join(err, errPromotionWrite)
 			}
 			return &ExitCodeError{Code: 1, Err: err}
 		}
@@ -207,11 +211,11 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+			return errors.Join(err, errPromotionWrite)
 		}
 	} else {
-		if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+		if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
+			return errors.Join(err, errPromotionWrite)
 		}
 	}
 	if err != nil {
@@ -257,7 +261,7 @@ func runAIPromotions(cmd *cobra.Command, args []string) error {
 			Promotions []aideploy.Promotion `json:"promotions"`
 		}{Schema: "dot.ai.gateway.promotions/v1", Promotions: rows}
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(doc) != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+			return errPromotionWrite
 		}
 		return nil
 	}
@@ -267,7 +271,7 @@ func runAIPromotions(cmd *cobra.Command, args []string) error {
 		writePromotionOperations(&text, p)
 	}
 	if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
-		return errors.New("cannot write promotion report. Check the output destination")
+		return errPromotionWrite
 	}
 	return nil
 }
@@ -317,7 +321,7 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, err error) error {
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(report) != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+			return errors.Join(err, errPromotionWrite)
 		}
 	} else {
 		var text strings.Builder
@@ -328,8 +332,8 @@ func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, e
 		if report.Reason != "" {
 			fmt.Fprintf(&text, "%s\n", evalCell(report.Reason))
 		}
-		if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
-			return errors.New("cannot write promotion report. Check the output destination")
+		if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
+			return errors.Join(err, errPromotionWrite)
 		}
 	}
 	if err != nil {

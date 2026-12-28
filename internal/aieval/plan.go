@@ -323,12 +323,19 @@ func (s Store) WritePlan(path string, plan Plan) error {
 // finishPlan writes the file that this call has created. A part of a plan must
 // not stay: it would also stand in the way of the next try.
 func finishPlan(file *os.File, data []byte) error {
-	_, err := file.Write(data)
-	if err = errors.Join(err, file.Close()); err == nil {
+	private := setPrivate(file)
+	var err error
+	if private {
+		_, err = file.Write(data)
+	}
+	if err = errors.Join(err, file.Close()); private && err == nil {
 		return nil
 	}
 	if os.Remove(file.Name()) != nil {
 		return fmt.Errorf("cannot write the plan file, and the incomplete file %s could not be removed. Check the output directory, remove the file and retry", file.Name())
+	}
+	if !private {
+		return errors.New("cannot set mode 0600 on the plan file. Choose an --output path on a file system that supports file modes")
 	}
 	return errors.New("cannot write the plan file. Check the output directory and retry")
 }
