@@ -430,6 +430,110 @@ func TestPeerSyncPathsNamedItems(t *testing.T) {
 	}
 }
 
+// A rule that is lifted for one named folder still applies in the others: a run
+// with several names copies what a run for each of them copies.
+func TestPeerSyncPathsLiftsARuleOnlyInItsFolder(t *testing.T) {
+	const ignore = "scripts/*\n/scripts/\n/lab/run/\n/docs/**\n"
+	files := map[string]string{
+		"scripts/a.sh":         "a",
+		"scripts/deep/b.sh":    "b",
+		"lab/run/c.txt":        "c",
+		"lab/run/scripts/d.sh": "d",
+		"docs/e.txt":           "e",
+	}
+	names := []string{"scripts", "lab/run", "docs/e.txt"}
+	for _, pull := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pull %v", pull), func(t *testing.T) {
+			run := func(dryRun bool, runs ...[]string) (map[string]string, []string) {
+				cfg, here, there := peerPathsSandbox(t, ignore)
+				from, to := here, there
+				if pull {
+					from, to = there, here
+				}
+				writeTree(t, from, files)
+				var listed []string
+				for _, names := range runs {
+					res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun, o.PushOnly, o.PullOnly = dryRun, !pull, pull }, names...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					listed = append(append(listed, res.Pulled...), res.Pushed...)
+				}
+				slices.Sort(listed)
+				got := map[string]string{}
+				for rel, body := range readTree(t, to) {
+					if !strings.HasPrefix(rel, ".") {
+						got[rel] = body
+					}
+				}
+				return got, listed
+			}
+			var single [][]string
+			for _, name := range names {
+				single = append(single, []string{name})
+			}
+			want, wantListed := run(false, single...)
+			if want["scripts/a.sh"] != "a" || want["lab/run/c.txt"] != "c" || want["docs/e.txt"] != "e" || want["lab/run/scripts/d.sh"] != "" {
+				t.Fatalf("one run for each name copied %v", want)
+			}
+			got, listed := run(false, names)
+			wantTree(t, "one run", got, want)
+			_, preview := run(true, names)
+			for what, l := range map[string][]string{"run": listed, "dry run": preview} {
+				if !slices.Equal(l, wantListed) {
+					t.Errorf("%s: listed %q, want %q", what, l, wantListed)
+				}
+			}
+		})
+	}
+}
+
+// Only a folder has a folder inside it to name, and a rule that ends in a slash
+// does not exclude a file.
+func TestPeerSyncPathsGivesNoFolderAdviceForAFile(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "")
+	writeTree(t, here, map[string]string{"README.md": "r"})
+	_, err := syncPaths(t, cfg, nil, "README.md")
+	if err == nil || !strings.Contains(err.Error(), "run dot peer sync without a path") || strings.Contains(err.Error(), "folder") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// Many files in a folder that this disk spells another way must not make the
+// preview read the folder above it once for each of them.
+func TestTakenByPullReadsAFolderOnce(t *testing.T) {
+	root := t.TempDir()
+	const siblings, files = 300, 100
+	tree := map[string]string{}
+	for i := range siblings {
+		tree[fmt.Sprintf("s%d", i)] = ""
+	}
+	var names, want []string
+	for i := range files {
+		name := fmt.Sprintf("f%03d", i)
+		tree["go/"+name] = ""
+		names, want = append(names, "GO/"+name), append(want, "go/"+name)
+	}
+	writeTree(t, root, tree)
+	if _, err := os.Lstat(filepath.Join(root, "GO")); err != nil {
+		t.Skip("this volume tells letter case apart")
+	}
+	var got []string
+	allocs := testing.AllocsPerRun(1, func() {
+		var err error
+		if got, err = takenByPull(root, names); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// One read of the folder allocates a few times for each entry.
+	if limit := float64(20 * (siblings + files)); allocs > limit {
+		t.Errorf("%.0f allocations, want at most %.0f", allocs, limit)
+	}
+}
+
 // The regular rules name .git and .env in lower case, and a volume that ignores case
 // opens it under any spelling.
 func TestPeerSyncPathsDropsFixedNamesInAnyCase(t *testing.T) {
@@ -489,7 +593,7 @@ func TestPeerSyncPathsRefusals(t *testing.T) {
 		{"outside", []string{"../peer"}, nil, []string{"not a path below the workspace root"}},
 		{"absolute outside", []string{"/etc"}, nil, []string{"not a path below the workspace root"}},
 		{"regular folder", []string{"plain"}, nil, []string{"part of the regular sync", "run dot peer sync without a path"}},
-		{"regular file", []string{"plain/a"}, nil, []string{"part of the regular sync"}},
+		{"regular file", []string{"plain/a"}, nil, []string{"part of the regular sync", "run dot peer sync without a path"}},
 		{"git", []string{"x/run/.git"}, nil, []string{"Git data", "use git push"}},
 		{"inside git", []string{"x/run/.git/config"}, nil, []string{"Git data"}},
 		{"git of the peer in capitals", []string{"x/peer/.GIT"}, nil, []string{"Git data"}},

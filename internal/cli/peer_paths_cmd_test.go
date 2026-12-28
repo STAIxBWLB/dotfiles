@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 )
 
 func TestPeerSyncWithAPathRefusesRegularSyncFlags(t *testing.T) {
@@ -67,5 +70,18 @@ func TestPeerPathsLinesKeepANameOnOneLine(t *testing.T) {
 	got := peerPathsLines([]string{"lab/a b", "lab/c\nd/", `lab/c\nd/`, "lab/e\r/"})
 	if want := []string{"  lab/a b", `  lab/c\nd/`, `  lab/c\\nd/`, `  lab/e\r/`}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A terminal narrower than a name must not make two names look the same.
+func TestPeerPathsListKeepsANameWholeInANarrowTerminal(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	names := []string{"run/experiments/2026-12-28/model  outputs/", "run/experiments/2026-12-28/model outputs/"}
+	var out bytes.Buffer
+	printPeerPaths(&Printer{Out: &out, Err: &out}, &syncer.PeerPathsResult{Pulled: names}, true, true, false)
+	for _, name := range names {
+		if !strings.Contains(out.String(), "\n  "+name+"\n") {
+			t.Errorf("%q is not on a line of its own:\n%s", name, out.String())
+		}
 	}
 }
