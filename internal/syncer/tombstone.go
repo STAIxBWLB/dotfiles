@@ -311,6 +311,11 @@ func literalRsyncPattern(rel string) (string, error) {
 	if strings.ContainsAny(rel, "\r\n") {
 		return "", fmt.Errorf("path %q contains a line separator", rel)
 	}
+	return escapeRsyncPattern(rel), nil
+}
+
+// escapeRsyncPattern makes a pattern that matches only rel.
+func escapeRsyncPattern(rel string) string {
 	hasWildcard := strings.ContainsAny(rel, "*?[")
 	var b strings.Builder
 	for _, r := range rel {
@@ -326,7 +331,7 @@ func literalRsyncPattern(rel string) (string, error) {
 			b.WriteRune(r)
 		}
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // literalRsyncPrefix is literalRsyncPattern for a path a pattern extends with
