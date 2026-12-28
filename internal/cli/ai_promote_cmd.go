@@ -209,25 +209,28 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		fmt.Fprintf(&text, "%s\n", evalCell(plan.Reason))
 	}
+	if err == nil {
+		err = promotionPlanError(plan.Result)
+	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(plan) != nil {
 			return errors.Join(err, errPromotionWrite)
 		}
-	} else {
-		if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
-			return errors.Join(err, errPromotionWrite)
-		}
+	} else if _, writeErr := io.WriteString(cmd.OutOrStdout(), text.String()); writeErr != nil {
+		return errors.Join(err, errPromotionWrite)
 	}
-	if err != nil {
-		return err
-	}
-	switch plan.Result {
+	return err
+}
+
+// promotionPlanError is nil when the plan can go on to a confirmation.
+func promotionPlanError(result string) error {
+	switch result {
 	case "ready", "nothing-to-do":
 		return nil
 	case "serving-change":
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is serving-change. Carry out the listed serving changes, then set before and after equal in the deployment file and rerun the dry run")}
 	default:
-		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is %s. Review the blockers above", plan.Result)}
+		return &ExitCodeError{Code: 1, Err: fmt.Errorf("promotion plan is %s. Review the blockers above", result)}
 	}
 }
 

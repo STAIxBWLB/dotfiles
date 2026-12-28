@@ -150,7 +150,7 @@ func WriteExportAs(path string, data []byte, artifact string) error {
 		if os.IsExist(err) {
 			return errors.New(artifact + " already exists. Choose a new --output path")
 		}
-		return errors.New("cannot publish " + artifact + ". Check the output directory or omit --output")
+		return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
 	}
 	return nil
 }
