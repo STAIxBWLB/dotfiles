@@ -129,6 +129,36 @@ func TestRelativeHomeWhenThePromotionReportCannotBeWritten(t *testing.T) {
 	}
 }
 
+// A preview that ends in blocked or serving-change is a refusal too.
+func TestPreviewResultWhenThePromotionReportCannotBeWritten(t *testing.T) {
+	home, file := promoteFixtureCLI(t)
+	data, err := os.ReadFile("../../docs/examples/ai-decisions/deployment-serving.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last port in the file belongs to the state after the change.
+	cut := strings.LastIndex(string(data), "8000")
+	changed := string(data[:cut]) + "8001" + string(data[cut+len("8000"):])
+	serving := filepath.Join(t.TempDir(), "deployment.json")
+	writeCLITestFile(t, serving, changed)
+	for _, tc := range []struct{ result, file, token string }{
+		{"serving-change", serving, "oma_synthetic_only"},
+		{"blocked", file, ""},
+	} {
+		t.Setenv("FAKE_PROMOTE_TOKEN", tc.token)
+		for _, format := range [][]string{nil, {"--json"}} {
+			root := NewRootCmd("dev", "test")
+			root.SetOut(fullDisk{})
+			root.SetErr(io.Discard)
+			root.SetArgs(append([]string{"--home", home, "ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", tc.file, "--dry-run"}, format...))
+			err := root.Execute()
+			if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "promotion plan is "+tc.result) || !strings.Contains(err.Error(), "cannot write promotion report") {
+				t.Errorf("%s %v: %v (exit %d)", tc.result, format, err, ErrorExitCode(err))
+			}
+		}
+	}
+}
+
 // The plan command looks up the run ID in the stores. The refusal of the
 // output path has to come first, because it names the obstacle.
 func TestPlanNamesTheObstacleBeforeTheStores(t *testing.T) {

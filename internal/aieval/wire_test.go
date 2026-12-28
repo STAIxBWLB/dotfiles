@@ -328,38 +328,41 @@ func TestPlanDoesNotTakeThePlaceOfTheStore(t *testing.T) {
 	}
 }
 
-func TestIncompletePlanIsRemoved(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "plan.json")
-	unwritable := func() *os.File {
-		file, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
+// A plan has to appear at its path in one step. Otherwise a failed write has to
+// clean up at a path that may hold another file by then.
+func TestPlanAppearsWhole(t *testing.T) {
+	store, dir := NewStore(t.TempDir()), t.TempDir()
+	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-out", textCaseJSON, ""))
+	for i := range 200 {
+		path := filepath.Join(dir, fmt.Sprintf("plan-%d.json", i))
+		first := make(chan string)
+		go func() {
+			for {
+				if data, err := os.ReadFile(path); err == nil {
+					first <- string(data)
+					return
+				}
+			}
+		}()
+		if err := store.WritePlan(path, plan); err != nil {
 			t.Fatal(err)
 		}
-		return file
+		if data := <-first; !strings.HasSuffix(data, "}\n") {
+			t.Fatalf("plan %d was visible with %d bytes", i, len(data))
+		}
 	}
-	if err := finishPlan(unwritable(), []byte("{}")); err == nil {
-		t.Fatal("a failed write was not reported")
+	if left, err := filepath.Glob(filepath.Join(dir, ".*")); err != nil || len(left) != 0 {
+		t.Errorf("files left behind: %v, %v", left, err)
 	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("the incomplete plan stayed: %v", err)
-	}
-	file := unwritable()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := finishPlan(file, []byte("{}")); err == nil || !strings.Contains(err.Error(), path) {
-		t.Fatalf("a failed removal must name the file: %v", err)
-	}
+	path := filepath.Join(dir, "mine.json")
 	if err := os.WriteFile(path, []byte("mine"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-out", textCaseJSON, ""))
-	if err := NewStore(t.TempDir()).WritePlan(path, plan); err == nil {
-		t.Fatal("an existing file was overwritten")
+	if err := store.WritePlan(path, plan); err == nil || !strings.Contains(err.Error(), "--output") {
+		t.Errorf("an existing file: %v", err)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "mine" {
-		t.Fatalf("the existing file changed: %q, %v", data, err)
+		t.Errorf("the existing file changed: %q, %v", data, err)
 	}
 }
 

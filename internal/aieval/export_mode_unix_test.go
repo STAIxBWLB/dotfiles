@@ -40,6 +40,36 @@ func TestOutputModeIgnoresUmask(t *testing.T) {
 	}
 }
 
+// The file size limit belongs to the process too.
+func TestFailedPlanWriteLeavesNothing(t *testing.T) {
+	if dir := os.Getenv("DOT_TEST_FULL_DIR"); dir != "" {
+		var old syscall.Rlimit
+		if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 16, Max: old.Max}); err != nil {
+			t.Fatal(err)
+		}
+		err := NewStore(dir).WritePlan(filepath.Join(dir, "plan.json"), Plan{})
+		if limitErr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); limitErr != nil {
+			t.Fatal(limitErr)
+		}
+		if err == nil || !strings.Contains(err.Error(), "cannot write the plan file") {
+			t.Fatalf("a failed write: %v", err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFailedPlanWriteLeavesNothing$")
+	cmd.Env = append(os.Environ(), "DOT_TEST_FULL_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("files left behind: %v, %v", left, err)
+	}
+}
+
 // stuckMode acts like a mount that accepts chmod and keeps its own mode.
 type stuckMode struct{ *os.File }
 
