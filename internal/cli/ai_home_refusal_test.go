@@ -108,6 +108,27 @@ func TestRefusedHomeWhenTheReportCannotBeWritten(t *testing.T) {
 	}
 }
 
+// The same holds for a home that promote itself refuses.
+func TestRelativeHomeWhenThePromotionReportCannotBeWritten(t *testing.T) {
+	t.Chdir(t.TempDir())
+	promote := []string{"--home", ".", "ai", "gateway", "promote", "--decision", "a", "--deployment", "b"}
+	for _, args := range [][]string{
+		append(promote[:len(promote):len(promote)], "--dry-run", "--json"),
+		append(promote[:len(promote):len(promote)], "--confirm", "x", "--json"),
+		append(promote[:len(promote):len(promote)], "--confirm", "x"),
+		{"--home", ".", "ai", "gateway", "rollback", "id", "--dry-run", "--json"},
+	} {
+		root := NewRootCmd("dev", "test")
+		root.SetOut(fullDisk{})
+		root.SetErr(io.Discard)
+		root.SetArgs(args)
+		err := root.Execute()
+		if err == nil || ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "the home must be an absolute path") || !strings.Contains(err.Error(), "cannot write promotion report") {
+			t.Errorf("%v: %v (exit %d)", args[4:], err, ErrorExitCode(err))
+		}
+	}
+}
+
 // The plan command looks up the run ID in the stores. The refusal of the
 // output path has to come first, because it names the obstacle.
 func TestPlanNamesTheObstacleBeforeTheStores(t *testing.T) {

@@ -3,6 +3,7 @@
 package aieval
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,11 +12,11 @@ import (
 	"testing"
 )
 
-// The umask belongs to the process, so the export runs in a child.
-func TestWriteExportModeIgnoresUmask(t *testing.T) {
+// The umask belongs to the process, so the files are written in a child.
+func TestOutputModeIgnoresUmask(t *testing.T) {
 	if file := os.Getenv("DOT_TEST_EXPORT_FILE"); file != "" {
 		old := syscall.Umask(0o477)
-		err := WriteExport(file, []byte("{}\n"))
+		err := errors.Join(WriteExport(file, []byte("{}\n")), NewStore(filepath.Dir(file)).WritePlan(file+".plan", Plan{}))
 		syscall.Umask(old) // The test binary still writes its coverage data.
 		if err != nil {
 			t.Fatal(err)
@@ -23,17 +24,19 @@ func TestWriteExportModeIgnoresUmask(t *testing.T) {
 		return
 	}
 	file := filepath.Join(t.TempDir(), "export.json")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestWriteExportModeIgnoresUmask$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOutputModeIgnoresUmask$")
 	cmd.Env = append(os.Environ(), "DOT_TEST_EXPORT_FILE="+file)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("want mode 0600, got %o", info.Mode().Perm())
+	for _, name := range []string{file, file + ".plan"} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: want mode 0600, got %o", filepath.Base(name), info.Mode().Perm())
+		}
 	}
 }
 
