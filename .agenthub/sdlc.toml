@@ -1,2 +1,7 @@
 mode = "enforce"
 required_checks = ["ci-ok"]
+
+# Review evidence from alean (agent-hub#2190, #2219, #2220): changed symbols, quality delta and memory anchors, for information only.
+# Needs a hub of 0.65.0 or later. Remove this table before a rollback to 0.64.0, which refuses it and does not start.
+[lean]
+mode = "advise"
