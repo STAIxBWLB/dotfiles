@@ -155,7 +155,44 @@ func TestPreviewResultWhenThePromotionReportCannotBeWritten(t *testing.T) {
 			if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), "promotion plan is "+tc.result) || !strings.Contains(err.Error(), "cannot write promotion report") {
 				t.Errorf("%s %v: %v (exit %d)", tc.result, format, err, ErrorExitCode(err))
 			}
+			// Nothing was listed, so the advice must not point at the list.
+			if err != nil && (!strings.Contains(err.Error(), "repeat --dry-run") || strings.Contains(err.Error(), "above") || strings.Contains(err.Error(), "listed")) {
+				t.Errorf("%s %v: advice for a report nobody saw: %v", tc.result, format, err)
+			}
 		}
+	}
+}
+
+// A confirmed change is done even when its report is lost.
+func TestConfirmedOutcomeWhenThePromotionReportCannotBeWritten(t *testing.T) {
+	for _, format := range [][]string{nil, {"--json"}} {
+		home, file := promoteFixtureCombos(t, `{"combos":[]}`, true)
+		t.Setenv("FAKE_PROMOTE_TOKEN", "oma_synthetic_only")
+		gateway := []string{"--home", home, "ai", "gateway"}
+		promote := append(gateway[:len(gateway):len(gateway)], "promote", "--decision", "coding-v1", "--deployment", file)
+		out, _, err := runDotForTest(append(promote[:len(promote):len(promote)], "--dry-run", "--json")...)
+		var plan struct{ Fingerprint string }
+		if err != nil || json.Unmarshal([]byte(out), &plan) != nil || plan.Fingerprint == "" {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		lost := func(outcome string, args ...string) {
+			t.Helper()
+			root := NewRootCmd("dev", "test")
+			root.SetOut(fullDisk{})
+			root.SetErr(io.Discard)
+			root.SetArgs(append(args, format...))
+			err := root.Execute()
+			if ErrorExitCode(err) != 1 || !strings.Contains(err.Error(), outcome) || !strings.Contains(err.Error(), "cannot write promotion report") || !strings.Contains(err.Error(), "dot ai gateway promotions") {
+				t.Errorf("%v: want %s, got %v (exit %d)", format, outcome, err, ErrorExitCode(err))
+			}
+		}
+		lost("applied", append(promote[:len(promote):len(promote)], "--confirm", plan.Fingerprint)...)
+		out, _, err = runDotForTest(append(gateway[:len(gateway):len(gateway)], "promotions", "--json")...)
+		var journal struct{ Promotions []struct{ ID, State string } }
+		if err != nil || json.Unmarshal([]byte(out), &journal) != nil || len(journal.Promotions) != 1 || journal.Promotions[0].State != "applied" {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		lost("rolled-back", append(gateway[:len(gateway):len(gateway)], "rollback", journal.Promotions[0].ID, "--confirm")...)
 	}
 }
 

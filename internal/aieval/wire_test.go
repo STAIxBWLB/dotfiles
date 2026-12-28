@@ -3,6 +3,7 @@ package aieval
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -335,19 +336,28 @@ func TestPlanAppearsWhole(t *testing.T) {
 	plan := planFor(t, trialFor(t, "http://127.0.0.1:9", "run-out", textCaseJSON, ""))
 	for i := range 200 {
 		path := filepath.Join(dir, fmt.Sprintf("plan-%d.json", i))
-		first := make(chan string)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		var data []byte
+		var readErr error
+		read := make(chan struct{})
 		go func() {
+			defer close(read)
 			for {
-				if data, err := os.ReadFile(path); err == nil {
-					first <- string(data)
+				if data, readErr = os.ReadFile(path); !os.IsNotExist(readErr) || ctx.Err() != nil {
 					return
 				}
 			}
 		}()
-		if err := store.WritePlan(path, plan); err != nil {
-			t.Fatal(err)
+		err := store.WritePlan(path, plan)
+		if err != nil {
+			cancel()
 		}
-		if data := <-first; !strings.HasSuffix(data, "}\n") {
+		<-read
+		cancel()
+		if err != nil || readErr != nil {
+			t.Fatalf("plan %d: write %v, read %v", i, err, readErr)
+		}
+		if !strings.HasSuffix(string(data), "}\n") {
 			t.Fatalf("plan %d was visible with %d bytes", i, len(data))
 		}
 	}

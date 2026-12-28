@@ -57,6 +57,7 @@ func TestFailedPlanWriteLeavesNothing(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cannot write the plan file") {
 			t.Fatalf("a failed write: %v", err)
 		}
+		t.Log(err)
 		return
 	}
 	dir := t.TempDir()
