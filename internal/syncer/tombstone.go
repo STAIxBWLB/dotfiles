@@ -311,22 +311,29 @@ func literalRsyncPattern(rel string) (string, error) {
 	if strings.ContainsAny(rel, "\r\n") {
 		return "", fmt.Errorf("path %q contains a line separator", rel)
 	}
+	return escapeRsyncPattern(rel), nil
+}
+
+// escapeRsyncPattern makes a pattern that matches only rel. It works on bytes,
+// so a name that is not UTF-8 stays as it is.
+func escapeRsyncPattern(rel string) string {
 	hasWildcard := strings.ContainsAny(rel, "*?[")
 	var b strings.Builder
-	for _, r := range rel {
+	for i := range len(rel) {
+		c := rel[i]
 		switch {
-		case r == '\\' && hasWildcard:
+		case c == '\\' && hasWildcard:
 			// Once a pattern contains wildcard syntax, rsync interprets
 			// backslashes as escapes. Double literal backslashes to preserve them.
 			b.WriteString("\\\\")
-		case r == '*' || r == '?' || r == '[':
+		case c == '*' || c == '?' || c == '[':
 			b.WriteByte('\\')
-			b.WriteRune(r)
+			b.WriteByte(c)
 		default:
-			b.WriteRune(r)
+			b.WriteByte(c)
 		}
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // literalRsyncPrefix is literalRsyncPattern for a path a pattern extends with

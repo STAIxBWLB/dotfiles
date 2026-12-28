@@ -1223,6 +1223,12 @@ const writtenOutFormat = "@@written %i %n"
 // UTF-8 locale), so each is decoded. A line that does not parse is skipped:
 // that file only misses the written-path rule and is classified as before.
 func writtenFiles(stdout string) map[string]bool {
+	return writtenNames(stdout, ">f", "<f")
+}
+
+// writtenNames returns the relative paths whose itemized change starts with one
+// of kinds.
+func writtenNames(stdout string, kinds ...string) map[string]bool {
 	written := map[string]bool{}
 	for _, line := range strings.Split(stdout, "\n") {
 		rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "@@written ")
@@ -1230,7 +1236,7 @@ func writtenFiles(stdout string) map[string]bool {
 			continue
 		}
 		item, name, ok := strings.Cut(rest, " ")
-		if !ok || !strings.HasPrefix(item, ">f") && !strings.HasPrefix(item, "<f") {
+		if !ok || !slices.ContainsFunc(kinds, func(kind string) bool { return strings.HasPrefix(item, kind) }) {
 			continue
 		}
 		if rel := normalizeRel(unescapeRsyncName(name)); rel != "" {

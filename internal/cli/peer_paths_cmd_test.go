@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 )
 
 func TestPeerSyncWithAPathRefusesRegularSyncFlags(t *testing.T) {
@@ -47,5 +51,37 @@ func TestPeerSyncWithAPathFailsWhenThePeerIsAway(t *testing.T) {
 	}
 	if _, _, err := runDotForTest("peer", "sync"); err != nil {
 		t.Errorf("the regular sync: %v", err)
+	}
+}
+
+func TestPeerPathsCountNamesEmptyFolders(t *testing.T) {
+	for want, names := range map[string][]string{
+		"0 file(s)":                       nil,
+		"2 file(s)":                       {"lab/a", "lab/b"},
+		"1 file(s) and 2 empty folder(s)": {"lab/a", "lab/b/", "lab/c/"},
+	} {
+		if got := peerPathsCount(names); got != want {
+			t.Errorf("%v: got %q, want %q", names, got, want)
+		}
+	}
+}
+
+func TestPeerPathsLinesKeepANameOnOneLine(t *testing.T) {
+	got := peerPathsLines([]string{"lab/a b", "lab/c\nd/", `lab/c\nd/`, "lab/e\r/"})
+	if want := []string{"  lab/a b", `  lab/c\nd/`, `  lab/c\\nd/`, `  lab/e\r/`}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A terminal narrower than a name must not make two names look the same.
+func TestPeerPathsListKeepsANameWholeInANarrowTerminal(t *testing.T) {
+	t.Setenv("COLUMNS", "40")
+	names := []string{"run/experiments/2026-12-28/model  outputs/", "run/experiments/2026-12-28/model outputs/"}
+	var out bytes.Buffer
+	printPeerPaths(&Printer{Out: &out, Err: &out}, &syncer.PeerPathsResult{Pulled: names}, true, true, false)
+	for _, name := range names {
+		if !strings.Contains(out.String(), "\n  "+name+"\n") {
+			t.Errorf("%q is not on a line of its own:\n%s", name, out.String())
+		}
 	}
 }

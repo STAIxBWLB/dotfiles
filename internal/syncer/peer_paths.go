@@ -15,13 +15,15 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
 // PeerPathsResult reports one run of PeerSyncPaths. Under a dry run the lists
 // name what a run would write.
 type PeerPathsResult struct {
-	// Pulled and Pushed are the files written here and on the peer. After an
-	// error they are the files that the run got to, written or not.
+	// Pulled and Pushed are the files written here and on the peer, and with a
+	// trailing slash each folder created there without anything else to name it.
+	// After an error they are what the run got to, written or not.
 	Pulled []string
 	Pushed []string
 	// ConflictStamp names the .sync-conflicts directory that holds the copies
@@ -71,7 +73,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	}
 	release, err := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if err != nil {
-		return nil, fmt.Errorf("another peer sync is already running: %w", err)
+		return nil, peerLockError(err, cfg.LockDir)
 	}
 	defer release()
 	if opts.WhileLocked != nil {
@@ -122,10 +124,16 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, err
 		}
 		if !peerPathHeldBack(cfg, filter, p) {
-			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it. A rule for the contents only (/folder/*) does not exclude the folder: write it as /folder/ in ignore.txt", p.rel)
+			if !p.isDir() {
+				return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path", p.rel)
+			}
+			advice := ""
+			if !slices.ContainsFunc(cfg.AllowPatterns, func(rule string) bool { return allowReachesInto(rule, p.rel) }) {
+				advice = ". A rule for the contents only (/folder/*) does not exclude the folder: keep it and add /folder/ to ignore.txt, then check with dot peer diff --list what the regular sync carries"
+			}
+			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it%s", p.rel, advice)
 		}
 	}
-	liftPeerPathRules(cfg, paths)
 	return copyPeerPaths(ctx, opts, paths)
 }
 
@@ -414,66 +422,87 @@ func peerPathFixedExcludes() []string {
 	return args
 }
 
-// liftPeerPathRules leaves out, for this run, a list rule that holds back
-// everything in a named folder. The scope rules open the folder itself, and
+// allowReachesInto reports whether an allow.txt rule can match something in the
+// folder rel, or the folder itself. A rule without a leading slash can match at
+// any depth. A part with a bracket set or an escape counts as a match, since
+// the set can hold the slash that parts are split at.
+func allowReachesInto(rule, rel string) bool {
+	rule, anchored := strings.CutPrefix(filepath.ToSlash(rule), "/")
+	if !anchored {
+		return true
+	}
+	parts := strings.Split(rel, "/")
+	for i, part := range strings.Split(strings.TrimSuffix(rule, "/"), "/") {
+		if i == len(parts) || strings.Contains(part, "**") || strings.ContainsAny(part, `[\`) {
+			return true
+		}
+		if !(excludePattern{raw: "/" + part}).matches(parts[i], true) {
+			return false
+		}
+	}
+	return true
+}
+
+// peerLockError explains why a peer run did not get the lock at lockDir. Only a
+// held lock goes away by waiting. dot sync holds the same lock.
+func peerLockError(err error, lockDir string) error {
+	if errors.Is(err, fileutil.ErrLockHeld) {
+		return fmt.Errorf("another sync is already running (dot sync and dot peer sync share one lock): %w; wait for it to finish, then retry", err)
+	}
+	return fmt.Errorf("the sync lock cannot be taken: %w; check that %s is a folder you can write to, then retry", err, filepath.Dir(lockDir))
+}
+
+// liftPeerPathRules returns the list rules without those that hold back
+// everything in the named folder p. The scope rules open the folder itself, and
 // every other rule still applies inside it.
-func liftPeerPathRules(cfg *Config, paths []*peerPath) {
-	lifted := maps.Clone(cfg.excludeRead)
+func liftPeerPathRules(read map[string][]excludePattern, p *peerPath) map[string][]excludePattern {
+	lifted := maps.Clone(read)
 	for file, rules := range lifted {
-		if rules == nil {
+		if rules == nil || !p.isDir() {
 			continue // nil means that the file is missing
 		}
 		kept := make([]excludePattern, 0, len(rules))
 		for _, rule := range rules {
-			if !slices.ContainsFunc(paths, func(p *peerPath) bool {
-				return p.isDir() && coversPeerFolder(rule, p.rel)
-			}) {
+			if !coversPeerFolder(rule, p.rel) {
 				kept = append(kept, rule)
 			}
 		}
 		lifted[file] = kept
 	}
-	cfg.excludeRead = lifted
+	return lifted
 }
 
-// writePeerPathScope writes the rules that open the named paths and the
-// folders above them, and drop everything beside them. They go ahead of every
-// other layer. What is below a named folder is left to the later layers.
-func writePeerPathScope(dir string, paths []*peerPath) (string, error) {
+// writePeerPathScope writes the rules that open the named path and the folders
+// above it, and drop everything beside them. They go ahead of every other layer.
+// What is below a named folder is left to the later layers.
+func writePeerPathScope(dir string, p *peerPath) (string, error) {
 	var includes, excludes strings.Builder
 	excludes.WriteString("- /*\n")
-	seen := map[string]bool{}
-	for _, p := range paths {
-		pattern, err := literalRsyncPattern(p.rel)
+	pattern, err := literalRsyncPattern(p.rel)
+	if err != nil {
+		return "", err
+	}
+	longest := len("/" + pattern + "/")
+	for above := path.Dir(p.rel); above != "."; above = path.Dir(above) {
+		name, err := literalRsyncPattern(above)
 		if err != nil {
 			return "", err
 		}
-		longest := len("/" + pattern + "/")
-		for above := path.Dir(p.rel); above != "."; above = path.Dir(above) {
-			if seen[above] {
-				continue
-			}
-			seen[above] = true
-			name, err := literalRsyncPattern(above)
-			if err != nil {
-				return "", err
-			}
-			prefix, err := literalRsyncPrefix(above)
-			if err != nil {
-				return "", err
-			}
-			longest = max(longest, len("/"+prefix+"/*"))
-			includes.WriteString("+ /" + name + "/\n")
-			excludes.WriteString("- /" + prefix + "/*\n")
+		prefix, err := literalRsyncPrefix(above)
+		if err != nil {
+			return "", err
 		}
-		if longest >= rsyncRuleLimit {
-			return "", fmt.Errorf("%.60q... cannot be copied: its filter rule is %d bytes and rsync ignores a rule of %d or more; name a folder above it", p.rel, longest, rsyncRuleLimit)
-		}
-		if p.isDir() {
-			pattern += "/"
-		}
-		includes.WriteString("+ /" + pattern + "\n")
+		longest = max(longest, len("/"+prefix+"/*"))
+		includes.WriteString("+ /" + name + "/\n")
+		excludes.WriteString("- /" + prefix + "/*\n")
 	}
+	if longest >= rsyncRuleLimit {
+		return "", fmt.Errorf("%.60q... cannot be copied: its filter rule is %d bytes and rsync ignores a rule of %d or more; name a folder above it", p.rel, longest, rsyncRuleLimit)
+	}
+	if p.isDir() {
+		pattern += "/"
+	}
+	includes.WriteString("+ /" + pattern + "\n")
 	out := filepath.Join(dir, "named-paths.dyn.conf")
 	if err := os.WriteFile(out, []byte(includes.String()+excludes.String()), 0o644); err != nil {
 		return "", fmt.Errorf("writing %s: %w; check that its folder is writable and has free space, then retry", out, err)
@@ -481,7 +510,112 @@ func writePeerPathScope(dir string, paths []*peerPath) (string, error) {
 	return out, nil
 }
 
-// copyPeerPaths pulls, then pushes.
+// copiedNames lists the files that rsync wrote. A created folder with nothing
+// listed in it is named too, with a trailing slash: it can replace a link or a
+// file, and no other line would show that.
+func copiedNames(stdout string) []string {
+	names := writtenFiles(stdout)
+	folders := writtenNames(stdout, "cd+")
+	named := map[string]bool{} // the folders that a listed name lies in
+	for _, set := range []map[string]bool{names, folders} {
+		for rel := range set {
+			for above := path.Dir(rel); above != "." && !named[above]; above = path.Dir(above) {
+				named[above] = true
+			}
+		}
+	}
+	for rel := range folders {
+		if !named[rel] {
+			names[rel+"/"] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+// takenByPull returns the paths below root that a pull of names writes over or
+// replaces, as this disk spells them. The walk goes down from root and ends at a
+// link or a file that turns into a folder: what a link points to stays as it is.
+func takenByPull(root string, names []string) ([]string, error) {
+	taken := map[string]bool{}
+	// The spelling here of each name looked up so far, by folder.
+	listed := map[string]map[string]string{}
+	spelling := func(dir, name string, info fs.FileInfo) (string, error) {
+		if listed[dir] == nil {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return "", err
+			}
+			listed[dir] = map[string]string{}
+			for _, e := range entries {
+				listed[dir][e.Name()] = e.Name()
+			}
+		}
+		if here, ok := listed[dir][name]; ok {
+			return here, nil
+		}
+		here, err := diskSpelling(dir, name, info)
+		if err == nil {
+			listed[dir][name] = here
+		}
+		return here, err
+	}
+	for _, name := range names {
+		name, isDir := strings.CutSuffix(name, "/")
+		parts := strings.Split(name, "/")
+		rel := ""
+		for i, part := range parts {
+			dir := filepath.Join(root, rel)
+			info, err := os.Lstat(filepath.Join(dir, part))
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err == nil {
+				part, err = spelling(dir, part, info)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", name, err)
+			}
+			rel = path.Join(rel, part)
+			if !info.IsDir() || i == len(parts)-1 && !isDir {
+				taken[rel] = true
+				break
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(taken)), nil
+}
+
+// takenExcludeArgs keeps the paths in rels out of a transfer. A rule file is
+// read by line, so a name with a line break travels as an argument.
+func takenExcludeArgs(dir string, rels []string) ([]string, error) {
+	out := filepath.Join(dir, "taken-by-pull.dyn.conf")
+	args := []string{"--exclude-from=" + out}
+	var rules strings.Builder
+	for _, rel := range rels {
+		rule := "/" + escapeRsyncPattern(rel)
+		if len(rule) >= rsyncRuleLimit {
+			return nil, fmt.Errorf("%.60q... cannot be previewed: its filter rule is %d bytes and rsync ignores a rule of %d or more; shorten the name, or preview one direction with --pull-only or --push-only", rel, len(rule), rsyncRuleLimit)
+		}
+		if strings.ContainsAny(rel, "\r\n") {
+			args = append(args, "--exclude="+rule)
+			continue
+		}
+		rules.WriteString("- " + rule + "\n")
+	}
+	if err := os.WriteFile(out, []byte(rules.String()), 0o644); err != nil {
+		return nil, fmt.Errorf("writing %s: %w; check that its folder is writable and has free space, then retry", out, err)
+	}
+	return args, nil
+}
+
+// peerPathCopy is one named path with the rsync arguments that carry it.
+type peerPathCopy struct {
+	*peerPath
+	args []string
+}
+
+// copyPeerPaths pulls every path, then pushes every path. Each path has its own
+// transfers: a list rule that is lifted for one of them holds in the others.
 func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) (*PeerPathsResult, error) {
 	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
 	// true keeps the filter files in a temporary folder: the store stays as is.
@@ -490,39 +624,42 @@ func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath)
 	if err != nil {
 		return nil, err
 	}
-	scope, err := writePeerPathScope(filepath.Dir(rf.OperatorDyn), paths)
-	if err != nil {
-		return nil, err
+	copies := make([]*peerPathCopy, len(paths))
+	for i, p := range paths {
+		if copies[i], err = preparePeerPathCopy(cfg, rf, p, i); err != nil {
+			return nil, err
+		}
 	}
-	conflict := NewConflictDir()
-	base := append([]string{"--exclude-from=" + scope}, peerPathFixedExcludes()...)
-	base = append(base, peerVolatileExcludeArgs(cfg)...)
-	base = append(base, commonArgs(cfg, rf)...)
-	// The secret names in the other letter cases. They come last, so an allow
-	// rule still opens the name it spells.
-	for _, p := range secretExcludePatterns {
-		base = append(base, "--exclude="+rsyncCaseFoldPattern(p))
-	}
-	base = append(base, rsyncTransportArgs(cfg)...)
-	base = append(base, "--update", "--backup", "--out-format="+writtenOutFormat)
 	if opts.DryRun {
 		// The dry-run runner skips the command; rsync itself makes the preview.
-		base, runner = append(base, "--dry-run"), probe
+		runner = probe
 	}
-	transfer := func(backupRel, from, to string) ([]string, error) {
-		out, err := runRsyncOutput(ctx, runner, cfg, append(slices.Clone(base), "--backup-dir="+backupRel, from, to))
-		// A failed transfer keeps the files it got to, so its list is returned too.
-		return slices.Sorted(maps.Keys(writtenFiles(out))), failOnPartial(opts.Progress, err)
+	// A failed transfer keeps the files it got to, so its list is added too.
+	transfer := func(c *peerPathCopy, list *[]string, backupRel, from, to string) error {
+		args := slices.Clone(c.args)
+		if opts.DryRun {
+			args = append(args, "--dry-run")
+		}
+		out, err := runRsyncOutput(ctx, runner, cfg, append(args, "--backup-dir="+backupRel, from, to))
+		*list = append(*list, copiedNames(out)...)
+		slices.Sort(*list)
+		return failOnPartial(opts.Progress, err)
 	}
 
+	conflict := NewConflictDir()
 	res := &PeerPathsResult{ConflictStamp: conflict.Timestamp}
 	if !opts.PushOnly && slices.ContainsFunc(paths, func(p *peerPath) bool { return p.there != peerPathMissing }) {
 		if err := refuseUnsafeBackupDir(strings.TrimRight(cfg.LocalPath, "/"), conflict.PullBackupRel()); err != nil {
 			return nil, fmt.Errorf("%w; replace it with a folder, then retry", err)
 		}
 		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventPullStart})
-		if res.Pulled, err = transfer(conflict.PullBackupRel(), cfg.Target.RsyncDest(), cfg.LocalPath); err != nil {
-			return res, err
+		for _, c := range copies {
+			if c.there == peerPathMissing {
+				continue
+			}
+			if err := transfer(c, &res.Pulled, conflict.PullBackupRel(), cfg.Target.RsyncDest(), cfg.LocalPath); err != nil {
+				return res, err
+			}
 		}
 	}
 	if !opts.PullOnly && slices.ContainsFunc(paths, func(p *peerPath) bool { return p.here != peerPathMissing }) {
@@ -534,10 +671,59 @@ func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath)
 				return res, err
 			}
 		}
+		if opts.DryRun {
+			// The pull of a preview changed nothing here, so the push would also
+			// offer, or fail on, what a run has already replaced by now.
+			taken, err := takenByPull(cfg.LocalPath, res.Pulled)
+			if err != nil {
+				return res, err
+			}
+			excludes, err := takenExcludeArgs(filepath.Dir(rf.OperatorDyn), taken)
+			if err != nil {
+				return res, err
+			}
+			for _, c := range copies {
+				c.args = append(slices.Clone(excludes), c.args...)
+			}
+		}
 		emitPeer(opts.Progress, PeerEvent{Kind: PeerEventPushStart})
-		if res.Pushed, err = transfer(conflict.PushBackupRel(), cfg.LocalPath, cfg.Target.RsyncDest()); err != nil {
-			return res, err
+		for _, c := range copies {
+			if c.here == peerPathMissing {
+				continue
+			}
+			if err := transfer(c, &res.Pushed, conflict.PushBackupRel(), cfg.LocalPath, cfg.Target.RsyncDest()); err != nil {
+				return res, err
+			}
 		}
 	}
 	return res, nil
+}
+
+// preparePeerPathCopy writes the filter files of the path p, number i, next to
+// those of the run rf, and returns the arguments that both directions share.
+func preparePeerPathCopy(cfg *Config, rf runtimeFilters, p *peerPath, i int) (*peerPathCopy, error) {
+	dir := filepath.Join(filepath.Dir(rf.OperatorDyn), fmt.Sprintf("path-%d", i))
+	lifted := *cfg
+	lifted.excludeRead = liftPeerPathRules(cfg.excludeRead, p)
+	var err error
+	if rf.OperatorDyn, err = materializeOperatorExcludes(&lifted, dir, true); err != nil {
+		return nil, err
+	}
+	scope, err := writePeerPathScope(dir, p)
+	if err != nil {
+		return nil, err
+	}
+	c := &peerPathCopy{peerPath: p}
+	c.args = append([]string{"--exclude-from=" + scope}, peerPathFixedExcludes()...)
+	c.args = append(c.args, peerVolatileExcludeArgs(cfg)...)
+	// -a in the common arguments also stands for sockets, pipes and devices.
+	c.args = append(append(c.args, commonArgs(cfg, rf)...), "--no-D")
+	// The secret names in the other letter cases. They come last, so an allow
+	// rule still opens the name it spells.
+	for _, pattern := range secretExcludePatterns {
+		c.args = append(c.args, "--exclude="+rsyncCaseFoldPattern(pattern))
+	}
+	c.args = append(c.args, rsyncTransportArgs(cfg)...)
+	c.args = append(c.args, "--update", "--backup", "--out-format="+writtenOutFormat)
+	return c, nil
 }
