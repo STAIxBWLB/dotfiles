@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -180,6 +181,84 @@ func TestPeerSyncPathsKeepsTheReplacedCopy(t *testing.T) {
 	}
 	if got := readTree(t, filepath.Join(there, stash)); len(got) != 1 || got["from-workspace/run/newer-here"] != "old" {
 		t.Errorf("copies kept on the peer: %v", got)
+	}
+}
+
+// The preview names what the run then writes: a file that the pull brings is
+// not pushed back, and a folder that holds no file to copy is named too, since
+// it can take the place of a link or a file.
+func TestPeerSyncPathsPreviewMatchesTheRun(t *testing.T) {
+	link := func(t *testing.T, root string) {
+		if err := os.MkdirAll(filepath.Join(root, "run"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("elsewhere", filepath.Join(root, "run/x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := func(rel string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	files := func(tree map[string]string) func(*testing.T, string) {
+		return func(t *testing.T, root string) { writeTree(t, root, tree) }
+	}
+	for _, tc := range []struct {
+		name           string
+		here, there    func(*testing.T, string)
+		pulled, pushed []string
+		kept           string // the replaced copy, below .sync-conflicts/<stamp>
+	}{
+		{"same time, other size", files(map[string]string{"run/x": "a"}), files(map[string]string{"run/x": "bb"}), []string{"run/x"}, nil, "from-gdrive/run/x"},
+		{"a file here, a folder with a file there", files(map[string]string{"run/x": "a"}), files(map[string]string{"run/x/y": "b"}), []string{"run/x/y"}, nil, "from-gdrive/run/x"},
+		{"an empty folder here, a file there", folder("run/x"), files(map[string]string{"run/x": "b"}), []string{"run/x"}, nil, ""},
+		{"a file here, an empty folder there", files(map[string]string{"run/x": "a"}), folder("run/x"), []string{"run/x/"}, nil, "from-gdrive/run/x"},
+		{"a link here, an empty folder there", link, folder("run/x"), []string{"run/x/"}, nil, "from-gdrive/run/x"},
+		{"a link here, a folder with only filtered files there", link, files(map[string]string{"run/x/.env": "s"}), []string{"run/x/"}, nil, "from-gdrive/run/x"},
+		{"a link there, an empty folder here", folder("run/x"), link, nil, []string{"run/x/"}, "from-workspace/run/x"},
+		{"a link there, a folder with a file here", files(map[string]string{"run/x/y": "a"}), link, nil, []string{"run/x/y"}, "from-workspace/run/x"},
+		{"a file here, a folder in a folder there", files(map[string]string{"run/x": "a"}), folder("run/x/deep"), []string{"run/x/deep/"}, nil, "from-gdrive/run/x"},
+		{"a file here with a name that rsync reads as a rule", files(map[string]string{"run/[a]*": "a"}), files(map[string]string{"run/[a]*/y": "b", "run/ab": "c"}), []string{"run/[a]*/y", "run/ab"}, nil, "from-gdrive/run/[a]*"},
+		{"new folders in a new folder", folder("run/x/한 [1]"), folder("run"), nil, []string{"run/x/한 [1]/"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			tc.here(t, here)
+			tc.there(t, there)
+			stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+			for _, root := range []string{here, there} {
+				if info, err := os.Lstat(filepath.Join(root, "run/x")); err == nil && info.Mode().IsRegular() {
+					if err := os.Chtimes(filepath.Join(root, "run/x"), stamp, stamp); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			preview, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = true }, "run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := syncPaths(t, cfg, nil, "run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, r := range map[string]*PeerPathsResult{"dry run": preview, "run": res} {
+				if !slices.Equal(r.Pulled, tc.pulled) || !slices.Equal(r.Pushed, tc.pushed) {
+					t.Errorf("%s: pulled %q, pushed %q; want %q and %q", name, r.Pulled, r.Pushed, tc.pulled, tc.pushed)
+				}
+			}
+			if tc.kept != "" {
+				root := here
+				if strings.HasPrefix(tc.kept, "from-workspace/") {
+					root = there
+				}
+				if _, err := os.Lstat(filepath.Join(root, conflictsDirName, res.ConflictStamp, tc.kept)); err != nil {
+					t.Errorf("the replaced copy: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -439,8 +518,23 @@ func TestPeerSyncPathsStopsBeforeItCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer release()
-		if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "already running") {
-			t.Fatalf("err = %v", err)
+		const next = "wait for it to finish, then retry"
+		if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "already running") || !strings.Contains(err.Error(), next) {
+			t.Errorf("named path: err = %v", err)
+		}
+		if _, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false)}); err == nil || !strings.Contains(err.Error(), "already running") || !strings.Contains(err.Error(), next) {
+			t.Errorf("regular sync: err = %v", err)
+		}
+	})
+	t.Run("the lock cannot be made", func(t *testing.T) {
+		cfg, _ := setup(t)
+		blocked := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(blocked, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg.LockDir = filepath.Join(blocked, "lock")
+		if _, err := syncPaths(t, cfg, nil, "run"); err == nil || strings.Contains(err.Error(), "already running") || strings.Contains(err.Error(), "wait") {
+			t.Errorf("err = %v", err)
 		}
 	})
 	t.Run("a filter list is gone", func(t *testing.T) {
@@ -489,14 +583,41 @@ func TestPeerSyncPathsKeepsARuleOnPartOfTheNames(t *testing.T) {
 		})
 	}
 	// rsync enters the folder under these rules, and an allow rule can then
-	// carry a file in it.
-	for _, rule := range []string{"/run/*", "/run/**", "/run/?*", "run/*", "**/run/**"} {
-		t.Run("contents only "+rule, func(t *testing.T) {
-			cfg, here, there := peerPathsSandbox(t, rule+"\n", "/run/zz")
+	// carry a file in it. Rewriting the rule helps only when no allow rule
+	// reaches into the folder.
+	const advice = "write it as /folder/ in ignore.txt"
+	for _, tc := range []struct {
+		rule    string
+		allow   []string
+		advised bool
+	}{
+		{"/run/*", nil, true},
+		{"/run/**", nil, true},
+		{"/run/?*", nil, true},
+		{"run/*", nil, true},
+		{"**/run/**", nil, true},
+		{"/run/*", []string{"/other/zz", "/runs/zz", "/ru/zz"}, true},
+		{"/run/*", []string{"/other/zz", "/run/zz"}, false},
+		{"/run/**", []string{"/run/deep/zz"}, false},
+		{"/run/*", []string{"/r*/zz"}, false},
+		{"/run/*", []string{"/**/zz"}, false},
+		{"/run/*", []string{"run/zz"}, false},
+		{"/run/*", []string{"zz"}, false},
+		{"/run/*", []string{"/run/"}, false},
+	} {
+		t.Run(fmt.Sprintf("contents only %s allow %s", tc.rule, tc.allow), func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, tc.rule+"\n", tc.allow...)
 			writeTree(t, here, files)
 			before := readTree(t, there)
-			if _, err := syncPaths(t, cfg, nil, "run"); err == nil || !strings.Contains(err.Error(), "write it as /folder/ in ignore.txt") {
-				t.Errorf("err = %v", err)
+			_, err := syncPaths(t, cfg, nil, "run")
+			if err == nil || !strings.Contains(err.Error(), "part of the regular sync") {
+				t.Fatalf("err = %v", err)
+			}
+			if got := strings.Contains(err.Error(), advice); got != tc.advised {
+				t.Errorf("advice given = %v: %v", got, err)
+			}
+			if tc.advised && !strings.Contains(err.Error(), "dot peer diff --list") {
+				t.Errorf("no check after the change: %v", err)
 			}
 			wantTree(t, "the peer", readTree(t, there), before)
 		})
