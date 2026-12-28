@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/text/unicode/norm"
@@ -272,5 +273,37 @@ func TestPlanStaysOutOfTheOtherStores(t *testing.T) {
 	}
 	if err := store.WritePlan(filepath.Join(home, "plan.json"), plan); err != nil {
 		t.Error(err)
+	}
+}
+
+// A network file system can make the link and lose the reply, or repeat the
+// request and find its own link there. The file tells what happened.
+func TestLinkErrorIsCheckedAgainstTheFile(t *testing.T) {
+	dir := t.TempDir()
+	tmp, linked, other := filepath.Join(dir, "tmp"), filepath.Join(dir, "linked"), filepath.Join(dir, "other")
+	for _, path := range []string{tmp, other} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(tmp, linked); err != nil {
+		t.Skip(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		err        error
+		want       string
+	}{
+		{"made", linked, nil, ""},
+		{"made, reply lost", linked, syscall.EIO, ""},
+		{"made, request repeated", linked, syscall.EEXIST, ""},
+		{"taken by another file", other, syscall.EEXIST, "already exists"},
+		{"not made", filepath.Join(dir, "absent"), syscall.EPERM, "cannot publish"},
+		{"cannot be checked", filepath.Join(tmp, "x"), syscall.EIO, "may have been written"},
+	} {
+		err := checkLink(tmp, tc.path, "the plan file", tc.err)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }

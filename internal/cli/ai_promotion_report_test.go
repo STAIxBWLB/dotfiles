@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -61,24 +62,52 @@ func TestLostPromotionReportSaysWhatHappened(t *testing.T) {
 }
 
 // A reader that closed the pipe ends the process by signal on the first write,
-// before any error. The child has a real standard output to show it.
-func TestClosedPipeDoesNotHideAPromotion(t *testing.T) {
-	if os.Getenv("DOT_TEST_CLOSED_PIPE") != "" {
-		err := writePromotionReport(promotionReportCmd(true), aideploy.PromotionReport{Outcome: "applied", Promotion: &aideploy.Promotion{ID: "promotion-1"}}, nil)
+// before any error. The children have real standard streams to show it.
+func TestClosedPipeDoesNotHideAReport(t *testing.T) {
+	if args := os.Getenv("DOT_TEST_CLOSED_PIPE"); args != "" {
+		cmd := NewRootCmd("test", "test")
+		cmd.SetArgs(strings.Split(args, "\n"))
+		err := cmd.Execute()
 		PrintError(os.Stderr, err)
 		os.Exit(ErrorExitCode(err))
 	}
+	home, file := storedDecisionFixture(t)
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = r.Close()
 	defer func() { _ = w.Close() }()
-	var stderr strings.Builder
-	cmd := exec.Command(os.Args[0], "-test.run=^TestClosedPipeDoesNotHideAPromotion$")
-	cmd.Env = append(os.Environ(), "DOT_TEST_CLOSED_PIPE=1")
-	cmd.Stdout, cmd.Stderr = w, &stderr
-	if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(stderr.String(), "applied promotion-1") {
-		t.Errorf("%v\n%s", err, stderr.String())
+	promote := []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file}
+	for _, tc := range []struct {
+		name, home, want, lost string
+		args                   []string
+	}{
+		{"relative home, preview", ".", "must be an absolute path", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--dry-run", "--json")},
+		{"relative home, confirmed", ".", "must be an absolute path", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--confirm", "x", "--json")},
+		{"refused home", filepath.Join(home, "absent") + "/../x", "cannot use home", "cannot write the refusal report", append(promote[:len(promote):len(promote)], "--dry-run", "--json")},
+		{"promotion preview", home, "then repeat --dry-run", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--dry-run")},
+		{"rollback preview", home, "Unknown promotion", "cannot write promotion report", []string{"ai", "gateway", "rollback", "absent", "--dry-run"}},
+		{"conversion", home, "cannot open the judgments CSV", "cannot write the model profile convert report", []string{"ai", "models", "profiles", "convert", filepath.Join(home, "absent.csv"), "--id-suffix", "-x", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(closeStdout bool) (string, int) {
+				var open strings.Builder
+				cmd := exec.Command(os.Args[0], "-test.run=^TestClosedPipeDoesNotHideAReport$")
+				cmd.Env = append(os.Environ(), "DOT_TEST_CLOSED_PIPE="+strings.Join(append(tc.args, "--home="+tc.home), "\n"))
+				cmd.Stdout, cmd.Stderr = &open, w
+				if closeStdout {
+					cmd.Stdout, cmd.Stderr = w, &open
+				}
+				_ = cmd.Run()
+				return open.String(), cmd.ProcessState.ExitCode()
+			}
+			if got, code := run(true); code != 1 || !strings.Contains(got, tc.want) || !strings.Contains(got, tc.lost) {
+				t.Errorf("closed standard output: exit %d, want %q and %q in:\n%s", code, tc.want, tc.lost, got)
+			}
+			if got, code := run(false); code != 1 || got == "" {
+				t.Errorf("closed standard error: exit %d\n%s", code, got)
+			}
+		})
 	}
 }

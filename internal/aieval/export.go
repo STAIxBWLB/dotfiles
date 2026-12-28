@@ -161,13 +161,19 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err != nil || closeErr != nil {
 		return errors.New("cannot write " + artifact + ". Check disk space and permissions")
 	}
-	if err := os.Link(tmp.Name(), path); err != nil {
-		if os.IsExist(err) {
-			return errors.New(artifact + " already exists. Choose a new --output path")
-		}
-		return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
+	return checkLink(tmp.Name(), path, artifact, os.Link(tmp.Name(), path))
+}
+
+// checkLink turns the result of linking path to tmp into the error of the
+// export.
+func checkLink(tmp, path, artifact string, err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	if os.IsExist(err) {
+		return errors.New(artifact + " already exists. Choose a new --output path")
+	}
+	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
 }
 
 // setPrivate sets mode 0600 and reads it back. CreateTemp asks for 0600, but
