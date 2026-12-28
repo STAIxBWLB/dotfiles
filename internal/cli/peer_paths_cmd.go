@@ -47,7 +47,7 @@ func printPeerPaths(p *Printer, res *syncer.PeerPathsResult, list, dryRun, faile
 		p.Line("%s %s to %s", peerPathsCount(way.names), written, way.to)
 		if list {
 			for _, line := range peerPathsLines(way.names) {
-				p.Line("%s", line)
+				p.Raw("%s\n", line) // Line would wrap a long name and drop its spaces
 			}
 		}
 	}
