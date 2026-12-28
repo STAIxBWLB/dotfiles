@@ -172,14 +172,16 @@ func checkLink(tmp, path, artifact string, err error) error {
 		return nil
 	}
 	info, pathErr := os.Lstat(path)
-	if own, tmpErr := os.Lstat(tmp); pathErr == nil && tmpErr == nil && os.SameFile(own, info) {
+	own, tmpErr := os.Lstat(tmp)
+	if pathErr == nil && tmpErr == nil && os.SameFile(own, info) {
 		return nil
+	}
+	// Only a missing path, or two files that differ, rule out the own link.
+	if pathErr != nil && !os.IsNotExist(pathErr) || pathErr == nil && tmpErr != nil {
+		return errors.New(artifact + " may have been written: its directory cannot be read any more. Check the --output path before you retry")
 	}
 	if os.IsExist(err) {
 		return errors.New(artifact + " already exists. Choose a new --output path")
-	}
-	if pathErr != nil && !os.IsNotExist(pathErr) {
-		return errors.New(artifact + " may have been written: its directory cannot be read any more. Check the --output path before you retry")
 	}
 	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
 }

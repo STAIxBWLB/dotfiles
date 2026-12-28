@@ -81,6 +81,7 @@ available. For model IDs containing commas use export and import.`,
 		Example: "dot ai models profiles set lab-a --new-id lab-a-v2 --role task=coding,role=primary",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			catchClosedPipe()
 			if cmd.Flags().Changed("judgment") {
 				opts.Judgment = &judgment
 			}
@@ -136,6 +137,7 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 		Example: "dot ai models profiles convert judgments.csv --id-suffix -converted --output converted.json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			catchClosedPipe()
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			var result aiprofiles.ConvertReport
 			var err error
@@ -189,6 +191,11 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 			return err
 		}
 	}
+	if result.Reason != "" {
+		if _, err := fmt.Fprintln(w, evalCell(strings.ReplaceAll(result.Reason, "\n", ". "))); err != nil {
+			return err
+		}
+	}
 	for _, d := range result.Details {
 		line := fmt.Sprintf("row %d: %s %s", d.Row, d.Outcome, evalCell(d.Code))
 		if d.Name != "" {
@@ -204,17 +211,20 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 	return nil
 }
 
-// closedPipe takes the SIGPIPE of the commands below. Nobody reads it.
+// closedPipe takes the SIGPIPE after catchClosedPipe. Nobody reads it.
 var closedPipe = make(chan os.Signal, 1)
+
+// catchClosedPipe is for a command whose error says what became of a report
+// that could not be written. Without it a write to a pipe whose reader has gone
+// ends the process, also between two changes. Every other command keeps that
+// default. Notify and not Ignore: a child process would inherit an ignored
+// signal.
+func catchClosedPipe() { signal.Notify(closedPipe, syscall.SIGPIPE) }
 
 // resolveAIStoreHome runs before the commands that read or write the AI stores
 // under the home. The stores clean the path as text, which for a/link/.. names
 // another directory than the one the kernel opens.
 func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
-	// Without this a write to a pipe whose reader has gone ends the process,
-	// also between two changes, and no error says what was done. Notify and not
-	// Ignore: a child process would inherit an ignored signal.
-	signal.Notify(closedPipe, syscall.SIGPIPE)
 	if checkNoindexHomeFlag(cmd) != nil {
 		return usageError(cmd, errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home"))
 	}
@@ -265,6 +275,7 @@ func aiModelProfileCatalog(cmd *cobra.Command) aiprofiles.Catalog {
 }
 
 func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
+	catchClosedPipe()
 	asJSON, _ := cmd.Flags().GetBool("json")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	result, err := aiModelProfileCatalog(cmd).Import(args[0], dryRun)
@@ -278,6 +289,10 @@ func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
 	if writeErr != nil {
 		if err == nil && !dryRun {
 			err = errors.New("the import is done")
+		}
+		if errors.Is(err, aiprofiles.ErrRefused) {
+			// It points to the report for the cause, and that report is lost.
+			err = errors.New(evalCell(result.Reason))
 		}
 		return errors.Join(err, errors.New("cannot write the model profile import report. Check the output destination"))
 	}

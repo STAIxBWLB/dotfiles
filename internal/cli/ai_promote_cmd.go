@@ -20,6 +20,7 @@ func newAIPromoteCmd() *cobra.Command {
 		Use:   "promote",
 		Short: "Preview or apply a confirmed gateway and client plan",
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			catchClosedPipe()
 			// The mode selects the report of a refused home. Without a valid mode
 			// there is no report, and the home is still refused first.
 			if modeErr := checkPromotionMode(cmd); modeErr != nil {
@@ -295,10 +296,13 @@ func newAIRollbackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rollback <id>",
 		Short: "Undo the operations of one promotion",
-		PreRunE: refuseHomeAs(func(cmd *cobra.Command, reason string) any {
-			dry, _ := cmd.Flags().GetBool("dry-run")
-			return refusedPromotion(reason, dry)
-		}),
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			catchClosedPipe()
+			return refuseHomeAs(func(cmd *cobra.Command, reason string) any {
+				dry, _ := cmd.Flags().GetBool("dry-run")
+				return refusedPromotion(reason, dry)
+			})(cmd, args)
+		},
 		Long: `Use --dry-run to check all objects without writing. Use --confirm
 to repeat the checks and restore client backups and combo snapshots
 in reverse order. Added models stay listed. Undo newer changes first.
