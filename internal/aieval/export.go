@@ -165,13 +165,21 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 }
 
 // checkLink turns the result of linking path to tmp into the error of the
-// export.
+// export. A network file system can make the link and lose the reply, or repeat
+// the request and find its own link there, so the file decides.
 func checkLink(tmp, path, artifact string, err error) error {
 	if err == nil {
 		return nil
 	}
+	info, pathErr := os.Lstat(path)
+	if own, tmpErr := os.Lstat(tmp); pathErr == nil && tmpErr == nil && os.SameFile(own, info) {
+		return nil
+	}
 	if os.IsExist(err) {
 		return errors.New(artifact + " already exists. Choose a new --output path")
+	}
+	if pathErr != nil && !os.IsNotExist(pathErr) {
+		return errors.New(artifact + " may have been written: its directory cannot be read any more. Check the --output path before you retry")
 	}
 	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
 }

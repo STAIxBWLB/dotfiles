@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -128,13 +126,20 @@ func runAIPromote(cmd *cobra.Command, _ []string) error {
 	planOpts := aideploy.PlanOptions{Decision: decision, Deployment: deployment, Models: opts, Getenv: getenv}
 	if confirm != "" {
 		planOpts.Send = send
+		var announceErr error
 		planOpts.Announce = func(names []string) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Sending %d model requests:\n", len(names))
+			var text strings.Builder
+			fmt.Fprintf(&text, "Sending %d model requests:\n", len(names))
 			for _, name := range names {
-				fmt.Fprintln(cmd.ErrOrStderr(), " ", evalCell(name))
+				fmt.Fprintln(&text, " ", evalCell(name))
 			}
+			_, announceErr = io.WriteString(cmd.ErrOrStderr(), text.String())
 		}
 		report, err := store.ApplyPromotion(cmd.Context(), planOpts, confirm)
+		if announceErr != nil {
+			// The changes are applied by then, so the report has to say it.
+			report.Reason += ". The list of model requests could not be written to standard error. The checks of this promotion name each request, also in dot ai gateway promotions"
+		}
 		return writePromotionReport(cmd, report, err)
 	}
 	plan, err := store.PlanPromotion(cmd.Context(), planOpts)
@@ -331,11 +336,6 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, err error) error {
 	// The change is made before its report, so a lost report must not hide it.
 	confirmed := report.Promotion != nil && !report.DryRun
-	if confirmed {
-		// A closed pipe would end the process before lost can speak. The
-		// command ends after this report, so the signal is not restored.
-		signal.Ignore(syscall.SIGPIPE)
-	}
 	lost := func() error {
 		if confirmed {
 			return errors.Join(fmt.Errorf("%s %s. %s", report.Outcome, report.Promotion.ID, report.Reason), errPromotionWrite,

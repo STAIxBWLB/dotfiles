@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -98,7 +101,10 @@ available. For model IDs containing commas use export and import.`,
 				_, writeErr = fmt.Fprintf(w, "Stored %s superseding %s.\n", result.ID, result.Supersedes)
 			}
 			if writeErr != nil {
-				return errors.New("cannot write the model profile set report. Check the output destination")
+				if err == nil && !opts.DryRun {
+					err = fmt.Errorf("stored %s", result.ID)
+				}
+				return errors.Join(err, errors.New("cannot write the model profile set report. Check the output destination"))
 			}
 			return err
 		},
@@ -147,6 +153,9 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 				writeErr = printAIModelProfileConvert(w, result)
 			}
 			if writeErr != nil {
+				if err == nil && output != "" && !dryRun && result.Outcome == "converted" {
+					err = errors.New("wrote the converted profiles")
+				}
 				return errors.Join(err, errors.New("cannot write the model profile convert report. Check the output destination"))
 			}
 			if err != nil {
@@ -195,10 +204,17 @@ func printAIModelProfileConvert(w io.Writer, result aiprofiles.ConvertReport) er
 	return nil
 }
 
+// closedPipe takes the SIGPIPE of the commands below. Nobody reads it.
+var closedPipe = make(chan os.Signal, 1)
+
 // resolveAIStoreHome runs before the commands that read or write the AI stores
 // under the home. The stores clean the path as text, which for a/link/.. names
 // another directory than the one the kernel opens.
 func resolveAIStoreHome(cmd *cobra.Command, _ []string) error {
+	// Without this a write to a pipe whose reader has gone ends the process,
+	// also between two changes, and no error says what was done. Notify and not
+	// Ignore: a child process would inherit an ignored signal.
+	signal.Notify(closedPipe, syscall.SIGPIPE)
 	if checkNoindexHomeFlag(cmd) != nil {
 		return usageError(cmd, errors.New("--home is empty. Pass the absolute path of a home, or omit --home and unset DOTFILES_HOME to use your own home"))
 	}
@@ -260,7 +276,10 @@ func runAIModelProfileImport(cmd *cobra.Command, args []string) error {
 		writeErr = printAIModelProfileImport(w, result)
 	}
 	if writeErr != nil {
-		return errors.New("cannot write the model profile import report. Check the output destination")
+		if err == nil && !dryRun {
+			err = errors.New("the import is done")
+		}
+		return errors.Join(err, errors.New("cannot write the model profile import report. Check the output destination"))
 	}
 	return err
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -557,6 +558,7 @@ func TestPromoteSend(t *testing.T) {
 		{"verified", "verified", "", false},
 		{"verified JSON", "verified", "", true},
 		{"cached", "applied", "cached", true},
+		{"unannounced", "applied", "cached", true},
 		{"failed", "applied", "http-503", false},
 		{"unexpected", "degraded", "served-not-accepted", true},
 	} {
@@ -571,7 +573,7 @@ func TestPromoteSend(t *testing.T) {
 				case "failed":
 					http.Error(w, "private-reply", http.StatusServiceUnavailable)
 					return
-				case "cached":
+				case "cached", "unannounced":
 					usage = `,"usage":{"prompt_tokens_details":{"cached_tokens":1}}`
 				case "unexpected":
 					name = "another-model"
@@ -591,6 +593,20 @@ func TestPromoteSend(t *testing.T) {
 			args = append(args, "--confirm", plan.Fingerprint, "--send")
 			if tc.json {
 				args = append(args, "--json")
+			}
+			if tc.mode == "unannounced" {
+				// The requests follow applied changes, so a lost list of them
+				// must show in the report.
+				var report bytes.Buffer
+				root := NewRootCmd("dev", "test")
+				root.SetOut(&report)
+				root.SetErr(fullDisk{})
+				root.SetArgs(args)
+				_ = root.Execute()
+				if !strings.Contains(report.String(), tc.state) || !strings.Contains(report.String(), "could not be written to standard error") || !strings.Contains(report.String(), "dot ai gateway promotions") {
+					t.Error("lost announcement:", report.String())
+				}
+				return
 			}
 			out, stderr, err := runDotForTest(args...)
 			if tc.state == "verified" && err != nil || tc.state != "verified" && ErrorExitCode(err) != 1 ||
