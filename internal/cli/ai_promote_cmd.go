@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -328,14 +330,21 @@ func runAIRollback(cmd *cobra.Command, args []string) error {
 
 func writePromotionReport(cmd *cobra.Command, report aideploy.PromotionReport, err error) error {
 	// The change is made before its report, so a lost report must not hide it.
+	confirmed := report.Promotion != nil && !report.DryRun
+	if confirmed {
+		// A closed pipe would end the process before lost can speak. The
+		// command ends after this report, so the signal is not restored.
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	lost := func() error {
-		if report.Promotion == nil {
-			return errors.Join(err, errPromotionWrite)
+		if confirmed {
+			return errors.Join(fmt.Errorf("%s %s. %s", report.Outcome, report.Promotion.ID, report.Reason), errPromotionWrite,
+				errors.New("run dot ai gateway promotions to see the recorded state before you retry, with the same --home or DOTFILES_HOME if you set one"))
 		}
-		if err == nil {
-			err = fmt.Errorf("%s %s. %s", report.Outcome, report.Promotion.ID, report.Reason)
+		if report.Promotion != nil {
+			return errors.Join(err, errPromotionWrite, errors.New("then repeat rollback --dry-run to see the checks"))
 		}
-		return errors.Join(err, errPromotionWrite, errors.New("run dot ai gateway promotions to see the recorded state before you retry"))
+		return errors.Join(err, errPromotionWrite)
 	}
 	if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 		if json.NewEncoder(cmd.OutOrStdout()).Encode(report) != nil {

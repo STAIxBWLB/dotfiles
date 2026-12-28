@@ -202,6 +202,11 @@ func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertRepor
 		} else {
 			err = aieval.WriteExportAs(output, data, "converted profiles")
 		}
+		var published aieval.PublishedError
+		if errors.As(err, &published) {
+			result.Outcome, result.Reason = "converted", err.Error()
+			return result, err
+		}
 		if err != nil {
 			return refuse(err)
 		}

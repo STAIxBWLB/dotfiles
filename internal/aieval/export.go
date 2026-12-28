@@ -126,8 +126,15 @@ func WriteExport(path string, data []byte) error {
 	return WriteExportAs(path, data, "evaluation output")
 }
 
+// PublishedError names an artifact that was written before the error. A caller
+// must not report it as refused.
+type PublishedError string
+
+func (e PublishedError) Error() string { return "wrote " + string(e) }
+
 // WriteExportAs names the artifact in errors. Link makes the existence
 // check atomic with publication, including against dangling links.
+// An error after publication holds a PublishedError.
 func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err := CheckExportPath(path, artifact); err != nil {
 		return err
@@ -141,7 +148,7 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 			return
 		}
 		if err == nil {
-			err = errors.New("wrote " + artifact)
+			err = PublishedError(artifact)
 		}
 		err = errors.Join(err, errors.New("cannot remove a temporary file from its directory. Delete "+filepath.Base(tmp.Name())+" there"))
 	}()

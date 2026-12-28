@@ -147,7 +147,7 @@ and only when no row is unresolved. --dry-run leaves that file unwritten.`,
 				writeErr = printAIModelProfileConvert(w, result)
 			}
 			if writeErr != nil {
-				return errors.New("cannot write the model profile convert report. Check the output destination")
+				return errors.Join(err, errors.New("cannot write the model profile convert report. Check the output destination"))
 			}
 			if err != nil {
 				if result.Outcome == "unresolved" {
