@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/aieval"
 	"github.com/STAIxBWLB/dotfiles/internal/aiprofiles"
@@ -227,6 +228,28 @@ func TestEvidence(t *testing.T) {
 	}
 	if other := selectOK(t, second, *got, false); other.Checksum != r.Checksum {
 		t.Fatal("checksum changed")
+	}
+}
+
+// The size check of a dry run holds for the real call only when the time takes
+// the same space at every moment.
+func TestSelectRecordsATimeOfFixedWidth(t *testing.T) {
+	t.Cleanup(func() { now = time.Now })
+	whole := time.Date(2026, 1, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
+	for want, at := range map[string]time.Time{
+		"2026-01-01T00:00:00.000000000Z": whole,
+		"2026-01-01T00:00:00.123456789Z": whole.Add(123456789),
+	} {
+		now = func() time.Time { return at }
+		s := seeded(t)
+		selectOK(t, s, example("one", ""), false)
+		doc, _, err := load(filepath.Dir(storePath(s)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Records[0].RecordedAt; got != want {
+			t.Errorf("recorded %s, want %s", got, want)
+		}
 	}
 }
 

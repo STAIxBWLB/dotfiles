@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -116,11 +117,102 @@ func TestImportNamesALargeForeignFile(t *testing.T) {
 		"records object": {`{"records":{"runs":` + runs + `},"schema":"other/v1"}`, want},
 		"single value":   {`{"text":"` + strings.Repeat("x", 2*maxRecordBytes+1) + `","schema":"other/v1"}`, "that is no decision"},
 		"many commas":    {`{"records":[{"note":"` + strings.Repeat(",", maxRecordCommas+1) + `"}],"schema":"other/v1"}`, want},
+		"large record":   {`{"records":[{"text":"` + strings.Repeat(`x\\\"]`, maxRecordBytes) + `"},{}],"schema":"other/v1"}`, want},
+		"no schema":      {`{"records":[{"runs":` + runs + `}]}`, want},
+		"cut file":       {`{"records":[{"runs":` + runs + `}],"schema`, "JSON"},
+		"cut record":     {`{"records":[{"runs":` + runs, "JSON"},
+		"large export":   {`{"records":[{"runs":` + runs + `}],"schema":"` + exportSchema + `"}`, "entry 1 of the records is larger than 64 MiB"},
 		"nesting":        {`{"runs":` + strings.Repeat("[", 20000), "JSON"},
 	} {
 		if _, err := (Store{t.TempDir()}).Import(exportFile(t, []byte(c.file)), true); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", name, c.want, err)
 		}
+	}
+}
+
+// The rest of a file after an entry over the limit is read, but not kept.
+func TestImportSkipsALargeRecordInConstantMemory(t *testing.T) {
+	lowLimits(t)
+	took := func(size int) uint64 {
+		text := io.LimitReader(repeated("x"), int64(size))
+		file := io.MultiReader(strings.NewReader(`{"records":[{"text":"`), text, strings.NewReader(`"}],"schema":"other/v1"}`))
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := decodeExport(file)
+		runtime.ReadMemStats(&after)
+		if err == nil || !strings.Contains(err.Error(), "this is not a "+exportSchema+" file") {
+			t.Fatal(err)
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := took(2*maxRecordBytes), took(10*maxRecordBytes)
+	if large > small+uint64(maxRecordBytes) {
+		t.Errorf("%d KiB for a small entry, %d KiB for a large one", small>>10, large>>10)
+	}
+}
+
+// repeated is an endless reader of one byte.
+type repeated string
+
+func (r repeated) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r[0]
+	}
+	return len(p), nil
+}
+
+// The first repeat settles the refusal, so no later copy is kept.
+func TestImportStopsAtTheFirstRepeatedDecision(t *testing.T) {
+	data := string(exported(t, moved(t)))
+	start, end := strings.Index(data, "[")+1, strings.LastIndex(data, "\n  ]")
+	first, _, _ := strings.Cut(data[start:end], "\n    },")
+	first += "\n    }"
+	copies := first + strings.Repeat(","+first, 50)
+	for name, c := range map[string]struct {
+		file, want string
+	}{
+		"schema last":            {`{"records":[` + copies + `],"schema":"` + exportSchema + `"}`, "duplicate decision ID"},
+		"schema first, cut file": {`{"schema":"` + exportSchema + `","records":[` + copies, "duplicate decision ID"},
+		"other schema":           {`{"records":[` + copies + `],"schema":"other/v1"}`, "this is not a " + exportSchema + " file"},
+	} {
+		doc, err := decodeExport(strings.NewReader(c.file))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q, got %v", name, c.want, err)
+		}
+		if len(doc.Records) != 1 {
+			t.Errorf("%s: %d records kept", name, len(doc.Records))
+		}
+	}
+}
+
+// An export can have the name of the store too, so the advice names the store.
+func TestImportNamesTheStoreToCopy(t *testing.T) {
+	lowLimits(t)
+	_, err := decodeExport(strings.NewReader(`{"schema":"` + exportSchema + `","records":[{"text":"` + strings.Repeat("x", 2*maxRecordBytes) + `"}]}`))
+	for _, want := range []string{".local/share/dotfiles/ai/decisions.json", "a home without decisions", "mode 0600"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q in %v", want, err)
+		}
+	}
+}
+
+// The limits are for one decision. No limit applies to the whole file. The size
+// is space inside the records, which counts like any content but costs no
+// digest: with text of that size the race detector takes minutes.
+func TestImportTakesAFileOver64MiB(t *testing.T) {
+	data := exported(t, moved(t))
+	at := []byte(`"checksum":`)
+	space := bytes.Repeat([]byte("\n"), 22<<20)
+	file := exportFile(t, bytes.ReplaceAll(data, at, slices.Concat(at, space)))
+	if info, err := os.Stat(file); err != nil || info.Size() <= 64<<20 {
+		t.Fatal(info, err)
+	}
+	dst := Store{t.TempDir()}
+	if r, err := dst.Import(file, false); err != nil || len(r.Decisions) != 3 {
+		t.Fatalf("%d decisions, %v", len(r.Decisions), err)
+	}
+	if !bytes.Equal(exported(t, dst), data) {
+		t.Fatal("the import changed the decisions")
 	}
 }
 

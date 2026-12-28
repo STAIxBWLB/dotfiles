@@ -157,7 +157,7 @@ func decodeExport(f io.Reader) (document, error) {
 	}
 
 	tooLarge := func(number int, limit string) error {
-		return fmt.Errorf("entry %d of the records is %s, the most an import takes for one decision. Check that the file is the one made by dot ai eval decisions export. If it is, move this store by copying the file decisions.json to the new home instead", number, limit)
+		return fmt.Errorf("entry %d of the records is %s, the most an import takes for one decision. Check that the file is the one made by dot ai eval decisions export. If it is, copy .local/share/dotfiles/ai/decisions.json of the home that made it to the same path in a home without decisions instead, and keep its mode 0600", number, limit)
 	}
 
 	var doc document
@@ -169,7 +169,7 @@ func decodeExport(f io.Reader) (document, error) {
 	if open != json.Delim('{') {
 		return doc, other
 	}
-	seen := map[string]bool{}
+	seen, ids := map[string]bool{}, map[string]bool{}
 	var wrong error // the first error in the content
 	for more() {
 		if wrong != nil && seen["schema"] {
@@ -219,7 +219,24 @@ func decodeExport(f io.Reader) (document, error) {
 				}
 				err := value()
 				if in.err == errValueTooLarge {
-					return doc, tooLarge(number, "larger than 64 MiB")
+					if wrong == nil {
+						wrong = tooLarge(number, "larger than 64 MiB")
+					}
+					if seen["schema"] {
+						return doc, wrong
+					}
+					// The decoder keeps its error, so a new one reads the rest.
+					if in.skipRecords() != nil {
+						return doc, broken()
+					}
+					dec = json.NewDecoder(in)
+					dec.UseNumber()
+					for range 3 { // up to the open array
+						if _, err := token(); err != nil {
+							return doc, broken()
+						}
+					}
+					break
 				}
 				if err != nil {
 					return doc, broken()
@@ -236,7 +253,10 @@ func decodeExport(f io.Reader) (document, error) {
 					wrong = invalidExport(err)
 				} else if limit := r.overLimit(); limit != "" {
 					wrong = tooLarge(number, limit)
+				} else if ids[r.Decision.ID] {
+					wrong = invalidExport(errors.New("duplicate decision ID"))
 				} else {
+					ids[r.Decision.ID] = true
 					doc.Records = append(doc.Records, r)
 				}
 			}
@@ -305,6 +325,26 @@ func (v *exportReader) Read(p []byte) (int, error) {
 		v.err = err
 		if kept > 0 || n == 0 || err != nil {
 			return kept, err
+		}
+	}
+}
+
+// skipRecords drops the rest of the records array. The next read starts the
+// file again with an empty array in its place.
+func (v *exportReader) skipRecords() error {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := v.r.Read(buf)
+		for i := range n {
+			if v.squeeze(buf[i : i+1]); v.depth < 2 {
+				rest := io.MultiReader(strings.NewReader(`{"records":[]`), bytes.NewReader(buf[i+1:n]), v.r)
+				*v = exportReader{r: rest}
+				return nil
+			}
+		}
+		if err != nil {
+			v.err = err
+			return err
 		}
 	}
 }
