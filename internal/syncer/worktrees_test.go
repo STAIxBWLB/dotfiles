@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -676,5 +677,29 @@ func TestMergePeerWorktreesChecked_AcceptsUnscannedStoredRoots(t *testing.T) {
 	}
 	if _, err := MergePeerWorktreesChecked(cfg, nil, []string{"docs/locked"}, false); err == nil {
 		t.Fatal("an included unscanned directory must still fail closed")
+	}
+}
+
+// A .git that is no regular file is no worktree link, and it is not opened:
+// reading a pipe waits for a writer that never comes.
+func TestIsLinkedWorktreeDirDoesNotOpenAPipe(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, ".git")
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Skipf("no pipe to test with: %v", err)
+	}
+	done := make(chan bool, 1)
+	go func() { done <- isLinkedWorktreeDir(dir) }()
+	select {
+	case linked := <-done:
+		if linked {
+			t.Error("a pipe named .git counts as a linked worktree")
+		}
+	case <-time.After(5 * time.Second):
+		// A writer lets the reader go, so that it does not outlive the test.
+		if w, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			w.Close()
+		}
+		t.Fatal("isLinkedWorktreeDir waits on a pipe named .git")
 	}
 }
