@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -55,6 +57,29 @@ func TestOneNameKeyHoldsUnicode17(t *testing.T) {
 	} {
 		if got, want := oneNameKey(name), plain(name); got != want {
 			t.Errorf("oneNameKey(%+q) = %+q, want %+q", name, got, want)
+		}
+	}
+}
+
+// No disk is asked here, so this holds on every system: a key is its own key,
+// and the letters that are one letter in another case share it. A fold that
+// trades two letters for each other instead of taking both to one breaks both.
+func TestOneNameKeyIsOneForEveryLetterCase(t *testing.T) {
+	failed := 0
+	for r := rune(0); r <= unicode.MaxRune && failed < 10; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		key := oneNameKey(string(r))
+		if again := oneNameKey(key); again != key {
+			failed++
+			t.Errorf("the key %+q of %U has another key, %+q", key, r, again)
+		}
+		for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+			if got := oneNameKey(string(other)); got != key {
+				failed++
+				t.Errorf("%U and %U are one letter in two cases, and their keys are %+q and %+q", r, other, key, got)
+			}
 		}
 	}
 }

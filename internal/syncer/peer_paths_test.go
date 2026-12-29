@@ -1107,6 +1107,7 @@ func TestPeerSyncPathsRefusesTwoNamesTheReceiverKeepsAsOne(t *testing.T) {
 		{"Unicode forms, neither exists", composed, norm.NFD.String(composed), [2]string{composed, norm.NFD.String(composed)}, true},
 		{"a letter newer than the tables of the build", "x/Ɤ.txt", "x/ɤ.txt", [2]string{"x/Ɤ.txt", "x/ɤ.txt"}, true},
 		{"a long run of marks in two orders", marks, marksOtherOrder, [2]string{marks, marksOtherOrder}, true},
+		{"a letter that folds to its capital", "x/Ꭰ.txt", "x/ꭰ.txt", [2]string{"x/Ꭰ.txt", "x/ꭰ.txt"}, true},
 	} {
 		for _, mode := range []struct {
 			name string
@@ -1216,6 +1217,7 @@ func TestPairKeyIsAsWideAsTheDisk(t *testing.T) {
 		"한글", norm.NFD.String("한글"), "ﬁ", "fi", "FI", "ﬃ", "ffi", "ŉ", "ʼn", "Result.csv", "result.CSV", "result.csv ",
 		"Ɤ", "ɤ", // one name since Unicode 16, which is newer than the tables of the release build
 		markRun(false), markRun(true),
+		"Ꭰ", "ꭰ", // Cherokee: the small letter folds to the capital
 	}
 	cfg, here, _ := peerPathsSandbox(t, "")
 	filter, err := newSyncFilter(cfg, "")
