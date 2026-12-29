@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 func (s Store) Show(id string, quarantined bool) ([]StoredRun, error) {
@@ -191,9 +192,11 @@ type file interface {
 }
 
 // reopen gives a read-only descriptor of the file behind f, which outlives
-// the close that reports a failed write.
+// the close that reports a failed write. The name can hold a pipe or a link
+// of another process by now: O_NONBLOCK keeps a pipe without a writer from
+// holding the open, and O_NOFOLLOW keeps the open from following the link.
 func reopen(f *os.File) (*os.File, error) {
-	read, err := os.Open(f.Name())
+	read, err := os.OpenFile(f.Name(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +244,10 @@ func removeTemp(own file, name string) error {
 func publish(own file, tmp, path, artifact string) error {
 	at, err := os.Lstat(tmp)
 	mine, ownErr := own.Stat()
-	if err != nil || ownErr != nil || !os.SameFile(mine, at) {
+	if ownErr != nil || err != nil && !os.IsNotExist(err) {
+		return errors.New("cannot publish " + artifact + ": its temporary file cannot be checked, so nothing was published. Check the permissions of its directory and retry")
+	}
+	if err != nil || !os.SameFile(mine, at) {
 		return errors.New("cannot publish " + artifact + ": its temporary file is gone or was replaced while the output was written, so nothing was published. Check that no other program writes to the directory and retry")
 	}
 	return checkLink(own, path, artifact, link(tmp, path))
@@ -255,7 +261,8 @@ var link = os.Link
 // A network file system can make the link and lose the reply, or repeat the
 // request and find its own link there, and the temporary name can change hands
 // right before the link, so the file under path decides, also after a link
-// that reported no error.
+// that reported no error. Another file under path can belong to a program
+// that wrote there after the link, so no message says to delete it unseen.
 func checkLink(own file, path, artifact string, err error) error {
 	info, pathErr := os.Lstat(path)
 	mine, ownErr := own.Stat()
@@ -267,12 +274,14 @@ func checkLink(own file, path, artifact string, err error) error {
 		return UncertainError(artifact)
 	}
 	if err == nil && pathErr == nil {
-		return errors.New("cannot publish " + artifact + ": its temporary file was replaced while the output was written, and the --output path now holds a file this command did not write. Delete that file and retry")
+		return errors.New("cannot publish " + artifact + ": the --output path now holds a file this command did not write. Its temporary file was replaced while the output was written, or another program wrote that path. Check whose file it is before you delete it, then retry or choose a new --output path")
 	}
 	if err == nil {
 		return errors.New("cannot publish " + artifact + ": the output was removed right after it was written. Check that no other program writes to the directory and retry")
 	}
-	if os.IsExist(err) {
+	// A link that took effect on a replaced temporary file and lost its reply
+	// leaves another file there too.
+	if os.IsExist(err) || pathErr == nil {
 		return errors.New(artifact + " already exists. Choose a new --output path")
 	}
 	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")

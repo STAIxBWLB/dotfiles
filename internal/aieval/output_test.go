@@ -315,6 +315,7 @@ func TestLinkResultIsCheckedAgainstTheFile(t *testing.T) {
 		{"made and removed", own, absent, nil, "was removed right after"},
 		{"made, cannot be checked", own, below, nil, "may have been written"},
 		{"taken by another file", own, other, syscall.EEXIST, "already exists"},
+		{"another file, reply lost", own, other, syscall.EIO, "already exists"},
 		{"not made", own, absent, syscall.EPERM, "its directory cannot be written"},
 		{"cannot be checked", own, below, syscall.EIO, "may have been written"},
 		{"request repeated, cannot be checked", own, below, syscall.EEXIST, "may have been written"},
@@ -364,6 +365,14 @@ func TestExportLinksOnlyTheWrittenFile(t *testing.T) {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Errorf("the plan file was made: %v", err)
 		}
+	}
+	// A descriptor that cannot be read says nothing about a replacement.
+	closed, err := os.Open(tmp)
+	if err != nil || closed.Close() != nil {
+		t.Fatal(err)
+	}
+	if err := publish(closed, tmp, path, "the plan file"); err == nil || !strings.Contains(err.Error(), "cannot be checked, so nothing was published") {
+		t.Errorf("a descriptor that cannot be read: %v", err)
 	}
 }
 
@@ -421,7 +430,7 @@ func TestExportDoesNotPublishAReplacedFile(t *testing.T) {
 		return os.Link(from, to)
 	})
 	err := WriteExportAs(filepath.Join(dir, "plan.json"), []byte("ours\n"), "the plan file")
-	if err == nil || !strings.Contains(err.Error(), "did not write") || !strings.Contains(err.Error(), "Delete that file and retry") {
+	if err == nil || !strings.Contains(err.Error(), "did not write") || !strings.Contains(err.Error(), "Check whose file it is before you delete it") {
 		t.Errorf("the output holds the file of another process: %v", err)
 	}
 	if errors.As(err, new(PublishedError)) || errors.As(err, new(UncertainError)) {
