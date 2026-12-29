@@ -127,15 +127,16 @@ func TestPeerRunRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing.T) {
 func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
 	nfc, nfd := norm.NFC.String("é"), norm.NFD.String("é")
 	for _, tc := range []struct {
-		name, worktree, plain string
-		refused               bool
+		name, worktree, plain, ignore string
+		refused                       bool
 	}{
-		{"renamed to the worktree", "run/" + nfd, "run/" + nfc, false},
-		{"renamed to another letter case", "run/F" + nfd, "run/f" + nfc, true},
-		{"already renamed", "run/" + nfc, "run/" + nfd, true},
+		{"renamed to the worktree", "run/" + nfd, "run/" + nfc, "", false},
+		{"renamed to another letter case", "run/F" + nfd, "run/f" + nfc, "", true},
+		{"renamed to a name in ignore.txt", "run/F" + nfd, "run/f" + nfc, "/run/f" + nfd + "/\n", false},
+		{"already renamed", "run/" + nfc, "run/" + nfd, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, here, there := peerPathsSandbox(t, "")
+			cfg, here, there := peerPathsSandbox(t, tc.ignore)
 			reportWorktrees(t, cfg, here, there, tc.worktree)
 			peerWorktree(t, there, tc.worktree)
 			writeTree(t, here, map[string]string{tc.plain + "/new.txt": "new"})
@@ -323,6 +324,20 @@ func TestPeerSyncPathsRefusesANamedPathInAnotherSpellingOfAWorktree(t *testing.T
 
 		reportScan(t, cfg, here, there, "unscannedWorktreeDirs", "run/Feature")
 		wantNamedRefusal(t, cfg, here, there, named, `"run/feature" on this Mac`, `"run/Feature" on the other Mac`, "could not be checked for worktrees")
+	}
+}
+
+// The stored list keeps the entry of a worktree that is gone. A name in that
+// spelling still meets the worktree that the other Mac has in another one (#858).
+func TestPeerSyncPathsRefusesANamedPathInTheSpellingOfAStoredWorktree(t *testing.T) {
+	for _, named := range []string{"run/feature", "run/feature/new.txt"} {
+		cfg, here, there := peerPathsSandbox(t, "")
+		if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, []string{"run/feature"}); err != nil {
+			t.Fatal(err)
+		}
+		reportWorktrees(t, cfg, here, there, "run/Feature")
+		writeTree(t, here, map[string]string{"run/feature/new.txt": "new"})
+		wantNamedRefusal(t, cfg, here, there, named, `"run/feature" on this Mac`, `the linked worktree "run/Feature"`, "worktrees.txt")
 	}
 }
 
