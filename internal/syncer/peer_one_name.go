@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
@@ -30,11 +32,15 @@ type oneNameCheck struct {
 	worktrees map[string][]string // the spellings of a worktree by the key of its path
 	above     map[string]bool     // the keys of the folders around a worktree
 	keys      map[string]string   // the key of each part seen
+	unchecked map[string]string   // see newOneNameCheck
 }
 
-func newOneNameCheck(worktrees []string) *oneNameCheck {
-	c := &oneNameCheck{worktrees: map[string][]string{}, above: map[string]bool{}, keys: map[string]string{}}
-	for _, rel := range worktrees {
+// newOneNameCheck takes the known worktrees, and the folders that no scan could
+// check for one, each with the Mac it is on. Such a folder may be a worktree or
+// hold one, so it counts as one here.
+func newOneNameCheck(worktrees []string, unchecked map[string]string) *oneNameCheck {
+	c := &oneNameCheck{worktrees: map[string][]string{}, above: map[string]bool{}, keys: map[string]string{}, unchecked: unchecked}
+	for _, rel := range slices.Concat(worktrees, slices.Sorted(maps.Keys(unchecked))) {
 		key := c.key(rel)
 		c.worktrees[key] = append(c.worktrees[key], rel)
 		for i, r := range key {
@@ -129,18 +135,37 @@ func (c *oneNameCheck) refuseWorktree(rel, where string) error {
 	if plain == "" {
 		return nil
 	}
+	if err := c.refuseUnchecked(plain, where, worktree); err != nil {
+		return err
+	}
 	return fmt.Errorf("%q %s and the linked worktree %q are one name on a disk that ignores letter case or Unicode form, so a copy could write into the checkout; rename one of the two, or leave %q out in the peer profile's ignore.txt; if the worktree no longer exists, delete its line from the peer profile's worktrees.txt on both Macs", plain, where, worktree, plain)
 }
 
+// refuseUnchecked is the refusal for a folder that no scan could check.
+func (c *oneNameCheck) refuseUnchecked(plain, where, folder string) error {
+	on := c.unchecked[folder]
+	if on == "" {
+		return nil
+	}
+	return fmt.Errorf("%q %s and the folder %q %s are one name on a disk that ignores letter case or Unicode form, and that folder could not be checked for worktrees, so a copy could write into a checkout; fix its permissions (chmod u+rx for a folder, chmod u+r for its .git file), or rename one of the two, then retry", plain, where, folder, on)
+}
+
 // refuseOneNamePlan checks the files of both Macs before the regular sync plans
-// with them.
+// with them. With the NFD marker a run renames the files to NFD before it lists
+// them, and a diff or a preview does not, so the names are compared in NFD: a
+// folder that the rename gives the spelling of the worktree is left to the rules.
 func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
-	c := newOneNameCheck(cfg.WorktreeExcludes)
+	c := newOneNameCheck(cfg.WorktreeExcludes, nil)
+	carried := func(rel string) string { return rel }
+	if NFDMigrationMarked(strings.TrimRight(cfg.LocalPath, "/")) {
+		carried = norm.NFD.String
+	}
 	for _, side := range []struct {
 		where string
 		files PeerSnapshot
 	}{{onThisMac, local}, {onOtherMac, remote}} {
 		for _, rel := range slices.Sorted(maps.Keys(side.files)) {
+			rel = carried(rel)
 			if err := c.refuseWorktree(rel, side.where); err != nil {
 				return err
 			}
@@ -153,12 +178,26 @@ func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
 }
 
 // refuseOneNameNamed checks the names of a named copy on their own. A name in
-// the spelling of a worktree asks for that worktree.
-func refuseOneNameNamed(cfg *Config, paths []*peerPath) error {
-	c := newOneNameCheck(cfg.WorktreeExcludes)
+// the spelling of a worktree asks for that worktree. The Macs were asked for the
+// paths before (probePeerPaths), so the refusal says which one has the name.
+func refuseOneNameNamed(cfg *Config, paths []*peerPath, unchecked map[string]string) error {
+	c := newOneNameCheck(cfg.WorktreeExcludes, unchecked)
 	for _, p := range paths {
 		if plain, worktree := c.worktree(p.rel); plain != "" {
-			return fmt.Errorf("%q and the linked worktree %q are one name on a disk that ignores letter case or Unicode form, so a copy could write into the checkout; rename one of the two; if the worktree no longer exists, delete its line from the peer profile's worktrees.txt on both Macs", plain, worktree)
+			var on []string
+			for _, side := range []struct{ where, state string }{{onThisMac, p.here}, {onOtherMac, p.there}} {
+				if side.state == peerPathDir || side.state == peerPathFile {
+					on = append(on, side.where)
+				}
+			}
+			where := strings.Join(on, " and ")
+			if where == "" {
+				where = "as named"
+			}
+			if err := c.refuseUnchecked(plain, where, worktree); err != nil {
+				return err
+			}
+			return fmt.Errorf("%q %s and the linked worktree %q are one name on a disk that ignores letter case or Unicode form, so a copy could write into the checkout; rename one of the two; if the worktree no longer exists, delete its line from the peer profile's worktrees.txt on both Macs", plain, where, worktree)
 		}
 	}
 	return nil
@@ -169,13 +208,13 @@ func refuseOneNameNamed(cfg *Config, paths []*peerPath) error {
 // with the arguments of the copy into an empty folder, so the list has exactly
 // the paths that pass the rules of the copy. Only a folder with a worktree
 // below it is listed. worktrees are all that are known, also the ones that the
-// copy has no rule for.
-func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncOptions, copies []*peerPathCopy, worktrees []string) error {
-	cfg, c := opts.Config, newOneNameCheck(worktrees)
+// copy has no rule for; unchecked is as in newOneNameCheck.
+func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncOptions, copies []*peerPathCopy, worktrees []string, unchecked map[string]string) error {
+	cfg, c := opts.Config, newOneNameCheck(worktrees, unchecked)
 	list := func(p *peerPathCopy, from, where string) error {
 		empty, err := os.MkdirTemp("", "dot-peer-listing-")
 		if err != nil {
-			return err
+			return fmt.Errorf("making the empty folder to list the named folder %q into, so nothing was copied: %w; free disk space on this Mac or make %s writable (TMPDIR sets it), then retry", p.rel, err, os.TempDir())
 		}
 		defer os.RemoveAll(empty)
 		// Not runRsyncOutput: with --verbose it would print the list as a copy.

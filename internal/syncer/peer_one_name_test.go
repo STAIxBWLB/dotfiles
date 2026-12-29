@@ -17,13 +17,19 @@ import (
 // reportWorktrees makes the other Mac list rels as its linked worktrees.
 func reportWorktrees(t *testing.T, cfg *Config, here, there string, rels ...string) {
 	t.Helper()
+	reportScan(t, cfg, here, there, "worktrees", rels...)
+}
+
+// reportScan makes the fake other Mac report rels in one list of its status.
+func reportScan(t *testing.T, cfg *Config, here, there, field string, rels ...string) {
+	t.Helper()
 	list, err := json.Marshal(rels)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fakePeerStatus(t, there, fmt.Sprintf(
-		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":%s,"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
-		PeerStatusSchemaVersion, list, cfg.Owner, there, here))
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)",%q:%s,"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, field, list, cfg.Owner, there, here))
 }
 
 // carriedTree is readTree without the store, where a real run keeps its lists.
@@ -306,13 +312,17 @@ func TestPeerSyncPathsRefusesAPlainFolderInAnotherSpellingOfAnUncheckedFolder(t 
 }
 
 // A named path at or inside another spelling of a known worktree is refused by
-// its name alone, also where neither Mac has the worktree any more (#858).
+// its name alone, also where neither Mac has the worktree any more, and so is
+// one of a folder that the other Mac could not check (#858).
 func TestPeerSyncPathsRefusesANamedPathInAnotherSpellingOfAWorktree(t *testing.T) {
 	for _, named := range []string{"run/feature", "run/feature/new.txt"} {
 		cfg, here, there := peerPathsSandbox(t, "/run/\n")
 		reportWorktrees(t, cfg, here, there, "run/Feature")
 		writeTree(t, here, map[string]string{"run/feature/new.txt": "new"})
 		wantNamedRefusal(t, cfg, here, there, named, `"run/feature" on this Mac`, `"run/Feature"`, "worktrees.txt")
+
+		reportScan(t, cfg, here, there, "unscannedWorktreeDirs", "run/Feature")
+		wantNamedRefusal(t, cfg, here, there, named, `"run/feature" on this Mac`, `"run/Feature" on the other Mac`, "could not be checked for worktrees")
 	}
 }
 
