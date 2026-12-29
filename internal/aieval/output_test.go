@@ -301,6 +301,7 @@ func TestLinkResultIsCheckedAgainstTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	absent, below := filepath.Join(dir, "absent"), filepath.Join(tmp, "x")
+	const uncertain = "may have been written"
 	for _, tc := range []struct {
 		name string
 		own  *os.File
@@ -313,20 +314,21 @@ func TestLinkResultIsCheckedAgainstTheFile(t *testing.T) {
 		{"made, request repeated", own, linked, syscall.EEXIST, ""},
 		{"made of another file", own, other, nil, "a file this command did not write"},
 		{"made and removed", own, absent, nil, "was removed right after"},
-		{"made, cannot be checked", own, below, nil, "may have been written"},
+		{"made, cannot be checked", own, below, nil, uncertain + ": its directory cannot be read"},
 		{"taken by another file", own, other, syscall.EEXIST, "already exists"},
-		{"another file, reply lost", own, other, syscall.EIO, "already exists"},
+		{"another file, reply lost", own, other, syscall.EIO, "a file this command did not write"},
 		{"not made", own, absent, syscall.EPERM, "its directory cannot be written"},
-		{"cannot be checked", own, below, syscall.EIO, "may have been written"},
-		{"request repeated, cannot be checked", own, below, syscall.EEXIST, "may have been written"},
-		{"own file cannot be checked", closed, linked, syscall.EIO, "may have been written"},
-		{"made, own file cannot be checked", closed, linked, nil, "may have been written"},
+		{"temporary file gone before the link", own, absent, syscall.ENOENT, "removed while the output was written, so nothing was published"},
+		{"cannot be checked", own, below, syscall.EIO, uncertain + ": its directory cannot be read"},
+		{"request repeated, cannot be checked", own, below, syscall.EEXIST, uncertain + ": its directory cannot be read"},
+		{"own file cannot be checked", closed, linked, syscall.EIO, uncertain + ": the file this command wrote cannot be checked"},
+		{"made, own file cannot be checked", closed, linked, nil, uncertain + ": the file this command wrote cannot be checked"},
 	} {
 		err := checkLink(tc.own, tc.path, "the plan file", tc.err)
 		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}
-		if errors.As(err, new(UncertainError)) != (tc.want == "may have been written") {
+		if errors.As(err, new(UncertainError)) != strings.HasPrefix(tc.want, uncertain) {
 			t.Errorf("%s: %T, a caller tells an uncertain link by its type", tc.name, err)
 		}
 		if errors.As(err, new(PublishedError)) {
@@ -467,5 +469,72 @@ func TestExportDoesNotRemoveAReplacedFile(t *testing.T) {
 	}
 	if data, err := os.ReadFile(tmp); err != nil || string(data) != "theirs" {
 		t.Errorf("the file of the other process under the temporary name: %q, %v", data, err)
+	}
+}
+
+// Both lookups of the cleanup report a temporary file that was not checked.
+func TestRemoveTempMarksAFileItCouldNotCheck(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "tmp")
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	own, err := os.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	closed, err := os.Open(tmp)
+	if err != nil || closed.Close() != nil {
+		t.Fatal(err)
+	}
+	if err := removeTemp(closed, tmp); !errors.Is(err, errTempUnchecked) {
+		t.Errorf("a written file that cannot be checked: %v", err)
+	}
+	if err := removeTemp(own, filepath.Join(tmp, "x")); !errors.Is(err, errTempUnchecked) {
+		t.Errorf("a name that cannot be looked up: %v", err)
+	}
+	if _, err := os.Lstat(tmp); err != nil {
+		t.Errorf("the temporary file was removed unchecked: %v", err)
+	}
+	if err := removeTemp(own, tmp); err != nil {
+		t.Errorf("the own temporary file: %v", err)
+	}
+	if err := removeTemp(own, tmp); err != nil {
+		t.Errorf("a name that is gone: %v", err)
+	}
+}
+
+// A temporary file that cannot be looked at was not shown to be the one this
+// command wrote, and no removal was tried. The message must not say to delete
+// it unseen, as it does after a removal that failed (#862).
+func TestExportTellsATemporaryFileItCannotCheckFromOneItCannotRemove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root enters and writes every directory")
+	}
+	for _, tc := range []struct {
+		name      string
+		mode      os.FileMode
+		want, not string
+	}{
+		{"cannot be checked", 0, "cannot check a temporary file", "Delete "},
+		{"cannot be removed", 0o555, "cannot remove a temporary file", "cannot check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			var tmp string
+			linkAs(t, func(from, to string) error {
+				tmp = filepath.Base(from)
+				err := os.Link(from, to)
+				if chmodErr := os.Chmod(dir, tc.mode); chmodErr != nil {
+					t.Fatal(chmodErr)
+				}
+				return err
+			})
+			err := WriteExportAs(filepath.Join(dir, "plan.json"), []byte("{}\n"), "the plan file")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) || !strings.Contains(err.Error(), tmp) {
+				t.Errorf("want %q with the name %s and without %q: %v", tc.want, tmp, tc.not, err)
+			}
+		})
 	}
 }
