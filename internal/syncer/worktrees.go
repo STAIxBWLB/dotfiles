@@ -52,7 +52,7 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 				if os.IsNotExist(walkErr) {
 					return nil
 				}
-				return walkErr
+				return fmt.Errorf("cannot read %s: %w; fix its permissions (chmod u+rx), then retry", abs, walkErr)
 			}
 			if errors.Is(walkErr, fs.ErrNotExist) {
 				if d != nil && d.IsDir() {
@@ -112,7 +112,12 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 // carries a commondir file. Only linked worktrees have one — a submodule's
 // gitdir under .git/modules does not, and neither does the main checkout.
 func isLinkedWorktreeDir(dir string) bool {
-	link, err := os.ReadFile(filepath.Join(dir, ".git"))
+	// Only a regular file is read: opening a pipe waits for its writer.
+	path := filepath.Join(dir, ".git")
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	link, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}

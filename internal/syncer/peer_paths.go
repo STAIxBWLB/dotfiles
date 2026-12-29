@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -134,7 +135,84 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it%s", p.rel, advice)
 		}
 	}
+	nested, err := nestedPeerWorktrees(cfg, paths)
+	if err != nil {
+		return nil, err
+	}
+	// For this run only: the store lists what the regular sync leaves out.
+	cfg.WorktreeExcludes = slices.Compact(slices.Sorted(slices.Values(append(nested, cfg.WorktreeExcludes...))))
 	return copyPeerPaths(ctx, opts, paths)
+}
+
+// nestedPeerWorktrees returns the linked worktrees inside the named folders on
+// this Mac. The scan of the regular sync stops at a folder that the regular sync
+// leaves out, and the named copy opens that folder. So this scan follows the
+// rules of the copy, layer for layer and as the copy spells them: the names
+// that no copy carries and the secret names in any letter case, the known
+// worktrees, and every rule below the named folder. It reads a folder exactly
+// when the copy carries it, so a folder that the copy leaves out may be closed.
+// What does not hold is what held the named folder itself back: a rule lifted
+// for it, and a known worktree or a submodule that is the named folder or
+// lies around it. A worktree folder (.worktrees) in the path of the named
+// folder holds nothing back either, since a name is matched where the path
+// ends. A named folder that is a worktree itself is not listed: it was asked
+// for.
+//
+// ponytail: this is the scan of this Mac. A worktree that only the other Mac
+// has is left out when its status reports it, and that scan stops at the
+// worktree folders (.worktrees), at the built-in volatile folders (.cache,
+// scratchpad/temp) and at each worktree it finds. So a worktree of the other
+// Mac in or below those, or inside a worktree that was named itself, is still
+// pulled as plain files, and the length of a rule that comes from the other
+// Mac is not checked. Closing that needs a scan in the path probe (issue 855).
+func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
+	root := strings.TrimRight(cfg.LocalPath, "/")
+	// The rules that come before allow.txt in the copy, which it cannot reopen.
+	first := peerVolatilePatterns(cfg)
+	for _, arg := range peerPathFixedExcludes() {
+		first = append(first, excludePattern{raw: strings.TrimPrefix(arg, "--exclude=")})
+	}
+	// The secret names in any letter case, which stand behind allow.txt.
+	var secrets []excludePattern
+	for _, pattern := range secretExcludePatterns {
+		secrets = append(secrets, excludePattern{raw: rsyncCaseFoldPattern(pattern)})
+	}
+	var found []string
+	for _, p := range paths {
+		if p.here != peerPathDir {
+			continue
+		}
+		// The scope of the copy opens the named folder and the folders around
+		// it before any rule is read.
+		around := func(rel string) bool { return p.rel == rel || strings.HasPrefix(p.rel, rel+"/") }
+		lifted := *cfg
+		lifted.excludeRead = liftPeerPathRules(cfg.excludeRead, p)
+		lifted.WorktreeExcludes = slices.DeleteFunc(slices.Clone(cfg.WorktreeExcludes), around)
+		filter, err := newSyncFilter(&lifted, "")
+		if err != nil {
+			return nil, err
+		}
+		filter.submodules = slices.DeleteFunc(slices.Clone(filter.submodules), around)
+		filter.secretPatterns = secrets
+		below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
+			full := p.rel + "/" + rel
+			return matchesAny(first, full, true) || filter.skipPastFixedNames(full, true)
+		}, cfg.IgnoreFile, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range below {
+			rel = p.rel + "/" + rel
+			if strings.ContainsAny(rel, "\r\n") {
+				return nil, fmt.Errorf("the worktree %q in the named folder %q has a line break in its name, so no rule can leave it out of the copy; rename it, or name the folders beside it, then retry", rel, p.rel)
+			}
+			if rule := "/" + escapeRsyncPattern(rel) + "/"; len(rule) >= rsyncRuleLimit {
+				return nil, fmt.Errorf("the worktree %.60q... in the named folder %q cannot be left out of the copy: its filter rule is %d bytes and rsync ignores a rule of %d or more; move the worktree to a shorter path, or name the folders beside it, then retry", rel, p.rel, len(rule), rsyncRuleLimit)
+			}
+			found = append(found, rel)
+		}
+	}
+	return found, nil
 }
 
 // localPeerPaths reads the names against the disk and refuses what no run may
@@ -219,6 +297,25 @@ func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return spelledAmong(dir, entries, name, info)
+}
+
+// spellingKey is the same for two names exactly when spelledAmong takes the
+// one for the other: the same letters in any letter case, one for one, and in
+// any Unicode form. It is the smallest letter of each case orbit, so a ligature
+// keeps apart from its letters, as strings.EqualFold keeps it.
+func spellingKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			low = min(low, f)
+		}
+		return low
+	}, norm.NFC.String(name))
+}
+
+// spelledAmong returns the one of entries, all listed in dir, that name opened.
+func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileInfo) (string, error) {
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
 		return name, nil
 	}
@@ -446,6 +543,9 @@ func allowReachesInto(rule, rel string) bool {
 // peerLockError explains why a peer run did not get the lock at lockDir. Only a
 // held lock goes away by waiting. dot sync holds the same lock.
 func peerLockError(err error, lockDir string) error {
+	if errors.Is(err, errLockFolder) {
+		return err // it names the folder and the next step itself
+	}
 	if errors.Is(err, fileutil.ErrLockHeld) {
 		return fmt.Errorf("another sync is already running (dot sync and dot peer sync share one lock): %w; wait for it to finish, then retry", err)
 	}
@@ -537,27 +637,22 @@ func copiedNames(stdout string) []string {
 // link or a file that turns into a folder: what a link points to stays as it is.
 func takenByPull(root string, names []string) ([]string, error) {
 	taken := map[string]bool{}
-	// The spelling here of each name looked up so far, by folder.
-	listed := map[string]map[string]string{}
+	// The entries of each folder read so far, by spellingKey. A folder is read
+	// once: a pull can name every file in it in another letter case.
+	listed := map[string]map[string][]fs.DirEntry{}
 	spelling := func(dir, name string, info fs.FileInfo) (string, error) {
 		if listed[dir] == nil {
 			entries, err := os.ReadDir(dir)
 			if err != nil {
 				return "", err
 			}
-			listed[dir] = map[string]string{}
+			listed[dir] = make(map[string][]fs.DirEntry, len(entries))
 			for _, e := range entries {
-				listed[dir][e.Name()] = e.Name()
+				key := spellingKey(e.Name())
+				listed[dir][key] = append(listed[dir][key], e)
 			}
 		}
-		if here, ok := listed[dir][name]; ok {
-			return here, nil
-		}
-		here, err := diskSpelling(dir, name, info)
-		if err == nil {
-			listed[dir][name] = here
-		}
-		return here, err
+		return spelledAmong(dir, listed[dir][spellingKey(name)], name, info)
 	}
 	for _, name := range names {
 		name, isDir := strings.CutSuffix(name, "/")

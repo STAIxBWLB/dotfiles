@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // peerPathsSandbox is peerDryRunSandbox with operator lists in its store.
@@ -531,6 +534,399 @@ func TestTakenByPullReadsAFolderOnce(t *testing.T) {
 	// One read of the folder allocates a few times for each entry.
 	if limit := float64(20 * (siblings + files)); allocs > limit {
 		t.Errorf("%.0f allocations, want at most %.0f", allocs, limit)
+	}
+}
+
+// A folder can spell its files as the disk does while a pull names each of them
+// in another letter case. The preview reads that folder once, not once a file.
+func TestTakenByPullReadsAFolderOnceForItsFiles(t *testing.T) {
+	root := t.TempDir()
+	const files = 300
+	tree := map[string]string{}
+	var names, want []string
+	for i := range files {
+		tree[fmt.Sprintf("go/f%03d", i)] = ""
+		names, want = append(names, fmt.Sprintf("go/F%03d", i)), append(want, fmt.Sprintf("go/f%03d", i))
+	}
+	writeTree(t, root, tree)
+	if _, err := os.Lstat(filepath.Join(root, "go/F000")); err != nil {
+		t.Skip("this volume tells letter case apart")
+	}
+	var got []string
+	allocs := testing.AllocsPerRun(1, func() {
+		var err error
+		if got, err = takenByPull(root, names); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// One read of the folder and one lookup for each file allocate a few times
+	// each. A read for each file allocates for every entry, files times.
+	if limit := float64(40 * files); allocs > limit {
+		t.Errorf("%.0f allocations, want at most %.0f", allocs, limit)
+	}
+}
+
+// A typed name takes the spelling of the disk where the entry of the disk is
+// the same name in another letter case or Unicode form. A ligature is not its
+// letters: a disk that ignores case opens fixtures for it, and a Mac that tells
+// them apart may hold both, so the name is refused and not rewritten.
+func TestSpellingOfTheDiskKeepsALigatureApart(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"fixtures/b": ""})
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(filepath.Join(root, "fixtures"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := spelledAmong(root, entries, "ﬁxtures", info); err == nil || !strings.Contains(err.Error(), "does not list") {
+		t.Errorf("the ligature is spelled %q (%v), want a refusal", got, err)
+	}
+	if got, err := spelledAmong(root, entries, "Fixtures", info); err != nil || got != "fixtures" {
+		t.Errorf("Fixtures is spelled %q (%v), want fixtures", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "ﬁxtures")); err != nil {
+		t.Skip("this volume does not open fixtures for the ligature")
+	}
+	if got, err := takenByPull(root, []string{"ﬁxtures/b"}); err == nil || !strings.Contains(err.Error(), "does not list") {
+		t.Errorf("a pull of the ligature takes %q (%v), want a refusal", got, err)
+	}
+}
+
+// A linked worktree belongs to one Mac. The regular sync leaves it out, and so
+// does a named folder around it, in both directions: the scan of the regular
+// sync stops at the rule that holds the named folder back.
+func TestPeerSyncPathsLeavesNestedWorktreesOut(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{
+		"run/a.txt": "a", "run/feature/w.txt": "w",
+		"run/deep/keep.txt": "k", "run/deep/tree/w.txt": "w",
+	})
+	gitdirs := t.TempDir()
+	makeFakeGitdir(t, filepath.Join(here, "run/feature"), filepath.Join(gitdirs, "feature"), true)
+	makeFakeGitdir(t, filepath.Join(here, "run/deep/tree"), filepath.Join(gitdirs, "tree"), true)
+	writeTree(t, there, map[string]string{"run/b.txt": "b", "run/feature/p.txt": "p"})
+
+	preview, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = true }, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, r := range map[string]*PeerPathsResult{"dry run": preview, "run": res} {
+		if !slices.Equal(r.Pulled, []string{"run/b.txt"}) || !slices.Equal(r.Pushed, []string{"run/a.txt", "run/deep/keep.txt"}) {
+			t.Errorf("%s: pulled %q, pushed %q; want only run/b.txt, and run/a.txt with run/deep/keep.txt", name, r.Pulled, r.Pushed)
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt":     "peer\n",
+		"run/a.txt":         "a",
+		"run/b.txt":         "b",
+		"run/deep/keep.txt": "k",
+		"run/feature/p.txt": "p",
+	})
+	if _, err := os.Lstat(filepath.Join(here, "run/feature/p.txt")); err == nil {
+		t.Error("the pull wrote into the worktree run/feature")
+	}
+	// The worktrees of a named folder hold for this run only.
+	if _, err := os.Lstat(cfg.LocalPaths.WorktreesFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the run stored a worktree list: %v", err)
+	}
+}
+
+// Below the named folder the rules hold again, and the scan for worktrees stops
+// where the copy does. A folder that the rules leave out is not read: one that
+// cannot be read, or that holds a worktree no rule can name, does not stop the
+// run. This holds below a folder that the regular sync leaves out whole too.
+func TestPeerSyncPathsDoesNotReadWhatTheRulesLeaveOut(t *testing.T) {
+	for _, tc := range []struct{ name, ignore, named string }{
+		{"an ignored folder", "/run/\n", "run"},
+		{"a worktree", "", ".worktrees/topic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, tc.ignore)
+			writeTree(t, here, map[string]string{
+				tc.named + "/a.txt":                 "a",
+				tc.named + "/node_modules/pkg/x.js": "x",
+				tc.named + "/.venv/bin/python":      "p",
+			})
+			makeFakeGitdir(t, filepath.Join(here, tc.named, "node_modules/odd\nname"), filepath.Join(t.TempDir(), "gitdir"), true)
+			if os.Geteuid() != 0 {
+				locked := filepath.Join(here, tc.named, ".venv")
+				if err := os.Chmod(locked, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			}
+			for _, dry := range []bool{true, false} {
+				res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, tc.named)
+				if err != nil {
+					t.Fatalf("dry run %v: %v", dry, err)
+				}
+				if !slices.Equal(res.Pushed, []string{tc.named + "/a.txt"}) {
+					t.Errorf("dry run %v: pushed %q, want only %s/a.txt", dry, res.Pushed, tc.named)
+				}
+			}
+			wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n", tc.named + "/a.txt": "a"})
+		})
+	}
+}
+
+// A named folder that can be seen and not read stops the run, and the message
+// names the folder and the way out.
+func TestPeerSyncPathsNamesTheFixForAFolderItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	cfg, here, _ := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{"run/a.txt": "a"})
+	locked := filepath.Join(here, "run")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "run")
+		if err == nil || !strings.Contains(err.Error(), locked) || !strings.Contains(err.Error(), "chmod u+rx") {
+			t.Errorf("dry run %v: %v, want the folder %s and the fix (chmod u+rx)", dry, err, locked)
+		}
+	}
+}
+
+// A named worktree is a folder that the regular sync never enters, and a
+// worktree inside it stays out all the same.
+func TestPeerSyncPathsLeavesWorktreesInANamedWorktreeOut(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "")
+	writeTree(t, here, map[string]string{".worktrees/topic/a.txt": "a", ".worktrees/topic/tmp/inner/w.txt": "w"})
+	gitdirs := t.TempDir()
+	makeFakeGitdir(t, filepath.Join(here, ".worktrees/topic"), filepath.Join(gitdirs, "topic"), true)
+	makeFakeGitdir(t, filepath.Join(here, ".worktrees/topic/tmp/inner"), filepath.Join(gitdirs, "inner"), true)
+	res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, ".worktrees/topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Pushed, []string{".worktrees/topic/a.txt", ".worktrees/topic/tmp/"}) {
+		t.Errorf("pushed %q, want .worktrees/topic/a.txt and the empty folder .worktrees/topic/tmp/", res.Pushed)
+	}
+	if got := readTree(t, there)[".worktrees/topic/tmp/inner/w.txt"]; got != "" {
+		t.Errorf("the worktree .worktrees/topic/tmp/inner reached the peer: w.txt = %q", got)
+	}
+}
+
+// A worktree that is named itself travels as plain files, as before.
+func TestPeerSyncPathsCopiesANamedWorktree(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{"run/feature/w.txt": "w"})
+	makeFakeGitdir(t, filepath.Join(here, "run/feature"), filepath.Join(t.TempDir(), "feature"), true)
+	writeTree(t, there, map[string]string{"run/feature/p.txt": "p"})
+	if _, err := syncPaths(t, cfg, nil, "run/feature"); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt":     "peer\n",
+		"run/feature/w.txt": "w",
+		"run/feature/p.txt": "p",
+	})
+	if got := readTree(t, here)["run/feature/p.txt"]; got != "p" {
+		t.Errorf("run/feature/p.txt here = %q", got)
+	}
+}
+
+// Some folders the regular sync leaves out whole, so it never reads below them:
+// a submodule, and the worktree folder. Named, or with a folder inside named,
+// they are copied by the lists alone, and a worktree in them stays out.
+func TestPeerSyncPathsLeavesWorktreesOutOfAFolderLeftOutWhole(t *testing.T) {
+	for _, tc := range []struct {
+		name, named, worktree string
+		files                 map[string]string
+		pushed                []string
+	}{
+		{"a folder in a submodule", "sub/build", "sub/build/wt", map[string]string{
+			".gitmodules": "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n", "sub/build/a.txt": "a", "sub/build/wt/w.txt": "w",
+		}, []string{"sub/build/a.txt"}},
+		// Naming the worktree folder copies no worktree: each is named itself.
+		{"the worktree folder", ".worktrees", ".worktrees/topic", map[string]string{
+			".worktrees/notes.txt": "n", ".worktrees/topic/w.txt": "w",
+		}, []string{".worktrees/notes.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "")
+			writeTree(t, here, tc.files)
+			makeFakeGitdir(t, filepath.Join(here, tc.worktree), filepath.Join(t.TempDir(), "gitdir"), true)
+			res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, tc.named)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.Pushed, tc.pushed) {
+				t.Errorf("pushed %q, want %q", res.Pushed, tc.pushed)
+			}
+			if _, err := os.Lstat(filepath.Join(there, tc.worktree)); err == nil {
+				t.Errorf("the worktree %s reached the peer", tc.worktree)
+			}
+		})
+	}
+}
+
+// The other Mac reports its worktrees in its status. One inside a named folder
+// stays out in both directions, like one that this Mac has.
+func TestPeerSyncPathsLeavesReportedWorktreesOut(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	installFakePeerSSH(t, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":["run/theirs"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, cfg.Owner, there, here))
+	writeTree(t, here, map[string]string{"run/a.txt": "a", "run/theirs/h.txt": "h"})
+	writeTree(t, there, map[string]string{"run/b.txt": "b", "run/theirs/p.txt": "p"})
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Pulled, []string{"run/b.txt"}) || !slices.Equal(res.Pushed, []string{"run/a.txt"}) {
+		t.Errorf("pulled %q, pushed %q; want only run/b.txt and run/a.txt", res.Pulled, res.Pushed)
+	}
+	for _, path := range []string{filepath.Join(here, "run/theirs/p.txt"), filepath.Join(there, "run/theirs/h.txt")} {
+		if _, err := os.Lstat(path); err == nil {
+			t.Errorf("the copy wrote %s into the reported worktree", path)
+		}
+	}
+}
+
+// The scan for worktrees reads exactly the folders that the copy carries, rule
+// layer by rule layer, and rsync itself says which those are. A folder that the
+// copy leaves out is not read: it may be closed, and may hold a worktree that
+// no rule can name. A folder that the copy carries is read: the worktree in it
+// stays out.
+func TestPeerSyncPathsScansTheFoldersTheCopyCarries(t *testing.T) {
+	for _, tc := range []struct {
+		name, ignore, allow, named, dir string
+		reported                        string // a worktree in the status of the other Mac
+		gitmodules                      string
+		carried                         bool
+	}{
+		{name: "a plain folder", ignore: "/run/\n", named: "run", dir: "plain", carried: true},
+		{name: "the Git folder in capitals", ignore: "/run/\n", named: "run", dir: ".GIT"},
+		{name: "a worktree folder in capitals", ignore: "/run/\n", named: "run", dir: ".Worktrees"},
+		{name: "a worktree folder of two names in capitals", ignore: "/run/\n", named: "run", dir: ".CLAUDE/Worktrees"},
+		{name: "a name that only starts like a fixed one", ignore: "/run/\n", named: "run", dir: ".github", carried: true},
+		{name: "the Drive intake in capitals", ignore: "/inbox/\n", named: "inbox", dir: "GDrive"},
+		{name: "a Drive placeholder in capitals", ignore: "/run/\n", named: "run", dir: "sheet.GSHEET"},
+		{name: "a volatile folder", ignore: "/run/\n", named: "run", dir: ".cache"},
+		{name: "a folder of exclude.txt", ignore: "/run/\n", named: "run", dir: "node_modules"},
+		{name: "a submodule", ignore: "/run/\n", named: "run", dir: "sub", gitmodules: "run/sub"},
+		{name: "a reported worktree", ignore: "/run/\n", named: "run", dir: "theirs", reported: "run/theirs"},
+		{name: "a folder beside a reported worktree", ignore: "/run/\n", named: "run", dir: "theirs-too", reported: "run/theirs", carried: true},
+		{name: "the named folder is a reported worktree", ignore: "/run/\n", named: "run", dir: "sub", reported: "run", carried: true},
+		{name: "a reported worktree around the named folder", ignore: "/run/\n", named: "run/deep", dir: "sub", reported: "run", carried: true},
+		{name: "a secret name in capitals", ignore: "/run/\n", named: "run", dir: ".ENV"},
+		{name: "a secret name with an ending in capitals", ignore: "/run/\n", named: "run", dir: ".Env.d"},
+		{name: "a secret name that allow.txt opens", ignore: "/run/\n", allow: ".ENV/", named: "run", dir: ".ENV", carried: true},
+		{name: "a secret name that allow.txt opens in another case", ignore: "/run/\n", allow: ".env/", named: "run", dir: ".ENV"},
+		{name: "a folder in a named worktree", named: ".worktrees/topic", dir: "sub", carried: true},
+		{name: "a worktree folder in a named worktree", named: ".worktrees/topic", dir: ".Worktrees"},
+		{name: "a worktree folder that ends in the named folder", named: ".worktrees/topic/.claude", dir: "worktrees"},
+		{name: "a folder below a volatile name", named: ".cache/x", dir: "sub", carried: true},
+		{name: "a volatile folder below a volatile name", named: "scratchpad/temp/x", dir: ".cache"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var allow []string
+			if tc.allow != "" {
+				allow = []string{tc.allow}
+			}
+			cfg, here, there := peerPathsSandbox(t, tc.ignore, allow...)
+			if tc.reported != "" {
+				installFakePeerSSH(t, fmt.Sprintf(
+					`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+					PeerStatusSchemaVersion, tc.reported, cfg.Owner, there, here))
+			}
+			dir := tc.named + "/" + tc.dir
+			files := map[string]string{tc.named + "/a.txt": "a", dir + "/f.txt": "f", dir + "/wt/w.txt": "w"}
+			if tc.gitmodules != "" {
+				files[".gitmodules"] = fmt.Sprintf("[submodule \"sub\"]\n\tpath = %s\n\turl = ./sub\n", tc.gitmodules)
+			}
+			writeTree(t, here, files)
+			gitdirs := t.TempDir()
+			makeFakeGitdir(t, filepath.Join(here, dir, "wt"), filepath.Join(gitdirs, "wt"), true)
+			want := []string{tc.named + "/a.txt"}
+			if tc.carried {
+				want = append(want, dir+"/f.txt")
+				slices.Sort(want)
+			} else {
+				// A scan that enters the folder stops at this name, or at the door.
+				makeFakeGitdir(t, filepath.Join(here, dir, "odd\nname"), filepath.Join(gitdirs, "odd"), true)
+				if os.Geteuid() != 0 {
+					locked := filepath.Join(here, dir)
+					if err := os.Chmod(locked, 0); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+				}
+			}
+			for _, dry := range []bool{true, false} {
+				res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, tc.named)
+				if err != nil {
+					t.Fatalf("dry run %v: %v", dry, err)
+				}
+				// A folder that is left empty is listed too, with a slash.
+				got := slices.DeleteFunc(slices.Clone(res.Pushed), func(rel string) bool { return strings.HasSuffix(rel, "/") })
+				if !slices.Equal(got, want) {
+					t.Errorf("dry run %v: pushed %q, want %q", dry, got, want)
+				}
+			}
+		})
+	}
+}
+
+// rsync drops a rule of 1024 bytes or more and still exits 0. A worktree whose
+// rule gets that long would travel as plain files, so the run stops instead.
+func TestPeerSyncPathsRefusesAWorktreeWhoseRuleRsyncDrops(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	// A bracket takes two bytes in a rule and one in the path.
+	deep := "run/" + strings.Repeat("[", 255) + "/" + strings.Repeat("[", 255)
+	writeTree(t, here, map[string]string{"run/a.txt": "a", deep + "/w.txt": "w"})
+	makeFakeGitdir(t, filepath.Join(here, deep), filepath.Join(t.TempDir(), "gitdir"), true)
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "run")
+		if err == nil || !strings.Contains(err.Error(), "rsync ignores a rule") {
+			t.Errorf("dry run %v: %v, want a refusal that names the rule length", dry, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(there, "run")); err == nil {
+		t.Error("the refused run copied a file")
+	}
+}
+
+// The preview finds a name in the folder it read once by spellingKey, and the
+// run by comparing each entry (strings.EqualFold). The two find the same names:
+// a letter in any case and Unicode form, and no word that folds to more or
+// fewer letters.
+func TestSpellingKeyAgreesWithTheMatchOfTheRun(t *testing.T) {
+	names := []string{
+		"a", "A", "b", "k", "K", string(unicode.SimpleFold('k')), "s", "S", "ſ", "ss", "SS", "ß", "ẞ", "σ", "ς", "Σ",
+		"i", "I", "İ", "ı", "ǆ", "ǅ", "Ǆ", "é", "É", norm.NFD.String("é"), norm.NFD.String("É"), "e",
+		"한글", norm.NFD.String("한글"), "ﬁ", "fi", "FI", "ﬃ", "ffi", "ŉ", "ʼn", "Result.csv", "result.CSV", "result.csv ",
+		"a\xffb", "A\xfeB", "a" + string(unicode.ReplacementChar) + "b",
+	}
+	for _, a := range names {
+		for _, b := range names {
+			got, want := spellingKey(a) == spellingKey(b), strings.EqualFold(norm.NFC.String(a), norm.NFC.String(b))
+			if got != want {
+				t.Errorf("spellingKey groups %q with %q: %v, and the run takes the one for the other: %v", a, b, got, want)
+			}
+		}
+	}
+	for _, pair := range [][2]string{{"ﬁxtures", "fixtures"}, {"Maß", "MASS"}} {
+		if spellingKey(pair[0]) == spellingKey(pair[1]) {
+			t.Errorf("spellingKey groups %q with %q", pair[0], pair[1])
+		}
+	}
+	if spellingKey("Result.CSV") != spellingKey("result.csv") || spellingKey(norm.NFD.String("É")) != spellingKey("é") {
+		t.Error("spellingKey keeps letter case or Unicode form apart")
 	}
 }
 

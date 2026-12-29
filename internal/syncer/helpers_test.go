@@ -185,3 +185,59 @@ func TestAcquireLock_RefusalWordingIsUnchanged(t *testing.T) {
 		t.Fatalf("the syncer refusal must still classify as contention: %v", err)
 	}
 }
+
+// A preview skips the lock only when the folder of the lock is missing: then no
+// sync can hold it. A folder that cannot be looked up may hold a live lock.
+func TestAcquireLockForRun_DryRunSkipsOnlyAMissingParent(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "state")
+		release, err := AcquireLockForRun(filepath.Join(parent, "peer.lock"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+			t.Errorf("the preview created %s: %v", parent, err)
+		}
+	})
+	t.Run("below a file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "state")
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Join(file, "locks")
+		release, err := AcquireLockForRun(filepath.Join(parent, "peer.lock"), true)
+		if err == nil {
+			release()
+			t.Fatal("the preview ran without the lock")
+		}
+		if !strings.Contains(err.Error(), parent) {
+			t.Errorf("the error does not name %s: %v", parent, err)
+		}
+	})
+	t.Run("below a closed folder", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root enters every folder")
+		}
+		closed := filepath.Join(t.TempDir(), "closed")
+		parent := filepath.Join(closed, "locks")
+		// A live lock that the preview cannot see.
+		release, err := AcquireLock(filepath.Join(parent, "peer.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if err := os.Chmod(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(closed, 0o755)
+		release2, err := AcquireLockForRun(filepath.Join(parent, "peer.lock"), true)
+		if err == nil {
+			release2()
+			t.Fatal("the preview ran beside a lock that it could not see")
+		}
+		if !strings.Contains(err.Error(), parent) {
+			t.Errorf("the error does not name %s: %v", parent, err)
+		}
+	})
+}
