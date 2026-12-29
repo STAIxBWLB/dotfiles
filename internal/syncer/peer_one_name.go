@@ -178,11 +178,12 @@ func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncO
 			return err
 		}
 		defer os.RemoveAll(empty)
-		out, err := runRsyncOutput(ctx, probe, cfg, append(slices.Clone(p.args), "--dry-run", from, empty+"/"))
+		// Not runRsyncOutput: with --verbose it would print the list as a copy.
+		res, err := probe.Run(ctx, cfg.rsyncBin(), append(slices.Clone(p.args), "--dry-run", from, empty+"/")...)
 		if err != nil {
 			return fmt.Errorf("the named folder %q %s could not be listed, so the copy could write into a worktree and nothing was copied: %w; make every folder in it readable there, or name the folders beside it, then retry", p.rel, where, err)
 		}
-		for _, rel := range slices.Sorted(maps.Keys(writtenNames(out, ""))) {
+		for _, rel := range slices.Sorted(maps.Keys(writtenNames(res.Stdout, ""))) {
 			if err := c.refuseWorktree(rel, where); err != nil {
 				return err
 			}
