@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -531,6 +532,247 @@ func TestTakenByPullReadsAFolderOnce(t *testing.T) {
 	// One read of the folder allocates a few times for each entry.
 	if limit := float64(20 * (siblings + files)); allocs > limit {
 		t.Errorf("%.0f allocations, want at most %.0f", allocs, limit)
+	}
+}
+
+// A folder can spell its files as the disk does while a pull names each of them
+// in another letter case. The preview reads that folder once, not once a file.
+func TestTakenByPullReadsAFolderOnceForItsFiles(t *testing.T) {
+	root := t.TempDir()
+	const files = 300
+	tree := map[string]string{}
+	var names, want []string
+	for i := range files {
+		tree[fmt.Sprintf("go/f%03d", i)] = ""
+		names, want = append(names, fmt.Sprintf("go/F%03d", i)), append(want, fmt.Sprintf("go/f%03d", i))
+	}
+	writeTree(t, root, tree)
+	if _, err := os.Lstat(filepath.Join(root, "go/F000")); err != nil {
+		t.Skip("this volume tells letter case apart")
+	}
+	var got []string
+	allocs := testing.AllocsPerRun(1, func() {
+		var err error
+		if got, err = takenByPull(root, names); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// One read of the folder and one lookup for each file allocate a few times
+	// each. A read for each file allocates for every entry, files times.
+	if limit := float64(40 * files); allocs > limit {
+		t.Errorf("%.0f allocations, want at most %.0f", allocs, limit)
+	}
+}
+
+// A linked worktree belongs to one Mac. The regular sync leaves it out, and so
+// does a named folder around it, in both directions: the scan of the regular
+// sync stops at the rule that holds the named folder back.
+func TestPeerSyncPathsLeavesNestedWorktreesOut(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{
+		"run/a.txt": "a", "run/feature/w.txt": "w",
+		"run/deep/keep.txt": "k", "run/deep/tree/w.txt": "w",
+	})
+	gitdirs := t.TempDir()
+	makeFakeGitdir(t, filepath.Join(here, "run/feature"), filepath.Join(gitdirs, "feature"), true)
+	makeFakeGitdir(t, filepath.Join(here, "run/deep/tree"), filepath.Join(gitdirs, "tree"), true)
+	writeTree(t, there, map[string]string{"run/b.txt": "b", "run/feature/p.txt": "p"})
+
+	preview, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = true }, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, r := range map[string]*PeerPathsResult{"dry run": preview, "run": res} {
+		if !slices.Equal(r.Pulled, []string{"run/b.txt"}) || !slices.Equal(r.Pushed, []string{"run/a.txt", "run/deep/keep.txt"}) {
+			t.Errorf("%s: pulled %q, pushed %q; want only run/b.txt, and run/a.txt with run/deep/keep.txt", name, r.Pulled, r.Pushed)
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt":     "peer\n",
+		"run/a.txt":         "a",
+		"run/b.txt":         "b",
+		"run/deep/keep.txt": "k",
+		"run/feature/p.txt": "p",
+	})
+	if _, err := os.Lstat(filepath.Join(here, "run/feature/p.txt")); err == nil {
+		t.Error("the pull wrote into the worktree run/feature")
+	}
+	// The worktrees of a named folder hold for this run only.
+	if _, err := os.Lstat(cfg.LocalPaths.WorktreesFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the run stored a worktree list: %v", err)
+	}
+}
+
+// A named worktree is a folder that the regular sync never enters, and a
+// worktree inside it stays out all the same.
+func TestPeerSyncPathsLeavesWorktreesInANamedWorktreeOut(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "")
+	writeTree(t, here, map[string]string{".worktrees/topic/a.txt": "a", ".worktrees/topic/tmp/inner/w.txt": "w"})
+	gitdirs := t.TempDir()
+	makeFakeGitdir(t, filepath.Join(here, ".worktrees/topic"), filepath.Join(gitdirs, "topic"), true)
+	makeFakeGitdir(t, filepath.Join(here, ".worktrees/topic/tmp/inner"), filepath.Join(gitdirs, "inner"), true)
+	res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, ".worktrees/topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Pushed, []string{".worktrees/topic/a.txt", ".worktrees/topic/tmp/"}) {
+		t.Errorf("pushed %q, want .worktrees/topic/a.txt and the empty folder .worktrees/topic/tmp/", res.Pushed)
+	}
+	if got := readTree(t, there)[".worktrees/topic/tmp/inner/w.txt"]; got != "" {
+		t.Errorf("the worktree .worktrees/topic/tmp/inner reached the peer: w.txt = %q", got)
+	}
+}
+
+// A worktree that is named itself travels as plain files, as before.
+func TestPeerSyncPathsCopiesANamedWorktree(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{"run/feature/w.txt": "w"})
+	makeFakeGitdir(t, filepath.Join(here, "run/feature"), filepath.Join(t.TempDir(), "feature"), true)
+	writeTree(t, there, map[string]string{"run/feature/p.txt": "p"})
+	if _, err := syncPaths(t, cfg, nil, "run/feature"); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{
+		"peer-only.txt":     "peer\n",
+		"run/feature/w.txt": "w",
+		"run/feature/p.txt": "p",
+	})
+	if got := readTree(t, here)["run/feature/p.txt"]; got != "p" {
+		t.Errorf("run/feature/p.txt here = %q", got)
+	}
+}
+
+// tellsCaseApart reports whether dir keeps two names that differ in letter case
+// only as two files.
+func tellsCaseApart(t *testing.T, dir string) bool {
+	t.Helper()
+	probe := filepath.Join(dir, "case-probe")
+	if err := os.WriteFile(probe, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Lstat(filepath.Join(dir, "CASE-PROBE"))
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+	}
+	return err != nil
+}
+
+// caseTellingFolder makes dir a folder that tells letter case apart. Where the
+// disk of the test does not, it mounts a small volume of its own there.
+func caseTellingFolder(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if tellsCaseApart(t, dir) {
+		return
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("this volume ignores letter case, and only macOS can mount one here that tells it apart")
+	}
+	image := filepath.Join(t.TempDir(), "case.dmg")
+	hdiutil := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, err := peerScheduleRunner(false).Run(ctx, "hdiutil", args...)
+		return err
+	}
+	if err := hdiutil("create", "-quiet", "-size", "4m", "-fs", "Case-sensitive APFS", "-volname", "case", image); err != nil {
+		t.Skipf("no volume that tells letter case apart: %v", err)
+	}
+	if err := hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", dir, image); err != nil {
+		t.Skipf("no volume that tells letter case apart: %v", err)
+	}
+	// Registered after the temporary folder, so it runs before that is removed.
+	t.Cleanup(func() {
+		if err := hdiutil("detach", "-quiet", dir); err != nil {
+			if err := hdiutil("detach", "-quiet", "-force", dir); err != nil {
+				t.Errorf("the test volume at %s stays mounted: %v", dir, err)
+			}
+		}
+	})
+	if !tellsCaseApart(t, dir) {
+		t.Fatalf("the volume at %s ignores letter case", dir)
+	}
+}
+
+// Two names that differ in letter case only are two files on the sender and one
+// file on a receiver that ignores case. rsync then writes the first and takes
+// the second for a copy of it, so the run must stop before the first transfer.
+func TestPeerSyncPathsRefusesNamesTheReceiverKeepsAsOne(t *testing.T) {
+	rsync := requirePeerRsync(t)
+	for _, tc := range []struct {
+		name string
+		pull bool
+	}{{"push", false}, {"pull", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			sender, receiver := here, there
+			oneWay := func(o *PeerSyncOptions) { o.PushOnly = true }
+			if tc.pull {
+				sender, receiver = there, here
+				oneWay = func(o *PeerSyncOptions) { o.PullOnly = true }
+			}
+			if tellsCaseApart(t, receiver) {
+				t.Skip("the receiver tells letter case apart")
+			}
+			caseTellingFolder(t, filepath.Join(sender, "run"))
+			both := map[string]string{"run/Result.csv": "upper", "run/result.csv": "lower"}
+			writeTree(t, sender, both)
+			for rel, body := range both {
+				if got, err := os.ReadFile(filepath.Join(sender, rel)); err != nil || string(got) != body {
+					t.Fatalf("the sender holds %q in %s: %v", got, rel, err)
+				}
+			}
+
+			// What rsync makes of the two names on this receiver, without dot.
+			plain := filepath.Join(t.TempDir(), "plain")
+			if err := os.Mkdir(plain, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := peerScheduleRunner(false).Run(context.Background(), rsync, "-a",
+				filepath.Join(sender, "run/Result.csv"), filepath.Join(sender, "run/result.csv"), plain+"/"); err != nil {
+				t.Fatal(err)
+			}
+			if entries, err := os.ReadDir(plain); err != nil || len(entries) != 1 {
+				t.Fatalf("rsync kept %d files for the two names (%v), so this receiver does not show the loss", len(entries), err)
+			}
+
+			for _, dry := range []bool{true, false} {
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { oneWay(o); o.DryRun = dry }, "run/Result.csv", "run/result.csv")
+				if err == nil || !strings.Contains(err.Error(), "letter case") {
+					t.Errorf("dry run %v: %v, want a refusal that names the letter case", dry, err)
+				}
+				if _, err := os.Lstat(filepath.Join(receiver, "run/result.csv")); err == nil {
+					t.Fatalf("dry run %v: the receiver got a file", dry)
+				}
+			}
+			wantTree(t, "the sender", readTree(t, filepath.Join(sender, "run")), map[string]string{"Result.csv": "upper", "result.csv": "lower"})
+		})
+	}
+}
+
+// Where both Macs tell letter case apart, the two names are two files, and both
+// arrive.
+func TestPeerSyncPathsCopiesNamesThatDifferInCase(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	caseTellingFolder(t, filepath.Join(here, "run"))
+	caseTellingFolder(t, filepath.Join(there, "run"))
+	writeTree(t, here, map[string]string{"run/Result.csv": "upper", "run/result.csv": "lower"})
+	writeTree(t, there, map[string]string{"run/other.txt": "o"})
+	if _, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, "run/Result.csv", "run/result.csv"); err != nil {
+		t.Fatal(err)
+	}
+	got := readTree(t, filepath.Join(there, "run"))
+	if got["Result.csv"] != "upper" || got["result.csv"] != "lower" {
+		t.Errorf("the peer got %v", got)
 	}
 }
 
