@@ -115,6 +115,41 @@ func TestPeerRunRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing.T) {
 	}
 }
 
+// A run of a workspace with the NFD marker renames its files to NFD first, so
+// every run compares the names as the run carries them. Otherwise the preview
+// refuses a folder that the run after it renames and leaves out (#858).
+func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
+	nfc, nfd := norm.NFC.String("é"), norm.NFD.String("é")
+	for _, tc := range []struct {
+		name, worktree, plain string
+		refused               bool
+	}{
+		{"renamed to the worktree", "run/" + nfd, "run/" + nfc, false},
+		{"renamed to another letter case", "run/F" + nfd, "run/f" + nfc, true},
+		{"already renamed", "run/" + nfc, "run/" + nfd, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "")
+			reportWorktrees(t, cfg, here, there, tc.worktree)
+			peerWorktree(t, there, tc.worktree)
+			writeTree(t, here, map[string]string{tc.plain + "/new.txt": "new"})
+			if err := MarkNFDMigration(here); err != nil {
+				t.Fatal(err)
+			}
+			before := readTree(t, filepath.Join(there, "run"))
+			for _, r := range regularRuns {
+				err := r.run(cfg)
+				if tc.refused {
+					wantWords(t, r.name, err, fmt.Sprintf("%q", tc.worktree), "on this Mac", "rename one of the two")
+				} else if err != nil {
+					t.Errorf("%s: %v", r.name, err)
+				}
+			}
+			wantTree(t, "the peer", readTree(t, filepath.Join(there, "run")), before)
+		})
+	}
+}
+
 // What the rules leave out on the sender cannot reach the checkout, in whatever
 // spelling, and stops nothing (#858).
 func TestPeerRunGoesOnWhereNoPlainFolderMeetsAWorktree(t *testing.T) {
@@ -220,6 +255,56 @@ func TestPeerSyncPathsRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing
 	}
 }
 
+// A folder that the copy leaves out and that cannot be checked for a worktree
+// may hold one, so a plain folder in another spelling of it is refused too. An
+// unchecked folder that no name meets stops nothing (#858).
+func TestPeerSyncPathsRefusesAPlainFolderInAnotherSpellingOfAnUncheckedFolder(t *testing.T) {
+	for _, tc := range []struct{ name, unchecked, plain string }{
+		{"a closed .git file", "run/node_modules/feature", "run/Node_Modules/feature"},
+		{"a closed folder", "run/node_modules", "run/Node_Modules"},
+		{"no name meets it", "run/node_modules/feature", "run/other"},
+	} {
+		for _, pull := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, pull %v", tc.name, pull), func(t *testing.T) {
+				if os.Geteuid() == 0 {
+					t.Skip("root reads every folder")
+				}
+				cfg, here, there := peerPathsSandbox(t, "/run/\n")
+				receiver, sender, plainOn, uncheckedOn := here, there, "on the other Mac", "on this Mac"
+				if !pull {
+					receiver, sender, plainOn, uncheckedOn = there, here, uncheckedOn, plainOn
+				}
+				peerWorktree(t, receiver, "run/node_modules/feature")
+				writeTree(t, sender, map[string]string{tc.plain + "/new.txt": "new"})
+				closed := filepath.Join(receiver, tc.unchecked)
+				if tc.unchecked == "run/node_modules/feature" {
+					closed = filepath.Join(closed, ".git")
+				}
+				before := readTree(t, receiver)
+				if err := os.Chmod(closed, 0); err != nil {
+					t.Fatal(err)
+				}
+				open := func() { _ = os.Chmod(closed, 0o755) }
+				t.Cleanup(open)
+				for _, dry := range []bool{true, false} {
+					_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun, o.PullOnly, o.PushOnly = dry, pull, !pull }, "run")
+					if tc.plain == "run/other" {
+						if err != nil {
+							t.Errorf("dry run %v: %v", dry, err)
+						}
+						continue
+					}
+					wantWords(t, fmt.Sprintf("dry run %v", dry), err, fmt.Sprintf("%q %s", tc.plain, plainOn), fmt.Sprintf("%q %s", tc.unchecked, uncheckedOn), "could not be checked for worktrees", "chmod u+r", "rename one of the two")
+				}
+				open()
+				if tc.plain != "run/other" {
+					wantTree(t, "the receiver", readTree(t, receiver), before)
+				}
+			})
+		}
+	}
+}
+
 // A named path at or inside another spelling of a known worktree is refused by
 // its name alone, also where neither Mac has the worktree any more (#858).
 func TestPeerSyncPathsRefusesANamedPathInAnotherSpellingOfAWorktree(t *testing.T) {
@@ -227,7 +312,7 @@ func TestPeerSyncPathsRefusesANamedPathInAnotherSpellingOfAWorktree(t *testing.T
 		cfg, here, there := peerPathsSandbox(t, "/run/\n")
 		reportWorktrees(t, cfg, here, there, "run/Feature")
 		writeTree(t, here, map[string]string{"run/feature/new.txt": "new"})
-		wantNamedRefusal(t, cfg, here, there, named, `"run/feature"`, `"run/Feature"`, "worktrees.txt")
+		wantNamedRefusal(t, cfg, here, there, named, `"run/feature" on this Mac`, `"run/Feature"`, "worktrees.txt")
 	}
 }
 
