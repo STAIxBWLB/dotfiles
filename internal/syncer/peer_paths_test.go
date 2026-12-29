@@ -700,6 +700,24 @@ func TestPeerSyncPathsNamesTheFixForAFolderItCannotRead(t *testing.T) {
 	}
 }
 
+// A worktree inside a named folder whose .git file cannot be read stops the
+// run before the first transfer, in a preview as well: read as a plain folder,
+// it would travel with its working files (#860).
+func TestPeerSyncPathsStopsAtAWorktreeLinkItCannotRead(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{"run/a.txt": "a", "run/feature/w.txt": "w"})
+	makeFakeGitdir(t, filepath.Join(here, "run/feature"), filepath.Join(t.TempDir(), "feature"), true)
+	link := filepath.Join(here, "run/feature/.git")
+	unreadableFile(t, link)
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "run")
+		if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "(chmod u+r)") {
+			t.Errorf("dry run %v: %v, want the file %s and the fix (chmod u+r)", dry, err, link)
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n"})
+}
+
 // A named worktree is a folder that the regular sync never enters, and a
 // worktree inside it stays out all the same.
 func TestPeerSyncPathsLeavesWorktreesInANamedWorktreeOut(t *testing.T) {
