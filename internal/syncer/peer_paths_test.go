@@ -652,6 +652,83 @@ func TestPeerSyncPathsCopiesANamedWorktree(t *testing.T) {
 	}
 }
 
+// Some folders the regular sync leaves out whole, so it never reads below them:
+// a submodule, and the worktree folder. Named, or with a folder inside named,
+// they are copied by the lists alone, and a worktree in them stays out.
+func TestPeerSyncPathsLeavesWorktreesOutOfAFolderLeftOutWhole(t *testing.T) {
+	for _, tc := range []struct {
+		name, named, worktree string
+		files                 map[string]string
+		pushed                []string
+	}{
+		{"a folder in a submodule", "sub/build", "sub/build/wt", map[string]string{
+			".gitmodules": "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n", "sub/build/a.txt": "a", "sub/build/wt/w.txt": "w",
+		}, []string{"sub/build/a.txt"}},
+		// Naming the worktree folder copies no worktree: each is named itself.
+		{"the worktree folder", ".worktrees", ".worktrees/topic", map[string]string{
+			".worktrees/notes.txt": "n", ".worktrees/topic/w.txt": "w",
+		}, []string{".worktrees/notes.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "")
+			writeTree(t, here, tc.files)
+			makeFakeGitdir(t, filepath.Join(here, tc.worktree), filepath.Join(t.TempDir(), "gitdir"), true)
+			res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, tc.named)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.Pushed, tc.pushed) {
+				t.Errorf("pushed %q, want %q", res.Pushed, tc.pushed)
+			}
+			if _, err := os.Lstat(filepath.Join(there, tc.worktree)); err == nil {
+				t.Errorf("the worktree %s reached the peer", tc.worktree)
+			}
+		})
+	}
+}
+
+// The other Mac reports its worktrees in its status. One inside a named folder
+// stays out in both directions, like one that this Mac has.
+func TestPeerSyncPathsLeavesReportedWorktreesOut(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	installFakePeerSSH(t, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":["run/theirs"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, cfg.Owner, there, here))
+	writeTree(t, here, map[string]string{"run/a.txt": "a", "run/theirs/h.txt": "h"})
+	writeTree(t, there, map[string]string{"run/b.txt": "b", "run/theirs/p.txt": "p"})
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Pulled, []string{"run/b.txt"}) || !slices.Equal(res.Pushed, []string{"run/a.txt"}) {
+		t.Errorf("pulled %q, pushed %q; want only run/b.txt and run/a.txt", res.Pulled, res.Pushed)
+	}
+	for _, path := range []string{filepath.Join(here, "run/theirs/p.txt"), filepath.Join(there, "run/theirs/h.txt")} {
+		if _, err := os.Lstat(path); err == nil {
+			t.Errorf("the copy wrote %s into the reported worktree", path)
+		}
+	}
+}
+
+// rsync drops a rule of 1024 bytes or more and still exits 0. A worktree whose
+// rule gets that long would travel as plain files, so the run stops instead.
+func TestPeerSyncPathsRefusesAWorktreeWhoseRuleRsyncDrops(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	// A bracket takes two bytes in a rule and one in the path.
+	deep := "run/" + strings.Repeat("[", 255) + "/" + strings.Repeat("[", 255)
+	writeTree(t, here, map[string]string{"run/a.txt": "a", deep + "/w.txt": "w"})
+	makeFakeGitdir(t, filepath.Join(here, deep), filepath.Join(t.TempDir(), "gitdir"), true)
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "run")
+		if err == nil || !strings.Contains(err.Error(), "rsync ignores a rule") {
+			t.Errorf("dry run %v: %v, want a refusal that names the rule length", dry, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(there, "run")); err == nil {
+		t.Error("the refused run copied a file")
+	}
+}
+
 // tellsCaseApart reports whether dir keeps two names that differ in letter case
 // only as two files.
 func tellsCaseApart(t *testing.T, dir string) bool {

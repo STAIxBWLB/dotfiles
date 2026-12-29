@@ -174,10 +174,11 @@ func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The filter skips all of a folder that the regular sync never carries,
-		// such as a named worktree. There the scan stops only where the copy
-		// does, and reads more than the copy carries: a rule too many is harmless.
-		open := isAlwaysExcluded(p.rel)
+		// The filter skips all of a folder that the regular sync leaves out
+		// whole, such as a named worktree or a folder in a submodule. There the
+		// scan stops only where the copy does, and reads more than the copy
+		// carries: a rule too many is harmless.
+		open := filter.shouldSkip("", p.rel, true)
 		// The rules are anchored at the workspace root, so the scan asks with
 		// paths that start there.
 		below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
@@ -197,6 +198,9 @@ func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 			rel = p.rel + "/" + rel
 			if strings.ContainsAny(rel, "\r\n") {
 				return nil, fmt.Errorf("the worktree %q in the named folder %q has a line break in its name, so no rule can leave it out of the copy; rename it, or name the folders beside it, then retry", rel, p.rel)
+			}
+			if rule := "/" + escapeRsyncPattern(rel) + "/"; len(rule) >= rsyncRuleLimit {
+				return nil, fmt.Errorf("the worktree %.60q... in the named folder %q cannot be left out of the copy: its filter rule is %d bytes and rsync ignores a rule of %d or more; move the worktree to a shorter path, or name the folders beside it, then retry", rel, p.rel, len(rule), rsyncRuleLimit)
 			}
 			found = append(found, rel)
 		}
