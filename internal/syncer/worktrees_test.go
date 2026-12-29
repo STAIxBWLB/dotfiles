@@ -34,16 +34,24 @@ func makeFakeGitdir(t *testing.T, dir, gitdir string, commondir bool) {
 
 func TestIsLinkedWorktreeDir(t *testing.T) {
 	root := t.TempDir()
+	linked := func(dir string) bool {
+		t.Helper()
+		is, err := isLinkedWorktreeDir(dir)
+		if err != nil {
+			t.Fatalf("isLinkedWorktreeDir(%s): %v", dir, err)
+		}
+		return is
+	}
 
 	worktree := filepath.Join(root, "wt")
 	makeFakeGitdir(t, worktree, filepath.Join(root, "main", ".git", "worktrees", "wt"), true)
-	if !isLinkedWorktreeDir(worktree) {
+	if !linked(worktree) {
 		t.Error("gitdir with commondir not detected as a linked worktree")
 	}
 
 	submodule := filepath.Join(root, "sub")
 	makeFakeGitdir(t, submodule, filepath.Join(root, "main", ".git", "modules", "sub"), false)
-	if isLinkedWorktreeDir(submodule) {
+	if linked(submodule) {
 		t.Error("submodule gitdir (no commondir) misdetected as a linked worktree")
 	}
 
@@ -51,7 +59,7 @@ func TestIsLinkedWorktreeDir(t *testing.T) {
 	if err := os.MkdirAll(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if isLinkedWorktreeDir(plain) {
+	if linked(plain) {
 		t.Error("plain directory misdetected as a linked worktree")
 	}
 
@@ -59,8 +67,18 @@ func TestIsLinkedWorktreeDir(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(realRepo, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if isLinkedWorktreeDir(realRepo) {
+	if linked(realRepo) {
 		t.Error("directory .git misdetected as a linked worktree")
+	}
+
+	// A gitdir that is gone, or a path through a file, holds no commondir.
+	gone := filepath.Join(root, "gone")
+	makeFakeGitdir(t, gone, filepath.Join(root, "main", ".git", "worktrees", "gone"), true)
+	if err := os.WriteFile(filepath.Join(gone, ".git"), []byte("gitdir: "+filepath.Join(worktree, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if linked(gone) {
+		t.Error("a gitdir path that runs through a file counts as a linked worktree")
 	}
 }
 
@@ -689,11 +707,14 @@ func TestIsLinkedWorktreeDirDoesNotOpenAPipe(t *testing.T) {
 		t.Skipf("no pipe to test with: %v", err)
 	}
 	done := make(chan bool, 1)
-	go func() { done <- isLinkedWorktreeDir(dir) }()
+	go func() {
+		linked, err := isLinkedWorktreeDir(dir)
+		done <- linked || err != nil
+	}()
 	select {
 	case linked := <-done:
 		if linked {
-			t.Error("a pipe named .git counts as a linked worktree")
+			t.Error("a pipe named .git counts as a linked worktree, or fails the check")
 		}
 	case <-time.After(5 * time.Second):
 		// A writer lets the reader go, so that it does not outlive the test.
@@ -741,6 +762,8 @@ func TestWorktreeLinkThatCannotBeReadStopsTheScan(t *testing.T) {
 	if got, err := MergePeerWorktrees(cfg, []string{"dev/wt"}, false); err != nil || !slices.Equal(got, []string{"dev/wt"}) {
 		t.Errorf("a known worktree root was read: %v, %v", got, err)
 	}
+	// A new run reads the rules again.
+	cfg = newPeerWorktreeTestConfig(t, workspace)
 	if err := os.WriteFile(cfg.IgnoreFile, []byte("/dev/wt/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -789,7 +812,7 @@ func TestWorktreeLinkThatCannotBeReadIsReportedByTheOtherMac(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unscanned folder the transfer includes must stop the run")
 	}
-	for _, want := range []string{"dev/wt", ".git", "(chmod u+r)", "chmod u+rx", cfg.IgnoreFile} {
+	for _, want := range []string{"dev/wt", "chmod u+r for the .git file", "chmod u+rx for the folder", cfg.IgnoreFile} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}

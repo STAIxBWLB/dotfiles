@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // Linked worktrees are branch checkouts whose content travels through Git,
@@ -42,9 +43,15 @@ func DetectLinkedWorktrees(root string) ([]string, error) {
 // unreadable included directory still fails closed, naming the path and the
 // fix; ignoreFile is the exclude file the message points at. With unreadable
 // set, such a directory is recorded there and skipped instead, for a caller
-// whose filters are not the ones that decide (the other Mac's status).
+// whose filters are not the ones that decide (the other Mac's status). A
+// folder whose worktree check fails is handled the same way (#860): taken for
+// a plain folder, it would travel with its working files.
 func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile string, unreadable *[]string) ([]string, error) {
 	root = strings.TrimRight(root, "/")
+	where := "the peer ignore.txt"
+	if ignoreFile != "" {
+		where = ignoreFile
+	}
 	var found []string
 	err := filepath.WalkDir(root, func(abs string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -70,10 +77,6 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 				return nil
 			}
 			if errors.Is(walkErr, fs.ErrPermission) {
-				where := "the peer ignore.txt"
-				if ignoreFile != "" {
-					where = ignoreFile
-				}
 				return fmt.Errorf("cannot read %s: %w; fix its permissions (chmod u+rx), or exclude it from peer sync in %s", abs, walkErr, where)
 			}
 			return walkErr
@@ -92,7 +95,15 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 		if skip != nil && skip(rel) {
 			return filepath.SkipDir
 		}
-		if isLinkedWorktreeDir(abs) {
+		linked, err := isLinkedWorktreeDir(abs)
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) && unreadable != nil {
+				*unreadable = append(*unreadable, rel)
+				return filepath.SkipDir
+			}
+			return fmt.Errorf("%w, or exclude %s from peer sync in %s", err, abs, where)
+		}
+		if linked {
 			if rel != "" {
 				found = append(found, rel)
 			}
@@ -111,25 +122,63 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 // .git is a file (a real repo has a .git directory) whose gitdir target
 // carries a commondir file. Only linked worktrees have one — a submodule's
 // gitdir under .git/modules does not, and neither does the main checkout.
-func isLinkedWorktreeDir(dir string) bool {
+//
+// "No" is an answer only when a step finds nothing there. A step that fails
+// for another reason leaves the question open and is an error (#860): the
+// caller must not take the folder for a plain one.
+func isLinkedWorktreeDir(dir string) (bool, error) {
 	// Only a regular file is read: opening a pipe waits for its writer.
 	path := filepath.Join(dir, ".git")
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return false
+	info, err := os.Stat(path)
+	if notThere(err) {
+		return false, nil
+	}
+	if err != nil {
+		// A name in dir cannot be looked up: the folder itself is closed.
+		return false, worktreeCheckError(dir, err, "fix its permissions (chmod u+rx)")
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
 	}
 	link, err := os.ReadFile(path)
+	if notThere(err) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, worktreeCheckError(path, err, "fix its permissions (chmod u+r)")
 	}
 	target, ok := strings.CutPrefix(strings.TrimSpace(string(link)), "gitdir: ")
 	if !ok || target == "" {
-		return false
+		return false, nil
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(dir, target)
 	}
-	info, err := os.Stat(filepath.Join(target, "commondir"))
-	return err == nil && info.Mode().IsRegular()
+	common := filepath.Join(target, "commondir")
+	info, err = os.Stat(common)
+	if notThere(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, worktreeCheckError(common, err, "fix the permissions of the folders above it (chmod u+rx)")
+	}
+	return info.Mode().IsRegular(), nil
+}
+
+// notThere reports a lookup that found nothing: no such name, or a path that
+// runs through a file.
+func notThere(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// worktreeCheckError names what the worktree check could not read and the
+// next step: the permission to grant when that is the cause, a retry when the
+// cause is another one.
+func worktreeCheckError(path string, err error, permissionFix string) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("cannot read %s: %w; %s", path, err, permissionFix)
+	}
+	return fmt.Errorf("cannot read %s: %w; retry once that is settled", path, err)
 }
 
 // LoadPeerWorktrees reads the stored sticky worktree list. A missing file is
@@ -279,8 +328,9 @@ func MaterializeWorktreesDynFile(dir string, rels []string) (string, error) {
 // the transfer, so this side prunes only the code-owned layers both share,
 // never its editable ignore.txt: a worktree hidden by a local-only rule would
 // go unreported and its content would travel as regular files. For the same
-// reason an unreadable directory is reported as unscanned, not judged here:
-// the coordinator decides with its filters (CheckPeerUnscanned).
+// reason an unreadable directory, or one whose worktree check is refused, is
+// reported as unscanned, not judged here: the coordinator decides with its
+// filters (CheckPeerUnscanned).
 func DetectPeerWorktrees(cfg *Config, root string) (found, unscanned []string, err error) {
 	volatile := peerVolatilePatterns(cfg)
 	found, err = detectLinkedWorktrees(root, func(rel string) bool {
@@ -318,7 +368,7 @@ func CheckPeerUnscanned(cfg *Config, unscanned, known []string) error {
 			}
 			// The run ends here and asks for an edit; a retry must see it.
 			cfg.forgetExcludeRules()
-			return fmt.Errorf("the peer cannot read %s during its linked-worktree scan; fix its permissions there (chmod u+rx), or exclude it from peer sync in %s on this Mac", rel, where)
+			return fmt.Errorf("the peer cannot read %s, or cannot tell whether it is a linked worktree, during its linked-worktree scan; fix the permissions there (chmod u+rx for the folder and for the Git folder its .git file names, chmod u+r for the .git file), or exclude it from peer sync in %s on this Mac", rel, where)
 		}
 	}
 	return nil
