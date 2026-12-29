@@ -137,7 +137,10 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 //
 // "No" is an answer only when a step finds nothing there. A step that fails
 // for another reason leaves the question open and is an error (#860): the
-// caller must not take the folder for a plain one.
+// caller must not take the folder for a plain one. Every such error names dir
+// or a path in it, the cause and the next step, so a caller may pass it on as
+// it is; TestEveryFailedWorktreeCheckNamesTheFolderTheCauseAndTheFix holds
+// each step to that.
 func isLinkedWorktreeDir(dir string) (bool, error) {
 	// Only a regular file is read: opening a pipe waits for its writer.
 	path := filepath.Join(dir, ".git")
@@ -179,7 +182,9 @@ func isLinkedWorktreeDir(dir string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, worktreeCheckError(common, err, "fix the permissions of the folders above it (chmod u+rx)")
+		// common lies outside the checkout, in a folder Git names itself, so
+		// the .git file that leads there says which checkout this is about.
+		return false, worktreeCheckError(common+" in the Git folder that "+path+" names", err, "fix the permissions of the folders above that commondir file (chmod u+rx)")
 	}
 	return info.Mode().IsRegular(), nil
 }
