@@ -472,6 +472,38 @@ func TestExportDoesNotRemoveAReplacedFile(t *testing.T) {
 	}
 }
 
+// Both lookups of the cleanup report a temporary file that was not checked.
+func TestRemoveTempMarksAFileItCouldNotCheck(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "tmp")
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	own, err := os.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	closed, err := os.Open(tmp)
+	if err != nil || closed.Close() != nil {
+		t.Fatal(err)
+	}
+	if err := removeTemp(closed, tmp); !errors.Is(err, errTempUnchecked) {
+		t.Errorf("a written file that cannot be checked: %v", err)
+	}
+	if err := removeTemp(own, filepath.Join(tmp, "x")); !errors.Is(err, errTempUnchecked) {
+		t.Errorf("a name that cannot be looked up: %v", err)
+	}
+	if _, err := os.Lstat(tmp); err != nil {
+		t.Errorf("the temporary file was removed unchecked: %v", err)
+	}
+	if err := removeTemp(own, tmp); err != nil {
+		t.Errorf("the own temporary file: %v", err)
+	}
+	if err := removeTemp(own, tmp); err != nil {
+		t.Errorf("a name that is gone: %v", err)
+	}
+}
+
 // A temporary file that cannot be looked at was not shown to be the one this
 // command wrote, and no removal was tried. The message must not say to delete
 // it unseen, as it does after a removal that failed (#862).

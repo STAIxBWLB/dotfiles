@@ -141,6 +141,16 @@ func (e UncertainError) Error() string {
 	return string(e) + " may have been written: its directory cannot be read any more. Check the --output path before you retry"
 }
 
+// uncertainFile is an UncertainError whose output path can be read: the check
+// of the written file is what failed.
+type uncertainFile struct{ UncertainError }
+
+func (e uncertainFile) Error() string {
+	return string(e.UncertainError) + " may have been written: the file this command wrote cannot be checked any more. Check the --output path before you retry"
+}
+
+func (e uncertainFile) Unwrap() error { return e.UncertainError }
+
 // WriteExportAs names the artifact in errors. Link makes the existence
 // check atomic with publication, including against dangling links.
 // An error after publication holds a PublishedError.
@@ -167,7 +177,11 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 		if err == nil {
 			err = PublishedError(artifact)
 		}
-		err = errors.Join(err, errors.New("cannot remove a temporary file from its directory. Delete "+filepath.Base(tmp.Name())+" there"))
+		left := "cannot remove a temporary file from its directory. Delete " + filepath.Base(tmp.Name()) + " there"
+		if errors.Is(removeErr, errTempUnchecked) {
+			left = "cannot check a temporary file in its directory, so it was left there. Check that you can read the directory and whose file " + filepath.Base(tmp.Name()) + " is before you delete anything"
+		}
+		err = errors.Join(err, errors.New(left))
 	}()
 	if !setPrivate(tmp) {
 		return errors.New("cannot set mode 0600 on " + artifact + ". Choose an --output path on a file system that supports file modes")
@@ -214,6 +228,10 @@ func reopen(f *os.File) (*os.File, error) {
 	return read, nil
 }
 
+// errTempUnchecked marks a temporary name that could not be compared with the
+// written file, so no removal was tried.
+var errTempUnchecked = errors.New("temporary file not checked")
+
 // removeTemp removes name while it holds the file of own. A name that is gone,
 // or that holds the file of another process, is left.
 // ponytail: the name can still change hands between the comparison and the
@@ -224,12 +242,12 @@ func removeTemp(own file, name string) error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil {
-		return err
+	var mine os.FileInfo
+	if err == nil {
+		mine, err = own.Stat()
 	}
-	mine, err := own.Stat()
 	if err != nil {
-		return err
+		return errors.Join(errTempUnchecked, err)
 	}
 	if !os.SameFile(mine, at) {
 		return nil
@@ -270,19 +288,26 @@ func checkLink(own file, path, artifact string, err error) error {
 		return nil
 	}
 	// Only a missing path, or two files that differ, rule out the own link.
-	if pathErr != nil && !os.IsNotExist(pathErr) || pathErr == nil && ownErr != nil {
+	if pathErr != nil && !os.IsNotExist(pathErr) {
 		return UncertainError(artifact)
 	}
-	if err == nil && pathErr == nil {
+	if pathErr == nil && ownErr != nil {
+		return uncertainFile{UncertainError(artifact)}
+	}
+	// Two files that differ. A link that reported "exists" found that file
+	// there. After any other result, also a link that took effect on a replaced
+	// temporary file and lost its reply, nothing says whose file it is.
+	if pathErr == nil && !os.IsExist(err) {
 		return errors.New("cannot publish " + artifact + ": the --output path now holds a file this command did not write. Its temporary file was replaced while the output was written, or another program wrote that path. Check whose file it is before you delete it, then retry or choose a new --output path")
 	}
 	if err == nil {
 		return errors.New("cannot publish " + artifact + ": the output was removed right after it was written. Check that no other program writes to the directory and retry")
 	}
-	// A link that took effect on a replaced temporary file and lost its reply
-	// leaves another file there too.
-	if os.IsExist(err) || pathErr == nil {
+	if os.IsExist(err) {
 		return errors.New(artifact + " already exists. Choose a new --output path")
+	}
+	if os.IsNotExist(err) {
+		return errors.New("cannot publish " + artifact + ": its temporary file or its directory was removed while the output was written, so nothing was published. Check for another program that changes the directory, then retry")
 	}
 	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")
 }
