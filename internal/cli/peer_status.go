@@ -175,7 +175,11 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 	p := printerFrom(cmd)
 	p.Header("Peer Status")
 	p.KV("Workspace", st.LocalPath)
-	if worktrees, _ := syncer.DetectLinkedWorktrees(st.LocalPath); len(worktrees) > 0 {
+	// A scan that failed is not "no worktrees": the line says what it could
+	// not read and the fix (#860).
+	if worktrees, err := syncer.DetectLinkedWorktrees(st.LocalPath); err != nil {
+		p.KV("Linked worktrees", "not counted: "+err.Error())
+	} else if len(worktrees) > 0 {
 		p.KV("Linked worktrees", strconv.Itoa(len(worktrees))+" (excluded from sync)")
 	}
 	p.KV("Target", st.Target.String())

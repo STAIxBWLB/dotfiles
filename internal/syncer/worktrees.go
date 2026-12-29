@@ -32,8 +32,15 @@ import (
 // root that does not exist yields an empty list — there is nothing to scan
 // and nothing to sync; an unreadable subtree inside an existing root is an
 // error, so callers can fail closed instead of trusting an incomplete list.
+// The scan follows no rule, so the error names each file it could not read
+// and the fix, and no rule file.
 func DetectLinkedWorktrees(root string) ([]string, error) {
-	return detectLinkedWorktrees(root, nil, "", nil)
+	var causes []error
+	found, err := detectLinkedWorktrees(root, nil, "", func(_ string, cause error) { causes = append(causes, cause) })
+	if err == nil {
+		err = errors.Join(causes...)
+	}
+	return found, err
 }
 
 // detectLinkedWorktrees is DetectLinkedWorktrees for a peer run (#268). skip
@@ -48,8 +55,9 @@ func DetectLinkedWorktrees(root string) ([]string, error) {
 // With unscanned set, the scan stops for no folder below the root: each one it
 // cannot read or judge, whatever the cause, is handed to unscanned with that
 // cause and skipped. That is for a caller whose filters are not the ones that
-// decide (the other Mac's status), where pointing at ignoreFile would name a
-// file the scan does not read.
+// decide (the other Mac's status, a scan that follows no rule), where pointing
+// at ignoreFile would name a file the scan does not read, and for the named
+// copy, which stops only for a folder its named paths hang on.
 func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile string, unscanned func(rel string, cause error)) ([]string, error) {
 	root = strings.TrimRight(root, "/")
 	where := "the peer ignore.txt"
@@ -242,17 +250,23 @@ func SavePeerWorktrees(path string, rels []string) error {
 // run: the remote list is cross-machine input and a single corrupt path must
 // not stop every sync.
 func MergePeerWorktrees(cfg *Config, remote []string, persist bool) ([]string, error) {
-	return mergePeerWorktrees(cfg, remote, nil, persist)
+	return mergePeerWorktrees(cfg, remote, nil, persist, nil)
 }
 
 // MergePeerWorktreesChecked is MergePeerWorktrees for a remote status that
 // listed directories its scan could not read: they are judged against the
 // complete union (stored, local, remote) before anything is persisted.
 func MergePeerWorktreesChecked(cfg *Config, remote, remoteUnscanned []string, persist bool) ([]string, error) {
-	return mergePeerWorktrees(cfg, remote, remoteUnscanned, persist)
+	return mergePeerWorktrees(cfg, remote, remoteUnscanned, persist, nil)
 }
 
-func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist bool) ([]string, error) {
+// mergePeerWorktrees stops at a folder that the scan of this Mac, or the one
+// of the other Mac (remoteUnscanned), could not read or judge and that the
+// rules carry: the regular sync and the diff would take it for a plain folder.
+// A caller that carries less than the rules do passes unjudged: the merge then
+// stops for no such folder and hands each one of this Mac to unjudged, with its
+// cause. That caller judges both lists itself (unjudgedAbove).
+func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist bool, unjudged func(rel string, cause error)) ([]string, error) {
 	if cfg == nil || cfg.LocalPaths == nil {
 		return nil, fmt.Errorf("peer worktrees: local paths unresolved")
 	}
@@ -274,7 +288,7 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 	}
 	// Stored and peer-reported roots are excluded from every transfer, so the
 	// scan does not read them either.
-	detected, err := detectPeerWorktrees(cfg, cfg.LocalPaths.WorkspaceRoot, seen)
+	detected, err := detectPeerWorktrees(cfg, cfg.LocalPaths.WorkspaceRoot, seen, unjudged)
 	if err != nil {
 		return nil, err
 	}
@@ -292,8 +306,10 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 		out = append(out, rel)
 	}
 	sort.Strings(out)
-	if err := CheckPeerUnscanned(cfg, remoteUnscanned, out); err != nil {
-		return nil, err
+	if unjudged == nil {
+		if err := CheckPeerUnscanned(cfg, remoteUnscanned, out); err != nil {
+			return nil, err
+		}
 	}
 	if persist {
 		if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, out); err != nil {
@@ -404,12 +420,12 @@ func parentRel(rel string) string {
 }
 
 // detectPeerWorktrees also prunes the already known worktree roots.
-func detectPeerWorktrees(cfg *Config, root string, known map[string]bool) ([]string, error) {
+func detectPeerWorktrees(cfg *Config, root string, known map[string]bool, unjudged func(rel string, cause error)) ([]string, error) {
 	skip, err := peerScanSkip(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return detectLinkedWorktrees(root, func(rel string) bool { return known[rel] || skip(rel) }, cfg.IgnoreFile, nil)
+	return detectLinkedWorktrees(root, func(rel string) bool { return known[rel] || skip(rel) }, cfg.IgnoreFile, unjudged)
 }
 
 // peerScanSkip reports the directories a peer transfer excludes: the Go twin

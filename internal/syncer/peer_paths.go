@@ -111,7 +111,10 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 		return nil, fmt.Errorf("the other Mac holds the higher owner epoch (%d > %d), so it coordinates now and nothing was copied; run dot peer sync without a path so that this Mac steps down, then copy the path from the other Mac", remote.OwnerEpoch, cfg.OwnerEpoch)
 	}
 	reportPeerDotVersion(opts)
-	cfg.WorktreeExcludes, err = MergePeerWorktreesChecked(cfg, remote.Worktrees, remote.UnscannedWorktreeDirs, false)
+	// The run carries the named paths only, so a folder that no scan could
+	// judge does not stop it for being in the workspace (unjudgedAbove).
+	unjudged := map[string]error{}
+	cfg.WorktreeExcludes, err = mergePeerWorktrees(cfg, remote.Worktrees, nil, false, func(rel string, cause error) { unjudged[rel] = cause })
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +128,9 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, err
 		}
 		if !peerPathHeldBack(cfg, filter, p) {
+			if err := unjudgedAbove(cfg, p.rel, unjudged, remote.UnscannedWorktreeDirs); err != nil {
+				return nil, err
+			}
 			if !p.isDir() {
 				return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path", p.rel)
 			}
@@ -486,6 +492,31 @@ func coversPeerFolder(rule excludePattern, rel string) bool {
 		}
 	}
 	return false
+}
+
+// unjudgedAbove is asked for a named path that no rule and no known worktree
+// holds back. Such a path is part of the regular sync unless a folder at it or
+// above it is a worktree, and for a folder that a scan could not read or judge
+// nobody can tell: the run ends with that folder, its cause and its fix (#860).
+// local holds the folders of this Mac with their causes, remote the ones the
+// other Mac reported. Every other such folder lies beside the path or below it:
+// beside, it does not travel in a named copy; below, the path is refused as
+// part of the regular sync whatever the folder is.
+func unjudgedAbove(cfg *Config, rel string, local map[string]error, remote []string) error {
+	above := func(dir string) bool { return dir == "" || dir == rel || strings.HasPrefix(rel, dir+"/") }
+	for dir, cause := range local {
+		if above(dir) {
+			return fmt.Errorf("cannot tell whether %q is part of the regular sync or lies in a linked worktree: %w", rel, cause)
+		}
+	}
+	for _, dir := range remote {
+		if dir = normalizeRel(dir); above(dir) {
+			if err := CheckPeerUnscanned(cfg, []string{dir}, cfg.WorktreeExcludes); err != nil {
+				return fmt.Errorf("cannot tell whether %q is part of the regular sync or lies in a linked worktree: %w", rel, err)
+			}
+		}
+	}
+	return nil
 }
 
 // peerPathHeldBack reports whether the regular sync leaves the whole path out:
