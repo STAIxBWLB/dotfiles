@@ -739,6 +739,31 @@ func unreadableFile(t *testing.T, path string) {
 	t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
 }
 
+// A .git that is a symlink fails for a folder on the way to its target. The
+// checkout itself may be open, so the fix names the link and its target (#860).
+func TestWorktreeLinkBehindAClosedFolderNamesTheLinkTarget(t *testing.T) {
+	wt := filepath.Join(t.TempDir(), "dev", "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(t.TempDir(), "closed")
+	link := filepath.Join(wt, ".git")
+	if err := os.Symlink(filepath.Join(closed, "inner", "gitfile"), link); err != nil {
+		t.Fatal(err)
+	}
+	unreadableDir(t, closed)
+
+	_, err := isLinkedWorktreeDir(wt)
+	if err == nil {
+		t.Fatal("a .git link behind a closed folder was read as a plain folder")
+	}
+	for _, want := range []string{"cannot read " + link + ":", "link target", "chmod u+rx"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
 // A worktree whose .git file cannot be read is not a plain folder: the scan
 // stops and names the file and the way out, since nothing else would keep its
 // working files out of the transfer (#860). A rule, or a stored worktree

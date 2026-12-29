@@ -829,6 +829,37 @@ func TestPeerSyncPathsNamesTheFolderNoScanCouldJudgeAboveARegularPath(t *testing
 	}
 }
 
+// The path probe only knows that a folder above the named path is closed on
+// the other Mac. Its worktree scan stopped at that folder, so the refusal names
+// the folder and the command that prints the cause there, whether or not a rule
+// holds the path back (#860).
+func TestPeerSyncPathsNamesTheFolderTheOtherMacCannotRead(t *testing.T) {
+	for name, ignore := range map[string]string{"a path of the regular sync": "/run/\n", "a held-back path": "/dev/wt/sub/\n"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, ignore)
+			writeTree(t, here, map[string]string{"dev/wt/sub/s.txt": "s"})
+			peerCouldNotJudge(t, cfg, here, there, "dev/wt")
+			closed := filepath.Join(there, "dev/wt")
+			unreadableDir(t, closed)
+			for _, run := range []struct{ pull, dry bool }{{false, true}, {false, false}, {true, true}, {true, false}} {
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly, o.PullOnly, o.DryRun = !run.pull, run.pull, run.dry }, "dev/wt/sub/s.txt")
+				if err == nil {
+					t.Fatalf("%+v: the copy went below a folder the other Mac cannot read", run)
+				}
+				for _, want := range []string{"cannot be read on the other Mac", `"dev/wt"`, "dot peer status --json"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%+v: %v, want %s in the refusal", run, err, want)
+					}
+				}
+			}
+			if err := os.Chmod(closed, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n", "dev/wt/inner/": "empty"})
+		})
+	}
+}
+
 // A named worktree is a folder that the regular sync never enters, and a
 // worktree inside it stays out all the same.
 func TestPeerSyncPathsLeavesWorktreesInANamedWorktreeOut(t *testing.T) {
