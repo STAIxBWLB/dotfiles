@@ -349,12 +349,36 @@ func TestPeerSyncPathsCopiesBesideAWorktreeInTwoSpellings(t *testing.T) {
 	peerWorktree(t, there, "run/feature")
 	writeTree(t, here, map[string]string{"run/a.txt": "a"})
 	writeTree(t, there, map[string]string{"run/b.txt": "b"})
+	for _, root := range []string{here, there} {
+		if err := os.Symlink("a.txt", filepath.Join(root, "run/link")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	res, err := syncPaths(t, cfg, nil, "run")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := fmt.Sprint(res.Pulled, res.Pushed); got != "[run/b.txt] [run/a.txt]" {
 		t.Errorf("copied %s, want run/b.txt and run/a.txt", got)
+	}
+}
+
+// A record of the listing that is lost could be the plain folder that meets a
+// worktree, so a damaged list stops the copy (#858).
+func TestListedNamesRefusesADamagedList(t *testing.T) {
+	list := "@@written cd+++++++++ run/\n@@written >f+++++++++ run/feature/new.txt\n@@written cL+++++++++ run/link\n"
+	got, err := listedNames(list + "\nNumber of files: 3\n")
+	if err != nil || fmt.Sprint(got) != "[run run/feature/new.txt]" {
+		t.Errorf("listed %v, %v", got, err)
+	}
+	for _, damaged := range []string{
+		"skipping non-regular file \"run/link\"\n",
+		"@@written >f+++++++++\n",
+		"@@written cd+++++++++ run/feat\nure/\n",
+	} {
+		if got, err := listedNames(list + damaged); err == nil {
+			t.Errorf("%q: listed %v, want an error", damaged, got)
+		}
 	}
 }
 

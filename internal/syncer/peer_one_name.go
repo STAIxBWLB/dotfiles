@@ -67,16 +67,18 @@ func (c *oneNameCheck) key(rel string) string {
 }
 
 // worktree returns the part of rel that is one name with a worktree in another
-// spelling, and that worktree. A part that has the spelling of a worktree is
-// left to the rules, whatever other spellings the worktree has.
+// spelling, and that worktree. A part may have the spelling of one worktree and
+// meet another: the stored list keeps the entry of one that is gone.
 func (c *oneNameCheck) worktree(rel string) (plain, worktree string) {
 	key := ""
 	for at := 0; at < len(rel); at++ {
 		part, _, _ := strings.Cut(rel[at:], "/")
 		key = strings.TrimPrefix(key+"/"+c.key(part), "/")
 		at += len(part)
-		if known := c.worktrees[key]; known != nil && !slices.Contains(known, rel[:at]) {
-			return rel[:at], known[0]
+		for _, known := range c.worktrees[key] {
+			if known != rel[:at] {
+				return rel[:at], known
+			}
 		}
 		if !c.above[key] {
 			break
@@ -152,20 +154,29 @@ func (c *oneNameCheck) refuseUnchecked(plain, where, folder string) error {
 
 // refuseOneNamePlan checks the files of both Macs before the regular sync plans
 // with them. With the NFD marker a run renames the files to NFD before it lists
-// them, and a diff or a preview does not, so the names are compared in NFD: a
-// folder that the rename gives the spelling of the worktree is left to the rules.
+// them, and a diff or a preview does not. So the names of this Mac are taken as
+// the rename leaves them, without those that the rules then leave out. The other
+// Mac's need no such step: its inventory refuses a name that is not in NFD.
 func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
 	c := newOneNameCheck(cfg.WorktreeExcludes, nil)
-	carried := func(rel string) string { return rel }
 	if NFDMigrationMarked(strings.TrimRight(cfg.LocalPath, "/")) {
-		carried = norm.NFD.String
+		filter, err := newSyncFilter(cfg, strings.TrimRight(cfg.MirrorPath, "/"))
+		if err != nil {
+			return fmt.Errorf("comparing the names of this Mac with the worktrees: loading filters: %w", err)
+		}
+		renamed := PeerSnapshot{}
+		for rel, file := range local {
+			if to := norm.NFD.String(rel); to == rel || !filter.shouldSkipFileOrAncestor(to) {
+				renamed[to] = file
+			}
+		}
+		local = renamed
 	}
 	for _, side := range []struct {
 		where string
 		files PeerSnapshot
 	}{{onThisMac, local}, {onOtherMac, remote}} {
 		for _, rel := range slices.Sorted(maps.Keys(side.files)) {
-			rel = carried(rel)
 			if err := c.refuseWorktree(rel, side.where); err != nil {
 				return err
 			}
@@ -218,11 +229,17 @@ func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncO
 		}
 		defer os.RemoveAll(empty)
 		// Not runRsyncOutput: with --verbose it would print the list as a copy.
-		res, err := probe.Run(ctx, cfg.rsyncBin(), append(slices.Clone(p.args), "--dry-run", from, empty+"/")...)
+		// Links and special files are listed, so no warning about one that is
+		// skipped can land inside a record (#523).
+		res, err := probe.Run(ctx, cfg.rsyncBin(), append(slices.Clone(p.args), "--dry-run", "--links", "-D", from, empty+"/")...)
 		if err != nil {
 			return fmt.Errorf("the named folder %q %s could not be listed, so the copy could write into a worktree and nothing was copied: %w; make every folder in it readable there, or name the folders beside it, then retry", p.rel, where, err)
 		}
-		for _, rel := range slices.Sorted(maps.Keys(writtenNames(res.Stdout, ""))) {
+		names, err := listedNames(res.Stdout)
+		if err != nil {
+			return fmt.Errorf("the list of the named folder %q %s is damaged, so nothing was copied: %w; run dot peer doctor to compare the rsync of both Macs, then retry", p.rel, where, err)
+		}
+		for _, rel := range names {
 			if err := c.refuseWorktree(rel, where); err != nil {
 				return err
 			}
@@ -245,4 +262,28 @@ func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncO
 		}
 	}
 	return nil
+}
+
+// listedNames returns the folders and files of a listing in writtenOutFormat, up
+// to the blank line before the statistics. Any other line there is an error: a
+// name that is lost could be the one that meets a worktree.
+func listedNames(stdout string) ([]string, error) {
+	var names []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if line == "" {
+			break
+		}
+		rest, tagged := strings.CutPrefix(line, "@@written ")
+		item, name, ok := strings.Cut(rest, " ")
+		// The second letter of the item is the type: file, directory, link,
+		// device, special. A directory, and only a directory, ends in "/".
+		if !tagged || !ok || len(item) < 2 || !strings.ContainsRune("fdLDS", rune(item[1])) || (item[1] == 'd') != strings.HasSuffix(name, "/") {
+			return nil, fmt.Errorf("unexpected rsync output %q", line)
+		}
+		if item[1] == 'f' || item[1] == 'd' {
+			names = append(names, normalizeRel(unescapeRsyncName(name)))
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }
