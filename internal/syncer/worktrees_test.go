@@ -1036,3 +1036,24 @@ func TestEveryFailedWorktreeCheckNamesTheFolderTheCauseAndTheFix(t *testing.T) {
 		})
 	}
 }
+
+// rsync drops a rule of 1024 bytes or more with a warning only. The rule with
+// the closing slash adds nothing to the one without it, so it is left out where
+// it would be the one that is dropped (#855).
+func TestMaterializeWorktreesDynFileForTheNamedCopyKeepsBelowTheRuleLimit(t *testing.T) {
+	short, long := strings.Repeat("a", rsyncRuleLimit-3), strings.Repeat("b", rsyncRuleLimit-2)
+	out, err := MaterializeWorktreesDynFile(t.TempDir(), []string{short, long})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	for rule, want := range map[string]bool{"/" + short: true, "/" + short + "/": true, "/" + long: true, "/" + long + "/": false} {
+		if slices.Contains(lines, rule) != want {
+			t.Errorf("rule of %d bytes written: %v, want %v", len(rule), !want, want)
+		}
+	}
+}

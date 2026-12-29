@@ -353,3 +353,95 @@ func TestPeerStatusReportsAsuiteHostPathOptIn(t *testing.T) {
 		}
 	}
 }
+
+// A coordinator that names folders gets the worktrees below them, also below the
+// folders that the status scan does not enter. Without the request, and for a
+// dot that does not know it, the first field is missing; with it, that field is
+// a list even when none of the names is a folder here (#855).
+func TestPeerStatusJSONAnswersTheNamedFolderScan(t *testing.T) {
+	const request = "DOT_PEER_STATUS_NAMED"
+	_, root := goldenSyncFixture(t)
+	worktree := func(rel string) {
+		t.Helper()
+		gitdir := filepath.Join(root, "main", ".git", "worktrees", filepath.Base(rel))
+		for _, dir := range []string{gitdir, filepath.Join(root, rel)} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for path, body := range map[string]string{filepath.Join(gitdir, "commondir"): "..\n", filepath.Join(root, rel, ".git"): "gitdir: " + gitdir + "\n"} {
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	worktree("run/.worktrees/topic")
+	worktree("run/.worktrees/topic/tmp/inner")
+	worktree("run/.cache/odd\nname")
+	worktree("beside/.worktrees/other")
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("f"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(names string) map[string]json.RawMessage {
+		t.Helper()
+		t.Setenv(request, names)
+		out, errOut, err := runDotForTest("peer", "status", "--json")
+		if err != nil {
+			t.Fatalf("peer status --json for %s: %v\nstderr=%s", names, err, errOut)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	list := func(raw json.RawMessage) (got []string) {
+		t.Helper()
+		if raw != nil {
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return got
+	}
+
+	doc := ask(`["run","run/.worktrees/topic","file.txt","gone"]`)
+	if got, want := list(doc["namedFoldersScanned"]), []string{"run", "run/.worktrees/topic"}; !slices.Equal(got, want) {
+		t.Errorf("scanned %q, want %q", got, want)
+	}
+	if got, want := list(doc["namedFolderWorktrees"]), []string{"run/.cache/odd\nname", "run/.worktrees/topic", "run/.worktrees/topic/tmp/inner"}; !slices.Equal(got, want) {
+		t.Errorf("worktrees %q, want %q", got, want)
+	}
+	if string(doc["schemaVersion"]) != "1" {
+		t.Errorf("schemaVersion = %s, want 1", doc["schemaVersion"])
+	}
+	if doc := ask(`["file.txt","gone"]`); string(doc["namedFoldersScanned"]) != "[]" {
+		t.Errorf("no name is a folder here: scanned = %s, want an empty list", doc["namedFoldersScanned"])
+	}
+	if doc := ask(""); doc["namedFoldersScanned"] != nil {
+		t.Errorf("without the request: scanned = %s, want no field", doc["namedFoldersScanned"])
+	}
+	for _, bad := range []string{`{"run":1}`, `null`, `["../beside"]`, `["/etc"]`, `[""]`, "[\"a\xff\"]"} {
+		t.Setenv(request, bad)
+		if _, _, err := runDotForTest("peer", "status", "--json"); err == nil || !strings.Contains(err.Error(), "update dot on both") {
+			t.Errorf("request %q: %v, want a refusal with the next step", bad, err)
+		}
+	}
+
+	if os.Geteuid() == 0 {
+		return // root reads a mode-000 directory
+	}
+	closed := filepath.Join(root, "run", "closed")
+	if err := os.MkdirAll(closed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	t.Setenv(syncer.PeerStatusUnscannedEnv, "1")
+	doc = ask(`["run","run/closed"]`)
+	if got, want := list(doc["namedFolderUnscannedDirs"]), []string{"run/closed"}; !slices.Equal(got, want) {
+		t.Errorf("not read %q, want %q", got, want)
+	}
+}

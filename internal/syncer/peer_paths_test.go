@@ -1900,3 +1900,275 @@ func TestEscapeRsyncPatternKeepsTheBytes(t *testing.T) {
 		}
 	}
 }
+
+// peerWorktree makes rel a linked worktree of the other Mac, with one file.
+func peerWorktree(t *testing.T, there, rel string) {
+	t.Helper()
+	writeTree(t, there, map[string]string{rel + "/w.txt": "worktree"})
+	makeFakeGitdir(t, filepath.Join(there, rel), filepath.Join(t.TempDir(), "gitdir"), true)
+}
+
+// wantNamedRefusal runs a named copy in both directions, as a preview and for
+// real. Each run stops with an error that says every word of words, and no run
+// changes a file on either Mac.
+func wantNamedRefusal(t *testing.T, cfg *Config, here, there, named string, words ...string) {
+	t.Helper()
+	hereBefore, thereBefore := readTree(t, here), readTree(t, there)
+	for _, dry := range []bool{true, false} {
+		for _, pull := range []bool{true, false} {
+			_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun, o.PullOnly, o.PushOnly = dry, pull, !pull }, named)
+			if err == nil {
+				t.Errorf("dry run %v, pull %v: not refused", dry, pull)
+				continue
+			}
+			for _, word := range words {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("dry run %v, pull %v: %v; want %q in it", dry, pull, err, word)
+				}
+			}
+		}
+	}
+	wantTree(t, "this Mac", readTree(t, here), hereBefore)
+	wantTree(t, "the peer", readTree(t, there), thereBefore)
+}
+
+// The status scan of the other Mac stops at a worktree folder, at a volatile
+// folder and at each worktree it finds. A worktree that only the other Mac has
+// below one of those stays there all the same (#855).
+func TestPeerSyncPathsNamedFolderScanKeepsAPeerWorktreeOutOfAPull(t *testing.T) {
+	for _, tc := range []struct{ name, ignore, named, worktree string }{
+		{"below a named worktree folder", "", ".worktrees", ".worktrees/topic"},
+		{"below a volatile folder", "", "scratchpad/temp/run", "scratchpad/temp/run/feature"},
+		{"in a named worktree", "/run/\n", "run/topic", "run/topic/tmp/inner"},
+		{"in a folder with a quote in its name", "", ".cache/it's a \"run\"", ".cache/it's a \"run\"/feature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, tc.ignore)
+			writeTree(t, there, map[string]string{tc.named + "/notes.txt": "notes"})
+			if tc.ignore != "" {
+				peerWorktree(t, there, tc.named)
+			}
+			peerWorktree(t, there, tc.worktree)
+			want := []string{tc.named + "/notes.txt"}
+			if tc.ignore != "" {
+				want = append(want, tc.named+"/w.txt")
+			}
+			for _, dry := range []bool{true, false} {
+				res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PullOnly, o.DryRun = true, dry }, tc.named)
+				if err != nil {
+					t.Fatalf("dry run %v: %v", dry, err)
+				}
+				got := slices.DeleteFunc(slices.Clone(res.Pulled), func(rel string) bool { return strings.HasSuffix(rel, "/") })
+				if !slices.Equal(got, want) {
+					t.Errorf("dry run %v: pulled %q, want %q", dry, got, want)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(here, tc.worktree)); err == nil {
+				t.Errorf("the worktree %s of the other Mac arrived", tc.worktree)
+			}
+		})
+	}
+}
+
+// This Mac has a plain folder where the other Mac has a worktree that its status
+// does not list. A push writes nothing into that worktree (#855).
+func TestPeerSyncPathsNamedFolderScanKeepsAPushOutOfAPeerWorktree(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "")
+	writeTree(t, here, map[string]string{".worktrees/notes.txt": "notes", ".worktrees/topic/w.txt": "newer", ".worktrees/topic/h.txt": "h"})
+	peerWorktree(t, there, ".worktrees/topic")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(there, ".worktrees/topic/w.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	want := readTree(t, there)
+	want[".worktrees/notes.txt"] = "notes"
+	for _, dry := range []bool{true, false} {
+		res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly, o.DryRun = true, dry }, ".worktrees")
+		if err != nil {
+			t.Fatalf("dry run %v: %v", dry, err)
+		}
+		if !slices.Equal(res.Pushed, []string{".worktrees/notes.txt"}) {
+			t.Errorf("dry run %v: pushed %q, want only .worktrees/notes.txt", dry, res.Pushed)
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), want)
+}
+
+// longWorktree is a path whose rule is size bytes, without a closing slash. A
+// bracket takes two bytes in a rule and one in the path, which keeps the path
+// short enough for the disk.
+func longWorktree(t *testing.T, size int) string {
+	t.Helper()
+	rel := "run/" + strings.Repeat("[", 255) + "/"
+	left := size - len("/"+escapeRsyncPattern(rel))
+	rel += strings.Repeat("[", left/2) + strings.Repeat("x", left%2)
+	if got := len("/" + escapeRsyncPattern(rel)); got != size {
+		t.Fatalf("the rule is %d bytes, want %d", got, size)
+	}
+	return rel
+}
+
+// rsync keeps a rule of 1023 bytes and drops one of 1024. The rule without the
+// closing slash does the work, so a worktree with a rule of 1023 bytes stays out
+// and the run goes on, whichever Mac has it (#855).
+func TestPeerSyncPathsNamedFolderScanLeavesOutAWorktreeAtTheRuleLimit(t *testing.T) {
+	deep := longWorktree(t, rsyncRuleLimit-1)
+	for _, pull := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pull %v", pull), func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			from, to := here, there
+			if pull {
+				from, to = there, here
+			}
+			writeTree(t, from, map[string]string{"run/a.txt": "a"})
+			peerWorktree(t, from, deep)
+			for _, dry := range []bool{true, false} {
+				res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun, o.PullOnly, o.PushOnly = dry, pull, !pull }, "run")
+				if err != nil {
+					t.Fatalf("dry run %v: %v", dry, err)
+				}
+				for _, rel := range append(res.Pulled, res.Pushed...) {
+					if strings.HasSuffix(rel, "w.txt") {
+						t.Errorf("dry run %v: a file of the worktree was copied", dry)
+					}
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(to, "run/a.txt")); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Lstat(filepath.Join(to, deep)); err == nil {
+				t.Error("the worktree arrived")
+			}
+		})
+	}
+}
+
+// A worktree that the other Mac lists in its status is checked like one that a
+// scan found: rsync would drop its rule and copy it, so the run stops. Beside
+// the named folder, or where the copy never goes, it stops nothing (#855).
+func TestPeerSyncPathsNamedFolderScanRefusesAReportedWorktreeWhoseRuleRsyncDrops(t *testing.T) {
+	report := func(t *testing.T, cfg *Config, here, there, rel string) {
+		installFakePeerSSH(t, fmt.Sprintf(
+			`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+			PeerStatusSchemaVersion, rel, cfg.Owner, there, here))
+	}
+	t.Run("in the named folder", func(t *testing.T) {
+		cfg, here, there := peerPathsSandbox(t, "/run/\n")
+		deep := longWorktree(t, rsyncRuleLimit)
+		report(t, cfg, here, there, deep)
+		writeTree(t, here, map[string]string{"run/a.txt": "a"})
+		writeTree(t, there, map[string]string{"run/b.txt": "b"})
+		peerWorktree(t, there, deep)
+		wantNamedRefusal(t, cfg, here, there, "run", "1024 bytes", "rsync ignores a rule", "then retry")
+	})
+	for _, rel := range []string{"run/node_modules/" + strings.Repeat("[", 255) + "/" + strings.Repeat("[", 255), "other/" + strings.Repeat("[", 255) + "/" + strings.Repeat("[", 255)} {
+		t.Run("in "+rel[:9], func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			report(t, cfg, here, there, rel)
+			writeTree(t, there, map[string]string{"run/b.txt": "b"})
+			peerWorktree(t, there, rel)
+			res, err := syncPaths(t, cfg, nil, "run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.Pulled, []string{"run/b.txt"}) {
+				t.Errorf("pulled %q, want only run/b.txt", res.Pulled)
+			}
+		})
+	}
+}
+
+// No rule can name a worktree with a line break. The other Mac follows no rule
+// in its scan, so it also lists one that the copy never reaches (#855).
+func TestPeerSyncPathsNamedFolderScanRefusesAPeerWorktreeWithALineBreak(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, there, map[string]string{"run/b.txt": "b"})
+	peerWorktree(t, there, "run/node_modules/odd\nname")
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err != nil {
+		t.Fatalf("a worktree in a folder that the copy leaves out stopped the run: %v", err)
+	}
+	if !slices.Equal(res.Pulled, []string{"run/b.txt"}) {
+		t.Errorf("pulled %q, want only run/b.txt", res.Pulled)
+	}
+	writeTree(t, here, map[string]string{"run/a.txt": "a"})
+	peerWorktree(t, there, "run/odd\nname")
+	wantNamedRefusal(t, cfg, here, there, "run", "line break", `"run/odd\nname"`, "rename it")
+}
+
+// A folder of the other Mac that could hide a worktree stops the run before the
+// first transfer, unless the copy leaves it out anyway (#855).
+func TestPeerSyncPathsNamedFolderScanStopsAtAPeerFolderItCannotRead(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir string
+		arrange   func(t *testing.T, cfg *Config, here, there string)
+		carried   bool
+	}{
+		{"a closed folder", "run/private", func(t *testing.T, _ *Config, _, there string) {
+			unreadableDir(t, filepath.Join(there, "run/private"))
+		}, true},
+		{"a worktree whose .git file is closed", "run/feature", func(t *testing.T, _ *Config, _, there string) {
+			writeTree(t, there, map[string]string{"run/feature/w.txt": "w"})
+			unjudgedWorktree(t, filepath.Join(there, "run/feature"))
+		}, true},
+		{"a folder of its status scan", "run/private", func(t *testing.T, cfg *Config, here, there string) {
+			writeTree(t, there, map[string]string{"run/private/p.txt": "p"})
+			peerCouldNotJudge(t, cfg, here, there, "run/private")
+		}, true},
+		{"a closed folder that a rule leaves out", "", func(t *testing.T, _ *Config, _, there string) {
+			unreadableDir(t, filepath.Join(there, "run/node_modules/closed"))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"run/a.txt": "a", "run/private/topic/h.txt": "h"})
+			writeTree(t, there, map[string]string{"run/b.txt": "b"})
+			tc.arrange(t, cfg, here, there)
+			if !tc.carried {
+				if _, err := syncPaths(t, cfg, nil, "run"); err != nil {
+					t.Fatalf("a folder that the copy leaves out stopped the run: %v", err)
+				}
+				return
+			}
+			for _, dry := range []bool{true, false} {
+				for _, pull := range []bool{true, false} {
+					_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun, o.PullOnly, o.PushOnly = dry, pull, !pull }, "run")
+					if err == nil {
+						t.Errorf("dry run %v, pull %v: not refused", dry, pull)
+						continue
+					}
+					for _, word := range []string{tc.dir, "on the other Mac", "chmod u+rx", "chmod u+r ", "then retry"} {
+						if !strings.Contains(err.Error(), word) {
+							t.Errorf("dry run %v, pull %v: %v; want %q in it", dry, pull, err, word)
+						}
+					}
+				}
+			}
+			for _, path := range []string{filepath.Join(here, "run/b.txt"), filepath.Join(there, "run/a.txt")} {
+				if _, err := os.Lstat(path); err == nil {
+					t.Errorf("the refused run copied %s", path)
+				}
+			}
+		})
+	}
+}
+
+// An older dot on the other Mac does not know the scan and says nothing about
+// it. That is no "no worktree": a run that names a folder stops, one that names
+// a file needs no scan (#855).
+func TestPeerSyncPathsNamedFolderScanNeedsTheOtherDotToKnowIt(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	installFakePeerSSH(t, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"2.0.0 (old)","profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, cfg.Owner, there, here))
+	writeTree(t, here, map[string]string{"run/a.txt": "a"})
+	writeTree(t, there, map[string]string{"run/b.txt": "b"})
+	wantNamedRefusal(t, cfg, here, there, "run", `"run"`, "on the other Mac", "dot update", "then retry")
+	res, err := syncPaths(t, cfg, nil, "run/b.txt")
+	if err != nil {
+		t.Fatalf("a named file: %v", err)
+	}
+	if !slices.Equal(res.Pulled, []string{"run/b.txt"}) {
+		t.Errorf("pulled %q, want run/b.txt", res.Pulled)
+	}
+}
