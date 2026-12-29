@@ -40,12 +40,19 @@ func fakePeerStatus(t *testing.T, there, statusJSON string) {
 	answerNamedScans(t, there)
 }
 
-// answerNamedScans puts an ssh first on PATH that adds a real scan of there to
-// the canned status when the request names folders. The shell reads the request
-// as sent, so its quoting is part of the test.
+// answerNamedScans makes the fake ssh add a real scan of there to its canned
+// status when the request names folders. The shell reads the request as sent, so
+// its quoting is part of the test. Two costs would add up over the suite: macOS
+// checks each new executable file, so the ssh of installFakePeerSSH is changed
+// and none is added, and a race build sleeps for a second before it exits, so
+// GORACE stops that.
 func answerNamedScans(t *testing.T, there string) {
 	t.Helper()
-	next, err := osexec.LookPath("ssh")
+	ssh, err := osexec.LookPath("ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(ssh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,19 +60,18 @@ func answerNamedScans(t *testing.T, there string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
-	writeStub(t, filepath.Join(bin, "ssh"), `#!/bin/sh
-for command do :; done
-case "$command" in
-  *`+PeerStatusNamedEnv+`=*)
-    FAKE_PEER_STATUS=$(`+shellQuote(next)+` "$@") || exit
+	const cases = "case \"$*\" in\n"
+	if strings.Count(string(script), cases) != 1 {
+		t.Fatalf("%s is not the ssh of installFakePeerSSH", ssh)
+	}
+	writeStub(t, ssh, strings.Replace(string(script), cases, cases+`  *`+PeerStatusNamedEnv+`=*)
+    FAKE_PEER_STATUS=$("$0" fake-peer peer status --json) || exit
     FAKE_PEER_ROOT=`+shellQuote(there)+`
-    export FAKE_PEER_STATUS FAKE_PEER_ROOT
+    GORACE="$GORACE atexit_sleep_ms=0"
+    export FAKE_PEER_STATUS FAKE_PEER_ROOT GORACE
+    command=$*
     eval "${command%exec *}"'exec `+shellQuote(self)+` -test.run="^TestFakePeerAnswersANamedScan$"' ;;
-  *) exec `+shellQuote(next)+` "$@" ;;
-esac
-`)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+`, 1))
 }
 
 // TestFakePeerAnswersANamedScan is the dot of the other Mac in the runs that
