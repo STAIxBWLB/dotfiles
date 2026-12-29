@@ -770,6 +770,89 @@ func TestPeerSyncPathsLeavesReportedWorktreesOut(t *testing.T) {
 	}
 }
 
+// The scan for worktrees reads exactly the folders that the copy carries, rule
+// layer by rule layer, and rsync itself says which those are. A folder that the
+// copy leaves out is not read: it may be closed, and may hold a worktree that
+// no rule can name. A folder that the copy carries is read: the worktree in it
+// stays out.
+func TestPeerSyncPathsScansTheFoldersTheCopyCarries(t *testing.T) {
+	for _, tc := range []struct {
+		name, ignore, allow, named, dir string
+		reported                        string // a worktree in the status of the other Mac
+		gitmodules                      string
+		carried                         bool
+	}{
+		{name: "a plain folder", ignore: "/run/\n", named: "run", dir: "plain", carried: true},
+		{name: "the Git folder in capitals", ignore: "/run/\n", named: "run", dir: ".GIT"},
+		{name: "a worktree folder in capitals", ignore: "/run/\n", named: "run", dir: ".Worktrees"},
+		{name: "a worktree folder of two names in capitals", ignore: "/run/\n", named: "run", dir: ".CLAUDE/Worktrees"},
+		{name: "a name that only starts like a fixed one", ignore: "/run/\n", named: "run", dir: ".github", carried: true},
+		{name: "the Drive intake in capitals", ignore: "/inbox/\n", named: "inbox", dir: "GDrive"},
+		{name: "a Drive placeholder in capitals", ignore: "/run/\n", named: "run", dir: "sheet.GSHEET"},
+		{name: "a volatile folder", ignore: "/run/\n", named: "run", dir: ".cache"},
+		{name: "a folder of exclude.txt", ignore: "/run/\n", named: "run", dir: "node_modules"},
+		{name: "a submodule", ignore: "/run/\n", named: "run", dir: "sub", gitmodules: "run/sub"},
+		{name: "a reported worktree", ignore: "/run/\n", named: "run", dir: "theirs", reported: "run/theirs"},
+		{name: "a folder beside a reported worktree", ignore: "/run/\n", named: "run", dir: "theirs-too", reported: "run/theirs", carried: true},
+		{name: "the named folder is a reported worktree", ignore: "/run/\n", named: "run", dir: "sub", reported: "run", carried: true},
+		{name: "a reported worktree around the named folder", ignore: "/run/\n", named: "run/deep", dir: "sub", reported: "run", carried: true},
+		{name: "a secret name in capitals", ignore: "/run/\n", named: "run", dir: ".ENV"},
+		{name: "a secret name with an ending in capitals", ignore: "/run/\n", named: "run", dir: ".Env.d"},
+		{name: "a secret name that allow.txt opens", ignore: "/run/\n", allow: ".ENV/", named: "run", dir: ".ENV", carried: true},
+		{name: "a secret name that allow.txt opens in another case", ignore: "/run/\n", allow: ".env/", named: "run", dir: ".ENV"},
+		{name: "a folder in a named worktree", named: ".worktrees/topic", dir: "sub", carried: true},
+		{name: "a worktree folder in a named worktree", named: ".worktrees/topic", dir: ".Worktrees"},
+		{name: "a worktree folder that ends in the named folder", named: ".worktrees/topic/.claude", dir: "worktrees"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var allow []string
+			if tc.allow != "" {
+				allow = []string{tc.allow}
+			}
+			cfg, here, there := peerPathsSandbox(t, tc.ignore, allow...)
+			if tc.reported != "" {
+				installFakePeerSSH(t, fmt.Sprintf(
+					`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+					PeerStatusSchemaVersion, tc.reported, cfg.Owner, there, here))
+			}
+			dir := tc.named + "/" + tc.dir
+			files := map[string]string{tc.named + "/a.txt": "a", dir + "/f.txt": "f", dir + "/wt/w.txt": "w"}
+			if tc.gitmodules != "" {
+				files[".gitmodules"] = fmt.Sprintf("[submodule \"sub\"]\n\tpath = %s\n\turl = ./sub\n", tc.gitmodules)
+			}
+			writeTree(t, here, files)
+			gitdirs := t.TempDir()
+			makeFakeGitdir(t, filepath.Join(here, dir, "wt"), filepath.Join(gitdirs, "wt"), true)
+			want := []string{tc.named + "/a.txt"}
+			if tc.carried {
+				want = append(want, dir+"/f.txt")
+				slices.Sort(want)
+			} else {
+				// A scan that enters the folder stops at this name, or at the door.
+				makeFakeGitdir(t, filepath.Join(here, dir, "odd\nname"), filepath.Join(gitdirs, "odd"), true)
+				if os.Geteuid() != 0 {
+					locked := filepath.Join(here, dir)
+					if err := os.Chmod(locked, 0); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+				}
+			}
+			for _, dry := range []bool{true, false} {
+				res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, tc.named)
+				if err != nil {
+					t.Fatalf("dry run %v: %v", dry, err)
+				}
+				// A folder that is left empty is listed too, with a slash.
+				got := slices.DeleteFunc(slices.Clone(res.Pushed), func(rel string) bool { return strings.HasSuffix(rel, "/") })
+				if !slices.Equal(got, want) {
+					t.Errorf("dry run %v: pushed %q, want %q", dry, got, want)
+				}
+			}
+		})
+	}
+}
+
 // rsync drops a rule of 1024 bytes or more and still exits 0. A worktree whose
 // rule gets that long would travel as plain files, so the run stops instead.
 func TestPeerSyncPathsRefusesAWorktreeWhoseRuleRsyncDrops(t *testing.T) {
@@ -928,6 +1011,36 @@ func TestPeerSyncPathsRefusesNamesTheReceiverKeepsAsOne(t *testing.T) {
 			}
 			wantTree(t, "the sender", readTree(t, filepath.Join(sender, "run")), map[string]string{tc.a: "upper", tc.b: "lower"})
 		})
+	}
+}
+
+// Two named files in folders that the receiver keeps as one do not replace each
+// other: the folders meet. The refusal names those two folders, and the fix is
+// to rename one of them.
+func TestPeerSyncPathsNamesTheFoldersTheReceiverKeepsAsOne(t *testing.T) {
+	requirePeerRsync(t)
+	cfg, here, there := peerPathsSandbox(t, "/top/\n")
+	if tellsCaseApart(t, there) {
+		t.Skip("the receiver tells letter case apart")
+	}
+	caseTellingFolder(t, filepath.Join(here, "top"))
+	writeTree(t, here, map[string]string{"top/Run/a.txt": "a", "top/run/b.txt": "b"})
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "top/Run/a.txt", "top/run/b.txt")
+		if err == nil {
+			t.Fatalf("dry run %v: the two folders went through", dry)
+		}
+		for _, want := range []string{`"top/Run" and "top/run" are one name`, `rename "top/Run" or "top/run"`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("dry run %v: %v, want %s", dry, err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "take the place of the other") {
+			t.Errorf("dry run %v: %v says that one file replaces the other, and both would arrive", dry, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(there, "top")); err == nil {
+		t.Error("the refused run copied a file")
 	}
 }
 
