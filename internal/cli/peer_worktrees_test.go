@@ -151,6 +151,46 @@ func TestPeerStatusJSONNamesWhatKeptAFolderFromTheScan(t *testing.T) {
 	}
 }
 
+// The worktree count is for a person. A scan that failed does not leave the
+// line out as if there were no worktrees: it prints the file it could not read
+// and the fix. That scan follows no rule, so it names no rule file (#860).
+func TestPeerStatusSaysWhyTheWorktreeCountIsMissing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	_, root := goldenSyncFixture(t)
+	link := filepath.Join(root, "dev", "wt", ".git")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(link, []byte("gitdir: "+t.TempDir()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(link, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(link, 0o644) })
+
+	out, errOut, err := runDotForTest("peer", "status")
+	if err != nil {
+		t.Fatalf("peer status: %v\nstderr=%s", err, errOut)
+	}
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Linked worktrees") {
+			line = l
+		}
+	}
+	for _, want := range []string{link, "(chmod u+r)"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("worktree line %q does not name %q; output:\n%s", line, want, out)
+		}
+	}
+	if strings.Contains(line, "ignore.txt") {
+		t.Errorf("worktree line %q points at a rule file the count does not read", line)
+	}
+}
+
 func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
 	home, _ := goldenSyncFixture(t)
 	const excluded = "dotfiles/claude/skills/synced"

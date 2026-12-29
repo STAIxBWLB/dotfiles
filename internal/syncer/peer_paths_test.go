@@ -718,6 +718,117 @@ func TestPeerSyncPathsStopsAtAWorktreeLinkItCannotRead(t *testing.T) {
 	wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n"})
 }
 
+// peerCouldNotJudge makes the other Mac report dir as a folder its worktree
+// scan could not read or judge.
+func peerCouldNotJudge(t *testing.T, cfg *Config, here, there, dir string) {
+	t.Helper()
+	installFakePeerSSH(t, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","unscannedWorktreeDirs":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, dir, cfg.Owner, there, here))
+}
+
+// unjudgedWorktree makes dir on this Mac a worktree whose .git file cannot be
+// read, and returns that file.
+func unjudgedWorktree(t *testing.T, dir string) string {
+	t.Helper()
+	makeFakeGitdir(t, dir, filepath.Join(t.TempDir(), "gitdir"), true)
+	link := filepath.Join(dir, ".git")
+	unreadableFile(t, link)
+	return link
+}
+
+// A named copy carries the named paths only. A folder beside them that a scan
+// could not read or judge, on either Mac, cannot travel in that run and does
+// not stop it, in a preview as in a real run (#860).
+func TestPeerSyncPathsIsNotStoppedByAFolderBesideTheNamedPath(t *testing.T) {
+	for name, arrange := range map[string]func(t *testing.T, cfg *Config, here, there string){
+		"a worktree link this Mac cannot read": func(t *testing.T, _ *Config, here, _ string) {
+			unjudgedWorktree(t, filepath.Join(here, "dev/wt"))
+		},
+		"a folder this Mac cannot read": func(t *testing.T, _ *Config, here, _ string) {
+			unreadableDir(t, filepath.Join(here, "docs/locked"))
+		},
+		"a folder the other Mac could not judge": func(t *testing.T, cfg *Config, here, there string) {
+			peerCouldNotJudge(t, cfg, here, there, "dev/wt")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"run/a.txt": "a"})
+			arrange(t, cfg, here, there)
+			for _, dry := range []bool{true, false} {
+				if _, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "run/a.txt"); err != nil {
+					t.Fatalf("dry run %v: a folder beside the named path stopped the copy: %v", dry, err)
+				}
+			}
+			if got := readTree(t, there)["run/a.txt"]; got != "a" {
+				t.Errorf("the peer has run/a.txt = %q, want the copied file", got)
+			}
+		})
+	}
+}
+
+// A rule holds the named path back, so the copy is the same whether or not a
+// folder above it is a worktree: a folder there that no scan could judge does
+// not stop the run (#860).
+func TestPeerSyncPathsCopiesAHeldBackPathBelowAFolderNoScanCouldJudge(t *testing.T) {
+	for name, arrange := range map[string]func(t *testing.T, cfg *Config, here, there string){
+		"this Mac": func(t *testing.T, _ *Config, here, _ string) {
+			unjudgedWorktree(t, filepath.Join(here, "dev/proj"))
+		},
+		"the other Mac": func(t *testing.T, cfg *Config, here, there string) {
+			peerCouldNotJudge(t, cfg, here, there, "dev/proj")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/dev/proj/build/\n")
+			writeTree(t, here, map[string]string{"dev/proj/build/o.txt": "o"})
+			arrange(t, cfg, here, there)
+			for _, dry := range []bool{true, false} {
+				if _, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "dev/proj/build"); err != nil {
+					t.Fatalf("dry run %v: a folder above the held-back path stopped the copy: %v", dry, err)
+				}
+			}
+			if got := readTree(t, there)["dev/proj/build/o.txt"]; got != "o" {
+				t.Errorf("the peer has dev/proj/build/o.txt = %q, want the copied file", got)
+			}
+		})
+	}
+}
+
+// No rule and no known worktree holds the named path back, so it is part of
+// the regular sync unless a folder at it or above it is a worktree. When no
+// scan could judge that folder, the run ends with the folder, its cause and
+// its fix, not with the refusal that takes it for a plain folder (#860).
+func TestPeerSyncPathsNamesTheFolderNoScanCouldJudgeAboveARegularPath(t *testing.T) {
+	for _, named := range []string{"dev/wt", "dev/wt/sub", "dev/wt/sub/s.txt"} {
+		t.Run("this Mac/"+named, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"dev/wt/sub/s.txt": "s"})
+			link := unjudgedWorktree(t, filepath.Join(here, "dev/wt"))
+			for _, dry := range []bool{true, false} {
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, named)
+				if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "(chmod u+r)") || strings.Contains(err.Error(), "part of the regular sync, so") {
+					t.Errorf("dry run %v: %v, want the file %s and the fix (chmod u+r)", dry, err, link)
+				}
+			}
+			wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n"})
+		})
+		t.Run("the other Mac/"+named, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"dev/wt/sub/s.txt": "s"})
+			peerCouldNotJudge(t, cfg, here, there, "dev/wt")
+			for _, dry := range []bool{true, false} {
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, named)
+				if err == nil || !strings.Contains(err.Error(), "the peer could not check dev/wt") || !strings.Contains(err.Error(), "dot peer status --json") || strings.Contains(err.Error(), "part of the regular sync, so") {
+					t.Errorf("dry run %v: %v, want the folder dev/wt and the command that names its cause", dry, err)
+				}
+			}
+			wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n"})
+		})
+	}
+}
+
 // A named worktree is a folder that the regular sync never enters, and a
 // worktree inside it stays out all the same.
 func TestPeerSyncPathsLeavesWorktreesInANamedWorktreeOut(t *testing.T) {
