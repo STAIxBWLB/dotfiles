@@ -285,8 +285,23 @@ func remoteShellPath(path string) string {
 	return shellQuote(path)
 }
 
-func remotePeerStatusCommand(dot string) string {
-	return PeerStatusUnscannedEnv + "=1 exec " + shellQuote(dot) + " peer status --json"
+// remotePeerStatusCommand asks for the status of the other Mac and, with names,
+// for a worktree scan of those folders in the same answer.
+func remotePeerStatusCommand(dot string, named []string) (string, error) {
+	request := ""
+	if len(named) > 0 {
+		for _, rel := range named {
+			if !utf8.ValidString(rel) {
+				return "", fmt.Errorf("the name %q is not valid UTF-8, so the other Mac cannot be asked about it; rename the path, then retry", rel)
+			}
+		}
+		raw, err := json.Marshal(named)
+		if err != nil {
+			return "", err
+		}
+		request = PeerStatusNamedEnv + "=" + shellQuote(string(raw)) + " "
+	}
+	return PeerStatusUnscannedEnv + "=1 " + request + "exec " + shellQuote(dot) + " peer status --json", nil
 }
 
 // PeerStatusUnscannedEnv asks `dot peer status --json` to report directories
@@ -294,6 +309,12 @@ func remotePeerStatusCommand(dot string) string {
 // (#268). Only a coordinator that judges that field sets it: an older one
 // keeps the fail-closed status, and an older peer ignores the variable.
 const PeerStatusUnscannedEnv = "DOT_PEER_STATUS_UNSCANNED"
+
+// PeerStatusNamedEnv carries the folders that a named copy opens, as a JSON
+// list, and asks `dot peer status --json` for the worktrees below them
+// (NamedPeerScan). An older peer ignores the variable and answers without the
+// fields.
+const PeerStatusNamedEnv = "DOT_PEER_STATUS_NAMED"
 
 // PeerStatusHomeSelectionsEnv requests only the exclusion aliases visible
 // through the coordinator's validated home-path selections.
@@ -400,6 +421,7 @@ func remotePeerNormalizeCommand(dot, excludes string) string {
 // yields nil, and the run falls back to the stored ∪ local union. The schema
 // version stays 1; new fields are additive only.
 type remotePeerStatus struct {
+	*NamedPeerScan
 	SchemaVersion        int      `json:"schemaVersion"`
 	Kind                 string   `json:"kind"`
 	Worktrees            []string `json:"worktrees"`
@@ -462,8 +484,8 @@ func checkRemotePeerOwner(ctx context.Context, runner *exec.Runner, cfg *Config)
 // and validates only its envelope (schema, kind, configured). Owner and
 // topology checks stay with the caller: PeerSchedule wants the bilateral
 // owner agreement, while PeerSync resolves owner divergence through the
-// epoch fence.
-func fetchRemotePeerStatus(ctx context.Context, runner *exec.Runner, cfg *Config) (*remotePeerStatus, error) {
+// epoch fence. named are folders to scan for worktrees in the same request.
+func fetchRemotePeerStatus(ctx context.Context, runner *exec.Runner, cfg *Config, named ...string) (*remotePeerStatus, error) {
 	if cfg == nil || !cfg.Target.IsSSH() {
 		return nil, fmt.Errorf("peer coordinator check: target is not SSH")
 	}
@@ -471,7 +493,11 @@ func fetchRemotePeerStatus(ctx context.Context, runner *exec.Runner, cfg *Config
 	if err != nil {
 		return nil, fmt.Errorf("peer coordinator check: %w", err)
 	}
-	res, err := runner.Run(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, remotePeerStatusCommand(dot.Path))
+	command, err := remotePeerStatusCommand(dot.Path, named)
+	if err != nil {
+		return nil, fmt.Errorf("peer coordinator check: %w", err)
+	}
+	res, err := runner.Run(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, command)
 	if err != nil {
 		return nil, fmt.Errorf("peer coordinator check: reading remote peer status: %w", err)
 	}
