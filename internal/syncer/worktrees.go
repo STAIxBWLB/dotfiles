@@ -1,14 +1,17 @@
 package syncer
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 )
 
 // Linked worktrees are branch checkouts whose content travels through Git,
@@ -347,7 +350,11 @@ func MaterializeWorktreesDynFile(dir string, rels []string) (string, error) {
 			return "", fmt.Errorf("writing worktree excludes: %w", err)
 		}
 		fmt.Fprintf(&b, "/%s\n", pattern)
-		fmt.Fprintf(&b, "/%s/\n", pattern)
+		// The first rule already covers a folder. rsync drops a rule at the
+		// limit with a warning, so the second one is not written there (#855).
+		if len(pattern)+2 < rsyncRuleLimit {
+			fmt.Fprintf(&b, "/%s/\n", pattern)
+		}
 	}
 	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
 		return "", fmt.Errorf("writing %s: %w", out, err)
@@ -382,6 +389,73 @@ func DetectPeerWorktrees(cfg *Config, root string, listUnscanned bool) (found, u
 		err = errors.Join(causes...)
 	}
 	return found, unscanned, err
+}
+
+// NamedPeerScan is what `dot peer status --json` adds to its answer when the
+// request names folders (PeerStatusNamedEnv, #855). The named copy opens folders
+// that DetectPeerWorktrees never enters, so it asks for a scan of its own.
+type NamedPeerScan struct {
+	// NamedFoldersScanned are the names that are folders on that Mac. The list
+	// is written even when it is empty: a missing one is a dot that does not
+	// know the request, and its silence says nothing about worktrees.
+	NamedFoldersScanned []string `json:"namedFoldersScanned"`
+	// NamedFolderWorktrees are the linked worktrees below those folders, also
+	// the ones that no rule can name; the coordinator judges them.
+	NamedFolderWorktrees []string `json:"namedFolderWorktrees,omitempty"`
+	// NamedFolderUnscannedDirs are the folders that the scan could not read or
+	// judge. One of them can be a named folder itself.
+	NamedFolderUnscannedDirs []string `json:"namedFolderUnscannedDirs,omitempty"`
+}
+
+// DetectNamedPeerWorktrees answers request, the value of PeerStatusNamedEnv, or
+// returns nil without one. It follows no rule, neither the editable ones nor the
+// fixed ones: only the coordinator knows what its copy leaves out. It stops at
+// each worktree it finds, except at a named folder that is a worktree itself.
+func DetectNamedPeerWorktrees(root, request string) (*NamedPeerScan, error) {
+	if request == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(request), &names); err != nil || names == nil || !utf8.ValidString(request) {
+		return nil, fmt.Errorf("invalid list of named folders in %s; update dot on both machines and retry", PeerStatusNamedEnv)
+	}
+	scan := &NamedPeerScan{NamedFoldersScanned: []string{}}
+	for _, name := range names {
+		if err := validateTombstoneRel(name); err != nil {
+			return nil, fmt.Errorf("invalid named folder in %s: %w; update dot on both machines and retry", PeerStatusNamedEnv, err)
+		}
+		dir := filepath.Join(root, filepath.FromSlash(name))
+		info, err := os.Lstat(dir)
+		if notThere(err) || err == nil && !info.IsDir() {
+			continue
+		}
+		scan.NamedFoldersScanned = append(scan.NamedFoldersScanned, name)
+		var found []string
+		if err == nil {
+			found, err = detectLinkedWorktrees(dir, nil, "", func(rel string, _ error) {
+				scan.NamedFolderUnscannedDirs = append(scan.NamedFolderUnscannedDirs, name+"/"+rel)
+			})
+		}
+		if err != nil {
+			scan.NamedFolderUnscannedDirs = append(scan.NamedFolderUnscannedDirs, name)
+		}
+		for _, rel := range found {
+			scan.NamedFolderWorktrees = append(scan.NamedFolderWorktrees, name+"/"+rel)
+		}
+	}
+	// One name can lie inside another.
+	for _, list := range []*[]string{&scan.NamedFolderWorktrees, &scan.NamedFolderUnscannedDirs} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
+	}
+	// JSON would replace the bytes, and the rule for that name would match
+	// nothing.
+	for _, rel := range slices.Concat(scan.NamedFolderWorktrees, scan.NamedFolderUnscannedDirs) {
+		if !utf8.ValidString(rel) {
+			return nil, fmt.Errorf("the folder %q in a named folder is not valid UTF-8 and cannot be reported; rename it, then retry", rel)
+		}
+	}
+	return scan, nil
 }
 
 // CheckPeerUnscanned accepts the directories the other Mac could not read or

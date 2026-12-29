@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -99,7 +100,14 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := resolvePeerRsync(ctx, probe, cfg); err != nil {
 		return nil, err
 	}
-	remote, err := fetchRemotePeerStatus(ctx, probe, cfg)
+	// A name that is a file here is copied as one, which needs no scan.
+	var asked []string
+	for _, p := range paths {
+		if p.here != peerPathFile {
+			asked = append(asked, p.rel)
+		}
+	}
+	remote, err := fetchRemotePeerStatus(ctx, probe, cfg, asked...)
 	if err != nil {
 		return nil, err
 	}
@@ -141,38 +149,64 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it%s", p.rel, advice)
 		}
 	}
-	nested, err := nestedPeerWorktrees(cfg, paths)
+	// For this run only: the store lists what the regular sync leaves out.
+	cfg.WorktreeExcludes, err = namedPeerWorktrees(cfg, paths, remote)
 	if err != nil {
 		return nil, err
 	}
-	// For this run only: the store lists what the regular sync leaves out.
-	cfg.WorktreeExcludes = slices.Compact(slices.Sorted(slices.Values(append(nested, cfg.WorktreeExcludes...))))
 	return copyPeerPaths(ctx, opts, paths)
 }
 
-// nestedPeerWorktrees returns the linked worktrees inside the named folders on
-// this Mac. The scan of the regular sync stops at a folder that the regular sync
-// leaves out, and the named copy opens that folder. So this scan follows the
-// rules of the copy, layer for layer and as the copy spells them: the names
-// that no copy carries and the secret names in any letter case, the known
-// worktrees, and every rule below the named folder. It reads a folder exactly
-// when the copy carries it, so a folder that the copy leaves out may be closed.
-// What does not hold is what held the named folder itself back: a rule lifted
-// for it, and a known worktree or a submodule that is the named folder or
-// lies around it. A worktree folder (.worktrees) in the path of the named
-// folder holds nothing back either, since a name is matched where the path
-// ends. A named folder that is a worktree itself is not listed: it was asked
-// for.
+// namedPeerWorktrees returns every worktree that the copy leaves out: the known
+// ones in cfg, and those inside the named folders on either Mac. The scan of
+// the regular sync stops at a folder that the regular sync leaves out, and the
+// named copy opens that folder, so each Mac scans the named folders again.
 //
-// ponytail: this is the scan of this Mac. A worktree that only the other Mac
-// has is left out when its status reports it, and that scan stops at the
-// worktree folders (.worktrees), at the built-in volatile folders (.cache,
-// scratchpad/temp) and at each worktree it finds. So a worktree of the other
-// Mac in or below those, or inside a worktree that was named itself, is still
-// pulled as plain files, and the length of a rule that comes from the other
-// Mac is not checked. Closing that needs a scan in the path probe (issue 855).
-func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
+// The scan here follows the rules of the copy, layer for layer and as the copy
+// spells them: the names that no copy carries and the secret names in any letter
+// case, the known worktrees, and every rule below the named folder. It reads a
+// folder exactly when the copy carries it, so a folder that the copy leaves out
+// may be closed. What does not hold is what held the named folder itself back:
+// a rule lifted for it, and a known worktree or a submodule that is the named
+// folder or lies around it. A worktree folder (.worktrees) in the path of the
+// named folder holds nothing back either, since a name is matched where the
+// path ends. A named folder that is a worktree itself is not listed: it was
+// asked for.
+//
+// The scan there follows no rule (DetectNamedPeerWorktrees), so the same rules
+// judge here what it found. A worktree that no rule can name, or a folder that
+// it could not read, stops the run only where the copy would reach it.
+func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus) ([]string, error) {
 	root := strings.TrimRight(cfg.LocalPath, "/")
+	scan := remote.NamedPeerScan
+	for _, p := range paths {
+		if !p.isDir() {
+			continue
+		}
+		if scan == nil || scan.NamedFoldersScanned == nil {
+			return nil, fmt.Errorf("the dot on the other Mac is too old to list the worktrees in the named folder %q, so the copy could carry one as plain files and nothing was copied; run dot update on the other Mac, then retry", p.rel)
+		}
+		if p.there == peerPathDir && !slices.Contains(scan.NamedFoldersScanned, p.rel) {
+			return nil, fmt.Errorf("the named folder %q appeared on the other Mac after its scan for worktrees, so nothing was copied; retry", p.rel)
+		}
+	}
+	var known, unruled []string
+	reported := slices.Clone(cfg.WorktreeExcludes)
+	unread := slices.Clone(remote.UnscannedWorktreeDirs)
+	if scan != nil {
+		reported = append(reported, scan.NamedFolderWorktrees...)
+		unread = append(unread, scan.NamedFolderUnscannedDirs...)
+	}
+	for _, rel := range reported {
+		if validateTombstoneRel(rel) != nil {
+			continue // no path that a scan can report
+		}
+		if worktreeRuleProblem(rel) == "" {
+			known = append(known, rel)
+		} else {
+			unruled = append(unruled, rel)
+		}
+	}
 	// The rules that come before allow.txt in the copy, which it cannot reopen.
 	first := peerVolatilePatterns(cfg)
 	for _, arg := range peerPathFixedExcludes() {
@@ -183,9 +217,9 @@ func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 	for _, pattern := range secretExcludePatterns {
 		secrets = append(secrets, excludePattern{raw: rsyncCaseFoldPattern(pattern)})
 	}
-	var found []string
+	found := known
 	for _, p := range paths {
-		if p.here != peerPathDir {
+		if !p.isDir() {
 			continue
 		}
 		// The scope of the copy opens the named folder and the folders around
@@ -193,32 +227,80 @@ func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 		around := func(rel string) bool { return p.rel == rel || strings.HasPrefix(p.rel, rel+"/") }
 		lifted := *cfg
 		lifted.excludeRead = liftPeerPathRules(cfg.excludeRead, p)
-		lifted.WorktreeExcludes = slices.DeleteFunc(slices.Clone(cfg.WorktreeExcludes), around)
+		lifted.WorktreeExcludes = slices.DeleteFunc(slices.Clone(known), around)
 		filter, err := newSyncFilter(&lifted, "")
 		if err != nil {
 			return nil, err
 		}
 		filter.submodules = slices.DeleteFunc(slices.Clone(filter.submodules), around)
 		filter.secretPatterns = secrets
-		below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
-			full := p.rel + "/" + rel
+		skip := func(full string) bool {
 			return matchesAny(first, full, true) || filter.skipPastFixedNames(full, true)
-		}, cfg.IgnoreFile, nil)
-		if err != nil {
-			return nil, err
 		}
-		for _, rel := range below {
-			rel = p.rel + "/" + rel
-			if strings.ContainsAny(rel, "\r\n") {
-				return nil, fmt.Errorf("the worktree %q in the named folder %q has a line break in its name, so no rule can leave it out of the copy; rename it, or name the folders beside it, then retry", rel, p.rel)
+		// reaches reports whether the copy gets to rel, a folder below p.
+		reaches := func(rel string) bool {
+			if !strings.HasPrefix(rel, p.rel+"/") {
+				return false
 			}
-			if rule := "/" + escapeRsyncPattern(rel) + "/"; len(rule) >= rsyncRuleLimit {
-				return nil, fmt.Errorf("the worktree %.60q... in the named folder %q cannot be left out of the copy: its filter rule is %d bytes and rsync ignores a rule of %d or more; move the worktree to a shorter path, or name the folders beside it, then retry", rel, p.rel, len(rule), rsyncRuleLimit)
+			for dir := rel; dir != p.rel; dir = parentRel(dir) {
+				if skip(dir) {
+					return false
+				}
 			}
-			found = append(found, rel)
+			return true
+		}
+		check := unruled
+		if p.here == peerPathDir {
+			below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
+				return skip(p.rel + "/" + rel)
+			}, cfg.IgnoreFile, nil)
+			if err != nil {
+				return nil, err
+			}
+			check = nil
+			for _, rel := range below {
+				rel = p.rel + "/" + rel
+				if worktreeRuleProblem(rel) != "" {
+					check = append(check, rel)
+					continue
+				}
+				found = append(found, rel)
+				filter.worktrees = append(filter.worktrees, rel)
+			}
+			check = append(check, unruled...)
+		}
+		for _, rel := range check {
+			if reaches(rel) {
+				return nil, fmt.Errorf("the worktree %s in the named folder %q %s, or name the folders beside it, then retry", shortQuote(rel), p.rel, worktreeRuleProblem(rel))
+			}
+		}
+		for _, rel := range unread {
+			if rel = normalizeRel(rel); rel == p.rel && slices.Contains(scan.NamedFolderUnscannedDirs, rel) || reaches(rel) {
+				return nil, fmt.Errorf("the folder %q on the other Mac could not be checked for worktrees, so the copy of %q could carry one as plain files and nothing was copied; fix its permissions there (chmod u+rx for a folder, chmod u+r for its .git file), or name the folders beside it, then retry", rel, p.rel)
+			}
 		}
 	}
-	return found, nil
+	return slices.Compact(slices.Sorted(slices.Values(found))), nil
+}
+
+// worktreeRuleProblem says why no rule can leave the worktree rel out of a copy,
+// with the fix, or returns "".
+func worktreeRuleProblem(rel string) string {
+	if strings.ContainsAny(rel, "\r\n") {
+		return "has a line break in its name, so no rule can leave it out of the copy; rename it"
+	}
+	if size := len("/" + escapeRsyncPattern(rel)); size >= rsyncRuleLimit {
+		return fmt.Sprintf("cannot be left out of the copy: its filter rule is %d bytes and rsync ignores a rule of %d or more; move the worktree to a shorter path", size, rsyncRuleLimit)
+	}
+	return ""
+}
+
+// shortQuote quotes a name for a message and cuts one that fills the screen.
+func shortQuote(rel string) string {
+	if len(rel) > 200 {
+		return fmt.Sprintf("%.60q...", rel)
+	}
+	return strconv.Quote(rel)
 }
 
 // localPeerPaths reads the names against the disk and refuses what no run may

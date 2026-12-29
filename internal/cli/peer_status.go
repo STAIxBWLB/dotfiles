@@ -48,6 +48,9 @@ type peerStatusJSON struct {
 	// UnscannedWorktreeDirs are directories the scan could not read; the
 	// coordinator's filters decide whether they matter (#268).
 	UnscannedWorktreeDirs []string `json:"unscannedWorktreeDirs,omitempty"`
+	// The scan of the folders that a named copy asks about, nil without that
+	// request (#855).
+	*syncer.NamedPeerScan
 	// OwnerEpoch and FencePending carry the coordinator-transition state the
 	// fence compares on first contact. Optional: a peer on a previous release
 	// sends neither, which the fence reads as "no epoch support" and answers
@@ -150,6 +153,10 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return fmt.Errorf("linked-worktree detection failed; refusing to report an incomplete worktree list: %w", err)
 		}
+		named, err := syncer.DetectNamedPeerWorktrees(st.LocalPath, os.Getenv(syncer.PeerStatusNamedEnv))
+		if err != nil {
+			return err
+		}
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
 		skipped, selectionsNeeded := syncer.PeerSkippedHomePaths(cfg.HomeDir())
@@ -166,6 +173,7 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 			HomeSelectionsNeeded:  selectionsNeeded,
 			Worktrees:             worktrees,
 			UnscannedWorktreeDirs: unscanned,
+			NamedPeerScan:         named,
 			OwnerEpoch:            cfg.OwnerEpoch,
 			FencePending:          cfg.FencePending,
 			DotVersion:            cmd.Root().Version,

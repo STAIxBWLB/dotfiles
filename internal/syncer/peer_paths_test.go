@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,7 +28,73 @@ func peerPathsSandbox(t *testing.T, ignore string, allow ...string) (cfg *Config
 	cfg.IgnoreFile = filepath.Join(paths.StoreDir, "ignore.txt")
 	cfg.AllowPatterns = allow
 	writeTree(t, paths.StoreDir, map[string]string{"exclude.txt": "node_modules/\n.venv/\n", "ignore.txt": ignore})
+	answerNamedScans(t, cfg.Target.Path)
 	return cfg, strings.TrimRight(cfg.LocalPath, "/"), cfg.Target.Path
+}
+
+// fakePeerStatus makes the other Mac answer with statusJSON and scan the named
+// folders. installFakePeerSSH alone answers like a dot without that scan.
+func fakePeerStatus(t *testing.T, there, statusJSON string) {
+	t.Helper()
+	installFakePeerSSH(t, statusJSON)
+	answerNamedScans(t, there)
+}
+
+// answerNamedScans puts an ssh first on PATH that adds a real scan of there to
+// the canned status when the request names folders. The shell reads the request
+// as sent, so its quoting is part of the test.
+func answerNamedScans(t *testing.T, there string) {
+	t.Helper()
+	next, err := osexec.LookPath("ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeStub(t, filepath.Join(bin, "ssh"), `#!/bin/sh
+for command do :; done
+case "$command" in
+  *`+PeerStatusNamedEnv+`=*)
+    FAKE_PEER_STATUS=$(`+shellQuote(next)+` "$@") || exit
+    FAKE_PEER_ROOT=`+shellQuote(there)+`
+    export FAKE_PEER_STATUS FAKE_PEER_ROOT
+    eval "${command%exec *}"'exec `+shellQuote(self)+` -test.run="^TestFakePeerAnswersANamedScan$"' ;;
+  *) exec `+shellQuote(next)+` "$@" ;;
+esac
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestFakePeerAnswersANamedScan is the dot of the other Mac in the runs that
+// answerNamedScans serves. In a run of the suite it does nothing.
+func TestFakePeerAnswersANamedScan(t *testing.T) {
+	root := os.Getenv("FAKE_PEER_ROOT")
+	if root == "" {
+		return
+	}
+	scan, err := DetectNamedPeerWorktrees(root, os.Getenv(PeerStatusNamedEnv))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	doc := map[string]any{}
+	added, err := json.Marshal(scan)
+	for _, part := range []string{os.Getenv("FAKE_PEER_STATUS"), string(added)} {
+		if err == nil {
+			err = json.Unmarshal([]byte(part), &doc)
+		}
+	}
+	if err == nil {
+		err = json.NewEncoder(os.Stdout).Encode(doc)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -723,7 +790,7 @@ func TestPeerSyncPathsStopsAtAWorktreeLinkItCannotRead(t *testing.T) {
 // scan could not read or judge.
 func peerCouldNotJudge(t *testing.T, cfg *Config, here, there, dir string) {
 	t.Helper()
-	installFakePeerSSH(t, fmt.Sprintf(
+	fakePeerStatus(t, there, fmt.Sprintf(
 		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","unscannedWorktreeDirs":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 		PeerStatusSchemaVersion, dir, cfg.Owner, there, here))
 }
@@ -974,7 +1041,7 @@ func TestPeerSyncPathsLeavesWorktreesOutOfAFolderLeftOutWhole(t *testing.T) {
 // stays out in both directions, like one that this Mac has.
 func TestPeerSyncPathsLeavesReportedWorktreesOut(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/run/\n")
-	installFakePeerSSH(t, fmt.Sprintf(
+	fakePeerStatus(t, there, fmt.Sprintf(
 		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":["run/theirs"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 		PeerStatusSchemaVersion, cfg.Owner, there, here))
 	writeTree(t, here, map[string]string{"run/a.txt": "a", "run/theirs/h.txt": "h"})
@@ -1036,7 +1103,7 @@ func TestPeerSyncPathsScansTheFoldersTheCopyCarries(t *testing.T) {
 			}
 			cfg, here, there := peerPathsSandbox(t, tc.ignore, allow...)
 			if tc.reported != "" {
-				installFakePeerSSH(t, fmt.Sprintf(
+				fakePeerStatus(t, there, fmt.Sprintf(
 					`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 					PeerStatusSchemaVersion, tc.reported, cfg.Owner, there, here))
 			}
@@ -2048,7 +2115,7 @@ func TestPeerSyncPathsNamedFolderScanLeavesOutAWorktreeAtTheRuleLimit(t *testing
 // the named folder, or where the copy never goes, it stops nothing (#855).
 func TestPeerSyncPathsNamedFolderScanRefusesAReportedWorktreeWhoseRuleRsyncDrops(t *testing.T) {
 	report := func(t *testing.T, cfg *Config, here, there, rel string) {
-		installFakePeerSSH(t, fmt.Sprintf(
+		fakePeerStatus(t, there, fmt.Sprintf(
 			`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 			PeerStatusSchemaVersion, rel, cfg.Owner, there, here))
 	}
@@ -2117,6 +2184,10 @@ func TestPeerSyncPathsNamedFolderScanStopsAtAPeerFolderItCannotRead(t *testing.T
 		}, true},
 		{"a closed folder that a rule leaves out", "", func(t *testing.T, _ *Config, _, there string) {
 			unreadableDir(t, filepath.Join(there, "run/node_modules/closed"))
+		}, false},
+		{"a closed folder where this Mac has a worktree", "", func(t *testing.T, _ *Config, here, there string) {
+			peerWorktree(t, here, "run/feature")
+			unreadableDir(t, filepath.Join(there, "run/feature/closed"))
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
