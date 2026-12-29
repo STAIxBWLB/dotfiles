@@ -11,9 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
+	"unicode"
 
-	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
@@ -135,9 +134,6 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			}
 			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it%s", p.rel, advice)
 		}
-	}
-	if err := refusePeerPathTwins(ctx, opts, paths); err != nil {
-		return nil, err
 	}
 	nested, err := nestedPeerWorktrees(cfg, paths)
 	if err != nil {
@@ -304,17 +300,18 @@ func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
 	return spelledAmong(dir, entries, name, info)
 }
 
-// caseFold folds whole words: a sharp s becomes ss and a ligature its letters.
-// It keeps no state, so one serves every caller.
-var caseFold = cases.Fold()
-
-// foldKey is the same for two names exactly when a disk that ignores letter
-// case keeps them as one: the full case folding of the name, in one Unicode
-// form. A disk that folds the ASCII letters is taken to fold this way, as APFS
-// does. On one that folds less, two such names are refused though both would
-// fit, which costs a rename and no file.
-func foldKey(name string) string {
-	return norm.NFD.String(caseFold.String(norm.NFD.String(name)))
+// spellingKey is the same for two names exactly when spelledAmong takes the
+// one for the other: the same letters in any letter case, one for one, and in
+// any Unicode form. It is the smallest letter of each case orbit, so a ligature
+// keeps apart from its letters, as strings.EqualFold keeps it.
+func spellingKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			low = min(low, f)
+		}
+		return low
+	}, norm.NFC.String(name))
 }
 
 // spelledAmong returns the one of entries, all listed in dir, that name opened.
@@ -322,9 +319,8 @@ func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileIn
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
 		return name, nil
 	}
-	key := foldKey(name)
 	for _, e := range entries {
-		if foldKey(e.Name()) != key {
+		if !strings.EqualFold(norm.NFC.String(e.Name()), norm.NFC.String(name)) {
 			continue
 		}
 		if other, err := e.Info(); err == nil && os.SameFile(info, other) {
@@ -332,202 +328,6 @@ func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileIn
 		}
 	}
 	return "", fmt.Errorf("%s does not list %q", dir, name)
-}
-
-// peerPathTwin reports whether a and b part at a name that a disk without
-// letter case keeps as one. It returns the folder of that name, and whether the
-// Unicode form is all that differs.
-func peerPathTwin(a, b string) (folder string, formOnly, ok bool) {
-	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
-	for i := 0; i < len(as) && i < len(bs); i++ {
-		if as[i] == bs[i] {
-			continue
-		}
-		return strings.Join(as[:i], "/"), norm.NFC.String(as[i]) == norm.NFC.String(bs[i]), foldKey(as[i]) == foldKey(bs[i])
-	}
-	return "", false, false
-}
-
-// nameBelow returns rel up to its first name below folder.
-func nameBelow(rel, folder string) string {
-	rest := strings.TrimPrefix(strings.TrimPrefix(rel, folder), "/")
-	name, _, _ := strings.Cut(rest, "/")
-	return rel[:len(rel)-len(rest)+len(name)]
-}
-
-// refusePeerPathTwins refuses two named paths that the receiving disk keeps as
-// one. The first transfer creates the file and the second meets it there: with
-// the same size and time it is skipped, and the run ends well with one file
-// missing. Each side that receives is asked, since neither has the files yet,
-// and once for each folder: the answer of a folder holds for every pair in it.
-func refusePeerPathTwins(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) error {
-	cfg := opts.Config
-	here, there := map[string]bool{}, map[string]bool{}
-	for i, a := range paths {
-		for _, b := range paths[i+1:] {
-			folder, formOnly, ok := peerPathTwin(a.rel, b.rel)
-			if !ok {
-				continue
-			}
-			// The two names that meet. Where they are folders around the named
-			// paths, nothing is replaced: what is in them lands in one folder.
-			x, y := nameBelow(a.rel, folder), nameBelow(b.rel, folder)
-			harm, fix := "one would take the place of the other", "rename one of the two"
-			if x != a.rel || y != b.rel {
-				harm, fix = "the two would become one", fmt.Sprintf("rename %q or %q", x, y)
-			}
-			if formOnly {
-				// A Mac volume reads both forms as one name, whether or not it
-				// tells letter case apart, and no look at the disk shows that.
-				return fmt.Errorf("%q and %q differ only in Unicode form, which a Mac disk reads as one name, so %s; %s, then retry", x, y, harm, fix)
-			}
-			where := ""
-			if !opts.PushOnly {
-				folds, asked := here[folder]
-				if !asked {
-					folds = foldsLetterCase(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), filepath.FromSlash(folder)))
-					here[folder] = folds
-				}
-				if folds {
-					where = "this Mac"
-				}
-			}
-			if where == "" && !opts.PullOnly {
-				folds, asked := there[folder]
-				if !asked {
-					var err error
-					if folds, err = peerFoldsLetterCase(ctx, opts.Probe, cfg, folder); err != nil {
-						return err
-					}
-					there[folder] = folds
-				}
-				if folds {
-					where = "the other Mac"
-				}
-			}
-			if where != "" {
-				return fmt.Errorf("%q and %q are one name on a disk that ignores letter case, and the disk of %s is one, so %s; %s, then retry", x, y, where, harm, fix)
-			}
-		}
-	}
-	return nil
-}
-
-// swapASCIICase returns name with its ASCII letters in the other case. It works
-// on bytes: a name need not be valid UTF-8.
-func swapASCIICase(name string) string {
-	b := []byte(name)
-	for i, c := range b {
-		switch {
-		case 'a' <= c && c <= 'z':
-			b[i] = c - 'a' + 'A'
-		case 'A' <= c && c <= 'Z':
-			b[i] = c - 'A' + 'a'
-		}
-	}
-	return string(b)
-}
-
-// foldsLetterCase reports whether the disk at dir opens a name in another
-// letter case. It writes nothing: it takes a name that the folder lists and
-// looks it up with the case swapped. A folder that is missing, or that lists no
-// name with a letter, is judged by the folder above it, as far as its volume
-// goes: the volume above a mount point has a rule of its own. A volume that
-// shows no name with a letter counts as one that ignores case, since a refusal
-// costs less than a file.
-func foldsLetterCase(dir string) bool {
-	for {
-		entries, _ := os.ReadDir(dir)
-		listed := make(map[string]bool, len(entries))
-		for _, e := range entries {
-			listed[e.Name()] = true
-		}
-		for name := range listed {
-			other := swapASCIICase(name)
-			if other == name {
-				continue
-			}
-			if listed[other] {
-				return false
-			}
-			if _, err := os.Lstat(filepath.Join(dir, other)); err == nil {
-				return true
-			} else if errors.Is(err, fs.ErrNotExist) {
-				return false
-			}
-		}
-		above := filepath.Dir(dir)
-		if above == dir || onAnotherVolume(dir, above) {
-			return true
-		}
-		dir = above
-	}
-}
-
-// onAnotherVolume reports whether dir exists and is not on the volume of the
-// folder above it. A folder above that cannot be read counts as another volume.
-func onAnotherVolume(dir, above string) bool {
-	info, err := os.Stat(dir)
-	if err != nil {
-		return false
-	}
-	up, err := os.Stat(above)
-	if err != nil {
-		return true
-	}
-	a, ok := info.Sys().(*syscall.Stat_t)
-	b, ok2 := up.Sys().(*syscall.Stat_t)
-	return !ok || !ok2 || a.Dev != b.Dev
-}
-
-// peerCaseProbeScript is foldsLetterCase for the folder $2 below the root $1 on
-// the peer. It prints "@@case folds" or "@@case apart" and writes nothing. The
-// shell lists the names itself: a name may hold a line break, which the output
-// of ls would cut in two.
-const peerCaseProbeScript = `root=$1
-case "$root" in
-  "~/"*) root=$HOME/${root#\~/} ;;
-esac
-dir=$root${2:+/$2}
-dev() { stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null; }
-answer=
-while :; do
-  for p in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-    name=${p##*/}
-    other=$(printf '%s' "$name" | LC_ALL=C tr 'a-zA-Z' 'A-Za-z'; echo .)
-    other=${other%.}
-    if [ "$other" = "$name" ]; then continue; fi
-    if [ ! -e "$p" ] && [ ! -L "$p" ]; then continue; fi
-    answer=folds
-    for q in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
-      if [ "${q##*/}" = "$other" ]; then answer=apart; break; fi
-    done
-    if [ ! -e "$dir/$other" ] && [ ! -L "$dir/$other" ]; then answer=apart; fi
-    break
-  done
-  if [ -n "$answer" ]; then break; fi
-  above=$(dirname "$dir")
-  if [ "$above" = "$dir" ]; then answer=folds; break; fi
-  if [ -d "$dir" ]; then
-    here=$(dev "$dir")
-    if [ -z "$here" ] || [ "$here" != "$(dev "$above")" ]; then answer=folds; break; fi
-  fi
-  dir=$above
-done
-echo "@@case $answer"`
-
-func peerFoldsLetterCase(ctx context.Context, probe *exec.Runner, cfg *Config, folder string) (bool, error) {
-	command := "sh -c " + shellQuote(peerCaseProbeScript) + " sh " + shellQuote(strings.TrimRight(cfg.Target.Path, "/")) + " " + shellQuote(folder)
-	res, err := probe.Run(ctx, "ssh", "-o", "BatchMode=yes", cfg.Target.Host, command)
-	if err != nil {
-		return false, fmt.Errorf("reading how the disk of the other Mac treats letter case: %w; run dot peer doctor, then retry", err)
-	}
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		if answer, ok := strings.CutPrefix(line, "@@case "); ok {
-			return answer != "apart", nil
-		}
-	}
-	return false, fmt.Errorf("the other Mac did not say how its disk treats letter case; run dot peer doctor, then retry")
 }
 
 // refusePeerPath refuses the paths that no operator rule can open. The fixed
@@ -837,7 +637,7 @@ func copiedNames(stdout string) []string {
 // link or a file that turns into a folder: what a link points to stays as it is.
 func takenByPull(root string, names []string) ([]string, error) {
 	taken := map[string]bool{}
-	// The entries of each folder read so far, by foldKey. A folder is read
+	// The entries of each folder read so far, by spellingKey. A folder is read
 	// once: a pull can name every file in it in another letter case.
 	listed := map[string]map[string][]fs.DirEntry{}
 	spelling := func(dir, name string, info fs.FileInfo) (string, error) {
@@ -848,11 +648,11 @@ func takenByPull(root string, names []string) ([]string, error) {
 			}
 			listed[dir] = make(map[string][]fs.DirEntry, len(entries))
 			for _, e := range entries {
-				key := foldKey(e.Name())
+				key := spellingKey(e.Name())
 				listed[dir][key] = append(listed[dir][key], e)
 			}
 		}
-		return spelledAmong(dir, listed[dir][foldKey(name)], name, info)
+		return spelledAmong(dir, listed[dir][spellingKey(name)], name, info)
 	}
 	for _, name := range names {
 		name, isDir := strings.CutSuffix(name, "/")

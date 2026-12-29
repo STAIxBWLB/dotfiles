@@ -7,9 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	osexec "os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -903,339 +901,32 @@ func TestPeerSyncPathsRefusesAWorktreeWhoseRuleRsyncDrops(t *testing.T) {
 	}
 }
 
-// tellsCaseApart reports whether dir keeps two names that differ in letter case
-// only as two files.
-func tellsCaseApart(t *testing.T, dir string) bool {
-	t.Helper()
-	probe := filepath.Join(dir, "case-probe")
-	if err := os.WriteFile(probe, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := os.Lstat(filepath.Join(dir, "CASE-PROBE"))
-	if err := os.Remove(probe); err != nil {
-		t.Fatal(err)
-	}
-	return err != nil
-}
-
-// caseTellingFolder makes dir a folder that tells letter case apart. Where the
-// disk of the test does not, it mounts a small volume of its own there.
-func caseTellingFolder(t *testing.T, dir string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if tellsCaseApart(t, dir) {
-		return
-	}
-	mountVolume(t, dir, "Case-sensitive APFS")
-	if !tellsCaseApart(t, dir) {
-		t.Fatalf("the volume at %s ignores letter case", dir)
-	}
-}
-
-// mountVolume mounts a small empty volume with the named file system at dir,
-// and skips the test where that cannot be done.
-func mountVolume(t *testing.T, dir, fileSystem string) {
-	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("only macOS can mount a volume of its own here")
-	}
-	image := filepath.Join(t.TempDir(), "volume.dmg")
-	run := func(name string, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		res, err := peerScheduleRunner(false).Run(ctx, name, args...)
-		if err != nil {
-			return "", err
-		}
-		return res.Stdout, nil
-	}
-	if _, err := run("hdiutil", "create", "-quiet", "-size", "4m", "-fs", fileSystem, "-volname", "case", image); err != nil {
-		t.Skipf("no %s volume: %v", fileSystem, err)
-	}
-	detach := []string{"hdiutil", "detach", "-quiet", dir}
-	if _, err := run("hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", dir, image); err != nil {
-		// hdiutil does not mount inside a volume that it mounted itself, and
-		// mount does: attach the image without a mount, then mount its volume.
-		out, err := run("hdiutil", "attach", "-nomount", image)
-		devices := strings.Fields(out)
-		if err != nil || len(devices) < 2 {
-			t.Skipf("no %s volume: %v", fileSystem, err)
-		}
-		lines := strings.Split(strings.TrimSpace(out), "\n")
-		volume := strings.Fields(lines[len(lines)-1])[0]
-		detach = []string{"hdiutil", "detach", "-quiet", devices[0]}
-		if _, err := run("mount", "-t", "apfs", "-o", "nobrowse", volume, dir); err != nil {
-			_, _ = run(detach[0], detach[1:]...)
-			t.Skipf("no %s volume: %v", fileSystem, err)
-		}
-	}
-	// Registered after the temporary folder, so it runs before that is removed.
-	// Detaching unmounts the volume too.
-	t.Cleanup(func() {
-		if _, err := run(detach[0], detach[1:]...); err != nil {
-			if _, err := run(detach[0], append(detach[1:], "-force")...); err != nil {
-				t.Errorf("the test volume at %s stays attached: %v", dir, err)
-			}
-		}
-	})
-}
-
-// Two names that a disk without letter case keeps as one are two files on the
-// sender and one file on such a receiver. rsync then writes the first and takes
-// the second for a copy of it, so the run must stop before the first transfer.
-// Such a disk folds whole words: ß is ss to it, which no letter-by-letter
-// comparison finds.
-func TestPeerSyncPathsRefusesNamesTheReceiverKeepsAsOne(t *testing.T) {
-	rsync := requirePeerRsync(t)
-	for _, tc := range []struct {
-		name, a, b string
-		pull       bool
-	}{
-		{"push", "Result.csv", "result.csv", false},
-		{"pull", "Result.csv", "result.csv", true},
-		{"push a sharp s", "Maß.csv", "MASS.csv", false},
-		{"pull a sharp s", "Maß.csv", "MASS.csv", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, here, there := peerPathsSandbox(t, "/run/\n")
-			sender, receiver := here, there
-			oneWay := func(o *PeerSyncOptions) { o.PushOnly = true }
-			if tc.pull {
-				sender, receiver = there, here
-				oneWay = func(o *PeerSyncOptions) { o.PullOnly = true }
-			}
-			if tellsCaseApart(t, receiver) {
-				t.Skip("the receiver tells letter case apart")
-			}
-			caseTellingFolder(t, filepath.Join(sender, "run"))
-			both := map[string]string{"run/" + tc.a: "upper", "run/" + tc.b: "lower"}
-			writeTree(t, sender, both)
-			for rel, body := range both {
-				if got, err := os.ReadFile(filepath.Join(sender, rel)); err != nil || string(got) != body {
-					t.Fatalf("the sender holds %q in %s: %v", got, rel, err)
-				}
-			}
-
-			// What rsync makes of the two names on this receiver, without dot.
-			plain := filepath.Join(t.TempDir(), "plain")
-			if err := os.Mkdir(plain, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := peerScheduleRunner(false).Run(context.Background(), rsync, "-a",
-				filepath.Join(sender, "run", tc.a), filepath.Join(sender, "run", tc.b), plain+"/"); err != nil {
-				t.Fatal(err)
-			}
-			if entries, err := os.ReadDir(plain); err != nil || len(entries) != 1 {
-				t.Fatalf("rsync kept %d files for the two names (%v), so this receiver does not show the loss", len(entries), err)
-			}
-
-			for _, dry := range []bool{true, false} {
-				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { oneWay(o); o.DryRun = dry }, "run/"+tc.a, "run/"+tc.b)
-				if err == nil || !strings.Contains(err.Error(), "letter case") {
-					t.Errorf("dry run %v: %v, want a refusal that names the letter case", dry, err)
-				}
-				if entries, err := os.ReadDir(filepath.Join(receiver, "run")); err == nil && len(entries) > 0 {
-					t.Fatalf("dry run %v: the receiver got %v", dry, entries)
-				}
-			}
-			wantTree(t, "the sender", readTree(t, filepath.Join(sender, "run")), map[string]string{tc.a: "upper", tc.b: "lower"})
-		})
-	}
-}
-
-// Two named files in folders that the receiver keeps as one do not replace each
-// other: the folders meet. The refusal names those two folders, and the fix is
-// to rename one of them.
-func TestPeerSyncPathsNamesTheFoldersTheReceiverKeepsAsOne(t *testing.T) {
-	requirePeerRsync(t)
-	cfg, here, there := peerPathsSandbox(t, "/top/\n")
-	if tellsCaseApart(t, there) {
-		t.Skip("the receiver tells letter case apart")
-	}
-	caseTellingFolder(t, filepath.Join(here, "top"))
-	writeTree(t, here, map[string]string{"top/Run/a.txt": "a", "top/run/b.txt": "b"})
-	for _, dry := range []bool{true, false} {
-		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, "top/Run/a.txt", "top/run/b.txt")
-		if err == nil {
-			t.Fatalf("dry run %v: the two folders went through", dry)
-		}
-		for _, want := range []string{`"top/Run" and "top/run" are one name`, `rename "top/Run" or "top/run"`} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("dry run %v: %v, want %s", dry, err, want)
-			}
-		}
-		if strings.Contains(err.Error(), "take the place of the other") {
-			t.Errorf("dry run %v: %v says that one file replaces the other, and both would arrive", dry, err)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(there, "top")); err == nil {
-		t.Error("the refused run copied a file")
-	}
-}
-
-// Where both Macs tell letter case apart, the names are files of their own, and
-// all arrive. Every pair of them lies in one folder, which is asked once.
-func TestPeerSyncPathsCopiesNamesThatDifferInCase(t *testing.T) {
-	cfg, here, there := peerPathsSandbox(t, "/run/\n")
-	caseTellingFolder(t, filepath.Join(here, "run"))
-	caseTellingFolder(t, filepath.Join(there, "run"))
-	files := map[string]string{"run/Result.csv": "upper", "run/result.csv": "lower", "run/RESULT.csv": "all"}
-	writeTree(t, here, files)
-	writeTree(t, there, map[string]string{"run/other.txt": "o"})
-	probes := countPeerCaseProbes(t)
-	if _, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, slices.Sorted(maps.Keys(files))...); err != nil {
-		t.Fatal(err)
-	}
-	got := readTree(t, filepath.Join(there, "run"))
-	if got["Result.csv"] != "upper" || got["result.csv"] != "lower" || got["RESULT.csv"] != "all" {
-		t.Errorf("the peer got %v", got)
-	}
-	if n := probes(); n != 1 {
-		t.Errorf("the peer was asked %d times how the one folder treats letter case, want once", n)
-	}
-}
-
-// countPeerCaseProbes puts a counter ahead of the ssh of the sandbox, and
-// returns the number of letter-case looks that went to the peer.
-func countPeerCaseProbes(t *testing.T) func() int {
-	t.Helper()
-	next, err := osexec.LookPath("ssh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := filepath.Join(t.TempDir(), "probes")
-	bin := t.TempDir()
-	writeStub(t, filepath.Join(bin, "ssh"), "#!/bin/sh\ncase \"$*\" in *@@case*) echo probe >>"+shellQuote(log)+" ;; esac\nexec "+shellQuote(next)+" \"$@\"\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return func() int {
-		body, err := os.ReadFile(log)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
-		return strings.Count(string(body), "probe\n")
-	}
-}
-
-// foldKey says which names a disk without letter case keeps as one, so it is
-// held against such a disk: whole words fold there (ß is ss, a ligature is its
-// letters), in any Unicode form, and the dotted and dotless i stay apart.
-func TestFoldKeyAgreesWithADiskThatIgnoresCase(t *testing.T) {
-	if tellsCaseApart(t, t.TempDir()) {
-		t.Skip("this disk tells letter case apart")
-	}
+// The preview finds a name in the folder it read once by spellingKey, and the
+// run by comparing each entry (strings.EqualFold). The two find the same names:
+// a letter in any case and Unicode form, and no word that folds to more or
+// fewer letters.
+func TestSpellingKeyAgreesWithTheMatchOfTheRun(t *testing.T) {
 	names := []string{
 		"a", "A", "b", "k", "K", string(unicode.SimpleFold('k')), "s", "S", "ſ", "ss", "SS", "ß", "ẞ", "σ", "ς", "Σ",
 		"i", "I", "İ", "ı", "ǆ", "ǅ", "Ǆ", "é", "É", norm.NFD.String("é"), norm.NFD.String("É"), "e",
 		"한글", norm.NFD.String("한글"), "ﬁ", "fi", "FI", "ﬃ", "ffi", "ŉ", "ʼn", "Result.csv", "result.CSV", "result.csv ",
+		"a\xffb", "A\xfeB", "a" + string(unicode.ReplacementChar) + "b",
 	}
 	for _, a := range names {
-		dir := t.TempDir()
-		writeTree(t, dir, map[string]string{a: ""})
 		for _, b := range names {
-			_, err := os.Lstat(filepath.Join(dir, b))
-			if got, want := foldKey(a) == foldKey(b), err == nil; got != want {
-				t.Errorf("foldKey groups %q with %q: %v, and the disk opens the one as the other: %v", a, b, got, want)
+			got, want := spellingKey(a) == spellingKey(b), strings.EqualFold(norm.NFC.String(a), norm.NFC.String(b))
+			if got != want {
+				t.Errorf("spellingKey groups %q with %q: %v, and the run takes the one for the other: %v", a, b, got, want)
 			}
 		}
 	}
-}
-
-func TestPeerPathTwin(t *testing.T) {
-	for _, tc := range []struct {
-		a, b, folder   string
-		formOnly, twin bool
-	}{
-		{"run/Result.csv", "run/result.csv", "run", false, true},
-		{"Run/a.txt", "run/b.txt", "", false, true},
-		{"run/x/A", "run/x/a", "run/x", false, true},
-		{"run/" + norm.NFC.String("é"), "run/" + norm.NFD.String("é"), "run", true, true},
-		{"run/assert.sh", "run/aßert.sh", "run", false, true},
-		{"run/Maß.csv", "run/MASS.csv", "run", false, true},
-		{"run/ﬁle", "run/FILE", "run", false, true},
-		{"run/i", "run/ı", "", false, false},
-		{"run/a.txt", "run/b.txt", "", false, false},
-		{"run/a", "other/A", "", false, false},
-		{"run", "run/a", "", false, false},
-	} {
-		folder, formOnly, twin := peerPathTwin(tc.a, tc.b)
-		if twin != tc.twin || twin && (folder != tc.folder || formOnly != tc.formOnly) {
-			t.Errorf("peerPathTwin(%q, %q) = %q, %v, %v; want %q, %v, %v", tc.a, tc.b, folder, formOnly, twin, tc.folder, tc.formOnly, tc.twin)
+	for _, pair := range [][2]string{{"ﬁxtures", "fixtures"}, {"Maß", "MASS"}} {
+		if spellingKey(pair[0]) == spellingKey(pair[1]) {
+			t.Errorf("spellingKey groups %q with %q", pair[0], pair[1])
 		}
 	}
-}
-
-// The refusal names the two names that meet, which are folders where the named
-// paths part above their last name.
-func TestNameBelow(t *testing.T) {
-	for _, tc := range []struct{ rel, folder, want string }{
-		{"run", "", "run"},
-		{"Run/a.txt", "", "Run"},
-		{"run/x/A", "run/x", "run/x/A"},
-		{"top/Run/deep/a.txt", "top", "top/Run"},
-	} {
-		if got := nameBelow(tc.rel, tc.folder); got != tc.want {
-			t.Errorf("nameBelow(%q, %q) = %q, want %q", tc.rel, tc.folder, got, tc.want)
-		}
-	}
-}
-
-// The folder that the look falls back on decides for one that is not there yet.
-func TestFoldsLetterCaseAsksTheFolderAbove(t *testing.T) {
-	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"Name.txt": "x"})
-	want := !tellsCaseApart(t, dir)
-	for _, at := range []string{dir, filepath.Join(dir, "not/there/yet")} {
-		if got := foldsLetterCase(at); got != want {
-			t.Errorf("foldsLetterCase(%s) = %v, want %v", at, got, want)
-		}
-	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
-		t.Errorf("the look changed the folder: %v, %v", entries, err)
-	}
-}
-
-// A volume mounted in the folder that is asked has its own rule for letter
-// case, and an empty one shows none. The look does not take the answer of the
-// volume around it: what it cannot see counts as one name. A new volume gets its
-// first folder a moment after it is mounted, and from then on it answers itself.
-func TestLetterCaseLookStopsAtTheVolume(t *testing.T) {
-	cfg, _, there := peerPathsSandbox(t, "")
-	outer := filepath.Join(there, "outer")
-	caseTellingFolder(t, outer)
-	writeTree(t, outer, map[string]string{"Name.txt": "x"})
-	inner := filepath.Join(outer, "inner")
-	if err := os.Mkdir(inner, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mountVolume(t, inner, "APFS")
-	if !foldsLetterCase(inner) {
-		t.Error("the look on this Mac took the volume around the mount point for the mounted one")
-	}
-	folds, err := peerFoldsLetterCase(context.Background(), peerScheduleRunner(false), cfg, "outer/inner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !folds {
-		t.Error("the look on the peer took the volume around the mount point for the mounted one")
-	}
-	if tellsCaseApart(t, inner) {
-		t.Fatal("the mounted volume tells letter case apart, so the test shows nothing")
-	}
-}
-
-// A name may hold a line break, and the look on the peer reads it as one name.
-func TestPeerCaseLookReadsANameWithALineBreak(t *testing.T) {
-	cfg, _, there := peerPathsSandbox(t, "")
-	dir := filepath.Join(there, "docs")
-	writeTree(t, dir, map[string]string{"guides": "", "GUIDES\nsuffix": ""})
-	folds, err := peerFoldsLetterCase(context.Background(), peerScheduleRunner(false), cfg, "docs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := !tellsCaseApart(t, dir); folds != want {
-		t.Errorf("the peer says that the disk ignores letter case: %v, want %v", folds, want)
+	if spellingKey("Result.CSV") != spellingKey("result.csv") || spellingKey(norm.NFD.String("É")) != spellingKey("é") {
+		t.Error("spellingKey keeps letter case or Unicode form apart")
 	}
 }
 
