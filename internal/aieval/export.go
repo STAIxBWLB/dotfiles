@@ -169,8 +169,12 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err != nil || closeErr != nil {
 		return errors.New("cannot write " + artifact + ". Check disk space and permissions")
 	}
-	return checkLink(tmp.Name(), path, artifact, os.Link(tmp.Name(), path))
+	return checkLink(tmp.Name(), path, artifact, link(tmp.Name(), path))
 }
+
+// link is replaced in tests: nothing else lets a test act between the write
+// and the link, as another process can.
+var link = os.Link
 
 // checkLink turns the result of linking path to tmp into the error of the
 // export. A network file system can make the link and lose the reply, or repeat

@@ -313,3 +313,70 @@ func TestLinkErrorIsCheckedAgainstTheFile(t *testing.T) {
 		}
 	}
 }
+
+// linkAs makes the export link through f, which can act as another process
+// does between the write and the link.
+func linkAs(t *testing.T, f func(from, to string) error) {
+	t.Helper()
+	old := link
+	t.Cleanup(func() { link = old })
+	link = f
+}
+
+// Another process can put its own file under the temporary name right before
+// the link. The link then publishes that file. The export must not call it
+// written, and the file is not this command's to remove.
+func TestExportDoesNotPublishAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	theirs := filepath.Join(t.TempDir(), "theirs")
+	if err := os.WriteFile(theirs, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tmp string
+	linkAs(t, func(from, to string) error {
+		tmp = from
+		if err := os.Rename(theirs, from); err != nil {
+			t.Fatal(err)
+		}
+		return os.Link(from, to)
+	})
+	err := WriteExportAs(filepath.Join(dir, "plan.json"), []byte("ours\n"), "the plan file")
+	if err == nil || !strings.Contains(err.Error(), "did not write") || !strings.Contains(err.Error(), "Delete that file and retry") {
+		t.Errorf("the output holds the file of another process: %v", err)
+	}
+	if errors.As(err, new(PublishedError)) || errors.As(err, new(UncertainError)) {
+		t.Errorf("%T: the output is neither written nor in doubt", err)
+	}
+	if data, err := os.ReadFile(tmp); err != nil || string(data) != "theirs" {
+		t.Errorf("the file of the other process under the temporary name: %q, %v", data, err)
+	}
+}
+
+// The temporary name can also be taken over after the link. The output is
+// complete then, and the file under the temporary name stays.
+func TestExportDoesNotRemoveAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	theirs := filepath.Join(t.TempDir(), "theirs")
+	if err := os.WriteFile(theirs, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tmp string
+	linkAs(t, func(from, to string) error {
+		tmp = from
+		err := os.Link(from, to)
+		if renameErr := os.Rename(theirs, from); renameErr != nil {
+			t.Fatal(renameErr)
+		}
+		return err
+	})
+	path := filepath.Join(dir, "plan.json")
+	if err := WriteExportAs(path, []byte("ours\n"), "the plan file"); err != nil {
+		t.Error(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "ours\n" {
+		t.Errorf("the plan file: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(tmp); err != nil || string(data) != "theirs" {
+		t.Errorf("the file of the other process under the temporary name: %q, %v", data, err)
+	}
+}
