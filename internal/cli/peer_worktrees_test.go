@@ -192,6 +192,61 @@ func TestPeerStatusSaysWhyTheWorktreeCountIsMissing(t *testing.T) {
 	}
 }
 
+// The Git folder a .git file names may be closed, and Git gives that folder a
+// name of its own. Both forms of dot peer status then name the checkout whose
+// check failed, not only the path outside the workspace (#860).
+func TestPeerStatusNamesTheCheckoutWhoseGitFolderIsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 folder")
+	}
+	_, root := goldenSyncFixture(t)
+	t.Setenv("COLUMNS", "") // a width wraps the line that is searched below
+	wt := filepath.Join(root, "dev", "wt")
+	gitdir := filepath.Join(t.TempDir(), "main", ".git", "worktrees", "topic2")
+	for _, dir := range []string{wt, gitdir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(gitdir, "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitdir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gitdir, 0o755) })
+	wants := []string{wt, filepath.Join(gitdir, "commondir"), "permission denied", "(chmod u+rx)"}
+
+	out, errOut, err := runDotForTest("peer", "status")
+	if err != nil {
+		t.Fatalf("peer status: %v\nstderr=%s", err, errOut)
+	}
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "Linked worktrees") {
+			line = l
+		}
+	}
+	for _, want := range wants {
+		if !strings.Contains(line, want) {
+			t.Errorf("worktree line %q does not name %q; output:\n%s", line, want, out)
+		}
+	}
+
+	_, _, err = runDotForTest("peer", "status", "--json")
+	if err == nil {
+		t.Fatalf("an incomplete worktree list was reported without %s", syncer.PeerStatusUnscannedEnv)
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
 func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
 	home, _ := goldenSyncFixture(t)
 	const excluded = "dotfiles/claude/skills/synced"

@@ -830,6 +830,41 @@ func TestPeerSyncPathsNamesTheFolderNoScanCouldJudgeAboveARegularPath(t *testing
 	}
 }
 
+// Whichever step of the worktree check fails for a folder the named path hangs
+// on, the run ends with that folder, the cause and the fix, in a preview as in
+// a real run, and nothing reaches the other Mac. That holds for a path of the
+// regular sync below the folder and for a named folder that a rule holds back,
+// whose worktrees the copy has to leave out (#860).
+func TestPeerSyncPathsNamesTheFolderForEveryFailedWorktreeCheck(t *testing.T) {
+	for _, step := range unjudgedFolders() {
+		for _, named := range []struct{ ignore, path, wt string }{
+			{"/run/\n", "dev/wt/sub/s.txt", "dev/wt"},
+			{"/out/\n", "out", "out/wt"},
+		} {
+			t.Run(step.name+"/"+named.path, func(t *testing.T) {
+				cfg, here, there := peerPathsSandbox(t, named.ignore)
+				writeTree(t, here, map[string]string{named.wt + "/sub/s.txt": "s"})
+				wt := filepath.Join(here, named.wt)
+				step.arrange(t, wt)
+				want := step
+				if step.closed && strings.HasPrefix(named.path, named.wt+"/") {
+					// The named path itself cannot be read. That refusal comes
+					// first and words the same fix its own way.
+					want.fix = "make the folders above it readable"
+				}
+				for _, dry := range []bool{true, false} {
+					_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true; o.DryRun = dry }, named.path)
+					namesFolderCauseAndFix(t, fmt.Sprintf("dry run %v", dry), err, wt, want)
+					if err != nil && strings.Contains(err.Error(), "part of the regular sync, so") {
+						t.Errorf("dry run %v: %v takes the folder for a plain one", dry, err)
+					}
+				}
+				wantTree(t, "the peer", readTree(t, there), map[string]string{"peer-only.txt": "peer\n"})
+			})
+		}
+	}
+}
+
 // The path probe only knows that a folder above the named path is closed on
 // the other Mac. Its worktree scan stopped at that folder, so the refusal names
 // the folder and the command that prints the cause there, whether or not a rule

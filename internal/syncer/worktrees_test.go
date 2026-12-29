@@ -917,3 +917,122 @@ func TestScanGoesOnBelowAFolderThatIsNoWorktree(t *testing.T) {
 		t.Fatalf("DetectLinkedWorktrees = %v, %v; want plain/below and repo/below", got, err)
 	}
 }
+
+// unjudgedFolder is one step of the worktree check that can fail for a
+// checkout: arrange makes that step fail for the folder wt, cause is the error
+// of the operating system and fix the next step the message has to name.
+type unjudgedFolder struct {
+	name    string
+	arrange func(t *testing.T, wt string)
+	cause   error
+	fix     string
+	// closed says that the folder itself is closed, so that a path below it
+	// cannot be read at all.
+	closed bool
+}
+
+// unjudgedFolders lists every step of the worktree check that can fail, each
+// for a refused read and, where the step looks a path up, for another cause.
+func unjudgedFolders() []unjudgedFolder {
+	closeTo := func(t *testing.T, path string, mode fs.FileMode) {
+		t.Helper()
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a closed folder")
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+	loop := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Symlink(filepath.Base(path), path); err != nil {
+			t.Skipf("no link to test with: %v", err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, syscall.ELOOP) {
+			t.Skipf("a link to itself fails here with %v, which the scan reads another way", err)
+		}
+	}
+	return []unjudgedFolder{
+		{"a folder that cannot be listed", func(t *testing.T, wt string) {
+			closeTo(t, wt, 0o100)
+		}, syscall.EACCES, "chmod u+rx", true},
+		{"a folder that cannot be entered", func(t *testing.T, wt string) {
+			closeTo(t, wt, 0)
+		}, syscall.EACCES, "chmod u+rx", true},
+		{"a .git link behind a closed folder", func(t *testing.T, wt string) {
+			closed := filepath.Join(t.TempDir(), "closed")
+			if err := os.Symlink(filepath.Join(closed, "inner", "gitfile"), filepath.Join(wt, ".git")); err != nil {
+				t.Skipf("no link to test with: %v", err)
+			}
+			unreadableDir(t, closed)
+		}, syscall.EACCES, "chmod u+rx", false},
+		{"a .git link to itself", func(t *testing.T, wt string) {
+			loop(t, filepath.Join(wt, ".git"))
+		}, syscall.ELOOP, "repair that path", false},
+		{"a .git file that cannot be read", func(t *testing.T, wt string) {
+			makeFakeGitdir(t, wt, filepath.Join(t.TempDir(), "gitdir"), true)
+			unreadableFile(t, filepath.Join(wt, ".git"))
+		}, syscall.EACCES, "chmod u+r", false},
+		// Git names the folder below .git/worktrees itself, so its name need
+		// not be the name of the checkout.
+		{"a closed Git folder with another name", func(t *testing.T, wt string) {
+			gitdir := filepath.Join(t.TempDir(), "main", ".git", "worktrees", "topic2")
+			makeFakeGitdir(t, wt, gitdir, true)
+			closeTo(t, gitdir, 0)
+		}, syscall.EACCES, "chmod u+rx", false},
+		{"a Git folder that is a link to itself", func(t *testing.T, wt string) {
+			gitdir := filepath.Join(t.TempDir(), "topic2")
+			loop(t, gitdir)
+			if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.ELOOP, "repair that path", false},
+	}
+}
+
+// namesFolderCauseAndFix reports what a refusal for a folder no scan could
+// judge leaves out: the folder, the cause or the fix (#860).
+func namesFolderCauseAndFix(t *testing.T, reader string, err error, wt string, step unjudgedFolder) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s: a folder the worktree check failed for passed as a plain folder", reader)
+		return
+	}
+	for _, want := range []string{wt, step.cause.Error(), step.fix} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %q does not name %q", reader, err, want)
+		}
+	}
+}
+
+// Whichever step of the worktree check fails, every reader of the scan ends
+// with the checkout folder, the cause and the fix: the regular sync and the
+// diff, the status scan that is run on its own (the command the refusal of
+// the other Mac sends a person to) and the worktree count of dot peer status.
+// The scan that answers the other Mac lists the folder (#860).
+func TestEveryFailedWorktreeCheckNamesTheFolderTheCauseAndTheFix(t *testing.T) {
+	for _, step := range unjudgedFolders() {
+		t.Run(step.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			cfg := newPeerWorktreeTestConfig(t, workspace)
+			wt := filepath.Join(workspace, "dev", "wt")
+			if err := os.MkdirAll(filepath.Join(wt, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			step.arrange(t, wt)
+
+			_, err := MergePeerWorktreesChecked(cfg, nil, nil, false)
+			namesFolderCauseAndFix(t, "the regular sync", err, wt, step)
+			_, _, err = DetectPeerWorktrees(cfg, workspace, false)
+			namesFolderCauseAndFix(t, "the status scan run on its own", err, wt, step)
+			_, err = DetectLinkedWorktrees(workspace)
+			namesFolderCauseAndFix(t, "the worktree count", err, wt, step)
+
+			found, unscanned, err := DetectPeerWorktrees(cfg, workspace, true)
+			if err != nil || len(found) != 0 || !slices.Equal(unscanned, []string{"dev/wt"}) {
+				t.Errorf("the scan that answers the other Mac = %v, %v, %v; want dev/wt listed as unscanned", found, unscanned, err)
+			}
+		})
+	}
+}
