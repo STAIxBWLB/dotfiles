@@ -151,12 +151,16 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 // nestedPeerWorktrees returns the linked worktrees inside the named folders on
 // this Mac. The scan of the regular sync stops at a folder that the regular sync
 // leaves out, and the named copy opens that folder. So this scan follows the
-// rules of the copy: below the named folder every rule holds again, and the
-// scan reads no folder that the copy leaves out. What does not hold there is
-// what held the named folder itself back: a rule lifted for it, the worktree
-// list (a named folder inside a known worktree is carried too), a submodule
-// around it, and a worktree folder (.worktrees) in its own path.
-// A named folder that is a worktree itself is not listed: it was asked for.
+// rules of the copy, layer for layer and as the copy spells them: the names
+// that no copy carries and the secret names in any letter case, the known
+// worktrees, and every rule below the named folder. It reads a folder exactly
+// when the copy carries it, so a folder that the copy leaves out may be closed.
+// What does not hold is what held the named folder itself back: a rule lifted
+// for it, and a known worktree or a submodule that is the named folder or
+// lies around it. A worktree folder (.worktrees) in the path of the named
+// folder holds nothing back either, since a name is matched where the path
+// ends. A named folder that is a worktree itself is not listed: it was asked
+// for.
 //
 // ponytail: this is the scan of this Mac. A worktree that only the other Mac
 // has is left out when its status reports it, and that scan stops at the
@@ -167,38 +171,36 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 // Mac is not checked. Closing that needs a scan in the path probe (issue 855).
 func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 	root := strings.TrimRight(cfg.LocalPath, "/")
-	volatile := peerVolatilePatterns(cfg)
+	// The rules that come before allow.txt in the copy, which it cannot reopen.
+	first := peerVolatilePatterns(cfg)
+	for _, arg := range peerPathFixedExcludes() {
+		first = append(first, excludePattern{raw: strings.TrimPrefix(arg, "--exclude=")})
+	}
+	// The secret names in any letter case, which stand behind allow.txt.
+	var secrets []excludePattern
+	for _, pattern := range secretExcludePatterns {
+		secrets = append(secrets, excludePattern{raw: rsyncCaseFoldPattern(pattern)})
+	}
 	var found []string
 	for _, p := range paths {
 		if p.here != peerPathDir {
 			continue
 		}
+		// The scope of the copy opens the named folder and the folders around
+		// it before any rule is read.
+		around := func(rel string) bool { return p.rel == rel || strings.HasPrefix(p.rel, rel+"/") }
 		lifted := *cfg
 		lifted.excludeRead = liftPeerPathRules(cfg.excludeRead, p)
-		lifted.WorktreeExcludes = nil
+		lifted.WorktreeExcludes = slices.DeleteFunc(slices.Clone(cfg.WorktreeExcludes), around)
 		filter, err := newSyncFilter(&lifted, "")
 		if err != nil {
 			return nil, err
 		}
-		filter.submodules = slices.DeleteFunc(slices.Clone(filter.submodules), func(sub string) bool {
-			return p.rel == sub || strings.HasPrefix(p.rel, sub+"/")
-		})
-		// A worktree folder in the path of the named folder would stop the
-		// filter at every path below it, so there it is asked without the fixed
-		// names, and those are looked for below the named folder only.
-		fixed := isAlwaysExcluded(p.rel)
-		// The rules are anchored at the workspace root, so the scan asks with
-		// paths that start there.
+		filter.submodules = slices.DeleteFunc(slices.Clone(filter.submodules), around)
+		filter.secretPatterns = secrets
 		below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
 			full := p.rel + "/" + rel
-			if matchesAny(volatile, full, true) {
-				return true
-			}
-			if !fixed {
-				return filter.shouldSkip("", full, true)
-			}
-			return slices.ContainsFunc(worktreeRoots, func(root string) bool { return hasPathSegment(rel, root) }) ||
-				filter.skipPastFixedNames(full, true)
+			return matchesAny(first, full, true) || filter.skipPastFixedNames(full, true)
 		}, cfg.IgnoreFile, nil)
 		if err != nil {
 			return nil, err
@@ -346,6 +348,13 @@ func peerPathTwin(a, b string) (folder string, formOnly, ok bool) {
 	return "", false, false
 }
 
+// nameBelow returns rel up to its first name below folder.
+func nameBelow(rel, folder string) string {
+	rest := strings.TrimPrefix(strings.TrimPrefix(rel, folder), "/")
+	name, _, _ := strings.Cut(rest, "/")
+	return rel[:len(rel)-len(rest)+len(name)]
+}
+
 // refusePeerPathTwins refuses two named paths that the receiving disk keeps as
 // one. The first transfer creates the file and the second meets it there: with
 // the same size and time it is skipped, and the run ends well with one file
@@ -360,10 +369,17 @@ func refusePeerPathTwins(ctx context.Context, opts PeerSyncOptions, paths []*pee
 			if !ok {
 				continue
 			}
+			// The two names that meet. Where they are folders around the named
+			// paths, nothing is replaced: what is in them lands in one folder.
+			x, y := nameBelow(a.rel, folder), nameBelow(b.rel, folder)
+			harm, fix := "one would take the place of the other", "rename one of the two"
+			if x != a.rel || y != b.rel {
+				harm, fix = "the two would become one", fmt.Sprintf("rename %q or %q", x, y)
+			}
 			if formOnly {
 				// A Mac volume reads both forms as one name, whether or not it
 				// tells letter case apart, and no look at the disk shows that.
-				return fmt.Errorf("%q and %q differ only in Unicode form, which a Mac disk reads as one name, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel)
+				return fmt.Errorf("%q and %q differ only in Unicode form, which a Mac disk reads as one name, so %s; %s, then retry", x, y, harm, fix)
 			}
 			where := ""
 			if !opts.PushOnly {
@@ -390,7 +406,7 @@ func refusePeerPathTwins(ctx context.Context, opts PeerSyncOptions, paths []*pee
 				}
 			}
 			if where != "" {
-				return fmt.Errorf("%q and %q are one name on a disk that ignores letter case, and the disk of %s is one, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel, where)
+				return fmt.Errorf("%q and %q are one name on a disk that ignores letter case, and the disk of %s is one, so %s; %s, then retry", x, y, where, harm, fix)
 			}
 		}
 	}

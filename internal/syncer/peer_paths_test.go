@@ -1135,6 +1135,21 @@ func TestPeerPathTwin(t *testing.T) {
 	}
 }
 
+// The refusal names the two names that meet, which are folders where the named
+// paths part above their last name.
+func TestNameBelow(t *testing.T) {
+	for _, tc := range []struct{ rel, folder, want string }{
+		{"run", "", "run"},
+		{"Run/a.txt", "", "Run"},
+		{"run/x/A", "run/x", "run/x/A"},
+		{"top/Run/deep/a.txt", "top", "top/Run"},
+	} {
+		if got := nameBelow(tc.rel, tc.folder); got != tc.want {
+			t.Errorf("nameBelow(%q, %q) = %q, want %q", tc.rel, tc.folder, got, tc.want)
+		}
+	}
+}
+
 // The folder that the look falls back on decides for one that is not there yet.
 func TestFoldsLetterCaseAsksTheFolderAbove(t *testing.T) {
 	dir := t.TempDir()
