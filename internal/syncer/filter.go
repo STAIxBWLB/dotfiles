@@ -344,7 +344,14 @@ func (f *syncFilter) shouldSkip(_ string, rel string, isDir bool) bool {
 	if rel == "" || rel == "." {
 		return false
 	}
-	if isAlwaysExcluded(rel) || isDriveMetadataPath(rel) {
+	return isAlwaysExcluded(rel) || f.skipPastFixedNames(rel, isDir)
+}
+
+// skipPastFixedNames is shouldSkip without the always-excluded names. The named
+// copy of a folder below a worktree folder asks it, since such a name in the
+// path of the folder holds nothing below it back. rel is normalized.
+func (f *syncFilter) skipPastFixedNames(rel string, isDir bool) bool {
+	if isDriveMetadataPath(rel) {
 		return true
 	}
 	for _, sub := range f.submodules {

@@ -11,8 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
+	"syscall"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
@@ -150,15 +151,20 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 // nestedPeerWorktrees returns the linked worktrees inside the named folders on
 // this Mac. The scan of the regular sync stops at a folder that the regular sync
 // leaves out, and the named copy opens that folder. So this scan follows the
-// rules of the copy: the lists without the rules lifted for the folder, and no
-// worktree list, since a named folder inside a known worktree is carried too.
+// rules of the copy: below the named folder every rule holds again, and the
+// scan reads no folder that the copy leaves out. What does not hold there is
+// what held the named folder itself back: a rule lifted for it, the worktree
+// list (a named folder inside a known worktree is carried too), a submodule
+// around it, and a worktree folder (.worktrees) in its own path.
 // A named folder that is a worktree itself is not listed: it was asked for.
 //
-// ponytail: the other Mac reports its worktrees through its status, whose scan
-// stops at the worktree folders (.worktrees) and the built-in volatile folders
-// (.cache, scratchpad/temp). A worktree that only the other Mac has, inside a
-// named folder below one of those, is still pulled as plain files. Closing that
-// needs a scan in the path probe.
+// ponytail: this is the scan of this Mac. A worktree that only the other Mac
+// has is left out when its status reports it, and that scan stops at the
+// worktree folders (.worktrees), at the built-in volatile folders (.cache,
+// scratchpad/temp) and at each worktree it finds. So a worktree of the other
+// Mac in or below those, or inside a worktree that was named itself, is still
+// pulled as plain files, and the length of a rule that comes from the other
+// Mac is not checked. Closing that needs a scan in the path probe (issue 855).
 func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 	root := strings.TrimRight(cfg.LocalPath, "/")
 	volatile := peerVolatilePatterns(cfg)
@@ -174,11 +180,13 @@ func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The filter skips all of a folder that the regular sync leaves out
-		// whole, such as a named worktree or a folder in a submodule. There the
-		// scan stops only where the copy does, and reads more than the copy
-		// carries: a rule too many is harmless.
-		open := filter.shouldSkip("", p.rel, true)
+		filter.submodules = slices.DeleteFunc(slices.Clone(filter.submodules), func(sub string) bool {
+			return p.rel == sub || strings.HasPrefix(p.rel, sub+"/")
+		})
+		// A worktree folder in the path of the named folder would stop the
+		// filter at every path below it, so there it is asked without the fixed
+		// names, and those are looked for below the named folder only.
+		fixed := isAlwaysExcluded(p.rel)
 		// The rules are anchored at the workspace root, so the scan asks with
 		// paths that start there.
 		below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
@@ -186,10 +194,11 @@ func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
 			if matchesAny(volatile, full, true) {
 				return true
 			}
-			if open {
-				return slices.ContainsFunc(worktreeRoots, func(root string) bool { return hasPathSegment(rel, root) })
+			if !fixed {
+				return filter.shouldSkip("", full, true)
 			}
-			return filter.shouldSkip("", full, true)
+			return slices.ContainsFunc(worktreeRoots, func(root string) bool { return hasPathSegment(rel, root) }) ||
+				filter.skipPastFixedNames(full, true)
 		}, cfg.IgnoreFile, nil)
 		if err != nil {
 			return nil, err
@@ -293,17 +302,17 @@ func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
 	return spelledAmong(dir, entries, name, info)
 }
 
-// foldKey is the same for two names exactly when they are equal for
-// strings.EqualFold in NFC, the comparison of spelledAmong: each letter stands
-// for the lowest of the letters that fold to it (sigma has three).
+// caseFold folds whole words: a sharp s becomes ss and a ligature its letters.
+// It keeps no state, so one serves every caller.
+var caseFold = cases.Fold()
+
+// foldKey is the same for two names exactly when a disk that ignores letter
+// case keeps them as one: the full case folding of the name, in one Unicode
+// form. A disk that folds the ASCII letters is taken to fold this way, as APFS
+// does. On one that folds less, two such names are refused though both would
+// fit, which costs a rename and no file.
 func foldKey(name string) string {
-	return strings.Map(func(r rune) rune {
-		low := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			low = min(low, f)
-		}
-		return low
-	}, norm.NFC.String(name))
+	return norm.NFD.String(caseFold.String(norm.NFD.String(name)))
 }
 
 // spelledAmong returns the one of entries, all listed in dir, that name opened.
@@ -311,8 +320,9 @@ func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileIn
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
 		return name, nil
 	}
+	key := foldKey(name)
 	for _, e := range entries {
-		if !strings.EqualFold(norm.NFC.String(e.Name()), norm.NFC.String(name)) {
+		if foldKey(e.Name()) != key {
 			continue
 		}
 		if other, err := e.Info(); err == nil && os.SameFile(info, other) {
@@ -322,17 +332,16 @@ func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileIn
 	return "", fmt.Errorf("%s does not list %q", dir, name)
 }
 
-// peerPathTwin reports whether a and b part at a name that differs only in
-// letter case or Unicode form. It returns the folder of that name, and whether
-// the Unicode form is all that differs.
+// peerPathTwin reports whether a and b part at a name that a disk without
+// letter case keeps as one. It returns the folder of that name, and whether the
+// Unicode form is all that differs.
 func peerPathTwin(a, b string) (folder string, formOnly, ok bool) {
 	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
 	for i := 0; i < len(as) && i < len(bs); i++ {
 		if as[i] == bs[i] {
 			continue
 		}
-		x, y := norm.NFC.String(as[i]), norm.NFC.String(bs[i])
-		return strings.Join(as[:i], "/"), x == y, strings.EqualFold(x, y)
+		return strings.Join(as[:i], "/"), norm.NFC.String(as[i]) == norm.NFC.String(bs[i]), foldKey(as[i]) == foldKey(bs[i])
 	}
 	return "", false, false
 }
@@ -340,9 +349,11 @@ func peerPathTwin(a, b string) (folder string, formOnly, ok bool) {
 // refusePeerPathTwins refuses two named paths that the receiving disk keeps as
 // one. The first transfer creates the file and the second meets it there: with
 // the same size and time it is skipped, and the run ends well with one file
-// missing. Each side that receives is asked, since neither has the files yet.
+// missing. Each side that receives is asked, since neither has the files yet,
+// and once for each folder: the answer of a folder holds for every pair in it.
 func refusePeerPathTwins(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) error {
 	cfg := opts.Config
+	here, there := map[string]bool{}, map[string]bool{}
 	for i, a := range paths {
 		for _, b := range paths[i+1:] {
 			folder, formOnly, ok := peerPathTwin(a.rel, b.rel)
@@ -355,20 +366,31 @@ func refusePeerPathTwins(ctx context.Context, opts PeerSyncOptions, paths []*pee
 				return fmt.Errorf("%q and %q differ only in Unicode form, which a Mac disk reads as one name, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel)
 			}
 			where := ""
-			if !opts.PushOnly && foldsLetterCase(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), filepath.FromSlash(folder))) {
-				where = "this Mac"
+			if !opts.PushOnly {
+				folds, asked := here[folder]
+				if !asked {
+					folds = foldsLetterCase(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), filepath.FromSlash(folder)))
+					here[folder] = folds
+				}
+				if folds {
+					where = "this Mac"
+				}
 			}
 			if where == "" && !opts.PullOnly {
-				folds, err := peerFoldsLetterCase(ctx, opts.Probe, cfg, folder)
-				if err != nil {
-					return err
+				folds, asked := there[folder]
+				if !asked {
+					var err error
+					if folds, err = peerFoldsLetterCase(ctx, opts.Probe, cfg, folder); err != nil {
+						return err
+					}
+					there[folder] = folds
 				}
 				if folds {
 					where = "the other Mac"
 				}
 			}
 			if where != "" {
-				return fmt.Errorf("%q and %q differ only in letter case, and the disk of %s keeps one name for both, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel, where)
+				return fmt.Errorf("%q and %q are one name on a disk that ignores letter case, and the disk of %s is one, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel, where)
 			}
 		}
 	}
@@ -393,10 +415,10 @@ func swapASCIICase(name string) string {
 // foldsLetterCase reports whether the disk at dir opens a name in another
 // letter case. It writes nothing: it takes a name that the folder lists and
 // looks it up with the case swapped. A folder that is missing, or that lists no
-// name with a letter, is judged by the folder above it.
-//
-// ponytail: an empty folder that is the mount point of another volume is judged
-// by the volume above it. Telling them apart needs a write or a call per OS.
+// name with a letter, is judged by the folder above it, as far as its volume
+// goes: the volume above a mount point has a rule of its own. A volume that
+// shows no name with a letter counts as one that ignores case, since a refusal
+// costs less than a file.
 func foldsLetterCase(dir string) bool {
 	for {
 		entries, _ := os.ReadDir(dir)
@@ -419,36 +441,61 @@ func foldsLetterCase(dir string) bool {
 			}
 		}
 		above := filepath.Dir(dir)
-		if above == dir {
-			return true // nothing to look at: a refusal costs less than a file
+		if above == dir || onAnotherVolume(dir, above) {
+			return true
 		}
 		dir = above
 	}
 }
 
+// onAnotherVolume reports whether dir exists and is not on the volume of the
+// folder above it. A folder above that cannot be read counts as another volume.
+func onAnotherVolume(dir, above string) bool {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	up, err := os.Stat(above)
+	if err != nil {
+		return true
+	}
+	a, ok := info.Sys().(*syscall.Stat_t)
+	b, ok2 := up.Sys().(*syscall.Stat_t)
+	return !ok || !ok2 || a.Dev != b.Dev
+}
+
 // peerCaseProbeScript is foldsLetterCase for the folder $2 below the root $1 on
-// the peer. It prints "@@case folds" or "@@case apart" and writes nothing.
+// the peer. It prints "@@case folds" or "@@case apart" and writes nothing. The
+// shell lists the names itself: a name may hold a line break, which the output
+// of ls would cut in two.
 const peerCaseProbeScript = `root=$1
 case "$root" in
   "~/"*) root=$HOME/${root#\~/} ;;
 esac
 dir=$root${2:+/$2}
+dev() { stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null; }
 answer=
 while :; do
-  if [ -d "$dir" ]; then
-    answer=$(LC_ALL=C ls -a "$dir/" 2>/dev/null | while IFS= read -r name; do
-      other=$(printf '%s\n' "$name" | LC_ALL=C tr 'a-zA-Z' 'A-Za-z')
-      if [ "$other" = "$name" ]; then continue; fi
-      if [ ! -e "$dir/$name" ] && [ ! -L "$dir/$name" ]; then continue; fi
-      if LC_ALL=C ls -a "$dir/" | LC_ALL=C grep -Fxq -e "$other"; then echo apart
-      elif [ -e "$dir/$other" ] || [ -L "$dir/$other" ]; then echo folds
-      else echo apart; fi
-      break
-    done)
-  fi
+  for p in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    name=${p##*/}
+    other=$(printf '%s' "$name" | LC_ALL=C tr 'a-zA-Z' 'A-Za-z'; echo .)
+    other=${other%.}
+    if [ "$other" = "$name" ]; then continue; fi
+    if [ ! -e "$p" ] && [ ! -L "$p" ]; then continue; fi
+    answer=folds
+    for q in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+      if [ "${q##*/}" = "$other" ]; then answer=apart; break; fi
+    done
+    if [ ! -e "$dir/$other" ] && [ ! -L "$dir/$other" ]; then answer=apart; fi
+    break
+  done
   if [ -n "$answer" ]; then break; fi
   above=$(dirname "$dir")
   if [ "$above" = "$dir" ]; then answer=folds; break; fi
+  if [ -d "$dir" ]; then
+    here=$(dev "$dir")
+    if [ -z "$here" ] || [ "$here" != "$(dev "$above")" ]; then answer=folds; break; fi
+  fi
   dir=$above
 done
 echo "@@case $answer"`
