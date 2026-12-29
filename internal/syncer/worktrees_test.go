@@ -613,7 +613,7 @@ func TestDetectPeerWorktrees_ReportsWorktreesUnderLocalOnlyRules(t *testing.T) {
 	makeFakeGitdir(t, filepath.Join(workspace, "dev", "feature-wt"), filepath.Join(workspace, "main", ".git", "worktrees", "feature-wt"), true)
 	unreadableDir(t, filepath.Join(workspace, "scratchpad", "temp", "runtime"))
 
-	got, unscanned, err := DetectPeerWorktrees(cfg, workspace)
+	got, unscanned, err := DetectPeerWorktrees(cfg, workspace, true)
 	if err != nil || len(unscanned) != 0 {
 		t.Fatalf("the code-owned volatile layer was not pruned: %v, unscanned %v", err, unscanned)
 	}
@@ -665,7 +665,7 @@ func TestPeerUnscannedDirsAreJudgedByTheCoordinator(t *testing.T) {
 	remote := t.TempDir()
 	rcfg := newPeerWorktreeTestConfig(t, remote)
 	unreadableDir(t, filepath.Join(remote, "dev", "hub", ".agenthub", "state", "benchmarks"))
-	found, unscanned, err := DetectPeerWorktrees(rcfg, remote)
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote, true)
 	if err != nil || len(found) != 0 || !slices.Equal(unscanned, []string{"dev/hub/.agenthub/state/benchmarks"}) {
 		t.Fatalf("remote scan = %v, %v, %v; want the unreadable directory reported", found, unscanned, err)
 	}
@@ -805,9 +805,13 @@ func TestWorktreeLinkThatCannotBeReadIsReportedByTheOtherMac(t *testing.T) {
 	makeFakeGitdir(t, filepath.Join(remote, "dev", "other"), filepath.Join(t.TempDir(), "other"), true)
 	unreadableFile(t, filepath.Join(remote, "dev", "wt", ".git"))
 
-	found, unscanned, err := DetectPeerWorktrees(rcfg, remote)
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote, true)
 	if err != nil || !slices.Equal(found, []string{"dev/other"}) || !slices.Equal(unscanned, []string{"dev/wt"}) {
 		t.Fatalf("remote scan = %v, %v, %v; want dev/other found and dev/wt reported as unscanned", found, unscanned, err)
+	}
+	link := filepath.Join(remote, "dev", "wt", ".git")
+	if _, _, err := DetectPeerWorktrees(rcfg, remote, false); err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "(chmod u+r)") {
+		t.Errorf("the scan without the list = %v; want the .git file and its fix", err)
 	}
 
 	cfg := newPeerWorktreeTestConfig(t, t.TempDir())
@@ -846,9 +850,13 @@ func TestStatusScanListsAFolderWhoseCheckFailsForAnyCause(t *testing.T) {
 		t.Skipf("a link to itself fails here with %v, which the scan reads another way", err)
 	}
 
-	found, unscanned, err := DetectPeerWorktrees(rcfg, remote)
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote, true)
 	if err != nil || !slices.Equal(found, []string{"dev/other"}) || !slices.Equal(unscanned, []string{"dev/hub/deps/pkg"}) {
 		t.Fatalf("remote scan = %v, %v, %v; want dev/other found and dev/hub/deps/pkg listed as unscanned", found, unscanned, err)
+	}
+	// A caller that does not pass the list on gets the cause and the next step.
+	if _, _, err := DetectPeerWorktrees(rcfg, remote, false); err == nil || !strings.Contains(err.Error(), loop) || !strings.Contains(err.Error(), "repair that path") || strings.Contains(err.Error(), "ignore.txt") {
+		t.Errorf("the scan without the list = %v; want the link and the next step, and no rule file this scan does not read", err)
 	}
 
 	cfg := newPeerWorktreeTestConfig(t, t.TempDir())

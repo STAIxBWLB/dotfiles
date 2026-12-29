@@ -41,12 +41,16 @@ func DetectLinkedWorktrees(root string) ([]string, error) {
 // read, so an unreadable or churning excluded tree cannot fail the run. A
 // directory that vanishes after the walk listed it counts as gone. An
 // unreadable included directory still fails closed, naming the path and the
-// fix; ignoreFile is the exclude file the message points at. With unreadable
-// set, such a directory is recorded there and skipped instead, for a caller
-// whose filters are not the ones that decide (the other Mac's status). A
-// folder whose worktree check fails is handled the same way (#860): taken for
-// a plain folder, it would travel with its working files.
-func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile string, unreadable *[]string) ([]string, error) {
+// fix; ignoreFile is the exclude file the message points at. A folder whose
+// worktree check fails is handled the same way (#860): taken for a plain
+// folder, it would travel with its working files.
+//
+// With unscanned set, the scan stops for no folder below the root: each one it
+// cannot read or judge, whatever the cause, is handed to unscanned with that
+// cause and skipped. That is for a caller whose filters are not the ones that
+// decide (the other Mac's status), where pointing at ignoreFile would name a
+// file the scan does not read.
+func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile string, unscanned func(rel string, cause error)) ([]string, error) {
 	root = strings.TrimRight(root, "/")
 	where := "the peer ignore.txt"
 	if ignoreFile != "" {
@@ -67,19 +71,19 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 				}
 				return nil
 			}
-			if errors.Is(walkErr, fs.ErrPermission) && unreadable != nil {
-				if rel, err := filepath.Rel(root, abs); err == nil {
-					*unreadable = append(*unreadable, normalizeRel(rel))
-				}
-				if d != nil && d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
+			cause := worktreeCheckError(abs, walkErr, "fix its permissions (chmod u+rx)")
+			if unscanned == nil {
+				return fmt.Errorf("%w, or exclude it from peer sync in %s", cause, where)
 			}
-			if errors.Is(walkErr, fs.ErrPermission) {
-				return fmt.Errorf("cannot read %s: %w; fix its permissions (chmod u+rx), or exclude it from peer sync in %s", abs, walkErr, where)
+			rel, err := filepath.Rel(root, abs)
+			if err != nil {
+				return err
 			}
-			return walkErr
+			unscanned(normalizeRel(rel), cause)
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if !d.IsDir() || abs == root {
 			return nil
@@ -97,11 +101,11 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 		}
 		linked, err := isLinkedWorktreeDir(abs)
 		if err != nil {
-			if errors.Is(err, fs.ErrPermission) && unreadable != nil {
-				*unreadable = append(*unreadable, rel)
-				return filepath.SkipDir
+			if unscanned == nil {
+				return fmt.Errorf("%w, or exclude %s from peer sync in %s", err, abs, where)
 			}
-			return fmt.Errorf("%w, or exclude %s from peer sync in %s", err, abs, where)
+			unscanned(rel, err)
+			return filepath.SkipDir
 		}
 		if linked {
 			if rel != "" {
@@ -133,9 +137,12 @@ func isLinkedWorktreeDir(dir string) (bool, error) {
 	if notThere(err) {
 		return false, nil
 	}
-	if err != nil {
-		// A name in dir cannot be looked up: the folder itself is closed.
+	if errors.Is(err, fs.ErrPermission) {
+		// A name in dir may not be looked up: the folder itself is closed.
 		return false, worktreeCheckError(dir, err, "fix its permissions (chmod u+rx)")
+	}
+	if err != nil {
+		return false, worktreeCheckError(path, err, "")
 	}
 	if !info.Mode().IsRegular() {
 		return false, nil
@@ -171,14 +178,14 @@ func notThere(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-// worktreeCheckError names what the worktree check could not read and the
-// next step: the permission to grant when that is the cause, a retry when the
-// cause is another one.
+// worktreeCheckError names what the worktree scan could not read and the next
+// step: the permission to grant when that is the cause, the path to repair
+// when the cause is another one.
 func worktreeCheckError(path string, err error, permissionFix string) error {
 	if errors.Is(err, fs.ErrPermission) {
 		return fmt.Errorf("cannot read %s: %w; %s", path, err, permissionFix)
 	}
-	return fmt.Errorf("cannot read %s: %w; retry once that is settled", path, err)
+	return fmt.Errorf("cannot read %s: %w; repair that path, then retry", path, err)
 }
 
 // LoadPeerWorktrees reads the stored sticky worktree list. A missing file is
@@ -328,21 +335,36 @@ func MaterializeWorktreesDynFile(dir string, rels []string) (string, error) {
 // the transfer, so this side prunes only the code-owned layers both share,
 // never its editable ignore.txt: a worktree hidden by a local-only rule would
 // go unreported and its content would travel as regular files. For the same
-// reason an unreadable directory, or one whose worktree check is refused, is
-// reported as unscanned, not judged here: the coordinator decides with its
-// filters (CheckPeerUnscanned).
-func DetectPeerWorktrees(cfg *Config, root string) (found, unscanned []string, err error) {
+// reason a directory the scan cannot read, or one whose worktree check fails
+// for any cause, is reported as unscanned, not judged here: the coordinator
+// decides with its filters (CheckPeerUnscanned).
+//
+// listUnscanned says whether the caller passes that list on. One that does
+// not (a person at a terminal, a coordinator older than the field) would read
+// the worktree list as complete, so for it every unscanned directory is an
+// error that names the file and the fix; the refusal of CheckPeerUnscanned
+// sends a person here for exactly that.
+func DetectPeerWorktrees(cfg *Config, root string, listUnscanned bool) (found, unscanned []string, err error) {
 	volatile := peerVolatilePatterns(cfg)
+	var causes []error
 	found, err = detectLinkedWorktrees(root, func(rel string) bool {
 		return isAlwaysExcluded(rel) || matchesAny(volatile, rel, true)
-	}, cfg.IgnoreFile, &unscanned)
+	}, "", func(rel string, cause error) {
+		unscanned = append(unscanned, rel)
+		causes = append(causes, cause)
+	})
+	if err == nil && !listUnscanned {
+		err = errors.Join(causes...)
+	}
 	return found, unscanned, err
 }
 
-// CheckPeerUnscanned accepts the directories the other Mac could not read
-// during its worktree scan only when this Mac's filters, or a known worktree
-// root, keep them and everything beneath them out of the transfer. Any other
-// one could hide a worktree that would then travel as regular files.
+// CheckPeerUnscanned accepts the directories the other Mac could not read or
+// judge during its worktree scan only when this Mac's filters, or a known
+// worktree root, keep them and everything beneath them out of the transfer.
+// Any other one could hide a worktree that would then travel as regular
+// files. The cause stays on the other Mac: the refusal names the command that
+// prints it there (DetectPeerWorktrees without the list).
 func CheckPeerUnscanned(cfg *Config, unscanned, known []string) error {
 	if len(unscanned) == 0 {
 		return nil
@@ -368,7 +390,7 @@ func CheckPeerUnscanned(cfg *Config, unscanned, known []string) error {
 			}
 			// The run ends here and asks for an edit; a retry must see it.
 			cfg.forgetExcludeRules()
-			return fmt.Errorf("the peer cannot read %s, or cannot tell whether it is a linked worktree, during its linked-worktree scan; fix the permissions there (chmod u+rx for the folder and for the Git folder its .git file names, chmod u+r for the .git file), or exclude it from peer sync in %s on this Mac", rel, where)
+			return fmt.Errorf("the peer could not check %s for linked worktrees; run `dot peer status --json` on the peer, which names the file it cannot read and the fix (most often a permission: chmod u+rx for a folder, chmod u+r for a .git file), or exclude %s from peer sync in %s on this Mac", rel, rel, where)
 		}
 	}
 	return nil
