@@ -1,0 +1,292 @@
+package syncer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// reportWorktrees makes the other Mac list rels as its linked worktrees.
+func reportWorktrees(t *testing.T, cfg *Config, here, there string, rels ...string) {
+	t.Helper()
+	list, err := json.Marshal(rels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePeerStatus(t, there, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":%s,"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, list, cfg.Owner, there, here))
+}
+
+// carriedTree is readTree without the store, where a real run keeps its lists.
+func carriedTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	tree := readTree(t, root)
+	maps.DeleteFunc(tree, func(rel, _ string) bool { return strings.HasPrefix(rel, ".dotfiles/") })
+	return tree
+}
+
+// regularRuns are the runs of the regular sync that make a plan.
+var regularRuns = []struct {
+	name string
+	run  func(cfg *Config) error
+}{
+	{"diff", func(cfg *Config) error {
+		_, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false)})
+		return err
+	}},
+	{"preview", func(cfg *Config) error {
+		_, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(true), Probe: peerScheduleRunner(false), SkipHome: true, DryRun: true})
+		return err
+	}},
+	{"sync", func(cfg *Config) error {
+		_, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), SkipHome: true})
+		return err
+	}},
+}
+
+// wantWords checks that a run stopped and that its error says every word.
+func wantWords(t *testing.T, what string, err error, words ...string) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s: not refused", what)
+		return
+	}
+	for _, word := range words {
+		if !strings.Contains(err.Error(), word) {
+			t.Errorf("%s: %v; want %q in it", what, err, word)
+		}
+	}
+}
+
+// The rule for a worktree holds its exact spelling, and rsync compares it with
+// the sender's path. A plain folder of the sender in another spelling is not
+// left out, and a receiver that keeps the two as one name would write it into
+// the checkout. The run stops before it moves anything, on every disk (#858).
+func TestPeerRunRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name, worktree, plain string
+		runs                  int
+	}{
+		{"last part", "run/Feature", "run/feature", 3},
+		{"part above", "run/Feature", "Run/Feature", 1},
+		{"Unicode form", "run/" + norm.NFC.String("é"), "run/" + norm.NFD.String("é"), 1},
+		{"ligature", "run/profile", "run/proﬁle", 1},
+	} {
+		for _, worktreeHere := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, worktree here %v", tc.name, worktreeHere), func(t *testing.T) {
+				cfg, here, there := peerPathsSandbox(t, "")
+				receiver, sender, plainOn := here, there, "on the other Mac"
+				if !worktreeHere {
+					receiver, sender, plainOn = there, here, "on this Mac"
+					reportWorktrees(t, cfg, here, there, tc.worktree)
+				}
+				peerWorktree(t, receiver, tc.worktree)
+				writeTree(t, sender, map[string]string{tc.plain + "/new.txt": "new"})
+				hereBefore, thereBefore := carriedTree(t, here), carriedTree(t, there)
+				for _, r := range regularRuns[:tc.runs] {
+					wantWords(t, r.name, r.run(cfg), fmt.Sprintf("%q", tc.plain), fmt.Sprintf("%q", tc.worktree), plainOn, "rename one of the two", "ignore.txt", "worktrees.txt")
+				}
+				wantTree(t, "this Mac", carriedTree(t, here), hereBefore)
+				wantTree(t, "the peer", carriedTree(t, there), thereBefore)
+				if tc.runs < 3 {
+					return
+				}
+				if _, err := os.Lstat(filepath.Join(receiver, tc.plain)); err != nil {
+					t.Skip("this disk keeps the two spellings apart, so no run can write into the checkout here")
+				}
+				if _, err := os.Lstat(filepath.Join(receiver, tc.worktree, "new.txt")); err == nil {
+					t.Error("the run wrote into the checkout")
+				}
+			})
+		}
+	}
+}
+
+// What the rules leave out on the sender cannot reach the checkout, in whatever
+// spelling, and stops nothing (#858).
+func TestPeerRunGoesOnWhereNoPlainFolderMeetsAWorktree(t *testing.T) {
+	t.Run("a worktree in two spellings", func(t *testing.T) {
+		cfg, here, there := peerPathsSandbox(t, "")
+		reportWorktrees(t, cfg, here, there, "run/feature")
+		peerWorktree(t, here, "run/Feature")
+		peerWorktree(t, there, "run/feature")
+		for _, r := range regularRuns {
+			if err := r.run(cfg); err != nil {
+				t.Errorf("%s: %v", r.name, err)
+			}
+		}
+	})
+	t.Run("a plain folder in ignore.txt", func(t *testing.T) {
+		cfg, here, there := peerPathsSandbox(t, "/run/feature/\n")
+		peerWorktree(t, here, "run/Feature")
+		writeTree(t, there, map[string]string{"run/feature/new.txt": "new"})
+		for _, r := range regularRuns {
+			if err := r.run(cfg); err != nil {
+				t.Errorf("%s: %v", r.name, err)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(here, "run/Feature/new.txt")); err == nil {
+			t.Error("the run wrote into the checkout")
+		}
+	})
+}
+
+// A fixed name in a spelling that a disk may keep as the usual one stops the
+// regular run. The usual spelling is left out as before, and a name that is
+// fixed at the root only is an ordinary one below it (#858).
+func TestPeerRunRefusesAnotherSpellingOfAFixedName(t *testing.T) {
+	for _, tc := range []struct{ path, spelled, fixed string }{
+		{".dotﬁles/a", ".dotﬁles", ".dotfiles"},
+		{".Sync-Conflicts/a", ".Sync-Conflicts", ".sync-conflicts"},
+		{"inbox/GDrive/a", "inbox/GDrive", "inbox/gdrive"},
+		{"repo/.GIT/config", "repo/.GIT", ".git"},
+		{"repo/.claude/Worktrees/t/a", "repo/.claude/Worktrees", ".claude/worktrees"},
+		{".dotfiles/a", "", ""},
+		{"repo/.git/config", "", ""},
+		{"repo/.claude/worktrees/t/a", "", ""},
+		{"repo/.dotﬁles/a", "", ""},
+		{"repo/inbox/GDrive/a", "", ""},
+		{"repo/.Claude/settings.json", "", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			cfg, _, there := peerPathsSandbox(t, "")
+			writeTree(t, there, map[string]string{tc.path: "a"})
+			err := regularRuns[0].run(cfg)
+			if tc.fixed != "" {
+				wantWords(t, "diff", err, fmt.Sprintf("%q", tc.spelled), fmt.Sprintf("%q", tc.fixed), "on the other Mac", "rename")
+			} else if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// ruledWorktree is a worktree below run with a capital F, whose rule is size
+// bytes long.
+func ruledWorktree(t *testing.T, size int) string {
+	t.Helper()
+	rel := "run/F" + strings.Repeat("[", 254) + "/"
+	left := size - len("/"+escapeRsyncPattern(rel))
+	rel += strings.Repeat("[", left/2) + strings.Repeat("x", left%2)
+	if got := len("/" + escapeRsyncPattern(rel)); got != size {
+		t.Fatalf("the rule is %d bytes, want %d", got, size)
+	}
+	return rel
+}
+
+// The same for a named copy, which has no plan: it lists the named folder
+// before the first transfer. The preview gives the refusal of the run (#858).
+func TestPeerSyncPathsRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing.T) {
+	long, longest := ruledWorktree(t, rsyncRuleLimit-2), ruledWorktree(t, rsyncRuleLimit-1)
+	for _, tc := range []struct{ name, worktree, plain string }{
+		{"last part", "run/Feature", "run/feature"},
+		{"part above", "run/deep/Feature", "run/Deep/Feature"},
+		{"Unicode form", "run/" + norm.NFC.String("é"), "run/" + norm.NFD.String("é")},
+		{"rule of 1022 bytes", long, strings.Replace(long, "F", "f", 1)},
+		{"rule of 1023 bytes", longest, strings.Replace(longest, "F", "f", 1)},
+		{"worktree in a folder that the copy leaves out", "run/node_modules/feature", "run/Node_Modules/feature"},
+	} {
+		for _, pull := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, pull %v", tc.name, pull), func(t *testing.T) {
+				cfg, here, there := peerPathsSandbox(t, "/run/\n")
+				receiver, sender, plainOn := here, there, "on the other Mac"
+				if !pull {
+					receiver, sender, plainOn = there, here, "on this Mac"
+				}
+				peerWorktree(t, receiver, tc.worktree)
+				writeTree(t, sender, map[string]string{"run/a.txt": "a", tc.plain + "/new.txt": "new"})
+				hereBefore, thereBefore := readTree(t, here), readTree(t, there)
+				for _, dry := range []bool{true, false} {
+					_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun, o.PullOnly, o.PushOnly = dry, pull, !pull }, "run")
+					wantWords(t, fmt.Sprintf("dry run %v", dry), err, fmt.Sprintf("%q", tc.plain), fmt.Sprintf("%q", tc.worktree), plainOn, "rename one of the two", "ignore.txt", "worktrees.txt")
+				}
+				wantTree(t, "this Mac", readTree(t, here), hereBefore)
+				wantTree(t, "the peer", readTree(t, there), thereBefore)
+			})
+		}
+	}
+}
+
+// A named path at or inside another spelling of a known worktree is refused by
+// its name alone, also where neither Mac has the worktree any more (#858).
+func TestPeerSyncPathsRefusesANamedPathInAnotherSpellingOfAWorktree(t *testing.T) {
+	for _, named := range []string{"run/feature", "run/feature/new.txt"} {
+		cfg, here, there := peerPathsSandbox(t, "/run/\n")
+		reportWorktrees(t, cfg, here, there, "run/Feature")
+		writeTree(t, here, map[string]string{"run/feature/new.txt": "new"})
+		wantNamedRefusal(t, cfg, here, there, named, `"run/feature"`, `"run/Feature"`, "worktrees.txt")
+	}
+}
+
+// Two worktrees under two spellings of one name are left out by the rules, and
+// the rest of the named folder is copied (#858).
+func TestPeerSyncPathsCopiesBesideAWorktreeInTwoSpellings(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	peerWorktree(t, here, "run/Feature")
+	peerWorktree(t, there, "run/feature")
+	writeTree(t, here, map[string]string{"run/a.txt": "a"})
+	writeTree(t, there, map[string]string{"run/b.txt": "b"})
+	res, err := syncPaths(t, cfg, nil, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(res.Pulled, res.Pushed); got != "[run/b.txt] [run/a.txt]" {
+		t.Errorf("copied %s, want run/b.txt and run/a.txt", got)
+	}
+}
+
+// A named path compares its fixed names with the key that the disks need.
+func TestPeerSyncPathsRefusesAFixedNameWithALigature(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/.dotﬁles/\n")
+	writeTree(t, here, map[string]string{".dotﬁles/a": "a"})
+	_, err := syncPaths(t, cfg, nil, ".dotﬁles/a")
+	wantWords(t, "named", err, "belongs to dot")
+}
+
+// The rules of a named copy for a fixed name match every spelling that the key
+// folds to it, so the copy needs no listing for these names (#858). A letter
+// that a later Unicode version folds into one of them fails here.
+func TestPeerPathFixedExcludesMatchEverySpellingOfTheKey(t *testing.T) {
+	var rules []excludePattern
+	for _, arg := range peerPathFixedExcludes() {
+		rules = append(rules, excludePattern{raw: strings.TrimPrefix(arg, "--exclude=")})
+	}
+	keys := map[string][]string{} // key, the letters that fold to it
+	for r := rune(1); r < 0x20000; r++ {
+		if r != '/' && !unicode.In(r, unicode.Han, unicode.Hangul, unicode.Cs) {
+			if key := oneNameKey(string(r)); strings.Trim(key, "abcdefghijklmnopqrstuvwxyz.-") == "" && key != "" {
+				keys[key] = append(keys[key], string(r))
+			}
+		}
+	}
+	if len(keys["fi"]) == 0 || len(keys["k"]) < 3 {
+		t.Fatalf("the letters are not all there: %q", keys)
+	}
+	// .dotfiles is not among them: it is the first part of a named path or not
+	// in the copy, and refusePeerPath reads that part.
+	for _, name := range append([]string{".git", "inbox/gdrive"}, worktreeRoots...) {
+		for key, letters := range keys {
+			for at := strings.Index(name, key); at >= 0 && at < len(name); {
+				for _, letter := range letters {
+					if spelled := name[:at] + letter + name[at+len(key):]; !matchesAny(rules, spelled, true) {
+						t.Errorf("no rule leaves out %q, a spelling of %q", spelled, name)
+					}
+				}
+				next := strings.Index(name[at+1:], key)
+				if next < 0 {
+					break
+				}
+				at += 1 + next
+			}
+		}
+	}
+}
