@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -569,10 +570,10 @@ func TestTakenByPullReadsAFolderOnceForItsFiles(t *testing.T) {
 	}
 }
 
-// A typed name takes the spelling of the disk where the entry of the disk is
-// the same name in another letter case or Unicode form. A ligature is not its
-// letters: a disk that ignores case opens fixtures for it, and a Mac that tells
-// them apart may hold both, so the name is refused and not rewritten.
+// The names that a pull replaces take the spelling of the disk where the entry
+// of the disk is the same name in another letter case or Unicode form. A
+// ligature is not its letters: a disk that ignores case opens fixtures for it,
+// and a Mac that tells them apart may hold both, so the name is not rewritten.
 func TestSpellingOfTheDiskKeepsALigatureApart(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{"fixtures/b": ""})
@@ -1034,26 +1035,405 @@ func TestPeerSyncPathsRefusals(t *testing.T) {
 	}
 }
 
-// A volume that ignores case opens .git under .GIT. The rules compare bytes, so
-// the name must be read as the disk spells it.
-func TestPeerSyncPathsUsesTheSpellingOfTheDisk(t *testing.T) {
+// A volume that ignores case opens .git under .GIT and a link under LINK. The
+// fixed refusals keep their own messages for a name in another letter case, and
+// every other such name is refused with the spelling to type: nothing is copied
+// under a name that was not typed.
+func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/x/\n")
-	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g"})
+	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g", "x/Run/.env": "s", "x/Run/.env.example": "e", "x/real/a": "a"})
 	if _, err := os.Lstat(filepath.Join(here, "X")); err != nil {
 		t.Skip("this volume tells letter case apart")
 	}
-	if _, err := syncPaths(t, cfg, nil, "x/run/.GIT"); err == nil || !strings.Contains(err.Error(), "Git data") {
-		t.Errorf("x/run/.GIT: %v", err)
+	if err := os.Symlink("real", filepath.Join(here, "x/link")); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := syncPaths(t, cfg, nil, "X/run"); err != nil {
+	thereBefore := readTree(t, there)
+	for _, tc := range []struct {
+		named string
+		want  []string
+	}{
+		{"x/run/.GIT", []string{"Git data"}},
+		{"x/run/.ENV", []string{"held back as a secret"}},
+		{"x/Run/.ENV", []string{"held back as a secret"}},
+		{"x/Run/.ENV.EXAMPLE", []string{`"x/Run/.ENV.EXAMPLE" is spelled "x/Run/.env.example" on this Mac`, "as its folder lists it", "or rename it"}},
+		{"x/LINK", []string{`"x/LINK" is a symlink`, "on this Mac", "name the real path"}},
+		{"X/run/.GIT", []string{"Git data"}},
+		{"X/run/.ENV", []string{"held back as a secret"}},
+		{"X/link", []string{`"X/link" is a symlink`, "on this Mac", "name the real path"}},
+		{"X/run", []string{`"X/run" is spelled "x/Run" on this Mac`, "as its folder lists it", "or rename it"}},
+		{"x/run/b", []string{`"x/run/b" is spelled "x/Run/b" on this Mac`, "as its folder lists it", "or rename it"}},
+	} {
+		_, err := syncPaths(t, cfg, nil, tc.named)
+		if err == nil {
+			t.Errorf("%s: not refused", tc.named)
+			continue
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not say %s", tc.named, err, want)
+			}
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), thereBefore)
+	if _, err := syncPaths(t, cfg, nil, "x/Run"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := readTree(t, there)["x/Run/a"]; !ok {
 		t.Errorf("the peer got %v", readTree(t, there))
 	}
 	writeTree(t, there, map[string]string{"x/Only/a": "a"})
-	if _, err := syncPaths(t, cfg, nil, "x/only"); err == nil || !strings.Contains(err.Error(), "spelled another way") {
+	if _, err := syncPaths(t, cfg, nil, "x/only"); err == nil || !strings.Contains(err.Error(), "spelled another way") || !strings.Contains(err.Error(), "on the other Mac") {
 		t.Errorf("x/only: %v", err)
+	}
+}
+
+// Two names of one run that a disk can keep as one are refused before either
+// Mac is touched, in either order, whichever of the two exists. The pair may be
+// the last names, or folders around the named paths.
+func TestPeerSyncPathsRefusesTwoNamesTheReceiverKeepsAsOne(t *testing.T) {
+	composed := "x/é.txt"
+	marks, marksOtherOrder := "x/"+markRun(false), "x/"+markRun(true)
+	for _, pair := range []struct {
+		name          string
+		first, second string
+		meet          [2]string // the parts that are one name
+		absent        bool
+	}{
+		{"last name", "x/run/Result.csv", "x/run/result.csv", [2]string{"x/run/Result.csv", "x/run/result.csv"}, false},
+		{"folder above", "x/Run/a.txt", "x/run/b.txt", [2]string{"x/Run", "x/run"}, false},
+		{"sharp s", "x/Maß.csv", "x/MASS.csv", [2]string{"x/Maß.csv", "x/MASS.csv"}, false},
+		{"ligature", "x/ﬁle", "x/file", [2]string{"x/ﬁle", "x/file"}, false},
+		{"Unicode forms, neither exists", composed, norm.NFD.String(composed), [2]string{composed, norm.NFD.String(composed)}, true},
+		{"a letter newer than the tables of the build", "x/Ɤ.txt", "x/ɤ.txt", [2]string{"x/Ɤ.txt", "x/ɤ.txt"}, true},
+		{"a long run of marks in two orders", marks, marksOtherOrder, [2]string{marks, marksOtherOrder}, true},
+		{"a letter that folds to its capital", "x/Ꭰ.txt", "x/ꭰ.txt", [2]string{"x/Ꭰ.txt", "x/ꭰ.txt"}, true},
+	} {
+		for _, mode := range []struct {
+			name string
+			edit func(*PeerSyncOptions)
+		}{
+			{"both ways", nil},
+			{"pull", func(o *PeerSyncOptions) { o.PullOnly = true }},
+			{"push", func(o *PeerSyncOptions) { o.PushOnly = true }},
+			{"preview", func(o *PeerSyncOptions) { o.DryRun = true }},
+		} {
+			for _, names := range [][]string{{pair.first, pair.second}, {pair.second, pair.first}} {
+				t.Run(pair.name+"/"+mode.name+"/"+names[0], func(t *testing.T) {
+					cfg, here, there := peerPathsSandbox(t, "/x/\n")
+					sender := here
+					if mode.name == "pull" {
+						sender = there
+					}
+					if !pair.absent {
+						writeTree(t, sender, map[string]string{pair.first: "one"})
+					}
+					hereBefore, thereBefore := readTree(t, here), readTree(t, there)
+					_, err := syncPaths(t, cfg, mode.edit, names...)
+					if err == nil {
+						t.Fatal("not refused")
+					}
+					for _, want := range []string{
+						fmt.Sprintf("%q", pair.first), fmt.Sprintf("%q", pair.second),
+						fmt.Sprintf("%q", pair.meet[0]), fmt.Sprintf("%q", pair.meet[1]),
+						"one name", "rename one of the two", "separate runs",
+					} {
+						if !strings.Contains(err.Error(), want) {
+							t.Errorf("error %q does not say %s", err, want)
+						}
+					}
+					wantTree(t, "this Mac", readTree(t, here), hereBefore)
+					wantTree(t, "the peer", readTree(t, there), thereBefore)
+				})
+			}
+		}
+	}
+}
+
+// Why the pair is refused. Each named path has a transfer of its own, and on a
+// receiver that ignores letter case the second one finds the file of the first:
+// one file is left where two were named. A sender that holds both names needs a
+// disk that tells letter case apart, so here the two files come from two
+// folders.
+func TestTwoNamesOfOneRunAgainstRealRsync(t *testing.T) {
+	rsync := requirePeerRsync(t)
+	stage := t.TempDir()
+	writeTree(t, stage, map[string]string{"one/run/Result.csv": "first", "two/run/result.csv": "other"})
+	if _, err := os.Lstat(filepath.Join(stage, "one/run/result.csv")); err != nil {
+		t.Skip("this volume tells letter case apart")
+	}
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, rel := range []string{"one/run/Result.csv", "two/run/result.csv"} {
+		if err := os.Chtimes(filepath.Join(stage, rel), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receiver := filepath.Join(stage, "receiver")
+	for _, from := range []string{"one", "two"} {
+		if _, err := peerScheduleRunner(false).Run(context.Background(), rsync, "-a", "--update", filepath.Join(stage, from)+"/", receiver+"/"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := readTree(t, receiver); len(got) != 1 || got["run/Result.csv"] != "first" {
+		t.Fatalf("two transfers left %v, want the first file alone: this rsync or disk no longer loses the second name", got)
+	}
+
+	for _, way := range []struct {
+		name string
+		edit func(*PeerSyncOptions)
+	}{
+		{"push", func(o *PeerSyncOptions) { o.PushOnly = true }},
+		{"pull", func(o *PeerSyncOptions) { o.PullOnly = true }},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			sender, receiver := here, there
+			if way.name == "pull" {
+				sender, receiver = there, here
+			}
+			writeTree(t, sender, map[string]string{"run/Result.csv": "first"})
+			before := readTree(t, receiver)
+			_, err := syncPaths(t, cfg, way.edit, "run/Result.csv", "run/result.csv")
+			if err == nil {
+				t.Fatal("not refused")
+			}
+			for _, want := range []string{`"run/Result.csv"`, `"run/result.csv"`, "rename one of the two"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %s", err, want)
+				}
+			}
+			wantTree(t, "the receiver", readTree(t, receiver), before)
+		})
+	}
+}
+
+// The pair check reads no disk, so its key must not keep apart what a covered
+// disk keeps as one: where the disk opens one name for a file made under
+// another, the two are refused as a pair.
+func TestPairKeyIsAsWideAsTheDisk(t *testing.T) {
+	names := []string{
+		"a", "A", "b", "k", "K", string(unicode.SimpleFold('k')), "s", "S", "ſ", "ss", "SS", "ß", "ẞ", "σ", "ς", "Σ",
+		"i", "I", "İ", "ı", "ǆ", "ǅ", "Ǆ", "é", "É", norm.NFD.String("é"), norm.NFD.String("É"), "e",
+		"한글", norm.NFD.String("한글"), "ﬁ", "fi", "FI", "ﬃ", "ffi", "ŉ", "ʼn", "Result.csv", "result.CSV", "result.csv ",
+		"Ɤ", "ɤ", // one name since Unicode 16, which is newer than the tables of the release build
+		markRun(false), markRun(true),
+		"Ꭰ", "ꭰ", // Cherokee: the small letter folds to the capital
+	}
+	cfg, here, _ := peerPathsSandbox(t, "")
+	filter, err := newSyncFilter(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range names {
+		dir := fmt.Sprintf("d%d", i)
+		writeTree(t, here, map[string]string{dir + "/.keep": ""})
+		if err := os.WriteFile(filepath.Join(here, dir, a), nil, 0o644); err != nil {
+			if i == 0 {
+				t.Fatal(err)
+			}
+			continue // a disk older than the name does not take it
+		}
+		if _, err := os.Lstat(filepath.Join(here, dir, "A")); i == 0 && err != nil {
+			t.Skip("this volume tells letter case apart")
+		}
+		for _, b := range names {
+			if _, err := os.Lstat(filepath.Join(here, dir, b)); a == b || err != nil {
+				continue
+			}
+			_, err := localPeerPaths(cfg, filter, []string{dir + "/" + a, dir + "/" + b})
+			if err == nil || !strings.Contains(err.Error(), "one name") {
+				t.Errorf("the disk opens %q for %q, and the two are not refused as a pair: %v", b, a, err)
+			}
+		}
+	}
+}
+
+// markRun is a letter with 31 marks, the dot below last or first. The two
+// orders are one name in every Unicode form, and the run is one mark longer
+// than the 30 after which norm.NFD puts a joiner in, which no disk does.
+func markRun(dotFirst bool) string {
+	acute, dot := strings.TrimPrefix(norm.NFD.String("á"), "a"), strings.TrimPrefix(norm.NFD.String("ạ"), "a")
+	if dotFirst {
+		return "a" + dot + strings.Repeat(acute, 30)
+	}
+	return "a" + strings.Repeat(acute, 30) + dot
+}
+
+// recordSSH puts an ssh first on PATH that notes each call in the returned file
+// and then runs the ssh that was first before.
+func recordSSH(t *testing.T) string {
+	t.Helper()
+	next, err := osexec.LookPath("ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	writeStub(t, filepath.Join(bin, "ssh"), "#!/bin/sh\necho asked >> "+shellQuote(calls)+"\nexec "+shellQuote(next)+" \"$@\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
+// A name typed in another letter case is not rewritten to the spelling of this
+// disk: the other Mac may hold both spellings, and would be asked for a file
+// that nobody named. The run stops before the other Mac is asked.
+func TestPeerSyncPathsDoesNotRespellLetterCaseForAPull(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/top/\n")
+	writeTree(t, here, map[string]string{"top/fixtures/a": "a"})
+	writeTree(t, there, map[string]string{"top/fixtures/b": "b"})
+	if _, err := os.Lstat(filepath.Join(here, "top/Fixtures")); err != nil {
+		t.Skip("this volume tells letter case apart")
+	}
+	calls := recordSSH(t)
+	hereBefore := readTree(t, here)
+	_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PullOnly = true }, "top/Fixtures/b")
+	if err == nil {
+		t.Fatal("not refused")
+	}
+	for _, want := range []string{`"top/Fixtures/b"`, `"top/fixtures/b"`, "on this Mac", "as its folder lists it", "or rename it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %s", err, want)
+		}
+	}
+	if asked, err := os.ReadFile(calls); err == nil {
+		t.Errorf("the other Mac was asked %d times", strings.Count(string(asked), "\n"))
+	}
+	wantTree(t, "this Mac", readTree(t, here), hereBefore)
+}
+
+// A disk that ignores letter case opens fixtures for the ligature too. The name
+// is refused like any other spelling, with the name to type.
+func TestPeerSyncPathsRefusesALigatureWithTheSpellingMessage(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/top/\n")
+	writeTree(t, here, map[string]string{"top/fixtures/b": "b"})
+	if _, err := os.Lstat(filepath.Join(here, "top/ﬁxtures")); err != nil {
+		t.Skip("this volume does not open fixtures for the ligature")
+	}
+	thereBefore := readTree(t, there)
+	_, err := syncPaths(t, cfg, nil, "top/ﬁxtures/b")
+	if err == nil {
+		t.Fatal("not refused")
+	}
+	for _, want := range []string{`"top/ﬁxtures/b"`, `"top/fixtures/b"`, "on this Mac", "as its folder lists it", "or rename it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %s", err, want)
+		}
+	}
+	for _, not := range []string{"does not list", "readable"} {
+		if strings.Contains(err.Error(), not) {
+			t.Errorf("error %q says %q", err, not)
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), thereBefore)
+}
+
+// A symlink is refused on this Mac before the other Mac is asked, also when it
+// is reached through a ligature: an unreachable peer must not hide the answer.
+func TestPeerSyncPathsRefusesALinkBeforeThePeerIsAsked(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/top/\n")
+	writeTree(t, here, map[string]string{"top/fixtures/real/a": "a"})
+	if err := os.Symlink("real", filepath.Join(here, "top/fixtures/link")); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"top/fixtures/link"}
+	if _, err := os.Lstat(filepath.Join(here, "top/ﬁxtures")); err == nil {
+		names = append(names, "top/ﬁxtures/link")
+	}
+	calls := recordSSH(t)
+	for _, name := range names {
+		for _, dry := range []bool{true, false} {
+			_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, name)
+			if err == nil {
+				t.Fatalf("%s: not refused", name)
+			}
+			for _, want := range []string{fmt.Sprintf("%q is a symlink", name), "on this Mac", "name the real path"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: error %q does not say %s", name, err, want)
+				}
+			}
+		}
+	}
+	if asked, err := os.ReadFile(calls); err == nil {
+		t.Errorf("the other Mac was asked %d times", strings.Count(string(asked), "\n"))
+	}
+}
+
+// Two hard links of one file can be one name under full case folding on a
+// volume that tells letter case apart. A name typed in the other Unicode form
+// is the entry with that name, not the first entry that folds like it.
+func TestListedAsPrefersTheSameNameOverAFoldedHardLink(t *testing.T) {
+	dir := t.TempDir()
+	plain, ligature := norm.NFC.String("filé.txt"), norm.NFC.String("ﬁlé.txt")
+	writeTree(t, dir, map[string]string{plain: ""})
+	if err := os.Link(filepath.Join(dir, plain), filepath.Join(dir, ligature)); err != nil {
+		t.Skip("this volume keeps the two names as one")
+	}
+	typed := norm.NFD.String(ligature)
+	info, err := os.Lstat(filepath.Join(dir, typed))
+	if err != nil {
+		t.Skip("this volume keeps the two Unicode forms apart")
+	}
+	entry, sameName, err := listedAs(dir, typed, info)
+	if err != nil || entry != ligature || !sameName {
+		t.Errorf("listedAs = %q, %v, %v, want %q as the same name", entry, sameName, err, ligature)
+	}
+}
+
+// A folder that the disk lists in the composed form is walked as listed. The
+// decomposed form of a Korean name is three times as long, so a deep path typed
+// in it is longer than the longest path a lookup takes, while the path on the
+// disk is not.
+func TestPeerSyncPathsWalksADeepPathAsTheDiskListsIt(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/x/\n")
+	folder := strings.Repeat("한", 27)
+	stored := "x/" + strings.Repeat(folder+"/", 5) + "results.csv"
+	typed := norm.NFD.String(stored)
+	writeTree(t, here, map[string]string{stored: "r"})
+	if _, err := os.Lstat(filepath.Join(here, "x", norm.NFD.String(folder))); err != nil {
+		t.Skip("this volume keeps the two Unicode forms apart")
+	}
+	if entries, err := os.ReadDir(filepath.Join(here, "x")); err != nil || len(entries) != 1 || entries[0].Name() != folder {
+		t.Skip("this volume does not list the composed form")
+	}
+	if len(here)+len(typed) < 1100 {
+		t.Fatalf("the typed path is %d bytes, too short to tell", len(here)+len(typed))
+	}
+	filter, err := newSyncFilter(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := localPeerPaths(cfg, filter, []string{typed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0].rel != stored || paths[0].here != peerPathFile {
+		t.Errorf("paths = %+v, want the file %q", paths, stored)
+	}
+}
+
+// The Unicode form is the one spelling that is still taken from the disk: a
+// name typed in the composed form reaches the file that the disk lists in the
+// decomposed form, and the other way round.
+func TestPeerSyncPathsCopiesANameTypedInTheOtherUnicodeForm(t *testing.T) {
+	composed := "x/자료/결과.txt"
+	decomposed := norm.NFD.String(composed)
+	for _, tc := range []struct{ name, stored, typed string }{
+		{"typed composed", decomposed, composed},
+		{"typed decomposed", composed, decomposed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/x/\n")
+			writeTree(t, here, map[string]string{tc.stored: "r"})
+			if _, err := os.Lstat(filepath.Join(here, tc.typed)); err != nil {
+				t.Skip("this volume keeps the two Unicode forms apart")
+			}
+			if _, err := syncPaths(t, cfg, nil, tc.typed); err != nil {
+				t.Fatal(err)
+			}
+			if got := readTree(t, there)[tc.stored]; got != "r" {
+				t.Errorf("the peer got %v, want %q as this disk lists it", readTree(t, there), tc.stored)
+			}
+		})
 	}
 }
 
