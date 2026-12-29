@@ -13,8 +13,9 @@ import (
 )
 
 // The key is the canonical form of the folded canonical form, as
-// golang.org/x/text gives it for a name its tables know, and each entry of the
-// Unicode 17 tables holds in it. A build whose own tables are as new has to
+// golang.org/x/text gives it for a name its tables know (a Cherokee letter
+// apart, which TestOneNameKeyIsOneForEveryLetterCase holds), and each entry of
+// the Unicode 17 tables holds in it. A build whose own tables are as new has to
 // agree with every entry, which is what tells a wrong entry from a right one.
 func TestOneNameKeyHoldsUnicode17(t *testing.T) {
 	plain := func(s string) string { return norm.NFD.String(cases.Fold().String(norm.NFD.String(s))) }

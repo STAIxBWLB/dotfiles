@@ -78,6 +78,18 @@ var (
 	}
 )
 
+// A Cherokee letter folds to its capital, and golang.org/x/text gives each of
+// the two cases the other one, which leaves them two names. Here a capital
+// stays and a small letter becomes its capital, in any Unicode version.
+var cherokeeFolds = []struct{ lo, hi, to rune }{
+	{0x13A0, 0x13F5, 0x13A0},
+	{0x13F8, 0x13FD, 0x13F0},
+	{0xAB70, 0xABBF, 0x13A0},
+}
+
+// oneNameFolds come before the fold of golang.org/x/text.
+var oneNameFolds = slices.Concat(cherokeeFolds, unicode17Folds)
+
 // oneNameKey is the same for two names that a disk may keep as one: full case
 // folding, in any Unicode form. No disk is asked, so the key has to be at least
 // as wide as the widest disk that peer sync covers, which is APFS without
@@ -94,7 +106,7 @@ letters:
 			folded = append(folded, unicode.ToLower(r))
 			continue
 		}
-		for _, f := range unicode17Folds {
+		for _, f := range oneNameFolds {
 			if f.lo <= r && r <= f.hi {
 				folded = append(folded, f.to+r-f.lo)
 				continue letters
