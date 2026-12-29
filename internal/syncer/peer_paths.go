@@ -13,7 +13,6 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
@@ -248,9 +247,18 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 			return nil, err
 		}
 		if err := refusePeerPath(filter, rel, state); err != nil {
-			return nil, err
+			// A name that is refused in the typed letter case only, as an allowed
+			// template is, has nothing to allow: it is spelled another way.
+			if listed == "" || refusePeerPath(filter, listed, state) != nil {
+				return nil, err
+			}
 		}
 		switch {
+		case state == peerPathLink:
+			// Here and not after the other Mac has answered: a link may have been
+			// reached through another spelling, which the other Mac must not be
+			// asked for.
+			return nil, fmt.Errorf(peerPathLinkRefusal, rel, "on this Mac")
 		case state != peerPathSpelling:
 		case listed == "":
 			return nil, fmt.Errorf("%q is spelled another way (letter case or Unicode form) on this Mac; name the path as its folder lists it, or rename it", rel)
@@ -270,35 +278,31 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 	return paths, nil
 }
 
-// oneNameKey is the same for two names that a disk may keep as one: full case
-// folding, in any Unicode form. No disk is asked, so the key has to be at least
-// as wide as the widest disk that peer sync covers, which is APFS without
-// letter case; TestPairKeyIsAsWideAsTheDisk holds it against the disk.
-func oneNameKey(name string) string {
-	return norm.NFD.String(cases.Fold().String(norm.NFD.String(name)))
-}
-
 // refuseOneNamePairs refuses two paths of one run that are the same up to a
 // part with one oneNameKey. Each path has transfers of its own, so a receiver
 // that keeps the two parts as one name would end with one file or folder where
-// two were named. It reads no disk and holds for every direction.
+// two were named. It reads no disk and holds for every direction. Each part is
+// folded once: seen holds, by the folder as named and the key of the part, the
+// first spelling of that part and the path it came from.
 func refuseOneNamePairs(rels []string) error {
-	for i, second := range rels {
-		for _, first := range rels[:i] {
-			a, b := strings.Split(first, "/"), strings.Split(second, "/")
-			n := 0
-			for n < len(a) && n < len(b) && a[n] == b[n] {
-				n++
+	type spelling struct{ part, rel string }
+	seen := map[string]spelling{}
+	for _, second := range rels {
+		parent := ""
+		for _, part := range strings.Split(second, "/") {
+			at := parent + "/" + oneNameKey(part)
+			was, ok := seen[at]
+			if !ok {
+				seen[at] = spelling{part, second}
+			} else if was.part != part {
+				meetA, meetB := strings.TrimPrefix(parent+"/"+was.part, "/"), strings.TrimPrefix(parent+"/"+part, "/")
+				above := ""
+				if meetA != was.rel || meetB != second {
+					above = fmt.Sprintf(" (above %q and %q)", was.rel, second)
+				}
+				return fmt.Errorf("%q and %q%s are one name on a disk that ignores letter case or Unicode form; rename one of the two, or, where both Macs keep the two names apart, name the paths in separate runs", meetA, meetB, above)
 			}
-			if n == len(a) || n == len(b) || oneNameKey(a[n]) != oneNameKey(b[n]) {
-				continue // equal, one inside the other, or apart on every disk
-			}
-			meetA, meetB := strings.Join(a[:n+1], "/"), strings.Join(b[:n+1], "/")
-			above := ""
-			if meetA != first || meetB != second {
-				above = fmt.Sprintf(" (above %q and %q)", first, second)
-			}
-			return fmt.Errorf("%q and %q%s are one name on a disk that ignores letter case or Unicode form; rename one of the two, or, where both Macs keep the two names apart, name the paths in separate runs", meetA, meetB, above)
+			parent += "/" + part
 		}
 	}
 	return nil
@@ -340,7 +344,9 @@ func localPeerPathState(root, rel string) (walked, state, listed string, err err
 		}
 		last := i == len(parts)-1
 		if info.IsDir() && !last {
-			dir = filepath.Join(dir, name)
+			// As listed: the other Unicode form of a deep path can be longer than
+			// the longest path a lookup takes.
+			dir = filepath.Join(dir, parts[i])
 			continue
 		}
 		switch {
@@ -367,9 +373,11 @@ func localPeerPathState(root, rel string) (walked, state, listed string, err err
 }
 
 // listedAs returns the entry of dir that name opened. sameName tells that the
-// entry is name byte for byte or in the other Unicode form. An entry in another
-// letter case comes back with sameName false, and no entry at all when the
-// folder lists none that is the file of info.
+// entry is name byte for byte or in the other Unicode form, and such an entry
+// goes ahead of one in another letter case: on a volume that tells letter case
+// apart, a hard link can be the same file under a name that only folds like
+// it. An entry in another letter case comes back with sameName false, and no
+// entry at all when the folder lists none that is the file of info.
 func listedAs(dir, name string, info fs.FileInfo) (entry string, sameName bool, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -378,17 +386,23 @@ func listedAs(dir, name string, info fs.FileInfo) (entry string, sameName bool, 
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
 		return name, true, nil
 	}
-	composed, key := norm.NFC.String(name), oneNameKey(name)
+	// Not through the tables of the build, which can be older than the disk.
+	canonical, key := string(canonicalRunes(name)), oneNameKey(name)
+	folded := ""
 	for _, e := range entries {
-		sameName := norm.NFC.String(e.Name()) == composed
-		if !sameName && oneNameKey(e.Name()) != key {
+		sameName := string(canonicalRunes(e.Name())) == canonical
+		if !sameName && (folded != "" || oneNameKey(e.Name()) != key) {
 			continue
 		}
-		if other, err := e.Info(); err == nil && os.SameFile(info, other) {
-			return e.Name(), sameName, nil
+		if other, err := e.Info(); err != nil || !os.SameFile(info, other) {
+			continue
 		}
+		if sameName {
+			return e.Name(), true, nil
+		}
+		folded = e.Name()
 	}
-	return "", false, nil
+	return folded, false, nil
 }
 
 // spellingKey is the same for two names exactly when spelledAmong takes the
@@ -516,13 +530,16 @@ func probePeerPaths(ctx context.Context, probe *exec.Runner, cfg *Config, paths 
 	return nil
 }
 
+// peerPathLinkRefusal takes the named path and the Mac that holds the link.
+const peerPathLinkRefusal = "%q is a symlink, or lies behind one, %s; name the real path"
+
 // checkPeerPath refuses a pair of states that no copy can bring together.
 func checkPeerPath(p *peerPath, opts PeerSyncOptions) error {
 	for _, side := range []struct{ where, state string }{{"on this Mac", p.here}, {"on the other Mac", p.there}} {
 		switch side.state {
 		case peerPathDir, peerPathFile, peerPathMissing:
 		case peerPathLink:
-			return fmt.Errorf("%q is a symlink, or lies behind one, %s; name the real path", p.rel, side.where)
+			return fmt.Errorf(peerPathLinkRefusal, p.rel, side.where)
 		case peerPathBlocked:
 			return fmt.Errorf("a folder above %q is a file %s; rename one of the two, then retry", p.rel, side.where)
 		case peerPathUnreadable:
