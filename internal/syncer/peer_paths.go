@@ -124,7 +124,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	}
 	filter.worktrees = cfg.WorktreeExcludes
 	for _, p := range paths {
-		if err := checkPeerPath(p, opts); err != nil {
+		if err := checkPeerPath(p, opts, remote.UnscannedWorktreeDirs); err != nil {
 			return nil, err
 		}
 		if !peerPathHeldBack(cfg, filter, p) {
@@ -432,7 +432,7 @@ func probePeerPaths(ctx context.Context, probe *exec.Runner, cfg *Config, paths 
 }
 
 // checkPeerPath refuses a pair of states that no copy can bring together.
-func checkPeerPath(p *peerPath, opts PeerSyncOptions) error {
+func checkPeerPath(p *peerPath, opts PeerSyncOptions, unscanned []string) error {
 	for _, side := range []struct{ where, state string }{{"on this Mac", p.here}, {"on the other Mac", p.there}} {
 		switch side.state {
 		case peerPathDir, peerPathFile, peerPathMissing:
@@ -441,6 +441,17 @@ func checkPeerPath(p *peerPath, opts PeerSyncOptions) error {
 		case peerPathBlocked:
 			return fmt.Errorf("a folder above %q is a file %s; rename one of the two, then retry", p.rel, side.where)
 		case peerPathUnreadable:
+			// Only the probe of the other Mac answers this. It knows that a
+			// folder is closed, and the worktree scan there where it stopped.
+			at := ""
+			for _, dir := range unscanned {
+				if dir = normalizeRel(dir); len(dir) > len(at) && strings.HasPrefix(p.rel, dir+"/") {
+					at = dir
+				}
+			}
+			if at != "" {
+				return fmt.Errorf("a folder above %q cannot be read %s, where the worktree scan stopped at %q; run `dot peer status --json` there, which names the file it cannot read and the fix (most often a permission: chmod u+rx for a folder), then retry", p.rel, side.where, at)
+			}
 			return fmt.Errorf("a folder above %q cannot be read %s; make it readable there, then retry", p.rel, side.where)
 		case peerPathSpelling:
 			return fmt.Errorf("%q is spelled another way (letter case or Unicode form) %s; rename one of the two, then retry", p.rel, side.where)

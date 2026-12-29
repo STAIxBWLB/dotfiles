@@ -159,6 +159,7 @@ func TestPeerStatusSaysWhyTheWorktreeCountIsMissing(t *testing.T) {
 		t.Skip("root reads a mode-000 file")
 	}
 	_, root := goldenSyncFixture(t)
+	t.Setenv("COLUMNS", "") // a width wraps the line that is searched below
 	link := filepath.Join(root, "dev", "wt", ".git")
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		t.Fatal(err)

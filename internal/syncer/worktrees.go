@@ -146,6 +146,10 @@ func isLinkedWorktreeDir(dir string) (bool, error) {
 		return false, nil
 	}
 	if errors.Is(err, fs.ErrPermission) {
+		// A .git that is a link fails for a folder on the way to its target.
+		if link, lerr := os.Lstat(path); lerr == nil && link.Mode()&fs.ModeSymlink != 0 {
+			return false, worktreeCheckError(path, err, "fix the permissions of the folders that lead to its link target (chmod u+rx)")
+		}
 		// A name in dir may not be looked up: the folder itself is closed.
 		return false, worktreeCheckError(dir, err, "fix its permissions (chmod u+rx)")
 	}
