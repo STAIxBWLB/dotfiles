@@ -12,6 +12,7 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
 // PushOptions carries what `dot sync push` needs once its cli-side guards have
@@ -57,6 +58,9 @@ func PushCommand(ctx context.Context, opts PushOptions) (res *PushCommandResult,
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return nil, peerLockError(lockErr, cfg.LockDir)
+		}
 		return &PushCommandResult{Outcome: PushLockBusy, LockErr: lockErr}, nil
 	}
 	defer release()
@@ -263,14 +267,17 @@ func skippedFiles(err error) bool {
 // owner mismatch, a preflight block), so status shows it like any refusal. A
 // paused profile records nothing, whatever refused the push: a pause is meant
 // to stop pushes. The write takes the sync lock; while a run holds it, that
-// run records its own outcome instead.
+// run records its own outcome instead. Any other lock error is returned.
 func RecordPushRefusal(cfg *Config, why error) error {
 	if cfg.Paused {
 		return nil
 	}
 	release, err := AcquireLockForRun(cfg.LockDir, false)
-	if err != nil {
+	if errors.Is(err, fileutil.ErrLockHeld) {
 		return nil
+	}
+	if err != nil {
+		return peerLockError(err, cfg.LockDir)
 	}
 	defer release()
 	return recordPushAttempt(cfg, why, false, -1) // refused before planning: conflicts unknown
@@ -385,6 +392,9 @@ func PullCommand(ctx context.Context, opts PullCommandOptions) (*PullCommandResu
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return nil, peerLockError(lockErr, cfg.LockDir)
+		}
 		return &PullCommandResult{Outcome: PullLockBusy, LockErr: lockErr}, nil
 	}
 	defer release()
@@ -470,6 +480,9 @@ func IntakeCommand(ctx context.Context, opts IntakeCommandOptions) (*IntakeComma
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return nil, peerLockError(lockErr, cfg.LockDir)
+		}
 		return &IntakeCommandResult{Outcome: IntakeLockBusy, LockErr: lockErr}, nil
 	}
 	defer release()
@@ -520,6 +533,9 @@ func FetchCommand(ctx context.Context, opts FetchOptions) (*FetchCommandResult, 
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return nil, peerLockError(lockErr, cfg.LockDir)
+		}
 		return &FetchCommandResult{Outcome: FetchLockBusy, LockErr: lockErr}, nil
 	}
 	defer release()

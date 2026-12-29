@@ -2,10 +2,12 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
 // ConflictTrees returns the (label, root) pairs that accumulate
@@ -159,6 +161,9 @@ func ConflictsPrune(ctx context.Context, opts ConflictsPruneOptions) (*Conflicts
 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return nil, peerLockError(lockErr, cfg.LockDir)
+		}
 		return &ConflictsPruneResult{Outcome: PruneLockBusy, LockErr: lockErr}, nil
 	}
 	defer release()
