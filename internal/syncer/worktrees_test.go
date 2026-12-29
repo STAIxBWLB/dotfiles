@@ -1,6 +1,8 @@
 package syncer
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,16 +36,24 @@ func makeFakeGitdir(t *testing.T, dir, gitdir string, commondir bool) {
 
 func TestIsLinkedWorktreeDir(t *testing.T) {
 	root := t.TempDir()
+	linked := func(dir string) bool {
+		t.Helper()
+		is, err := isLinkedWorktreeDir(dir)
+		if err != nil {
+			t.Fatalf("isLinkedWorktreeDir(%s): %v", dir, err)
+		}
+		return is
+	}
 
 	worktree := filepath.Join(root, "wt")
 	makeFakeGitdir(t, worktree, filepath.Join(root, "main", ".git", "worktrees", "wt"), true)
-	if !isLinkedWorktreeDir(worktree) {
+	if !linked(worktree) {
 		t.Error("gitdir with commondir not detected as a linked worktree")
 	}
 
 	submodule := filepath.Join(root, "sub")
 	makeFakeGitdir(t, submodule, filepath.Join(root, "main", ".git", "modules", "sub"), false)
-	if isLinkedWorktreeDir(submodule) {
+	if linked(submodule) {
 		t.Error("submodule gitdir (no commondir) misdetected as a linked worktree")
 	}
 
@@ -51,7 +61,7 @@ func TestIsLinkedWorktreeDir(t *testing.T) {
 	if err := os.MkdirAll(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if isLinkedWorktreeDir(plain) {
+	if linked(plain) {
 		t.Error("plain directory misdetected as a linked worktree")
 	}
 
@@ -59,8 +69,18 @@ func TestIsLinkedWorktreeDir(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(realRepo, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if isLinkedWorktreeDir(realRepo) {
+	if linked(realRepo) {
 		t.Error("directory .git misdetected as a linked worktree")
+	}
+
+	// A gitdir that is gone, or a path through a file, holds no commondir.
+	gone := filepath.Join(root, "gone")
+	makeFakeGitdir(t, gone, filepath.Join(root, "main", ".git", "worktrees", "gone"), true)
+	if err := os.WriteFile(filepath.Join(gone, ".git"), []byte("gitdir: "+filepath.Join(worktree, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if linked(gone) {
+		t.Error("a gitdir path that runs through a file counts as a linked worktree")
 	}
 }
 
@@ -593,7 +613,7 @@ func TestDetectPeerWorktrees_ReportsWorktreesUnderLocalOnlyRules(t *testing.T) {
 	makeFakeGitdir(t, filepath.Join(workspace, "dev", "feature-wt"), filepath.Join(workspace, "main", ".git", "worktrees", "feature-wt"), true)
 	unreadableDir(t, filepath.Join(workspace, "scratchpad", "temp", "runtime"))
 
-	got, unscanned, err := DetectPeerWorktrees(cfg, workspace)
+	got, unscanned, err := DetectPeerWorktrees(cfg, workspace, true)
 	if err != nil || len(unscanned) != 0 {
 		t.Fatalf("the code-owned volatile layer was not pruned: %v, unscanned %v", err, unscanned)
 	}
@@ -645,7 +665,7 @@ func TestPeerUnscannedDirsAreJudgedByTheCoordinator(t *testing.T) {
 	remote := t.TempDir()
 	rcfg := newPeerWorktreeTestConfig(t, remote)
 	unreadableDir(t, filepath.Join(remote, "dev", "hub", ".agenthub", "state", "benchmarks"))
-	found, unscanned, err := DetectPeerWorktrees(rcfg, remote)
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote, true)
 	if err != nil || len(found) != 0 || !slices.Equal(unscanned, []string{"dev/hub/.agenthub/state/benchmarks"}) {
 		t.Fatalf("remote scan = %v, %v, %v; want the unreadable directory reported", found, unscanned, err)
 	}
@@ -689,11 +709,14 @@ func TestIsLinkedWorktreeDirDoesNotOpenAPipe(t *testing.T) {
 		t.Skipf("no pipe to test with: %v", err)
 	}
 	done := make(chan bool, 1)
-	go func() { done <- isLinkedWorktreeDir(dir) }()
+	go func() {
+		linked, err := isLinkedWorktreeDir(dir)
+		done <- linked || err != nil
+	}()
 	select {
 	case linked := <-done:
 		if linked {
-			t.Error("a pipe named .git counts as a linked worktree")
+			t.Error("a pipe named .git counts as a linked worktree, or fails the check")
 		}
 	case <-time.After(5 * time.Second):
 		// A writer lets the reader go, so that it does not outlive the test.
@@ -701,5 +724,315 @@ func TestIsLinkedWorktreeDirDoesNotOpenAPipe(t *testing.T) {
 			w.Close()
 		}
 		t.Fatal("isLinkedWorktreeDir waits on a pipe named .git")
+	}
+}
+
+// unreadableFile takes every permission from a file for the length of a test.
+func unreadableFile(t *testing.T, path string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+}
+
+// A .git that is a symlink fails for a folder on the way to its target. The
+// checkout itself may be open, so the fix names the link and its target (#860).
+func TestWorktreeLinkBehindAClosedFolderNamesTheLinkTarget(t *testing.T) {
+	wt := filepath.Join(t.TempDir(), "dev", "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(t.TempDir(), "closed")
+	link := filepath.Join(wt, ".git")
+	if err := os.Symlink(filepath.Join(closed, "inner", "gitfile"), link); err != nil {
+		t.Fatal(err)
+	}
+	unreadableDir(t, closed)
+
+	_, err := isLinkedWorktreeDir(wt)
+	if err == nil {
+		t.Fatal("a .git link behind a closed folder was read as a plain folder")
+	}
+	for _, want := range []string{"cannot read " + link + ":", "link target", "chmod u+rx"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+// A worktree whose .git file cannot be read is not a plain folder: the scan
+// stops and names the file and the way out, since nothing else would keep its
+// working files out of the transfer (#860). A rule, or a stored worktree
+// root, that keeps the folder out leaves the file unread.
+func TestWorktreeLinkThatCannotBeReadStopsTheScan(t *testing.T) {
+	workspace := t.TempDir()
+	cfg := newPeerWorktreeTestConfig(t, workspace)
+	wt := filepath.Join(workspace, "dev", "wt")
+	makeFakeGitdir(t, wt, filepath.Join(t.TempDir(), "wt"), true)
+	link := filepath.Join(wt, ".git")
+	unreadableFile(t, link)
+
+	got, err := MergePeerWorktrees(cfg, nil, false)
+	if err == nil {
+		t.Fatalf("a worktree link that cannot be read scanned as a plain folder: %v", got)
+	}
+	for _, want := range []string{link, "(chmod u+r)", cfg.IgnoreFile} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+
+	if got, err := MergePeerWorktrees(cfg, []string{"dev/wt"}, false); err != nil || !slices.Equal(got, []string{"dev/wt"}) {
+		t.Errorf("a known worktree root was read: %v, %v", got, err)
+	}
+	// A new run reads the rules again.
+	cfg = newPeerWorktreeTestConfig(t, workspace)
+	if err := os.WriteFile(cfg.IgnoreFile, []byte("/dev/wt/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := MergePeerWorktrees(cfg, nil, false); err != nil || len(got) != 0 {
+		t.Errorf("a folder the rules leave out was read: %v, %v", got, err)
+	}
+}
+
+// The Git folder a .git file names may be closed too. Whether it holds a
+// commondir file is then unknown, and the scan stops with that path.
+func TestWorktreeLinkWhoseGitFolderIsClosedStopsTheScan(t *testing.T) {
+	workspace := t.TempDir()
+	cfg := newPeerWorktreeTestConfig(t, workspace)
+	gitdir := filepath.Join(t.TempDir(), "wt")
+	makeFakeGitdir(t, filepath.Join(workspace, "dev", "wt"), gitdir, true)
+	unreadableFile(t, gitdir)
+
+	got, err := MergePeerWorktrees(cfg, nil, false)
+	if err == nil {
+		t.Fatalf("a worktree whose Git folder is closed scanned as a plain folder: %v", got)
+	}
+	for _, want := range []string{filepath.Join(gitdir, "commondir"), "chmod u+rx", cfg.IgnoreFile} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+// The other Mac reports such a folder as unscanned and does not judge it; the
+// coordinator refuses it with the folder, the command that names the cause on
+// the other Mac and its own way out, unless its own rules or a known worktree
+// root keep the folder out.
+func TestWorktreeLinkThatCannotBeReadIsReportedByTheOtherMac(t *testing.T) {
+	remote := t.TempDir()
+	rcfg := newPeerWorktreeTestConfig(t, remote)
+	makeFakeGitdir(t, filepath.Join(remote, "dev", "wt"), filepath.Join(t.TempDir(), "wt"), true)
+	makeFakeGitdir(t, filepath.Join(remote, "dev", "other"), filepath.Join(t.TempDir(), "other"), true)
+	unreadableFile(t, filepath.Join(remote, "dev", "wt", ".git"))
+
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote, true)
+	if err != nil || !slices.Equal(found, []string{"dev/other"}) || !slices.Equal(unscanned, []string{"dev/wt"}) {
+		t.Fatalf("remote scan = %v, %v, %v; want dev/other found and dev/wt reported as unscanned", found, unscanned, err)
+	}
+	link := filepath.Join(remote, "dev", "wt", ".git")
+	if _, _, err := DetectPeerWorktrees(rcfg, remote, false); err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "(chmod u+r)") {
+		t.Errorf("the scan without the list = %v; want the .git file and its fix", err)
+	}
+
+	cfg := newPeerWorktreeTestConfig(t, t.TempDir())
+	err = CheckPeerUnscanned(cfg, []string{"dev/wt"}, nil)
+	if err == nil {
+		t.Fatal("an unscanned folder the transfer includes must stop the run")
+	}
+	for _, want := range []string{"dev/wt", "dot peer status --json", cfg.IgnoreFile} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	if err := CheckPeerUnscanned(cfg, []string{"dev/wt"}, []string{"dev/wt"}); err != nil {
+		t.Errorf("a known worktree root must pass: %v", err)
+	}
+}
+
+// The scan that answers the other Mac does not know the rules of the Mac that
+// asked, so it stops for no folder: one whose check fails is listed whatever
+// the cause, not only for a refused read, and the Mac that asked accepts it
+// when its rules leave the folder out (#860). Here .git is a link to itself,
+// which fails the lookup with "too many levels of symbolic links".
+func TestStatusScanListsAFolderWhoseCheckFailsForAnyCause(t *testing.T) {
+	remote := t.TempDir()
+	rcfg := newPeerWorktreeTestConfig(t, remote)
+	makeFakeGitdir(t, filepath.Join(remote, "dev", "other"), filepath.Join(t.TempDir(), "other"), true)
+	pkg := filepath.Join(remote, "dev", "hub", "deps", "pkg")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	loop := filepath.Join(pkg, ".git")
+	if err := os.Symlink(".git", loop); err != nil {
+		t.Skipf("no link to test with: %v", err)
+	}
+	if _, err := os.Stat(loop); err == nil || notThere(err) || errors.Is(err, fs.ErrPermission) {
+		t.Skipf("a link to itself fails here with %v, which the scan reads another way", err)
+	}
+
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote, true)
+	if err != nil || !slices.Equal(found, []string{"dev/other"}) || !slices.Equal(unscanned, []string{"dev/hub/deps/pkg"}) {
+		t.Fatalf("remote scan = %v, %v, %v; want dev/other found and dev/hub/deps/pkg listed as unscanned", found, unscanned, err)
+	}
+	// A caller that does not pass the list on gets the cause and the next step.
+	if _, _, err := DetectPeerWorktrees(rcfg, remote, false); err == nil || !strings.Contains(err.Error(), loop) || !strings.Contains(err.Error(), "repair that path") || strings.Contains(err.Error(), "ignore.txt") {
+		t.Errorf("the scan without the list = %v; want the link and the next step, and no rule file this scan does not read", err)
+	}
+
+	cfg := newPeerWorktreeTestConfig(t, t.TempDir())
+	err = CheckPeerUnscanned(cfg, []string{"dev/hub/deps/pkg"}, nil)
+	if err == nil {
+		t.Fatal("an unscanned folder the transfer includes must stop the run")
+	}
+	for _, want := range []string{"dev/hub/deps/pkg", "dot peer status --json", cfg.IgnoreFile} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	if err := os.WriteFile(cfg.IgnoreFile, []byte("deps/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPeerUnscanned(cfg, []string{"dev/hub/deps/pkg"}, nil); err != nil {
+		t.Errorf("a folder the rules of this Mac leave out must pass: %v", err)
+	}
+}
+
+// A folder without a .git, and one whose .git is a folder, are plain folders:
+// the scan goes on below them.
+func TestScanGoesOnBelowAFolderThatIsNoWorktree(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "repo", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeFakeGitdir(t, filepath.Join(root, "repo", "below"), filepath.Join(t.TempDir(), "a"), true)
+	makeFakeGitdir(t, filepath.Join(root, "plain", "below"), filepath.Join(t.TempDir(), "b"), true)
+
+	got, err := DetectLinkedWorktrees(root)
+	if err != nil || !slices.Equal(got, []string{"plain/below", "repo/below"}) {
+		t.Fatalf("DetectLinkedWorktrees = %v, %v; want plain/below and repo/below", got, err)
+	}
+}
+
+// unjudgedFolder is one step of the worktree check that can fail for a
+// checkout: arrange makes that step fail for the folder wt, cause is the error
+// of the operating system and fix the next step the message has to name.
+type unjudgedFolder struct {
+	name    string
+	arrange func(t *testing.T, wt string)
+	cause   error
+	fix     string
+	// closed says that the folder itself is closed, so that a path below it
+	// cannot be read at all.
+	closed bool
+}
+
+// unjudgedFolders lists every step of the worktree check that can fail, each
+// for a refused read and, where the step looks a path up, for another cause.
+func unjudgedFolders() []unjudgedFolder {
+	closeTo := func(t *testing.T, path string, mode fs.FileMode) {
+		t.Helper()
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a closed folder")
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+	loop := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.Symlink(filepath.Base(path), path); err != nil {
+			t.Skipf("no link to test with: %v", err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, syscall.ELOOP) {
+			t.Skipf("a link to itself fails here with %v, which the scan reads another way", err)
+		}
+	}
+	return []unjudgedFolder{
+		{"a folder that cannot be listed", func(t *testing.T, wt string) {
+			closeTo(t, wt, 0o100)
+		}, syscall.EACCES, "chmod u+rx", true},
+		{"a folder that cannot be entered", func(t *testing.T, wt string) {
+			closeTo(t, wt, 0)
+		}, syscall.EACCES, "chmod u+rx", true},
+		{"a .git link behind a closed folder", func(t *testing.T, wt string) {
+			closed := filepath.Join(t.TempDir(), "closed")
+			if err := os.Symlink(filepath.Join(closed, "inner", "gitfile"), filepath.Join(wt, ".git")); err != nil {
+				t.Skipf("no link to test with: %v", err)
+			}
+			unreadableDir(t, closed)
+		}, syscall.EACCES, "chmod u+rx", false},
+		{"a .git link to itself", func(t *testing.T, wt string) {
+			loop(t, filepath.Join(wt, ".git"))
+		}, syscall.ELOOP, "repair that path", false},
+		{"a .git file that cannot be read", func(t *testing.T, wt string) {
+			makeFakeGitdir(t, wt, filepath.Join(t.TempDir(), "gitdir"), true)
+			unreadableFile(t, filepath.Join(wt, ".git"))
+		}, syscall.EACCES, "chmod u+r", false},
+		// Git names the folder below .git/worktrees itself, so its name need
+		// not be the name of the checkout.
+		{"a closed Git folder with another name", func(t *testing.T, wt string) {
+			gitdir := filepath.Join(t.TempDir(), "main", ".git", "worktrees", "topic2")
+			makeFakeGitdir(t, wt, gitdir, true)
+			closeTo(t, gitdir, 0)
+		}, syscall.EACCES, "chmod u+rx", false},
+		{"a Git folder that is a link to itself", func(t *testing.T, wt string) {
+			gitdir := filepath.Join(t.TempDir(), "topic2")
+			loop(t, gitdir)
+			if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, syscall.ELOOP, "repair that path", false},
+	}
+}
+
+// namesFolderCauseAndFix reports what a refusal for a folder no scan could
+// judge leaves out: the folder, the cause or the fix (#860).
+func namesFolderCauseAndFix(t *testing.T, reader string, err error, wt string, step unjudgedFolder) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s: a folder the worktree check failed for passed as a plain folder", reader)
+		return
+	}
+	for _, want := range []string{wt, step.cause.Error(), step.fix} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %q does not name %q", reader, err, want)
+		}
+	}
+}
+
+// Whichever step of the worktree check fails, every reader of the scan ends
+// with the checkout folder, the cause and the fix: the regular sync and the
+// diff, the status scan that is run on its own (the command the refusal of
+// the other Mac sends a person to) and the worktree count of dot peer status.
+// The scan that answers the other Mac lists the folder (#860).
+func TestEveryFailedWorktreeCheckNamesTheFolderTheCauseAndTheFix(t *testing.T) {
+	for _, step := range unjudgedFolders() {
+		t.Run(step.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			cfg := newPeerWorktreeTestConfig(t, workspace)
+			wt := filepath.Join(workspace, "dev", "wt")
+			if err := os.MkdirAll(filepath.Join(wt, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			step.arrange(t, wt)
+
+			_, err := MergePeerWorktreesChecked(cfg, nil, nil, false)
+			namesFolderCauseAndFix(t, "the regular sync", err, wt, step)
+			_, _, err = DetectPeerWorktrees(cfg, workspace, false)
+			namesFolderCauseAndFix(t, "the status scan run on its own", err, wt, step)
+			_, err = DetectLinkedWorktrees(workspace)
+			namesFolderCauseAndFix(t, "the worktree count", err, wt, step)
+
+			found, unscanned, err := DetectPeerWorktrees(cfg, workspace, true)
+			if err != nil || len(found) != 0 || !slices.Equal(unscanned, []string{"dev/wt"}) {
+				t.Errorf("the scan that answers the other Mac = %v, %v, %v; want dev/wt listed as unscanned", found, unscanned, err)
+			}
+		})
 	}
 }

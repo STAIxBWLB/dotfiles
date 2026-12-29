@@ -143,12 +143,10 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		// A detection failure must fail closed: an under-reported list lets
 		// the peer sync a real worktree as regular files (the #135 husk
 		// class), so refuse rather than emit an incomplete document.
-		worktrees, unscanned, err := syncer.DetectPeerWorktrees(cfg, st.LocalPath)
-		if err == nil && len(unscanned) > 0 && os.Getenv(syncer.PeerStatusUnscannedEnv) == "" {
-			// A caller that does not ask for the field would read the list as
-			// complete: refuse, as before (#268).
-			err = fmt.Errorf("cannot read %s", strings.Join(unscanned, ", "))
-		}
+		// A caller that does not ask for the unscanned field would read the
+		// list as complete: for it the scan refuses, naming each file it
+		// could not read and the fix (#268, #860).
+		worktrees, unscanned, err := syncer.DetectPeerWorktrees(cfg, st.LocalPath, os.Getenv(syncer.PeerStatusUnscannedEnv) != "")
 		if err != nil {
 			return fmt.Errorf("linked-worktree detection failed; refusing to report an incomplete worktree list: %w", err)
 		}
@@ -177,7 +175,11 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 	p := printerFrom(cmd)
 	p.Header("Peer Status")
 	p.KV("Workspace", st.LocalPath)
-	if worktrees, _ := syncer.DetectLinkedWorktrees(st.LocalPath); len(worktrees) > 0 {
+	// A scan that failed is not "no worktrees": the line says what it could
+	// not read and the fix (#860).
+	if worktrees, err := syncer.DetectLinkedWorktrees(st.LocalPath); err != nil {
+		p.KV("Linked worktrees", "not counted: "+err.Error())
+	} else if len(worktrees) > 0 {
 		p.KV("Linked worktrees", strconv.Itoa(len(worktrees))+" (excluded from sync)")
 	}
 	p.KV("Target", st.Target.String())

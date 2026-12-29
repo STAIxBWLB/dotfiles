@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // Linked worktrees are branch checkouts whose content travels through Git,
@@ -31,8 +32,15 @@ import (
 // root that does not exist yields an empty list — there is nothing to scan
 // and nothing to sync; an unreadable subtree inside an existing root is an
 // error, so callers can fail closed instead of trusting an incomplete list.
+// The scan follows no rule, so the error names each file it could not read
+// and the fix, and no rule file.
 func DetectLinkedWorktrees(root string) ([]string, error) {
-	return detectLinkedWorktrees(root, nil, "", nil)
+	var causes []error
+	found, err := detectLinkedWorktrees(root, nil, "", func(_ string, cause error) { causes = append(causes, cause) })
+	if err == nil {
+		err = errors.Join(causes...)
+	}
+	return found, err
 }
 
 // detectLinkedWorktrees is DetectLinkedWorktrees for a peer run (#268). skip
@@ -40,11 +48,22 @@ func DetectLinkedWorktrees(root string) ([]string, error) {
 // read, so an unreadable or churning excluded tree cannot fail the run. A
 // directory that vanishes after the walk listed it counts as gone. An
 // unreadable included directory still fails closed, naming the path and the
-// fix; ignoreFile is the exclude file the message points at. With unreadable
-// set, such a directory is recorded there and skipped instead, for a caller
-// whose filters are not the ones that decide (the other Mac's status).
-func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile string, unreadable *[]string) ([]string, error) {
+// fix; ignoreFile is the exclude file the message points at. A folder whose
+// worktree check fails is handled the same way (#860): taken for a plain
+// folder, it would travel with its working files.
+//
+// With unscanned set, the scan stops for no folder below the root: each one it
+// cannot read or judge, whatever the cause, is handed to unscanned with that
+// cause and skipped. That is for a caller whose filters are not the ones that
+// decide (the other Mac's status, a scan that follows no rule), where pointing
+// at ignoreFile would name a file the scan does not read, and for the named
+// copy, which stops only for a folder its named paths hang on.
+func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile string, unscanned func(rel string, cause error)) ([]string, error) {
 	root = strings.TrimRight(root, "/")
+	where := "the peer ignore.txt"
+	if ignoreFile != "" {
+		where = ignoreFile
+	}
 	var found []string
 	err := filepath.WalkDir(root, func(abs string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -60,23 +79,19 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 				}
 				return nil
 			}
-			if errors.Is(walkErr, fs.ErrPermission) && unreadable != nil {
-				if rel, err := filepath.Rel(root, abs); err == nil {
-					*unreadable = append(*unreadable, normalizeRel(rel))
-				}
-				if d != nil && d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
+			cause := worktreeCheckError(abs, walkErr, "fix its permissions (chmod u+rx)")
+			if unscanned == nil {
+				return fmt.Errorf("%w, or exclude it from peer sync in %s", cause, where)
 			}
-			if errors.Is(walkErr, fs.ErrPermission) {
-				where := "the peer ignore.txt"
-				if ignoreFile != "" {
-					where = ignoreFile
-				}
-				return fmt.Errorf("cannot read %s: %w; fix its permissions (chmod u+rx), or exclude it from peer sync in %s", abs, walkErr, where)
+			rel, err := filepath.Rel(root, abs)
+			if err != nil {
+				return err
 			}
-			return walkErr
+			unscanned(normalizeRel(rel), cause)
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if !d.IsDir() || abs == root {
 			return nil
@@ -92,7 +107,15 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 		if skip != nil && skip(rel) {
 			return filepath.SkipDir
 		}
-		if isLinkedWorktreeDir(abs) {
+		linked, err := isLinkedWorktreeDir(abs)
+		if err != nil {
+			if unscanned == nil {
+				return fmt.Errorf("%w, or exclude %s from peer sync in %s", err, abs, where)
+			}
+			unscanned(rel, err)
+			return filepath.SkipDir
+		}
+		if linked {
 			if rel != "" {
 				found = append(found, rel)
 			}
@@ -111,25 +134,75 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 // .git is a file (a real repo has a .git directory) whose gitdir target
 // carries a commondir file. Only linked worktrees have one — a submodule's
 // gitdir under .git/modules does not, and neither does the main checkout.
-func isLinkedWorktreeDir(dir string) bool {
+//
+// "No" is an answer only when a step finds nothing there. A step that fails
+// for another reason leaves the question open and is an error (#860): the
+// caller must not take the folder for a plain one. Every such error names dir
+// or a path in it, the cause and the next step, so a caller may pass it on as
+// it is; TestEveryFailedWorktreeCheckNamesTheFolderTheCauseAndTheFix holds
+// each step to that.
+func isLinkedWorktreeDir(dir string) (bool, error) {
 	// Only a regular file is read: opening a pipe waits for its writer.
 	path := filepath.Join(dir, ".git")
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return false
+	info, err := os.Stat(path)
+	if notThere(err) {
+		return false, nil
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		// A .git that is a link fails for a folder on the way to its target.
+		if link, lerr := os.Lstat(path); lerr == nil && link.Mode()&fs.ModeSymlink != 0 {
+			return false, worktreeCheckError(path, err, "fix the permissions of the folders that lead to its link target (chmod u+rx)")
+		}
+		// A name in dir may not be looked up: the folder itself is closed.
+		return false, worktreeCheckError(dir, err, "fix its permissions (chmod u+rx)")
+	}
+	if err != nil {
+		return false, worktreeCheckError(path, err, "")
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
 	}
 	link, err := os.ReadFile(path)
+	if notThere(err) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, worktreeCheckError(path, err, "fix its permissions (chmod u+r)")
 	}
 	target, ok := strings.CutPrefix(strings.TrimSpace(string(link)), "gitdir: ")
 	if !ok || target == "" {
-		return false
+		return false, nil
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(dir, target)
 	}
-	info, err := os.Stat(filepath.Join(target, "commondir"))
-	return err == nil && info.Mode().IsRegular()
+	common := filepath.Join(target, "commondir")
+	info, err = os.Stat(common)
+	if notThere(err) {
+		return false, nil
+	}
+	if err != nil {
+		// common lies outside the checkout, in a folder Git names itself, so
+		// the .git file that leads there says which checkout this is about.
+		return false, worktreeCheckError(common+" in the Git folder that "+path+" names", err, "fix the permissions of the folders above that commondir file (chmod u+rx)")
+	}
+	return info.Mode().IsRegular(), nil
+}
+
+// notThere reports a lookup that found nothing: no such name, or a path that
+// runs through a file.
+func notThere(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// worktreeCheckError names what the worktree scan could not read and the next
+// step: the permission to grant when that is the cause, the path to repair
+// when the cause is another one.
+func worktreeCheckError(path string, err error, permissionFix string) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("cannot read %s: %w; %s", path, err, permissionFix)
+	}
+	return fmt.Errorf("cannot read %s: %w; repair that path, then retry", path, err)
 }
 
 // LoadPeerWorktrees reads the stored sticky worktree list. A missing file is
@@ -186,17 +259,23 @@ func SavePeerWorktrees(path string, rels []string) error {
 // run: the remote list is cross-machine input and a single corrupt path must
 // not stop every sync.
 func MergePeerWorktrees(cfg *Config, remote []string, persist bool) ([]string, error) {
-	return mergePeerWorktrees(cfg, remote, nil, persist)
+	return mergePeerWorktrees(cfg, remote, nil, persist, nil)
 }
 
 // MergePeerWorktreesChecked is MergePeerWorktrees for a remote status that
 // listed directories its scan could not read: they are judged against the
 // complete union (stored, local, remote) before anything is persisted.
 func MergePeerWorktreesChecked(cfg *Config, remote, remoteUnscanned []string, persist bool) ([]string, error) {
-	return mergePeerWorktrees(cfg, remote, remoteUnscanned, persist)
+	return mergePeerWorktrees(cfg, remote, remoteUnscanned, persist, nil)
 }
 
-func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist bool) ([]string, error) {
+// mergePeerWorktrees stops at a folder that the scan of this Mac, or the one
+// of the other Mac (remoteUnscanned), could not read or judge and that the
+// rules carry: the regular sync and the diff would take it for a plain folder.
+// A caller that carries less than the rules do passes unjudged: the merge then
+// stops for no such folder and hands each one of this Mac to unjudged, with its
+// cause. That caller judges both lists itself (unjudgedAbove).
+func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist bool, unjudged func(rel string, cause error)) ([]string, error) {
 	if cfg == nil || cfg.LocalPaths == nil {
 		return nil, fmt.Errorf("peer worktrees: local paths unresolved")
 	}
@@ -218,7 +297,7 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 	}
 	// Stored and peer-reported roots are excluded from every transfer, so the
 	// scan does not read them either.
-	detected, err := detectPeerWorktrees(cfg, cfg.LocalPaths.WorkspaceRoot, seen)
+	detected, err := detectPeerWorktrees(cfg, cfg.LocalPaths.WorkspaceRoot, seen, unjudged)
 	if err != nil {
 		return nil, err
 	}
@@ -236,8 +315,10 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 		out = append(out, rel)
 	}
 	sort.Strings(out)
-	if err := CheckPeerUnscanned(cfg, remoteUnscanned, out); err != nil {
-		return nil, err
+	if unjudged == nil {
+		if err := CheckPeerUnscanned(cfg, remoteUnscanned, out); err != nil {
+			return nil, err
+		}
 	}
 	if persist {
 		if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, out); err != nil {
@@ -279,20 +360,36 @@ func MaterializeWorktreesDynFile(dir string, rels []string) (string, error) {
 // the transfer, so this side prunes only the code-owned layers both share,
 // never its editable ignore.txt: a worktree hidden by a local-only rule would
 // go unreported and its content would travel as regular files. For the same
-// reason an unreadable directory is reported as unscanned, not judged here:
-// the coordinator decides with its filters (CheckPeerUnscanned).
-func DetectPeerWorktrees(cfg *Config, root string) (found, unscanned []string, err error) {
+// reason a directory the scan cannot read, or one whose worktree check fails
+// for any cause, is reported as unscanned, not judged here: the coordinator
+// decides with its filters (CheckPeerUnscanned).
+//
+// listUnscanned says whether the caller passes that list on. One that does
+// not (a person at a terminal, a coordinator older than the field) would read
+// the worktree list as complete, so for it every unscanned directory is an
+// error that names the file and the fix; the refusal of CheckPeerUnscanned
+// sends a person here for exactly that.
+func DetectPeerWorktrees(cfg *Config, root string, listUnscanned bool) (found, unscanned []string, err error) {
 	volatile := peerVolatilePatterns(cfg)
+	var causes []error
 	found, err = detectLinkedWorktrees(root, func(rel string) bool {
 		return isAlwaysExcluded(rel) || matchesAny(volatile, rel, true)
-	}, cfg.IgnoreFile, &unscanned)
+	}, "", func(rel string, cause error) {
+		unscanned = append(unscanned, rel)
+		causes = append(causes, cause)
+	})
+	if err == nil && !listUnscanned {
+		err = errors.Join(causes...)
+	}
 	return found, unscanned, err
 }
 
-// CheckPeerUnscanned accepts the directories the other Mac could not read
-// during its worktree scan only when this Mac's filters, or a known worktree
-// root, keep them and everything beneath them out of the transfer. Any other
-// one could hide a worktree that would then travel as regular files.
+// CheckPeerUnscanned accepts the directories the other Mac could not read or
+// judge during its worktree scan only when this Mac's filters, or a known
+// worktree root, keep them and everything beneath them out of the transfer.
+// Any other one could hide a worktree that would then travel as regular
+// files. The cause stays on the other Mac: the refusal names the command that
+// prints it there (DetectPeerWorktrees without the list).
 func CheckPeerUnscanned(cfg *Config, unscanned, known []string) error {
 	if len(unscanned) == 0 {
 		return nil
@@ -318,7 +415,7 @@ func CheckPeerUnscanned(cfg *Config, unscanned, known []string) error {
 			}
 			// The run ends here and asks for an edit; a retry must see it.
 			cfg.forgetExcludeRules()
-			return fmt.Errorf("the peer cannot read %s during its linked-worktree scan; fix its permissions there (chmod u+rx), or exclude it from peer sync in %s on this Mac", rel, where)
+			return fmt.Errorf("the peer could not check %s for linked worktrees; run `dot peer status --json` on the peer, which names the file it cannot read and the fix (most often a permission: chmod u+rx for a folder, chmod u+r for a .git file), or exclude %s from peer sync in %s on this Mac", rel, rel, where)
 		}
 	}
 	return nil
@@ -332,12 +429,12 @@ func parentRel(rel string) string {
 }
 
 // detectPeerWorktrees also prunes the already known worktree roots.
-func detectPeerWorktrees(cfg *Config, root string, known map[string]bool) ([]string, error) {
+func detectPeerWorktrees(cfg *Config, root string, known map[string]bool, unjudged func(rel string, cause error)) ([]string, error) {
 	skip, err := peerScanSkip(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return detectLinkedWorktrees(root, func(rel string) bool { return known[rel] || skip(rel) }, cfg.IgnoreFile, nil)
+	return detectLinkedWorktrees(root, func(rel string) bool { return known[rel] || skip(rel) }, cfg.IgnoreFile, unjudged)
 }
 
 // peerScanSkip reports the directories a peer transfer excludes: the Go twin
