@@ -1041,7 +1041,7 @@ func TestPeerSyncPathsRefusals(t *testing.T) {
 // under a name that was not typed.
 func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/x/\n")
-	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g", "x/Run/.env": "s", "x/real/a": "a"})
+	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g", "x/Run/.env": "s", "x/Run/.env.example": "e", "x/real/a": "a"})
 	if _, err := os.Lstat(filepath.Join(here, "X")); err != nil {
 		t.Skip("this volume tells letter case apart")
 	}
@@ -1055,6 +1055,8 @@ func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testin
 	}{
 		{"x/run/.GIT", []string{"Git data"}},
 		{"x/run/.ENV", []string{"held back as a secret"}},
+		{"x/Run/.ENV", []string{"held back as a secret"}},
+		{"x/Run/.ENV.EXAMPLE", []string{`"x/Run/.ENV.EXAMPLE" is spelled "x/Run/.env.example" on this Mac`, "as its folder lists it", "or rename it"}},
 		{"x/LINK", []string{`"x/LINK" is a symlink`, "on this Mac", "name the real path"}},
 		{"X/run/.GIT", []string{"Git data"}},
 		{"X/run/.ENV", []string{"held back as a secret"}},
@@ -1091,6 +1093,7 @@ func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testin
 // the last names, or folders around the named paths.
 func TestPeerSyncPathsRefusesTwoNamesTheReceiverKeepsAsOne(t *testing.T) {
 	composed := "x/é.txt"
+	marks, marksOtherOrder := "x/"+markRun(false), "x/"+markRun(true)
 	for _, pair := range []struct {
 		name          string
 		first, second string
@@ -1102,6 +1105,8 @@ func TestPeerSyncPathsRefusesTwoNamesTheReceiverKeepsAsOne(t *testing.T) {
 		{"sharp s", "x/Maß.csv", "x/MASS.csv", [2]string{"x/Maß.csv", "x/MASS.csv"}, false},
 		{"ligature", "x/ﬁle", "x/file", [2]string{"x/ﬁle", "x/file"}, false},
 		{"Unicode forms, neither exists", composed, norm.NFD.String(composed), [2]string{composed, norm.NFD.String(composed)}, true},
+		{"a letter newer than the tables of the build", "x/Ɤ.txt", "x/ɤ.txt", [2]string{"x/Ɤ.txt", "x/ɤ.txt"}, true},
+		{"a long run of marks in two orders", marks, marksOtherOrder, [2]string{marks, marksOtherOrder}, true},
 	} {
 		for _, mode := range []struct {
 			name string
@@ -1209,6 +1214,8 @@ func TestPairKeyIsAsWideAsTheDisk(t *testing.T) {
 		"a", "A", "b", "k", "K", string(unicode.SimpleFold('k')), "s", "S", "ſ", "ss", "SS", "ß", "ẞ", "σ", "ς", "Σ",
 		"i", "I", "İ", "ı", "ǆ", "ǅ", "Ǆ", "é", "É", norm.NFD.String("é"), norm.NFD.String("É"), "e",
 		"한글", norm.NFD.String("한글"), "ﬁ", "fi", "FI", "ﬃ", "ffi", "ŉ", "ʼn", "Result.csv", "result.CSV", "result.csv ",
+		"Ɤ", "ɤ", // one name since Unicode 16, which is newer than the tables of the release build
+		markRun(false), markRun(true),
 	}
 	cfg, here, _ := peerPathsSandbox(t, "")
 	filter, err := newSyncFilter(cfg, "")
@@ -1217,7 +1224,13 @@ func TestPairKeyIsAsWideAsTheDisk(t *testing.T) {
 	}
 	for i, a := range names {
 		dir := fmt.Sprintf("d%d", i)
-		writeTree(t, here, map[string]string{dir + "/" + a: ""})
+		writeTree(t, here, map[string]string{dir + "/.keep": ""})
+		if err := os.WriteFile(filepath.Join(here, dir, a), nil, 0o644); err != nil {
+			if i == 0 {
+				t.Fatal(err)
+			}
+			continue // a disk older than the name does not take it
+		}
 		if _, err := os.Lstat(filepath.Join(here, dir, "A")); i == 0 && err != nil {
 			t.Skip("this volume tells letter case apart")
 		}
@@ -1231,6 +1244,17 @@ func TestPairKeyIsAsWideAsTheDisk(t *testing.T) {
 			}
 		}
 	}
+}
+
+// markRun is a letter with 31 marks, the dot below last or first. The two
+// orders are one name in every Unicode form, and the run is one mark longer
+// than the 30 after which norm.NFD puts a joiner in, which no disk does.
+func markRun(dotFirst bool) string {
+	acute, dot := strings.TrimPrefix(norm.NFD.String("á"), "a"), strings.TrimPrefix(norm.NFD.String("ạ"), "a")
+	if dotFirst {
+		return "a" + dot + strings.Repeat(acute, 30)
+	}
+	return "a" + strings.Repeat(acute, 30) + dot
 }
 
 // recordSSH puts an ssh first on PATH that notes each call in the returned file
@@ -1299,6 +1323,90 @@ func TestPeerSyncPathsRefusesALigatureWithTheSpellingMessage(t *testing.T) {
 		}
 	}
 	wantTree(t, "the peer", readTree(t, there), thereBefore)
+}
+
+// A symlink is refused on this Mac before the other Mac is asked, also when it
+// is reached through a ligature: an unreachable peer must not hide the answer.
+func TestPeerSyncPathsRefusesALinkBeforeThePeerIsAsked(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/top/\n")
+	writeTree(t, here, map[string]string{"top/fixtures/real/a": "a"})
+	if err := os.Symlink("real", filepath.Join(here, "top/fixtures/link")); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"top/fixtures/link"}
+	if _, err := os.Lstat(filepath.Join(here, "top/ﬁxtures")); err == nil {
+		names = append(names, "top/ﬁxtures/link")
+	}
+	calls := recordSSH(t)
+	for _, name := range names {
+		for _, dry := range []bool{true, false} {
+			_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, name)
+			if err == nil {
+				t.Fatalf("%s: not refused", name)
+			}
+			for _, want := range []string{fmt.Sprintf("%q is a symlink", name), "on this Mac", "name the real path"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: error %q does not say %s", name, err, want)
+				}
+			}
+		}
+	}
+	if asked, err := os.ReadFile(calls); err == nil {
+		t.Errorf("the other Mac was asked %d times", strings.Count(string(asked), "\n"))
+	}
+}
+
+// Two hard links of one file can be one name under full case folding on a
+// volume that tells letter case apart. A name typed in the other Unicode form
+// is the entry with that name, not the first entry that folds like it.
+func TestListedAsPrefersTheSameNameOverAFoldedHardLink(t *testing.T) {
+	dir := t.TempDir()
+	plain, ligature := norm.NFC.String("filé.txt"), norm.NFC.String("ﬁlé.txt")
+	writeTree(t, dir, map[string]string{plain: ""})
+	if err := os.Link(filepath.Join(dir, plain), filepath.Join(dir, ligature)); err != nil {
+		t.Skip("this volume keeps the two names as one")
+	}
+	typed := norm.NFD.String(ligature)
+	info, err := os.Lstat(filepath.Join(dir, typed))
+	if err != nil {
+		t.Skip("this volume keeps the two Unicode forms apart")
+	}
+	entry, sameName, err := listedAs(dir, typed, info)
+	if err != nil || entry != ligature || !sameName {
+		t.Errorf("listedAs = %q, %v, %v, want %q as the same name", entry, sameName, err, ligature)
+	}
+}
+
+// A folder that the disk lists in the composed form is walked as listed. The
+// decomposed form of a Korean name is three times as long, so a deep path typed
+// in it is longer than the longest path a lookup takes, while the path on the
+// disk is not.
+func TestPeerSyncPathsWalksADeepPathAsTheDiskListsIt(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/x/\n")
+	folder := strings.Repeat("한", 27)
+	stored := "x/" + strings.Repeat(folder+"/", 5) + "results.csv"
+	typed := norm.NFD.String(stored)
+	writeTree(t, here, map[string]string{stored: "r"})
+	if _, err := os.Lstat(filepath.Join(here, "x", norm.NFD.String(folder))); err != nil {
+		t.Skip("this volume keeps the two Unicode forms apart")
+	}
+	if entries, err := os.ReadDir(filepath.Join(here, "x")); err != nil || len(entries) != 1 || entries[0].Name() != folder {
+		t.Skip("this volume does not list the composed form")
+	}
+	if len(here)+len(typed) < 1100 {
+		t.Fatalf("the typed path is %d bytes, too short to tell", len(here)+len(typed))
+	}
+	filter, err := newSyncFilter(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := localPeerPaths(cfg, filter, []string{typed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0].rel != stored || paths[0].here != peerPathFile {
+		t.Errorf("paths = %+v, want the file %q", paths, stored)
+	}
 }
 
 // The Unicode form is the one spelling that is still taken from the disk: a
