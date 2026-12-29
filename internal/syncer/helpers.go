@@ -1,7 +1,9 @@
 package syncer
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -195,15 +197,27 @@ func AcquireLock(lockDir string) (func(), error) {
 // reports the busy lock rather than reading a tree being rewritten underneath
 // it. Skipping the lock outright would have traded the leak for a torn preview.
 //
+// Only a parent that does not exist says so. One that cannot be looked at (no
+// permission, a file where a folder is needed) can hold a live lock, so the
+// preview stops there and does not read a tree that a sync may be rewriting.
+//
 // The guard is here rather than at the seven call sites because a per-caller
 // guard leaves the next sibling caller broken: every one of them acquired the
 // lock as its first statement, above its own dry-run branch.
 func AcquireLockForRun(lockDir string, dryRun bool) (func(), error) {
-	if dryRun && !pathExists(filepath.Dir(lockDir)) {
-		return func() {}, nil
+	if dryRun {
+		parent := filepath.Dir(lockDir)
+		if _, err := os.Stat(parent); errors.Is(err, fs.ErrNotExist) {
+			return func() {}, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("%w %s: %w, so this preview cannot tell whether a sync is running; make it a folder you can open, then retry", errLockFolder, parent, err)
+		}
 	}
 	return AcquireLock(lockDir)
 }
+
+// errLockFolder marks a preview that could not look at the folder of the lock.
+var errLockFolder = errors.New("cannot look at the lock folder")
 
 // lockIsStale returns true when the PID file inside lockDir points at a
 // process that no longer exists. A missing or unparseable PID file is

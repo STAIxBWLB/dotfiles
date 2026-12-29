@@ -14,6 +14,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // peerPathsSandbox is peerDryRunSandbox with operator lists in its store.
@@ -773,6 +776,60 @@ func TestPeerSyncPathsCopiesNamesThatDifferInCase(t *testing.T) {
 	got := readTree(t, filepath.Join(there, "run"))
 	if got["Result.csv"] != "upper" || got["result.csv"] != "lower" {
 		t.Errorf("the peer got %v", got)
+	}
+}
+
+// The index of a folder groups its entries by foldKey, and spelledAmong then
+// compares with strings.EqualFold in NFC. A name that the key puts in another
+// group than the comparison would is a file the pull check never finds.
+func TestFoldKeyAgreesWithEqualFold(t *testing.T) {
+	names := []string{
+		"a", "A", "b", "k", "K", string(unicode.SimpleFold('k')), "s", "S", "ſ", "ss", "ß", "ẞ", "σ", "ς", "Σ",
+		"i", "I", "İ", "ı", "ǆ", "ǅ", "Ǆ", "é", "É", norm.NFD.String("é"), norm.NFD.String("É"), "e",
+		"한글", norm.NFD.String("한글"), "Result.csv", "result.CSV", "result.csv ",
+	}
+	for _, a := range names {
+		for _, b := range names {
+			want := strings.EqualFold(norm.NFC.String(a), norm.NFC.String(b))
+			if got := foldKey(a) == foldKey(b); got != want {
+				t.Errorf("foldKey groups %q with %q: %v, and EqualFold in NFC says %v", a, b, got, want)
+			}
+		}
+	}
+}
+
+func TestPeerPathTwin(t *testing.T) {
+	for _, tc := range []struct {
+		a, b, folder   string
+		formOnly, twin bool
+	}{
+		{"run/Result.csv", "run/result.csv", "run", false, true},
+		{"Run/a.txt", "run/b.txt", "", false, true},
+		{"run/x/A", "run/x/a", "run/x", false, true},
+		{"run/" + norm.NFC.String("é"), "run/" + norm.NFD.String("é"), "run", true, true},
+		{"run/a.txt", "run/b.txt", "", false, false},
+		{"run/a", "other/A", "", false, false},
+		{"run", "run/a", "", false, false},
+	} {
+		folder, formOnly, twin := peerPathTwin(tc.a, tc.b)
+		if twin != tc.twin || twin && (folder != tc.folder || formOnly != tc.formOnly) {
+			t.Errorf("peerPathTwin(%q, %q) = %q, %v, %v; want %q, %v, %v", tc.a, tc.b, folder, formOnly, twin, tc.folder, tc.formOnly, tc.twin)
+		}
+	}
+}
+
+// The folder that the look falls back on decides for one that is not there yet.
+func TestFoldsLetterCaseAsksTheFolderAbove(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"Name.txt": "x"})
+	want := !tellsCaseApart(t, dir)
+	for _, at := range []string{dir, filepath.Join(dir, "not/there/yet")} {
+		if got := foldsLetterCase(at); got != want {
+			t.Errorf("foldsLetterCase(%s) = %v, want %v", at, got, want)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Errorf("the look changed the folder: %v, %v", entries, err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -134,7 +135,73 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 			return nil, fmt.Errorf("%q is part of the regular sync, so it cannot be copied on its own; run dot peer sync without a path, or name an excluded folder inside it%s", p.rel, advice)
 		}
 	}
+	if err := refusePeerPathTwins(ctx, opts, paths); err != nil {
+		return nil, err
+	}
+	nested, err := nestedPeerWorktrees(cfg, paths)
+	if err != nil {
+		return nil, err
+	}
+	// For this run only: the store lists what the regular sync leaves out.
+	cfg.WorktreeExcludes = slices.Compact(slices.Sorted(slices.Values(append(nested, cfg.WorktreeExcludes...))))
 	return copyPeerPaths(ctx, opts, paths)
+}
+
+// nestedPeerWorktrees returns the linked worktrees inside the named folders on
+// this Mac. The scan of the regular sync stops at a folder that the regular sync
+// leaves out, and the named copy opens that folder. So this scan follows the
+// rules of the copy: the lists without the rules lifted for the folder, and no
+// worktree list, since a named folder inside a known worktree is carried too.
+// A named folder that is a worktree itself is not listed: it was asked for.
+//
+// ponytail: the other Mac reports its worktrees through its status, whose scan
+// stops at the worktree folders (.worktrees) and the built-in volatile folders
+// (.cache, scratchpad/temp). A worktree that only the other Mac has, inside a
+// named folder below one of those, is still pulled as plain files. Closing that
+// needs a scan in the path probe.
+func nestedPeerWorktrees(cfg *Config, paths []*peerPath) ([]string, error) {
+	root := strings.TrimRight(cfg.LocalPath, "/")
+	volatile := peerVolatilePatterns(cfg)
+	var found []string
+	for _, p := range paths {
+		if p.here != peerPathDir {
+			continue
+		}
+		lifted := *cfg
+		lifted.excludeRead = liftPeerPathRules(cfg.excludeRead, p)
+		lifted.WorktreeExcludes = nil
+		filter, err := newSyncFilter(&lifted, "")
+		if err != nil {
+			return nil, err
+		}
+		// The filter skips all of a folder that the regular sync never carries,
+		// such as a named worktree. There the scan stops only where the copy
+		// does, and reads more than the copy carries: a rule too many is harmless.
+		open := isAlwaysExcluded(p.rel)
+		// The rules are anchored at the workspace root, so the scan asks with
+		// paths that start there.
+		below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
+			full := p.rel + "/" + rel
+			if matchesAny(volatile, full, true) {
+				return true
+			}
+			if open {
+				return slices.ContainsFunc(worktreeRoots, func(root string) bool { return hasPathSegment(rel, root) })
+			}
+			return filter.shouldSkip("", full, true)
+		}, cfg.IgnoreFile, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range below {
+			rel = p.rel + "/" + rel
+			if strings.ContainsAny(rel, "\r\n") {
+				return nil, fmt.Errorf("the worktree %q in the named folder %q has a line break in its name, so no rule can leave it out of the copy; rename it, or name the folders beside it, then retry", rel, p.rel)
+			}
+			found = append(found, rel)
+		}
+	}
+	return found, nil
 }
 
 // localPeerPaths reads the names against the disk and refuses what no run may
@@ -219,6 +286,24 @@ func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return spelledAmong(dir, entries, name, info)
+}
+
+// foldKey is the same for two names exactly when they are equal for
+// strings.EqualFold in NFC, the comparison of spelledAmong: each letter stands
+// for the lowest of the letters that fold to it (sigma has three).
+func foldKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			low = min(low, f)
+		}
+		return low
+	}, norm.NFC.String(name))
+}
+
+// spelledAmong returns the one of entries, all listed in dir, that name opened.
+func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileInfo) (string, error) {
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
 		return name, nil
 	}
@@ -231,6 +316,151 @@ func diskSpelling(dir, name string, info fs.FileInfo) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s does not list %q", dir, name)
+}
+
+// peerPathTwin reports whether a and b part at a name that differs only in
+// letter case or Unicode form. It returns the folder of that name, and whether
+// the Unicode form is all that differs.
+func peerPathTwin(a, b string) (folder string, formOnly, ok bool) {
+	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		if as[i] == bs[i] {
+			continue
+		}
+		x, y := norm.NFC.String(as[i]), norm.NFC.String(bs[i])
+		return strings.Join(as[:i], "/"), x == y, strings.EqualFold(x, y)
+	}
+	return "", false, false
+}
+
+// refusePeerPathTwins refuses two named paths that the receiving disk keeps as
+// one. The first transfer creates the file and the second meets it there: with
+// the same size and time it is skipped, and the run ends well with one file
+// missing. Each side that receives is asked, since neither has the files yet.
+func refusePeerPathTwins(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) error {
+	cfg := opts.Config
+	for i, a := range paths {
+		for _, b := range paths[i+1:] {
+			folder, formOnly, ok := peerPathTwin(a.rel, b.rel)
+			if !ok {
+				continue
+			}
+			if formOnly {
+				// A Mac volume reads both forms as one name, whether or not it
+				// tells letter case apart, and no look at the disk shows that.
+				return fmt.Errorf("%q and %q differ only in Unicode form, which a Mac disk reads as one name, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel)
+			}
+			where := ""
+			if !opts.PushOnly && foldsLetterCase(filepath.Join(strings.TrimRight(cfg.LocalPath, "/"), filepath.FromSlash(folder))) {
+				where = "this Mac"
+			}
+			if where == "" && !opts.PullOnly {
+				folds, err := peerFoldsLetterCase(ctx, opts.Probe, cfg, folder)
+				if err != nil {
+					return err
+				}
+				if folds {
+					where = "the other Mac"
+				}
+			}
+			if where != "" {
+				return fmt.Errorf("%q and %q differ only in letter case, and the disk of %s keeps one name for both, so one would take the place of the other; rename one of the two, then retry", a.rel, b.rel, where)
+			}
+		}
+	}
+	return nil
+}
+
+// swapASCIICase returns name with its ASCII letters in the other case. It works
+// on bytes: a name need not be valid UTF-8.
+func swapASCIICase(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		switch {
+		case 'a' <= c && c <= 'z':
+			b[i] = c - 'a' + 'A'
+		case 'A' <= c && c <= 'Z':
+			b[i] = c - 'A' + 'a'
+		}
+	}
+	return string(b)
+}
+
+// foldsLetterCase reports whether the disk at dir opens a name in another
+// letter case. It writes nothing: it takes a name that the folder lists and
+// looks it up with the case swapped. A folder that is missing, or that lists no
+// name with a letter, is judged by the folder above it.
+//
+// ponytail: an empty folder that is the mount point of another volume is judged
+// by the volume above it. Telling them apart needs a write or a call per OS.
+func foldsLetterCase(dir string) bool {
+	for {
+		entries, _ := os.ReadDir(dir)
+		listed := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			listed[e.Name()] = true
+		}
+		for name := range listed {
+			other := swapASCIICase(name)
+			if other == name {
+				continue
+			}
+			if listed[other] {
+				return false
+			}
+			if _, err := os.Lstat(filepath.Join(dir, other)); err == nil {
+				return true
+			} else if errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+		}
+		above := filepath.Dir(dir)
+		if above == dir {
+			return true // nothing to look at: a refusal costs less than a file
+		}
+		dir = above
+	}
+}
+
+// peerCaseProbeScript is foldsLetterCase for the folder $2 below the root $1 on
+// the peer. It prints "@@case folds" or "@@case apart" and writes nothing.
+const peerCaseProbeScript = `root=$1
+case "$root" in
+  "~/"*) root=$HOME/${root#\~/} ;;
+esac
+dir=$root${2:+/$2}
+answer=
+while :; do
+  if [ -d "$dir" ]; then
+    answer=$(LC_ALL=C ls -a "$dir/" 2>/dev/null | while IFS= read -r name; do
+      other=$(printf '%s\n' "$name" | LC_ALL=C tr 'a-zA-Z' 'A-Za-z')
+      if [ "$other" = "$name" ]; then continue; fi
+      if [ ! -e "$dir/$name" ] && [ ! -L "$dir/$name" ]; then continue; fi
+      if LC_ALL=C ls -a "$dir/" | LC_ALL=C grep -Fxq -e "$other"; then echo apart
+      elif [ -e "$dir/$other" ] || [ -L "$dir/$other" ]; then echo folds
+      else echo apart; fi
+      break
+    done)
+  fi
+  if [ -n "$answer" ]; then break; fi
+  above=$(dirname "$dir")
+  if [ "$above" = "$dir" ]; then answer=folds; break; fi
+  dir=$above
+done
+echo "@@case $answer"`
+
+func peerFoldsLetterCase(ctx context.Context, probe *exec.Runner, cfg *Config, folder string) (bool, error) {
+	command := "sh -c " + shellQuote(peerCaseProbeScript) + " sh " + shellQuote(strings.TrimRight(cfg.Target.Path, "/")) + " " + shellQuote(folder)
+	res, err := probe.Run(ctx, "ssh", "-o", "BatchMode=yes", cfg.Target.Host, command)
+	if err != nil {
+		return false, fmt.Errorf("reading how the disk of the other Mac treats letter case: %w; run dot peer doctor, then retry", err)
+	}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if answer, ok := strings.CutPrefix(line, "@@case "); ok {
+			return answer != "apart", nil
+		}
+	}
+	return false, fmt.Errorf("the other Mac did not say how its disk treats letter case; run dot peer doctor, then retry")
 }
 
 // refusePeerPath refuses the paths that no operator rule can open. The fixed
@@ -446,6 +676,9 @@ func allowReachesInto(rule, rel string) bool {
 // peerLockError explains why a peer run did not get the lock at lockDir. Only a
 // held lock goes away by waiting. dot sync holds the same lock.
 func peerLockError(err error, lockDir string) error {
+	if errors.Is(err, errLockFolder) {
+		return err // it names the folder and the next step itself
+	}
 	if errors.Is(err, fileutil.ErrLockHeld) {
 		return fmt.Errorf("another sync is already running (dot sync and dot peer sync share one lock): %w; wait for it to finish, then retry", err)
 	}
@@ -537,27 +770,22 @@ func copiedNames(stdout string) []string {
 // link or a file that turns into a folder: what a link points to stays as it is.
 func takenByPull(root string, names []string) ([]string, error) {
 	taken := map[string]bool{}
-	// The spelling here of each name looked up so far, by folder.
-	listed := map[string]map[string]string{}
+	// The entries of each folder read so far, by foldKey. A folder is read
+	// once: a pull can name every file in it in another letter case.
+	listed := map[string]map[string][]fs.DirEntry{}
 	spelling := func(dir, name string, info fs.FileInfo) (string, error) {
 		if listed[dir] == nil {
 			entries, err := os.ReadDir(dir)
 			if err != nil {
 				return "", err
 			}
-			listed[dir] = map[string]string{}
+			listed[dir] = make(map[string][]fs.DirEntry, len(entries))
 			for _, e := range entries {
-				listed[dir][e.Name()] = e.Name()
+				key := foldKey(e.Name())
+				listed[dir][key] = append(listed[dir][key], e)
 			}
 		}
-		if here, ok := listed[dir][name]; ok {
-			return here, nil
-		}
-		here, err := diskSpelling(dir, name, info)
-		if err == nil {
-			listed[dir][name] = here
-		}
-		return here, err
+		return spelledAmong(dir, listed[dir][foldKey(name)], name, info)
 	}
 	for _, name := range names {
 		name, isDir := strings.CutSuffix(name, "/")
