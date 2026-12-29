@@ -90,6 +90,67 @@ func TestPeerStatusJSONReportsUnreadableDirectories(t *testing.T) {
 	}
 }
 
+// The refusal of the coordinating Mac sends a person to this command on the
+// other Mac, so run on its own it names each file that kept a folder from the
+// scan and the fix (#860). Asked for the list, it reports those folders
+// whatever the cause: the rules of the Mac that asked decide, not this one's.
+func TestPeerStatusJSONNamesWhatKeptAFolderFromTheScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	_, root := goldenSyncFixture(t)
+	gitdir := filepath.Join(t.TempDir(), "wt")
+	if err := os.MkdirAll(gitdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitdir, "commondir"), []byte("..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"loop", "wt"} {
+		if err := os.MkdirAll(filepath.Join(root, "dev", dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A .git that links to itself fails the lookup, and not for permissions.
+	loop := filepath.Join("dev", "loop", ".git")
+	if err := os.Symlink(".git", filepath.Join(root, loop)); err != nil {
+		t.Skipf("no link to test with: %v", err)
+	}
+	link := filepath.Join("dev", "wt", ".git")
+	if err := os.WriteFile(filepath.Join(root, link), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, link), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, link), 0o644) })
+
+	_, _, err := runDotForTest("peer", "status", "--json")
+	if err == nil {
+		t.Fatalf("an incomplete worktree list was reported without %s", syncer.PeerStatusUnscannedEnv)
+	}
+	for _, want := range []string{"worktree detection", link, "(chmod u+r)", loop} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+
+	t.Setenv(syncer.PeerStatusUnscannedEnv, "1")
+	out, errOut, err := runDotForTest("peer", "status", "--json")
+	if err != nil {
+		t.Fatalf("peer status --json: %v\nstderr=%s", err, errOut)
+	}
+	var doc struct {
+		Unscanned []string `json:"unscannedWorktreeDirs"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("status document does not parse: %v\n%s", err, out)
+	}
+	if !slices.Equal(doc.Unscanned, []string{"dev/loop", "dev/wt"}) {
+		t.Fatalf("unscannedWorktreeDirs = %v, want [dev/loop dev/wt]", doc.Unscanned)
+	}
+}
+
 func TestPeerStatusJSONIncludesResolvedHomeExclusion(t *testing.T) {
 	home, _ := goldenSyncFixture(t)
 	const excluded = "dotfiles/claude/skills/synced"

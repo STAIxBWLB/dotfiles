@@ -1,6 +1,8 @@
 package syncer
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -793,8 +795,9 @@ func TestWorktreeLinkWhoseGitFolderIsClosedStopsTheScan(t *testing.T) {
 }
 
 // The other Mac reports such a folder as unscanned and does not judge it; the
-// coordinator refuses it with the folder and both fixes, unless its own rules
-// or a known worktree root keep the folder out.
+// coordinator refuses it with the folder, the command that names the cause on
+// the other Mac and its own way out, unless its own rules or a known worktree
+// root keep the folder out.
 func TestWorktreeLinkThatCannotBeReadIsReportedByTheOtherMac(t *testing.T) {
 	remote := t.TempDir()
 	rcfg := newPeerWorktreeTestConfig(t, remote)
@@ -812,13 +815,57 @@ func TestWorktreeLinkThatCannotBeReadIsReportedByTheOtherMac(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unscanned folder the transfer includes must stop the run")
 	}
-	for _, want := range []string{"dev/wt", "chmod u+r for the .git file", "chmod u+rx for the folder", cfg.IgnoreFile} {
+	for _, want := range []string{"dev/wt", "dot peer status --json", cfg.IgnoreFile} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
 	}
 	if err := CheckPeerUnscanned(cfg, []string{"dev/wt"}, []string{"dev/wt"}); err != nil {
 		t.Errorf("a known worktree root must pass: %v", err)
+	}
+}
+
+// The scan that answers the other Mac does not know the rules of the Mac that
+// asked, so it stops for no folder: one whose check fails is listed whatever
+// the cause, not only for a refused read, and the Mac that asked accepts it
+// when its rules leave the folder out (#860). Here .git is a link to itself,
+// which fails the lookup with "too many levels of symbolic links".
+func TestStatusScanListsAFolderWhoseCheckFailsForAnyCause(t *testing.T) {
+	remote := t.TempDir()
+	rcfg := newPeerWorktreeTestConfig(t, remote)
+	makeFakeGitdir(t, filepath.Join(remote, "dev", "other"), filepath.Join(t.TempDir(), "other"), true)
+	pkg := filepath.Join(remote, "dev", "hub", "deps", "pkg")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	loop := filepath.Join(pkg, ".git")
+	if err := os.Symlink(".git", loop); err != nil {
+		t.Skipf("no link to test with: %v", err)
+	}
+	if _, err := os.Stat(loop); err == nil || notThere(err) || errors.Is(err, fs.ErrPermission) {
+		t.Skipf("a link to itself fails here with %v, which the scan reads another way", err)
+	}
+
+	found, unscanned, err := DetectPeerWorktrees(rcfg, remote)
+	if err != nil || !slices.Equal(found, []string{"dev/other"}) || !slices.Equal(unscanned, []string{"dev/hub/deps/pkg"}) {
+		t.Fatalf("remote scan = %v, %v, %v; want dev/other found and dev/hub/deps/pkg listed as unscanned", found, unscanned, err)
+	}
+
+	cfg := newPeerWorktreeTestConfig(t, t.TempDir())
+	err = CheckPeerUnscanned(cfg, []string{"dev/hub/deps/pkg"}, nil)
+	if err == nil {
+		t.Fatal("an unscanned folder the transfer includes must stop the run")
+	}
+	for _, want := range []string{"dev/hub/deps/pkg", "dot peer status --json", cfg.IgnoreFile} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	if err := os.WriteFile(cfg.IgnoreFile, []byte("deps/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPeerUnscanned(cfg, []string{"dev/hub/deps/pkg"}, nil); err != nil {
+		t.Errorf("a folder the rules of this Mac leave out must pass: %v", err)
 	}
 }
 
