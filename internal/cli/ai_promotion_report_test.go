@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -68,6 +70,7 @@ func TestLostPromotionReportSaysWhatHappened(t *testing.T) {
 // before any error. The children have real standard streams to show it.
 func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 	if args := os.Getenv("DOT_TEST_CLOSED_PIPE"); args != "" {
+		adoptionNow = func() time.Time { return time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC) } // the date of the fixtures
 		os.Args = append([]string{"dot"}, strings.Split(args, "\n")...)
 		os.Exit(ReportError(os.Stderr, Execute("test", "test"))) // as cmd/dot ends
 	}
@@ -124,6 +127,20 @@ func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 			}
 		})
 	}
+	// The rows above end in a refusal. A plan that completes has no error to
+	// print, so a closed standard error costs nothing, and a closed standard
+	// output is the only thing that went wrong.
+	t.Run("completed plan", func(t *testing.T) {
+		home, file := promoteFixtureCLI(t)
+		args := []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run", "--home=" + home}
+		if got, code := run(args, false); code != 0 || !regexp.MustCompile(`(?m)^Fingerprint sha256:[a-f0-9]{64}$`).MatchString(got) {
+			t.Errorf("closed standard error: exit %d\n%s", code, got)
+		}
+		got, code := run(args, true)
+		if code != 1 || !strings.Contains(got, "promotion plan is ready") || !strings.Contains(got, "cannot write promotion report") {
+			t.Errorf("closed standard output: exit %d\n%s", code, got)
+		}
+	})
 }
 
 // The other commands keep the default: the list of model requests that nobody

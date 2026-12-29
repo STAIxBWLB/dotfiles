@@ -207,6 +207,10 @@ func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertRepor
 			result.Outcome, result.Reason = "converted", err.Error()
 			return result, err
 		}
+		if errors.As(err, new(aieval.UncertainError)) {
+			result.Outcome, result.Reason = "uncertain", err.Error()
+			return result, err
+		}
 		if err != nil {
 			return refuse(err)
 		}
