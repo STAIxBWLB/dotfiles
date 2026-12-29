@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 func (s Store) Show(id string, quarantined bool) ([]StoredRun, error) {
@@ -143,6 +144,11 @@ func (e UncertainError) Error() string {
 // WriteExportAs names the artifact in errors. Link makes the existence
 // check atomic with publication, including against dangling links.
 // An error after publication holds a PublishedError.
+//
+// Another process that can write to the directory can put its own file under
+// the temporary name. A descriptor of the written file stays open until that
+// name is gone, and decides what is linked, what the output holds and what is
+// removed: a closed file can give its number to the next one.
 func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err := CheckExportPath(path, artifact); err != nil {
 		return err
@@ -151,8 +157,11 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 	if err != nil {
 		return errors.New("cannot prepare " + artifact + ". Check its parent directory and permissions")
 	}
+	own := tmp
 	defer func() {
-		if removeErr := os.Remove(tmp.Name()); removeErr == nil || os.IsNotExist(removeErr) {
+		removeErr := removeTemp(own, tmp.Name())
+		_ = own.Close()
+		if removeErr == nil {
 			return
 		}
 		if err == nil {
@@ -161,34 +170,118 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 		err = errors.Join(err, errors.New("cannot remove a temporary file from its directory. Delete "+filepath.Base(tmp.Name())+" there"))
 	}()
 	if !setPrivate(tmp) {
-		_ = tmp.Close()
 		return errors.New("cannot set mode 0600 on " + artifact + ". Choose an --output path on a file system that supports file modes")
 	}
+	// After the mode: a umask can keep the read bit from the new file.
+	read, err := reopen(tmp)
+	if err != nil {
+		return errors.New("cannot prepare " + artifact + ": its temporary file cannot be read back or was replaced. Check that no other program writes to the directory and retry")
+	}
+	own = read
 	_, err = tmp.Write(data)
 	closeErr := tmp.Close()
 	if err != nil || closeErr != nil {
 		return errors.New("cannot write " + artifact + ". Check disk space and permissions")
 	}
-	return checkLink(tmp.Name(), path, artifact, os.Link(tmp.Name(), path))
+	return publish(own, tmp.Name(), path, artifact)
 }
 
-// checkLink turns the result of linking path to tmp into the error of the
-// export. A network file system can make the link and lose the reply, or repeat
-// the request and find its own link there, so the file decides.
-func checkLink(tmp, path, artifact string, err error) error {
+// file is the part of an open file that tells which file it is.
+type file interface {
+	Stat() (os.FileInfo, error)
+}
+
+// reopen gives a read-only descriptor of the file behind f, which outlives
+// the close that reports a failed write. The name can hold a pipe or a link
+// of another process by now: O_NONBLOCK keeps a pipe without a writer from
+// holding the open, and O_NOFOLLOW keeps the open from following the link.
+func reopen(f *os.File) (*os.File, error) {
+	read, err := os.OpenFile(f.Name(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	first, err := f.Stat()
 	if err == nil {
+		var second os.FileInfo
+		if second, err = read.Stat(); err == nil && !os.SameFile(first, second) {
+			err = errors.New("the name holds another file")
+		}
+	}
+	if err != nil {
+		_ = read.Close()
+		return nil, err
+	}
+	return read, nil
+}
+
+// removeTemp removes name while it holds the file of own. A name that is gone,
+// or that holds the file of another process, is left.
+// ponytail: the name can still change hands between the comparison and the
+// removal, and a file put there in that window is removed. No call removes a
+// file by its descriptor; take one up here if the supported platforms gain it.
+func removeTemp(own file, name string) error {
+	at, err := os.Lstat(name)
+	if os.IsNotExist(err) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	mine, err := own.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(mine, at) {
+		return nil
+	}
+	if err := os.Remove(name); !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// publish links path to tmp while tmp still holds the file of own.
+func publish(own file, tmp, path, artifact string) error {
+	at, err := os.Lstat(tmp)
+	mine, ownErr := own.Stat()
+	if ownErr != nil || err != nil && !os.IsNotExist(err) {
+		return errors.New("cannot publish " + artifact + ": its temporary file cannot be checked, so nothing was published. Check the permissions of its directory and retry")
+	}
+	if err != nil || !os.SameFile(mine, at) {
+		return errors.New("cannot publish " + artifact + ": its temporary file is gone or was replaced while the output was written, so nothing was published. Check that no other program writes to the directory and retry")
+	}
+	return checkLink(own, path, artifact, link(tmp, path))
+}
+
+// link is replaced in tests: nothing else lets a test act between the write
+// and the link, as another process can.
+var link = os.Link
+
+// checkLink turns the result of linking path into the error of the export.
+// A network file system can make the link and lose the reply, or repeat the
+// request and find its own link there, and the temporary name can change hands
+// right before the link, so the file under path decides, also after a link
+// that reported no error. Another file under path can belong to a program
+// that wrote there after the link, so no message says to delete it unseen.
+func checkLink(own file, path, artifact string, err error) error {
 	info, pathErr := os.Lstat(path)
-	own, tmpErr := os.Lstat(tmp)
-	if pathErr == nil && tmpErr == nil && os.SameFile(own, info) {
+	mine, ownErr := own.Stat()
+	if pathErr == nil && ownErr == nil && os.SameFile(mine, info) {
 		return nil
 	}
 	// Only a missing path, or two files that differ, rule out the own link.
-	if pathErr != nil && !os.IsNotExist(pathErr) || pathErr == nil && tmpErr != nil {
+	if pathErr != nil && !os.IsNotExist(pathErr) || pathErr == nil && ownErr != nil {
 		return UncertainError(artifact)
 	}
-	if os.IsExist(err) {
+	if err == nil && pathErr == nil {
+		return errors.New("cannot publish " + artifact + ": the --output path now holds a file this command did not write. Its temporary file was replaced while the output was written, or another program wrote that path. Check whose file it is before you delete it, then retry or choose a new --output path")
+	}
+	if err == nil {
+		return errors.New("cannot publish " + artifact + ": the output was removed right after it was written. Check that no other program writes to the directory and retry")
+	}
+	// A link that took effect on a replaced temporary file and lost its reply
+	// leaves another file there too.
+	if os.IsExist(err) || pathErr == nil {
 		return errors.New(artifact + " already exists. Choose a new --output path")
 	}
 	return errors.New("cannot publish " + artifact + ": its directory cannot be written or its file system has no hard links. Choose another --output path")

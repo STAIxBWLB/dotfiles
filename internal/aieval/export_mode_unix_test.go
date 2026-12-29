@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The umask belongs to the process, so the files are written in a child.
@@ -145,5 +146,41 @@ func TestExportThroughLinkAndDotDot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "real", "out.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Another process can put a named pipe under the temporary name. Nothing
+// writes to it, so an open that waits for a writer never returns.
+func TestReopenDoesNotWaitOnAPipe(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(f.Name(), 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		read, err := reopen(f)
+		if err == nil {
+			_ = read.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a descriptor of the pipe that took the name")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("reopen waits for a writer of the pipe that took the name")
+		// Both ends at once: this open does not wait, and it ends the one above.
+		if both, err := os.OpenFile(f.Name(), os.O_RDWR, 0); err == nil {
+			_ = both.Close()
+		}
 	}
 }

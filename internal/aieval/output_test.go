@@ -278,8 +278,9 @@ func TestPlanStaysOutOfTheOtherStores(t *testing.T) {
 }
 
 // A network file system can make the link and lose the reply, or repeat the
-// request and find its own link there. The file tells what happened.
-func TestLinkErrorIsCheckedAgainstTheFile(t *testing.T) {
+// request and find its own link there, and a link that reported no error can
+// have published the file of another process. The file tells what happened.
+func TestLinkResultIsCheckedAgainstTheFile(t *testing.T) {
 	dir := t.TempDir()
 	tmp, linked, other := filepath.Join(dir, "tmp"), filepath.Join(dir, "linked"), filepath.Join(dir, "other")
 	for _, path := range []string{tmp, other} {
@@ -290,26 +291,181 @@ func TestLinkErrorIsCheckedAgainstTheFile(t *testing.T) {
 	if err := os.Link(tmp, linked); err != nil {
 		t.Skip(err)
 	}
+	own, err := os.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	closed, err := os.Open(tmp)
+	if err != nil || closed.Close() != nil {
+		t.Fatal(err)
+	}
+	absent, below := filepath.Join(dir, "absent"), filepath.Join(tmp, "x")
 	for _, tc := range []struct {
-		name, tmp, path string
-		err             error
-		want            string
+		name string
+		own  *os.File
+		path string
+		err  error
+		want string
 	}{
-		{"made", tmp, linked, nil, ""},
-		{"made, reply lost", tmp, linked, syscall.EIO, ""},
-		{"made, request repeated", tmp, linked, syscall.EEXIST, ""},
-		{"taken by another file", tmp, other, syscall.EEXIST, "already exists"},
-		{"not made", tmp, filepath.Join(dir, "absent"), syscall.EPERM, "cannot publish"},
-		{"cannot be checked", tmp, filepath.Join(tmp, "x"), syscall.EIO, "may have been written"},
-		{"request repeated, cannot be checked", tmp, filepath.Join(tmp, "x"), syscall.EEXIST, "may have been written"},
-		{"own file cannot be checked", filepath.Join(tmp, "x"), linked, syscall.EIO, "may have been written"},
+		{"made", own, linked, nil, ""},
+		{"made, reply lost", own, linked, syscall.EIO, ""},
+		{"made, request repeated", own, linked, syscall.EEXIST, ""},
+		{"made of another file", own, other, nil, "a file this command did not write"},
+		{"made and removed", own, absent, nil, "was removed right after"},
+		{"made, cannot be checked", own, below, nil, "may have been written"},
+		{"taken by another file", own, other, syscall.EEXIST, "already exists"},
+		{"another file, reply lost", own, other, syscall.EIO, "already exists"},
+		{"not made", own, absent, syscall.EPERM, "its directory cannot be written"},
+		{"cannot be checked", own, below, syscall.EIO, "may have been written"},
+		{"request repeated, cannot be checked", own, below, syscall.EEXIST, "may have been written"},
+		{"own file cannot be checked", closed, linked, syscall.EIO, "may have been written"},
+		{"made, own file cannot be checked", closed, linked, nil, "may have been written"},
 	} {
-		err := checkLink(tc.tmp, tc.path, "the plan file", tc.err)
+		err := checkLink(tc.own, tc.path, "the plan file", tc.err)
 		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}
 		if errors.As(err, new(UncertainError)) != (tc.want == "may have been written") {
 			t.Errorf("%s: %T, a caller tells an uncertain link by its type", tc.name, err)
 		}
+		if errors.As(err, new(PublishedError)) {
+			t.Errorf("%s: %T, nothing of this command was written", tc.name, err)
+		}
+	}
+}
+
+// A temporary name that holds another file before the link is not linked.
+func TestExportLinksOnlyTheWrittenFile(t *testing.T) {
+	dir := t.TempDir()
+	tmp, path := filepath.Join(dir, "tmp"), filepath.Join(dir, "plan.json")
+	if err := os.WriteFile(tmp, []byte("ours"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	own, err := os.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	linkAs(t, func(from, to string) error {
+		t.Errorf("linked %s to a temporary name that holds another file", to)
+		return os.Link(from, to)
+	})
+	for _, replace := range []func() error{
+		func() error { return os.Remove(tmp) },
+		func() error { return os.WriteFile(tmp, []byte("theirs"), 0o600) },
+	} {
+		if err := replace(); err != nil {
+			t.Fatal(err)
+		}
+		err := publish(own, tmp, path, "the plan file")
+		if err == nil || !strings.Contains(err.Error(), "nothing was published") || errors.As(err, new(PublishedError)) || errors.As(err, new(UncertainError)) {
+			t.Errorf("a replaced temporary file: %v", err)
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the plan file was made: %v", err)
+		}
+	}
+	// A descriptor that cannot be read says nothing about a replacement.
+	closed, err := os.Open(tmp)
+	if err != nil || closed.Close() != nil {
+		t.Fatal(err)
+	}
+	if err := publish(closed, tmp, path, "the plan file"); err == nil || !strings.Contains(err.Error(), "cannot be checked, so nothing was published") {
+		t.Errorf("a descriptor that cannot be read: %v", err)
+	}
+}
+
+// The second descriptor is of the file that was created, not of a file that
+// took its name in between.
+func TestReopenRefusesAnotherFile(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	read, err := reopen(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = read.Close()
+	theirs := filepath.Join(dir, "theirs")
+	if err := os.WriteFile(theirs, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(theirs, f.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := reopen(f); err == nil {
+		_ = read.Close()
+		t.Error("a descriptor of the file that took the name")
+	}
+}
+
+// linkAs makes the export link through f, which can act as another process
+// does between the write and the link.
+func linkAs(t *testing.T, f func(from, to string) error) {
+	t.Helper()
+	old := link
+	t.Cleanup(func() { link = old })
+	link = f
+}
+
+// Another process can put its own file under the temporary name right before
+// the link. The link then publishes that file. The export must not call it
+// written, and the file is not this command's to remove.
+func TestExportDoesNotPublishAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	theirs := filepath.Join(t.TempDir(), "theirs")
+	if err := os.WriteFile(theirs, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tmp string
+	linkAs(t, func(from, to string) error {
+		tmp = from
+		if err := os.Rename(theirs, from); err != nil {
+			t.Fatal(err)
+		}
+		return os.Link(from, to)
+	})
+	err := WriteExportAs(filepath.Join(dir, "plan.json"), []byte("ours\n"), "the plan file")
+	if err == nil || !strings.Contains(err.Error(), "did not write") || !strings.Contains(err.Error(), "Check whose file it is before you delete it") {
+		t.Errorf("the output holds the file of another process: %v", err)
+	}
+	if errors.As(err, new(PublishedError)) || errors.As(err, new(UncertainError)) {
+		t.Errorf("%T: the output is neither written nor in doubt", err)
+	}
+	if data, err := os.ReadFile(tmp); err != nil || string(data) != "theirs" {
+		t.Errorf("the file of the other process under the temporary name: %q, %v", data, err)
+	}
+}
+
+// The temporary name can also be taken over after the link. The output is
+// complete then, and the file under the temporary name stays.
+func TestExportDoesNotRemoveAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	theirs := filepath.Join(t.TempDir(), "theirs")
+	if err := os.WriteFile(theirs, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tmp string
+	linkAs(t, func(from, to string) error {
+		tmp = from
+		err := os.Link(from, to)
+		if renameErr := os.Rename(theirs, from); renameErr != nil {
+			t.Fatal(renameErr)
+		}
+		return err
+	})
+	path := filepath.Join(dir, "plan.json")
+	if err := WriteExportAs(path, []byte("ours\n"), "the plan file"); err != nil {
+		t.Error(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "ours\n" {
+		t.Errorf("the plan file: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(tmp); err != nil || string(data) != "theirs" {
+		t.Errorf("the file of the other process under the temporary name: %q, %v", data, err)
 	}
 }
