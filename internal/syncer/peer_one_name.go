@@ -1,0 +1,208 @@
+package syncer
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/STAIxBWLB/dotfiles/internal/exec"
+)
+
+// rootFixedNames are the folders at the workspace root that no peer run
+// carries. .git and worktreeRoots are the names that none carries at any depth.
+var rootFixedNames = []string{".dotfiles", conflictsDirName, "inbox/gdrive"}
+
+// Where the plain path of a refusal is.
+const (
+	onThisMac  = "on this Mac"
+	onOtherMac = "on the other Mac"
+)
+
+// oneNameCheck finds the paths of a sender that a receiver could keep as one
+// name with something that the rules leave out. A rule matches the exact bytes
+// of the sender's path, so a plain folder run/feature travels past the rule for
+// the worktree run/Feature, and a disk that ignores letter case writes it into
+// the checkout (#858). No disk is asked: the check holds for every pair of Macs.
+type oneNameCheck struct {
+	worktrees map[string][]string // the spellings of a worktree by the key of its path
+	above     map[string]bool     // the keys of the folders around a worktree
+	keys      map[string]string   // the key of each part seen
+}
+
+func newOneNameCheck(worktrees []string) *oneNameCheck {
+	c := &oneNameCheck{worktrees: map[string][]string{}, above: map[string]bool{}, keys: map[string]string{}}
+	for _, rel := range worktrees {
+		key := c.key(rel)
+		c.worktrees[key] = append(c.worktrees[key], rel)
+		for i, r := range key {
+			if r == '/' {
+				c.above[key[:i]] = true
+			}
+		}
+	}
+	return c
+}
+
+// key is the oneNameKey of each part of rel.
+func (c *oneNameCheck) key(rel string) string {
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		key, ok := c.keys[part]
+		if !ok {
+			key = oneNameKey(part)
+			c.keys[part] = key
+		}
+		parts[i] = key
+	}
+	return strings.Join(parts, "/")
+}
+
+// worktree returns the part of rel that is one name with a worktree in another
+// spelling, and that worktree. A part that has the spelling of a worktree is
+// left to the rules, whatever other spellings the worktree has.
+func (c *oneNameCheck) worktree(rel string) (plain, worktree string) {
+	key := ""
+	for at := 0; at < len(rel); at++ {
+		part, _, _ := strings.Cut(rel[at:], "/")
+		key = strings.TrimPrefix(key+"/"+c.key(part), "/")
+		at += len(part)
+		if known := c.worktrees[key]; known != nil && !slices.Contains(known, rel[:at]) {
+			return rel[:at], known[0]
+		}
+		if !c.above[key] {
+			break
+		}
+	}
+	return "", ""
+}
+
+// below reports whether a worktree lies inside the folder rel, in any spelling.
+func (c *oneNameCheck) below(rel string) bool { return c.above[c.key(rel)] }
+
+// fixed returns the part of rel that is one name with a name that every peer
+// run leaves out, in another spelling than the rules of the regular sync have.
+func (c *oneNameCheck) fixed(rel string) (plain, name string) {
+	key := c.key(rel)
+	in := func(from int, name string) bool {
+		rest, ok := strings.CutPrefix(key[from:], name)
+		return ok && (rest == "" || rest[0] == '/')
+	}
+	spelled := func(from int, name string) (string, bool) {
+		first := strings.Count(key[:from], "/")
+		parts := strings.Split(rel, "/")[:first+strings.Count(name, "/")+1]
+		return strings.Join(parts, "/"), strings.Join(parts[first:], "/") != name
+	}
+	for _, name := range rootFixedNames {
+		if in(0, name) {
+			if plain, other := spelled(0, name); other {
+				return plain, name
+			}
+		}
+	}
+	for from := 0; from < len(key); {
+		// Every name that is fixed at any depth starts with a dot.
+		if key[from] == '.' {
+			for _, name := range append([]string{".git"}, worktreeRoots...) {
+				if in(from, name) {
+					if plain, other := spelled(from, name); other {
+						return plain, name
+					}
+				}
+			}
+		}
+		next := strings.IndexByte(key[from:], '/')
+		if next < 0 {
+			break
+		}
+		from += next + 1
+	}
+	return "", ""
+}
+
+// refuseWorktree stops a run that would carry rel, a path of the Mac named by
+// where, into a checkout.
+func (c *oneNameCheck) refuseWorktree(rel, where string) error {
+	plain, worktree := c.worktree(rel)
+	if plain == "" {
+		return nil
+	}
+	return fmt.Errorf("%q %s and the linked worktree %q are one name on a disk that ignores letter case or Unicode form, so a copy could write into the checkout; rename one of the two, or leave %q out in the peer profile's ignore.txt; if the worktree no longer exists, delete its line from the peer profile's worktrees.txt on both Macs", plain, where, worktree, plain)
+}
+
+// refuseOneNamePlan checks the files of both Macs before the regular sync plans
+// with them.
+func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
+	c := newOneNameCheck(cfg.WorktreeExcludes)
+	for _, side := range []struct {
+		where string
+		files PeerSnapshot
+	}{{onThisMac, local}, {onOtherMac, remote}} {
+		for _, rel := range slices.Sorted(maps.Keys(side.files)) {
+			if err := c.refuseWorktree(rel, side.where); err != nil {
+				return err
+			}
+			if plain, name := c.fixed(rel); plain != "" {
+				return fmt.Errorf("%q %s is one name with %q on a disk that ignores letter case or Unicode form, and peer sync never copies %q; rename it, or leave it out in the peer profile's ignore.txt", plain, side.where, name, name)
+			}
+		}
+	}
+	return nil
+}
+
+// refuseOneNameNamed checks the names of a named copy on their own. A name in
+// the spelling of a worktree asks for that worktree.
+func refuseOneNameNamed(cfg *Config, paths []*peerPath) error {
+	c := newOneNameCheck(cfg.WorktreeExcludes)
+	for _, p := range paths {
+		if plain, worktree := c.worktree(p.rel); plain != "" {
+			return fmt.Errorf("%q and the linked worktree %q are one name on a disk that ignores letter case or Unicode form, so a copy could write into the checkout; rename one of the two; if the worktree no longer exists, delete its line from the peer profile's worktrees.txt on both Macs", plain, worktree)
+		}
+	}
+	return nil
+}
+
+// refuseOneNameCopies checks what each named folder would carry, in every
+// direction of the run and before the first transfer. rsync lists it: a dry run
+// with the arguments of the copy into an empty folder, so the list has exactly
+// the paths that pass the rules of the copy. Only a folder with a worktree
+// below it is listed. worktrees are all that are known, also the ones that the
+// copy has no rule for.
+func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncOptions, copies []*peerPathCopy, worktrees []string) error {
+	cfg, c := opts.Config, newOneNameCheck(worktrees)
+	list := func(p *peerPathCopy, from, where string) error {
+		empty, err := os.MkdirTemp("", "dot-peer-listing-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(empty)
+		out, err := runRsyncOutput(ctx, probe, cfg, append(slices.Clone(p.args), "--dry-run", from, empty+"/"))
+		if err != nil {
+			return fmt.Errorf("the named folder %q %s could not be listed, so the copy could write into a worktree and nothing was copied: %w; make every folder in it readable there, or name the folders beside it, then retry", p.rel, where, err)
+		}
+		for _, rel := range slices.Sorted(maps.Keys(writtenNames(out, ""))) {
+			if err := c.refuseWorktree(rel, where); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, p := range copies {
+		if !p.isDir() || !c.below(p.rel) {
+			continue
+		}
+		if !opts.PushOnly && p.there != peerPathMissing {
+			if err := list(p, cfg.Target.RsyncDest(), onOtherMac); err != nil {
+				return err
+			}
+		}
+		if !opts.PullOnly && p.here != peerPathMissing {
+			if err := list(p, cfg.LocalPath, onThisMac); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

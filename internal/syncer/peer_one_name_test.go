@@ -34,20 +34,24 @@ func carriedTree(t *testing.T, root string) map[string]string {
 	return tree
 }
 
-// regularRuns are the runs of the regular sync that make a plan.
+// regularRuns are the runs of the regular sync that make a plan. Each starts
+// without the list of the one before it, as a command does.
 var regularRuns = []struct {
 	name string
 	run  func(cfg *Config) error
 }{
 	{"diff", func(cfg *Config) error {
+		cfg.WorktreeExcludes = nil
 		_, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false)})
 		return err
 	}},
 	{"preview", func(cfg *Config) error {
+		cfg.WorktreeExcludes = nil
 		_, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(true), Probe: peerScheduleRunner(false), SkipHome: true, DryRun: true})
 		return err
 	}},
 	{"sync", func(cfg *Config) error {
+		cfg.WorktreeExcludes = nil
 		_, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), SkipHome: true})
 		return err
 	}},
