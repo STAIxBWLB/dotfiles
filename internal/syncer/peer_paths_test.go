@@ -571,6 +571,35 @@ func TestTakenByPullReadsAFolderOnceForItsFiles(t *testing.T) {
 	}
 }
 
+// A typed name takes the spelling of the disk where the entry of the disk is
+// the same name in another letter case or Unicode form. A ligature is not its
+// letters: a disk that ignores case opens fixtures for it, and a Mac that tells
+// them apart may hold both, so the name is refused and not rewritten.
+func TestSpellingOfTheDiskKeepsALigatureApart(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"fixtures/b": ""})
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(filepath.Join(root, "fixtures"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := spelledAmong(root, entries, "ﬁxtures", info); err == nil || !strings.Contains(err.Error(), "does not list") {
+		t.Errorf("the ligature is spelled %q (%v), want a refusal", got, err)
+	}
+	if got, err := spelledAmong(root, entries, "Fixtures", info); err != nil || got != "fixtures" {
+		t.Errorf("Fixtures is spelled %q (%v), want fixtures", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "ﬁxtures")); err != nil {
+		t.Skip("this volume does not open fixtures for the ligature")
+	}
+	if got, err := takenByPull(root, []string{"ﬁxtures/b"}); err == nil || !strings.Contains(err.Error(), "does not list") {
+		t.Errorf("a pull of the ligature takes %q (%v), want a refusal", got, err)
+	}
+}
+
 // A linked worktree belongs to one Mac. The regular sync leaves it out, and so
 // does a named folder around it, in both directions: the scan of the regular
 // sync stops at the rule that holds the named folder back.
