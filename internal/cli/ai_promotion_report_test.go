@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -68,11 +70,9 @@ func TestLostPromotionReportSaysWhatHappened(t *testing.T) {
 // before any error. The children have real standard streams to show it.
 func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 	if args := os.Getenv("DOT_TEST_CLOSED_PIPE"); args != "" {
-		cmd := NewRootCmd("test", "test")
-		cmd.SetArgs(strings.Split(args, "\n"))
-		err := cmd.Execute()
-		PrintError(os.Stderr, err)
-		os.Exit(ErrorExitCode(err))
+		adoptionNow = func() time.Time { return time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC) } // the date of the fixtures
+		os.Args = append([]string{"dot"}, strings.Split(args, "\n")...)
+		os.Exit(ReportError(os.Stderr, Execute("test", "test"))) // as cmd/dot ends
 	}
 	t.Setenv("COLUMNS", "") // the children must not wrap the messages below
 	home, file := storedDecisionFixture(t)
@@ -83,44 +83,64 @@ func TestClosedPipeDoesNotHideAReport(t *testing.T) {
 	_ = r.Close()
 	defer func() { _ = w.Close() }()
 	promote := []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file}
+	// run gives what the child wrote to the stream that is still read, and its
+	// exit code. A child that a signal ended has the code -1.
+	run := func(args []string, closeStdout bool) (string, int) {
+		var open strings.Builder
+		cmd := exec.Command(os.Args[0], "-test.run=^TestClosedPipeDoesNotHideAReport$")
+		cmd.Env = append(os.Environ(), "DOT_TEST_CLOSED_PIPE="+strings.Join(args, "\n"))
+		cmd.Stdout, cmd.Stderr = &open, w
+		if closeStdout {
+			cmd.Stdout, cmd.Stderr = w, &open
+		}
+		_ = cmd.Run()
+		return open.String(), cmd.ProcessState.ExitCode()
+	}
 	for _, tc := range []struct {
 		name, home, want, lost string
+		code                   int // 2 is a usage error, which has no report on standard output
 		args                   []string
 	}{
-		{"relative home, preview", ".", "must be an absolute path", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--dry-run", "--json")},
-		{"relative home, confirmed", ".", "must be an absolute path", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--confirm", "x", "--json")},
-		{"refused home", filepath.Join(home, "absent") + "/../x", "cannot use home", "cannot write the refusal report", append(promote[:len(promote):len(promote)], "--dry-run", "--json")},
-		{"promotion preview", home, "then repeat --dry-run", "cannot write promotion report", append(promote[:len(promote):len(promote)], "--dry-run")},
-		{"rollback preview", home, "Unknown promotion", "cannot write promotion report", []string{"ai", "gateway", "rollback", "absent", "--dry-run"}},
-		{"conversion", home, "cannot open the judgments CSV", "cannot write the model profile convert report", []string{"ai", "models", "profiles", "convert", filepath.Join(home, "absent.csv"), "--id-suffix", "-x", "--json"}},
-		{"empty home, import", "", "--home is empty", "", []string{"ai", "models", "profiles", "import", file, "--json"}},
-		{"empty home, set", "", "--home is empty", "", []string{"ai", "models", "profiles", "set", "a", "--new-id", "b", "--json"}},
-		{"empty home, convert", "", "--home is empty", "", []string{"ai", "models", "profiles", "convert", file, "--id-suffix", "-x", "--json"}},
+		{"relative home, preview", ".", "must be an absolute path", "cannot write promotion report", 1, append(promote[:len(promote):len(promote)], "--dry-run", "--json")},
+		{"relative home, confirmed", ".", "must be an absolute path", "cannot write promotion report", 1, append(promote[:len(promote):len(promote)], "--confirm", "x", "--json")},
+		{"refused home", filepath.Join(home, "absent") + "/../x", "cannot use home", "cannot write the refusal report", 1, append(promote[:len(promote):len(promote)], "--dry-run", "--json")},
+		{"promotion preview", home, "then repeat --dry-run", "cannot write promotion report", 1, append(promote[:len(promote):len(promote)], "--dry-run")},
+		{"rollback preview", home, "Unknown promotion", "cannot write promotion report", 1, []string{"ai", "gateway", "rollback", "absent", "--dry-run"}},
+		{"conversion", home, "cannot open the judgments CSV", "cannot write the model profile convert report", 1, []string{"ai", "models", "profiles", "convert", filepath.Join(home, "absent.csv"), "--id-suffix", "-x", "--json"}},
+		{"empty home, import", "", "--home is empty", "", 2, []string{"ai", "models", "profiles", "import", file, "--json"}},
+		{"empty home, set", "", "--home is empty", "", 2, []string{"ai", "models", "profiles", "set", "a", "--new-id", "b", "--json"}},
+		{"empty home, convert", "", "--home is empty", "", 2, []string{"ai", "models", "profiles", "convert", file, "--id-suffix", "-x", "--json"}},
+		// Cobra checks the arguments before any hook of the command runs.
+		{"import without its file", home, "accepts 1 arg(s), received 0", "", 2, []string{"ai", "models", "profiles", "import", "--json"}},
+		{"promote without its flags", home, `required flag(s) "decision", "deployment" not set`, "", 2, []string{"ai", "gateway", "promote", "--dry-run"}},
+		{"rollback without an ID", home, "accepts 1 arg(s), received 0", "", 2, []string{"ai", "gateway", "rollback", "--dry-run"}},
+		{"another command", home, "unknown flag: --absent", "", 2, []string{"status", "--absent"}},
+		{"unknown command", home, `unknown command "absent"`, "", 2, []string{"absent"}},
 	} {
-		wantCode := 1
-		if tc.home == "" {
-			wantCode = 2 // a usage error, without a report on standard output
-		}
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(closeStdout bool) (string, int) {
-				var open strings.Builder
-				cmd := exec.Command(os.Args[0], "-test.run=^TestClosedPipeDoesNotHideAReport$")
-				cmd.Env = append(os.Environ(), "DOT_TEST_CLOSED_PIPE="+strings.Join(append(tc.args, "--home="+tc.home), "\n"))
-				cmd.Stdout, cmd.Stderr = &open, w
-				if closeStdout {
-					cmd.Stdout, cmd.Stderr = w, &open
-				}
-				_ = cmd.Run()
-				return open.String(), cmd.ProcessState.ExitCode()
-			}
-			if got, code := run(true); code != wantCode || !strings.Contains(got, tc.want) || !strings.Contains(got, tc.lost) {
+			args := append(tc.args[:len(tc.args):len(tc.args)], "--home="+tc.home)
+			if got, code := run(args, true); code != tc.code || !strings.Contains(got, tc.want) || !strings.Contains(got, tc.lost) {
 				t.Errorf("closed standard output: exit %d, want %q and %q in:\n%s", code, tc.want, tc.lost, got)
 			}
-			if got, code := run(false); code != wantCode || (got == "") != (tc.home == "") {
+			if got, code := run(args, false); code != tc.code || (got == "") != (tc.code == 2) {
 				t.Errorf("closed standard error: exit %d\n%s", code, got)
 			}
 		})
 	}
+	// The rows above end in a refusal. A plan that completes has no error to
+	// print, so a closed standard error costs nothing, and a closed standard
+	// output is the only thing that went wrong.
+	t.Run("completed plan", func(t *testing.T) {
+		home, file := promoteFixtureCLI(t)
+		args := []string{"ai", "gateway", "promote", "--decision", "coding-v1", "--deployment", file, "--dry-run", "--home=" + home}
+		if got, code := run(args, false); code != 0 || !regexp.MustCompile(`(?m)^Fingerprint sha256:[a-f0-9]{64}$`).MatchString(got) {
+			t.Errorf("closed standard error: exit %d\n%s", code, got)
+		}
+		got, code := run(args, true)
+		if code != 1 || !strings.Contains(got, "promotion plan is ready") || !strings.Contains(got, "cannot write promotion report") {
+			t.Errorf("closed standard output: exit %d\n%s", code, got)
+		}
+	})
 }
 
 // The other commands keep the default: the list of model requests that nobody

@@ -198,6 +198,7 @@ func unknownCommandGate(cmd *cobra.Command, args []string, stderr io.Writer) err
 	if knownSubcommands(cmd)[first] {
 		return nil
 	}
+	catchClosedPipe() // no command runs after this, as in ReportError
 	PrintError(stderr, usageError(cmd, fmt.Errorf("unknown command %q", first)))
 	ui.WriteReportLine(stderr, "If you meant to launch a workspace:")
 	ui.WriteNext(stderr, "dot open "+first)

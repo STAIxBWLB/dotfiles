@@ -275,6 +275,27 @@ func TestConvertLateRefusalsReportNoConversion(t *testing.T) {
 	assertConvertRefused(t, report)
 }
 
+// The output may be there, so the report says neither that it was written nor
+// that the call was refused.
+func TestConvertReportsAnOutputItCannotCheck(t *testing.T) {
+	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
+	csv := convertCSV(t, "name,task,fit,reason,date\nlab-a,review,suitable,ok,2026-01-03\n")
+	old := writeExport
+	writeExport = func(string, []byte, string) error { return aieval.UncertainError("converted profiles") }
+	t.Cleanup(func() { writeExport = old })
+	report, err := c.Convert(csv, "-converted", filepath.Join(t.TempDir(), "converted.json"), false)
+	if err == nil || !strings.Contains(err.Error(), "may have been written") || report.Reason != err.Error() {
+		t.Errorf("the report does not say what to check: %v, reason %q", err, report.Reason)
+	}
+	if report.Outcome != "uncertain" || report.Rows != 1 || report.Converted != 1 || len(report.Profiles) != 1 || report.Profiles[0].ID != "lab-a-converted" {
+		t.Errorf("report %+v", report)
+	}
+	data, err := json.Marshal(report)
+	if err != nil || !bytes.Contains(data, []byte(`"outcome":"uncertain"`)) {
+		t.Errorf("JSON report: %s %v", data, err)
+	}
+}
+
 func TestConvertDryRunWritesNoOutput(t *testing.T) {
 	c := convertCatalog(t, Profile{ID: "lab-a", Model: "lab/model", Variant: convertVariant("gpu0")})
 	out := filepath.Join(t.TempDir(), "converted.json")

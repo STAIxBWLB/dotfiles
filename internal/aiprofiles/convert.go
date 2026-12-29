@@ -200,11 +200,15 @@ func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertRepor
 		if dryRun {
 			err = aieval.CheckExportPath(output, "converted profiles")
 		} else {
-			err = aieval.WriteExportAs(output, data, "converted profiles")
+			err = writeExport(output, data, "converted profiles")
 		}
 		var published aieval.PublishedError
 		if errors.As(err, &published) {
 			result.Outcome, result.Reason = "converted", err.Error()
+			return result, err
+		}
+		if errors.As(err, new(aieval.UncertainError)) {
+			result.Outcome, result.Reason = "uncertain", err.Error()
 			return result, err
 		}
 		if err != nil {
@@ -214,6 +218,10 @@ func (c Catalog) Convert(file, suffix, output string, dryRun bool) (ConvertRepor
 	result.Outcome = "converted"
 	return result, nil
 }
+
+// writeExport is replaced in tests: no real file system gives the errors of a
+// link that cannot be checked on request.
+var writeExport = aieval.WriteExportAs
 
 type convertRecord struct {
 	values []string

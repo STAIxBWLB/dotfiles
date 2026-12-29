@@ -357,8 +357,8 @@ func TestPlanAppearsWhole(t *testing.T) {
 		if err != nil || readErr != nil {
 			t.Fatalf("plan %d: write %v, read %v", i, err, readErr)
 		}
-		if !strings.HasSuffix(string(data), "}\n") {
-			t.Fatalf("plan %d was visible with %d bytes", i, len(data))
+		if whole, err := os.ReadFile(path); err != nil || !bytes.Equal(data, whole) {
+			t.Fatalf("plan %d was visible with %d of %d bytes: %v", i, len(data), len(whole), err)
 		}
 	}
 	if left, err := filepath.Glob(filepath.Join(dir, ".*")); err != nil || len(left) != 0 {

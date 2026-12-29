@@ -1500,7 +1500,7 @@ Migrate in this order.
 4. Import the result with `--dry-run`, then without it. The imported profiles supersede the ones the judgments were attached to.
 5. Export the catalog as the archive and replace the old table by profile IDs and the lookup command.
 
-When every row is `already-recorded`, convert writes no file, does not look at the `--output` path and exits 0, so a second run after the import changes nothing. `convert` leaves the catalog untouched; `import` decides if the catalog changed between the two. When the output was written but its temporary file cannot be removed, the report stays `converted`, `reason` names the file to delete, and the command exits 1.
+When every row is `already-recorded`, convert writes no file, does not look at the `--output` path and exits 0, so a second run after the import changes nothing. `convert` leaves the catalog untouched; `import` decides if the catalog changed between the two. When the output was written but its temporary file cannot be removed, the report stays `converted`, `reason` names the file to delete, and the command exits 1. When the directory of the output cannot be read after the write, so that `dot` cannot tell if the file is there, the outcome is `uncertain` and the command exits 1: look at the `--output` path before you retry.
 
 ### Read a recommendation as an agent
 
