@@ -803,6 +803,8 @@ func TestPeerSyncPathsScansTheFoldersTheCopyCarries(t *testing.T) {
 		{name: "a folder in a named worktree", named: ".worktrees/topic", dir: "sub", carried: true},
 		{name: "a worktree folder in a named worktree", named: ".worktrees/topic", dir: ".Worktrees"},
 		{name: "a worktree folder that ends in the named folder", named: ".worktrees/topic/.claude", dir: "worktrees"},
+		{name: "a folder below a volatile name", named: ".cache/x", dir: "sub", carried: true},
+		{name: "a volatile folder below a volatile name", named: "scratchpad/temp/x", dir: ".cache"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var allow []string
