@@ -13,7 +13,6 @@ var (
 
 func main() {
 	if err := cli.Execute(version, commit); err != nil {
-		cli.PrintError(os.Stderr, err)
-		os.Exit(cli.ErrorExitCode(err))
+		os.Exit(cli.ReportError(os.Stderr, err))
 	}
 }

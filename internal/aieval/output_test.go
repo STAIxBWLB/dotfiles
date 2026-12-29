@@ -1,6 +1,7 @@
 package aieval
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,6 +307,9 @@ func TestLinkErrorIsCheckedAgainstTheFile(t *testing.T) {
 		err := checkLink(tc.tmp, tc.path, "the plan file", tc.err)
 		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+		if errors.As(err, new(UncertainError)) != (tc.want == "may have been written") {
+			t.Errorf("%s: %T, a caller tells an uncertain link by its type", tc.name, err)
 		}
 	}
 }

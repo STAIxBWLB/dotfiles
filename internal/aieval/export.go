@@ -132,6 +132,14 @@ type PublishedError string
 
 func (e PublishedError) Error() string { return "wrote " + string(e) }
 
+// UncertainError names an artifact whose link may have been made but cannot
+// be checked. A caller must report it as neither written nor refused.
+type UncertainError string
+
+func (e UncertainError) Error() string {
+	return string(e) + " may have been written: its directory cannot be read any more. Check the --output path before you retry"
+}
+
 // WriteExportAs names the artifact in errors. Link makes the existence
 // check atomic with publication, including against dangling links.
 // An error after publication holds a PublishedError.
@@ -178,7 +186,7 @@ func checkLink(tmp, path, artifact string, err error) error {
 	}
 	// Only a missing path, or two files that differ, rule out the own link.
 	if pathErr != nil && !os.IsNotExist(pathErr) || pathErr == nil && tmpErr != nil {
-		return errors.New(artifact + " may have been written: its directory cannot be read any more. Check the --output path before you retry")
+		return UncertainError(artifact)
 	}
 	if os.IsExist(err) {
 		return errors.New(artifact + " already exists. Choose a new --output path")

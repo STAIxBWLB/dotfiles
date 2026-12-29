@@ -62,6 +62,13 @@ func PrintError(w io.Writer, err error) {
 	}
 }
 
+// ReportError prints the last error of dot and returns its exit code. cmd/dot
+// ends through it, and so do the tests that run dot as a child.
+func ReportError(w io.Writer, err error) int {
+	PrintError(w, err)
+	return ErrorExitCode(err)
+}
+
 // completionOutput defers Cobra's captured completion writer until execution,
 // so eagerly registering its validators does not bypass a caller's SetOut.
 type completionOutput struct{ root *cobra.Command }
