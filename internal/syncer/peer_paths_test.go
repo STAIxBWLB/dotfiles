@@ -570,10 +570,10 @@ func TestTakenByPullReadsAFolderOnceForItsFiles(t *testing.T) {
 	}
 }
 
-// A typed name takes the spelling of the disk where the entry of the disk is
-// the same name in another letter case or Unicode form. A ligature is not its
-// letters: a disk that ignores case opens fixtures for it, and a Mac that tells
-// them apart may hold both, so the name is refused and not rewritten.
+// The names that a pull replaces take the spelling of the disk where the entry
+// of the disk is the same name in another letter case or Unicode form. A
+// ligature is not its letters: a disk that ignores case opens fixtures for it,
+// and a Mac that tells them apart may hold both, so the name is not rewritten.
 func TestSpellingOfTheDiskKeepsALigatureApart(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{"fixtures/b": ""})
@@ -1035,25 +1035,53 @@ func TestPeerSyncPathsRefusals(t *testing.T) {
 	}
 }
 
-// A volume that ignores case opens .git under .GIT. The rules compare bytes, so
-// the name must be read as the disk spells it.
-func TestPeerSyncPathsUsesTheSpellingOfTheDisk(t *testing.T) {
+// A volume that ignores case opens .git under .GIT and a link under LINK. The
+// fixed refusals keep their own messages for a name in another letter case, and
+// every other such name is refused with the spelling to type: nothing is copied
+// under a name that was not typed.
+func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/x/\n")
-	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g"})
+	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g", "x/Run/.env": "s", "x/real/a": "a"})
 	if _, err := os.Lstat(filepath.Join(here, "X")); err != nil {
 		t.Skip("this volume tells letter case apart")
 	}
-	if _, err := syncPaths(t, cfg, nil, "x/run/.GIT"); err == nil || !strings.Contains(err.Error(), "Git data") {
-		t.Errorf("x/run/.GIT: %v", err)
+	if err := os.Symlink("real", filepath.Join(here, "x/link")); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := syncPaths(t, cfg, nil, "X/run"); err != nil {
+	thereBefore := readTree(t, there)
+	for _, tc := range []struct {
+		named string
+		want  []string
+	}{
+		{"x/run/.GIT", []string{"Git data"}},
+		{"x/run/.ENV", []string{"held back as a secret"}},
+		{"x/LINK", []string{`"x/LINK" is a symlink`, "on this Mac", "name the real path"}},
+		{"X/run/.GIT", []string{"Git data"}},
+		{"X/run/.ENV", []string{"held back as a secret"}},
+		{"X/link", []string{`"X/link" is a symlink`, "on this Mac", "name the real path"}},
+		{"X/run", []string{`"X/run" is spelled "x/Run" on this Mac`, "as its folder lists it", "or rename it"}},
+		{"x/run/b", []string{`"x/run/b" is spelled "x/Run/b" on this Mac`, "as its folder lists it", "or rename it"}},
+	} {
+		_, err := syncPaths(t, cfg, nil, tc.named)
+		if err == nil {
+			t.Errorf("%s: not refused", tc.named)
+			continue
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not say %s", tc.named, err, want)
+			}
+		}
+	}
+	wantTree(t, "the peer", readTree(t, there), thereBefore)
+	if _, err := syncPaths(t, cfg, nil, "x/Run"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := readTree(t, there)["x/Run/a"]; !ok {
 		t.Errorf("the peer got %v", readTree(t, there))
 	}
 	writeTree(t, there, map[string]string{"x/Only/a": "a"})
-	if _, err := syncPaths(t, cfg, nil, "x/only"); err == nil || !strings.Contains(err.Error(), "spelled another way") {
+	if _, err := syncPaths(t, cfg, nil, "x/only"); err == nil || !strings.Contains(err.Error(), "spelled another way") || !strings.Contains(err.Error(), "on the other Mac") {
 		t.Errorf("x/only: %v", err)
 	}
 }
