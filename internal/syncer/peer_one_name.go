@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
 )
 
@@ -155,25 +153,13 @@ func (c *oneNameCheck) refuseUnchecked(plain, where, folder string) error {
 }
 
 // refuseOneNamePlan checks the files of both Macs before the regular sync plans
-// with them. With the NFD marker a run renames the files to NFD before it lists
-// them, and a diff or a preview does not. So the names of this Mac are taken as
-// the rename leaves them, without those that the rules then leave out. The other
-// Mac's need no such step: its inventory refuses a name that is not in NFD.
+// with them, each name as its Mac listed it: those are the names that the run
+// carries. In a workspace with the NFD marker a real run renames before it
+// lists; a diff and a preview do not, and can refuse a name that the rename
+// would take away (#880). Nothing here guesses at the rename: it skips what the
+// rules leave out, so a guess can miss the name that meets a worktree.
 func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
 	c := newOneNameCheck(cfg.WorktreeExcludes, nil)
-	if NFDMigrationMarked(strings.TrimRight(cfg.LocalPath, "/")) {
-		filter, err := newSyncFilter(cfg, strings.TrimRight(cfg.MirrorPath, "/"))
-		if err != nil {
-			return fmt.Errorf("comparing the names of this Mac with the worktrees: loading filters: %w", err)
-		}
-		renamed := PeerSnapshot{}
-		for rel, file := range local {
-			if to := norm.NFD.String(rel); to == rel || !filter.shouldSkipFileOrAncestor(to) {
-				renamed[to] = file
-			}
-		}
-		local = renamed
-	}
 	for _, side := range []struct {
 		where string
 		files PeerSnapshot
@@ -280,9 +266,9 @@ func listedNames(stdout string) ([]string, error) {
 	for _, line := range strings.Split(records, "\n") {
 		rest, tagged := strings.CutPrefix(line, "@@written ")
 		item, name, ok := strings.Cut(rest, " ")
-		// The second letter of the item is the type: file, directory, link,
-		// device, special. A directory, and only a directory, ends in "/".
-		if !tagged || !ok || len(item) < 2 || !strings.ContainsRune("fdLDS", rune(item[1])) || (item[1] == 'd') != strings.HasSuffix(name, "/") {
+		// An item has eleven letters. The second one is the type: file, directory,
+		// link, device, special. A directory, and only a directory, ends in "/".
+		if !tagged || !ok || len(item) != 11 || name == "" || !strings.ContainsRune("fdLDS", rune(item[1])) || (item[1] == 'd') != strings.HasSuffix(name, "/") {
 			return nil, fmt.Errorf("unexpected rsync output %q", line)
 		}
 		if item[1] == 'f' || item[1] == 'd' {

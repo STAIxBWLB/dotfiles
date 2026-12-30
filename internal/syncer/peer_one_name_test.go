@@ -121,14 +121,15 @@ func TestPeerRunRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing.T) {
 	}
 }
 
-// A run of a workspace with the NFD marker renames its files to NFD first, so
-// every run compares the names as the run carries them. Otherwise the preview
-// refuses a folder that the run after it renames and leaves out (#858).
+// A real run of a workspace with the NFD marker renames its files to NFD first
+// and compares the names that it then carries. A diff and a preview rename
+// nothing and compare the names as they are, so they can refuse a folder that the
+// real run renames and leaves out (#880).
 func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
 	nfc, nfd := norm.NFC.String("é"), norm.NFD.String("é")
 	for _, tc := range []struct {
 		name, worktree, plain, ignore string
-		refused                       bool
+		syncRefused                   bool
 	}{
 		{"renamed to the worktree", "run/" + nfd, "run/" + nfc, "", false},
 		{"renamed to another letter case", "run/F" + nfd, "run/f" + nfc, "", true},
@@ -144,9 +145,9 @@ func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := readTree(t, filepath.Join(there, "run"))
-			for _, r := range regularRuns {
+			for i, r := range regularRuns {
 				err := r.run(cfg)
-				if tc.refused {
+				if real := i == len(regularRuns)-1; !real || tc.syncRefused {
 					wantWords(t, r.name, err, fmt.Sprintf("%q", tc.worktree), "on this Mac", "rename one of the two")
 				} else if err != nil {
 					t.Errorf("%s: %v", r.name, err)
