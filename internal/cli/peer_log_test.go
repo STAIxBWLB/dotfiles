@@ -1,13 +1,31 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 )
+
+func TestPeerDeletesHeldAdvice(t *testing.T) {
+	for event, side := range map[syncer.PeerEventKind]string{
+		syncer.PeerEventLocalDeletesHeld:  "local deletes held",
+		syncer.PeerEventRemoteDeletesHeld: "remote-only deletes held",
+	} {
+		var out bytes.Buffer
+		renderPeerEvent(&Printer{Err: &out})(syncer.PeerEvent{Kind: event})
+		for _, want := range []string{side, "target", "dot peer diff --list", "restore", "dot peer sync"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("warning %q missing %q", out.String(), want)
+			}
+		}
+	}
+}
 
 // Every scheduled peer run leaves a dated start line and a dated exit line
 // with its code (#270 AC1).

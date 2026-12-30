@@ -204,6 +204,7 @@ func TestPeerWorkspaceRootLink(t *testing.T) {
 	for _, side := range []string{"local", "remote"} {
 		t.Run(side, func(t *testing.T) {
 			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, here, map[string]string{"run/local": "data"})
 			writeTree(t, there, map[string]string{"run/plain": "data"})
 			peerWorktree(t, there, "dev/wt")
 			root := here
@@ -241,6 +242,11 @@ func TestPeerWorkspaceRootLink(t *testing.T) {
 			for _, rel := range []string{"peer-only.txt", "dev/wt/w.txt", "run/plain"} {
 				if _, err := os.Stat(filepath.Join(here, rel)); !errors.Is(err, fs.ErrNotExist) {
 					t.Errorf("unexpected copy of %q, stat error %v", rel, err)
+				}
+			}
+			for _, rel := range []string{"local-only.txt", "run/local"} {
+				if _, err := os.Stat(filepath.Join(there, rel)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("unexpected push of %q, stat error %v", rel, err)
 				}
 			}
 		})
