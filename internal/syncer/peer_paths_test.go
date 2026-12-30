@@ -1374,6 +1374,57 @@ func TestPeerSyncPathsDropsFixedNamesInAnyCase(t *testing.T) {
 	}
 }
 
+// A regular file can occupy the Drive intake name on a receiving disk.
+// A named inbox must leave that name alone in both directions (#879).
+func TestPeerSyncPathsDriveIntake(t *testing.T) {
+	const intake = "inbox/GDrive"
+	for _, kind := range []string{"file", "existing file", "folder", "link"} {
+		for _, pull := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pull=%v", kind, pull), func(t *testing.T) {
+				cfg, from, to := peerPathsSandbox(t, "/inbox/\n")
+				if pull {
+					from, to = to, from
+				}
+				keep := map[string]string{"inbox/keep.txt": "keep", "inbox/sub/inbox/GDrive": "nested"}
+				writeTree(t, from, keep)
+				switch kind {
+				case "folder":
+					writeTree(t, from, map[string]string{intake + "/inside": "private"})
+				case "link":
+					if err := os.Symlink("keep.txt", filepath.Join(from, intake)); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					writeTree(t, from, map[string]string{intake: "newer file"})
+					if kind == "existing file" {
+						writeTree(t, to, map[string]string{intake: "old"})
+						past := time.Now().Add(-time.Hour)
+						if err := os.Chtimes(filepath.Join(to, intake), past, past); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				want := readTree(t, to)
+				for _, dry := range []bool{true, false} {
+					res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) {
+						o.DryRun, o.PullOnly, o.PushOnly = dry, pull, !pull
+					}, "inbox")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := slices.Concat(res.Pulled, res.Pushed); !slices.Equal(got, slices.Sorted(maps.Keys(keep))) {
+						t.Errorf("dry run %v: copied %q, want only the sibling and nested file", dry, got)
+					}
+					if !dry {
+						maps.Copy(want, keep)
+					}
+					wantTree(t, "receiver", readTree(t, to), want)
+				}
+			})
+		}
+	}
+}
+
 // An anchored allow entry opens the folders above its file, and rsync then
 // carries the rest of the folder too: a rule for the folder itself no longer
 // holds it back.

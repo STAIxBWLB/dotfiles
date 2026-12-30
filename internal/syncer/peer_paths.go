@@ -863,7 +863,9 @@ func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 func peerPathFixedExcludes() []string {
 	names := []string{".git"}
 	for _, name := range rootFixedNames {
-		names = append(names, "/"+name+"/")
+		// A file can occupy the intake name too. A trailing slash would
+		// leave out only directories.
+		names = append(names, "/"+name)
 	}
 	var args []string
 	for _, name := range append(names, worktreeRoots...) {
