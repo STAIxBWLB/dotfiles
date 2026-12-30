@@ -222,16 +222,17 @@ func TestPeerWorkspaceRootLink(t *testing.T) {
 				}
 			} else {
 				_, err := InventoryPeer(cfg)
-				wantWords(t, "inventory", err, root, real, "modules.gsync.local_path")
+				wantWords(t, "inventory", err, root, real, "modules.gdrive_sync.local_path")
 			}
-			for _, run := range regularRuns {
-				wantWords(t, run.name, run.run(cfg), root, real, "modules.gsync.local_path")
-			}
+			// Try the pull before any other run can establish a baseline.
 			_, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), SkipHome: true, PullOnly: true})
-			wantWords(t, "pull", err, root, real, "modules.gsync.local_path")
+			wantWords(t, "pull", err, root, real, "modules.gdrive_sync.local_path")
+			for _, run := range regularRuns {
+				wantWords(t, run.name, run.run(cfg), root, real, "modules.gdrive_sync.local_path")
+			}
 			for _, dry := range []bool{true, false} {
 				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, "run")
-				wantWords(t, "named copy", err, root, real, "modules.gsync.local_path")
+				wantWords(t, "named copy", err, root, real, "modules.gdrive_sync.local_path")
 			}
 			for _, rel := range []string{"peer-only.txt", "dev/wt/w.txt", "run/plain"} {
 				if _, err := os.Stat(filepath.Join(here, rel)); !errors.Is(err, fs.ErrNotExist) {

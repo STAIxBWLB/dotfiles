@@ -11,11 +11,10 @@ import (
 )
 
 func TestPeerStatusRefusesWorkspaceRootLink(t *testing.T) {
-	_, root := goldenSyncFixture(t)
-	real := root + "-real"
-	if err := os.Rename(root, real); err != nil {
-		t.Fatal(err)
-	}
+	home, real := goldenSyncFixture(t)
+	root := filepath.Join(home, "alias")
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"),
+		"modules:\n  gdrive_sync:\n    local_path: "+root+"\n")
 	if err := os.Symlink(real, root); err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +24,7 @@ func TestPeerStatusRefusesWorkspaceRootLink(t *testing.T) {
 		if err == nil || out != "" {
 			t.Fatalf("status returned %q, error %v", out, err)
 		}
-		for _, want := range []string{root, real, "symbolic link", "modules.gsync.local_path"} {
+		for _, want := range []string{root, real, "symbolic link", "modules.gdrive_sync.local_path"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("missing %q in %v", want, err)
 			}
@@ -33,6 +32,11 @@ func TestPeerStatusRefusesWorkspaceRootLink(t *testing.T) {
 		if request != "" && ErrorExitCode(err) != 78 {
 			t.Errorf("status exit code %d, want 78 for the remote diff", ErrorExitCode(err))
 		}
+	}
+	writeCLITestFile(t, filepath.Join(home, ".config", "dotfiles", "config.yaml"),
+		"modules:\n  gdrive_sync:\n    local_path: "+real+"\n")
+	if _, _, err := runDotForTest("peer", "status", "--json"); err != nil {
+		t.Fatalf("after setting the real root: %v", err)
 	}
 }
 

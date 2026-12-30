@@ -45,11 +45,11 @@ func TestWorkspaceRootLinkScans(t *testing.T) {
 	}
 	cfg := &Config{}
 	_, err := DetectLinkedWorktrees(link)
-	wantWords(t, "plain scan", err, link, root, "modules.gsync.local_path")
+	wantWords(t, "plain scan", err, link, root, "modules.gdrive_sync.local_path")
 	_, _, err = DetectPeerWorktrees(cfg, link+"/", true)
-	wantWords(t, "peer status", err, link, root, "modules.gsync.local_path")
+	wantWords(t, "peer status", err, link, root, "modules.gdrive_sync.local_path")
 	_, err = DetectNamedPeerWorktrees(link, `["dev"]`)
-	wantWords(t, "named status", err, link, root, "modules.gsync.local_path")
+	wantWords(t, "named status", err, link, root, "modules.gdrive_sync.local_path")
 
 	// A link above the workspace still works, and a link inside is skipped.
 	above := filepath.Join(t.TempDir(), "above")
