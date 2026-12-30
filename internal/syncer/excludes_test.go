@@ -145,8 +145,8 @@ func TestCommonArgs_AlwaysOnRules(t *testing.T) {
 		"-a",
 		"--stats",
 		"--no-links",
-		"--exclude=/.dotfiles/",
-		"--exclude=/inbox/gdrive/",
+		"--exclude=/.dotfiles",
+		"--exclude=/inbox/gdrive",
 		"--exclude-from=/tmp/excludes.conf",
 	}
 	for _, w := range wantContains {
