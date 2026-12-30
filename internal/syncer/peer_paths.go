@@ -235,10 +235,12 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 	}
 	var known, unruled []string
 	reported := slices.Clone(cfg.WorktreeExcludes)
-	unread := slices.Clone(remote.UnscannedWorktreeDirs)
+	unread := remote.UnscannedWorktreeDirs
 	if scan != nil {
 		reported = append(reported, scan.NamedFolderWorktrees...)
-		unread = append(unread, scan.NamedFolderUnscannedDirs...)
+		// The named scan knows the cause and the exact parent even when
+		// JSON replaced bytes in the regular status.
+		unread = slices.Concat(scan.NamedFolderUnscannedDirs, unread)
 	}
 	for _, rel := range reported {
 		if validateTombstoneRel(rel) != nil {
@@ -327,7 +329,13 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 		}
 		for _, rel := range unread {
 			if rel = normalizeRel(rel); rel == p.rel && slices.Contains(scan.NamedFolderUnscannedDirs, rel) || reaches(rel) {
-				return nil, nil, fmt.Errorf("the folder %q on the other Mac could not be checked for worktrees, so the copy of %q could carry one as plain files and nothing was copied; fix its permissions there (chmod u+rx for a folder, chmod u+r for its .git file), or name the folders beside it, then retry", rel, p.rel)
+				detail := "Run dot peer status --json on the other Mac for details"
+				if cause := scan.NamedFolderErrors[rel]; cause != "" {
+					detail = "It reported " + strconv.Quote(cause)
+				} else if slices.Contains(scan.NamedFolderUnscannedDirs, rel) {
+					detail = "Run dot update on the other Mac to get the cause"
+				}
+				return nil, nil, fmt.Errorf("the folder %q on the other Mac could not be checked for worktrees, so nothing was copied for %q. %s. Fix the problem or name the folders beside it, then retry", rel, p.rel, detail)
 			}
 			unchecked[rel] = onOtherMac
 		}
