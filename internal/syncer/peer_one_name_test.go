@@ -342,24 +342,29 @@ func TestPeerSyncPathsRefusesANamedPathInTheSpellingOfAStoredWorktree(t *testing
 }
 
 // Two worktrees under two spellings of one name are left out by the rules, and
-// the rest of the named folder is copied (#858).
+// the rest of the named folder is copied, with --verbose too: what it adds to
+// the output of the copy is not in the listing (#858).
 func TestPeerSyncPathsCopiesBesideAWorktreeInTwoSpellings(t *testing.T) {
-	cfg, here, there := peerPathsSandbox(t, "/run/\n")
-	peerWorktree(t, here, "run/Feature")
-	peerWorktree(t, there, "run/feature")
-	writeTree(t, here, map[string]string{"run/a.txt": "a"})
-	writeTree(t, there, map[string]string{"run/b.txt": "b"})
-	for _, root := range []string{here, there} {
-		if err := os.Symlink("a.txt", filepath.Join(root, "run/link")); err != nil {
-			t.Fatal(err)
+	for _, verbose := range []bool{false, true} {
+		cfg, here, there := peerPathsSandbox(t, "/run/\n")
+		cfg.Verbose = verbose
+		peerWorktree(t, here, "run/Feature")
+		peerWorktree(t, there, "run/feature")
+		writeTree(t, here, map[string]string{"run/a.txt": "a"})
+		writeTree(t, there, map[string]string{"run/b.txt": "b"})
+		for _, root := range []string{here, there} {
+			if err := os.Symlink("a.txt", filepath.Join(root, "run/link")); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	res, err := syncPaths(t, cfg, nil, "run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fmt.Sprint(res.Pulled, res.Pushed); got != "[run/b.txt] [run/a.txt]" {
-		t.Errorf("copied %s, want run/b.txt and run/a.txt", got)
+		for _, dry := range []bool{true, false} {
+			res, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, "run")
+			if err != nil {
+				t.Errorf("verbose %v, dry run %v: %v", verbose, dry, err)
+			} else if got := fmt.Sprint(res.Pulled, res.Pushed); got != "[run/b.txt] [run/a.txt]" {
+				t.Errorf("verbose %v, dry run %v: copied %s, want run/b.txt and run/a.txt", verbose, dry, got)
+			}
+		}
 	}
 }
 
@@ -367,16 +372,19 @@ func TestPeerSyncPathsCopiesBesideAWorktreeInTwoSpellings(t *testing.T) {
 // worktree, so a damaged list stops the copy (#858).
 func TestListedNamesRefusesADamagedList(t *testing.T) {
 	list := "@@written cd+++++++++ run/\n@@written >f+++++++++ run/feature/new.txt\n@@written cL+++++++++ run/link\n"
-	got, err := listedNames(list + "\nNumber of files: 3\n")
+	got, err := listedNames(list)
 	if err != nil || fmt.Sprint(got) != "[run run/feature/new.txt]" {
 		t.Errorf("listed %v, %v", got, err)
 	}
 	for _, damaged := range []string{
-		"skipping non-regular file \"run/link\"\n",
-		"@@written >f+++++++++\n",
-		"@@written cd+++++++++ run/feat\nure/\n",
+		"",
+		list + "skipping non-regular file \"run/link\"\n",
+		list + "@@written >f+++++++++\n",
+		list + "@@written cd+++++++++ run/feat\nure/\n",
+		list + "\n@@written cd+++++++++ run/Feature/\n",
+		list + "@@written >f+++++++++ run/feat",
 	} {
-		if got, err := listedNames(list + damaged); err == nil {
+		if got, err := listedNames(damaged); err == nil {
 			t.Errorf("%q: listed %v, want an error", damaged, got)
 		}
 	}
