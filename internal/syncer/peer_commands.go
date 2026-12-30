@@ -732,7 +732,9 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 		}
 		after, err := fetchRemotePeerStatus(ctx, probe, cfg)
 		if err != nil {
-			return nil, fmt.Errorf("checking peer worktrees after NFD normalization: %w. Restore the connection or fix the reported peer problem, then retry dot peer sync with the same options", err)
+			return nil, fmt.Errorf("checking peer worktrees after NFD normalization: %w. "+
+				"Any renames are already in place. No files were copied. "+
+				"Restore the connection or fix the reported peer problem, then retry dot peer sync with the same options", err)
 		}
 		if lost, err := peerFence(cfg, after); err != nil {
 			return nil, err

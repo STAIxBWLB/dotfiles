@@ -320,6 +320,7 @@ func TestPeerNFDWorktreeStatus(t *testing.T) {
 			}
 			if mode == "failed" {
 				wantWords(t, mode, err, "after NFD normalization", "reading remote peer status",
+					"renames are already in place", "No files were copied",
 					"Restore the connection", "fix the reported peer problem", "retry dot peer sync with the same options")
 			}
 			if mode == "failed" || mode == "takeover" {
