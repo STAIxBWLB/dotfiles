@@ -231,9 +231,11 @@ func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncO
 		}
 		defer os.RemoveAll(empty)
 		// Not runRsyncOutput: with --verbose it would print the list as a copy.
-		// Links and special files are listed, so no warning about one that is
-		// skipped can land inside a record (#523).
-		res, err := probe.Run(ctx, cfg.rsyncBin(), append(slices.Clone(p.args), "--dry-run", "--links", "-D", from, empty+"/")...)
+		// The output holds only records: no statistics and no --progress, and
+		// links, special files and devices are listed, not warned about, as in
+		// peerInventoryArgs (#523).
+		args := slices.DeleteFunc(slices.Clone(p.args), func(a string) bool { return a == "--stats" || a == "--progress" })
+		res, err := probe.Run(ctx, cfg.rsyncBin(), append(args, "--dry-run", "--links", "-D", "--super", from, empty+"/")...)
 		if err != nil {
 			return fmt.Errorf("the named folder %q %s could not be listed, so the copy could write into a worktree and nothing was copied: %w; make every folder in it readable there, or name the folders beside it, then retry", p.rel, where, err)
 		}
@@ -266,15 +268,16 @@ func refuseOneNameCopies(ctx context.Context, probe *exec.Runner, opts PeerSyncO
 	return nil
 }
 
-// listedNames returns the folders and files of a listing in writtenOutFormat, up
-// to the blank line before the statistics. Any other line there is an error: a
-// name that is lost could be the one that meets a worktree.
+// listedNames returns the folders and files of a listing in writtenOutFormat.
+// Any other line, an empty list and a cut last line are errors: a name that is
+// lost could be the one that meets a worktree.
 func listedNames(stdout string) ([]string, error) {
+	records, whole := strings.CutSuffix(stdout, "\n")
+	if !whole {
+		return nil, fmt.Errorf("rsync output of %d bytes without an end of line", len(stdout))
+	}
 	var names []string
-	for _, line := range strings.Split(stdout, "\n") {
-		if line == "" {
-			break
-		}
+	for _, line := range strings.Split(records, "\n") {
 		rest, tagged := strings.CutPrefix(line, "@@written ")
 		item, name, ok := strings.Cut(rest, " ")
 		// The second letter of the item is the type: file, directory, link,
