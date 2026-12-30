@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,35 @@ func TestPeerSyncWithAPathRefusesRegularSyncFlags(t *testing.T) {
 	_, _, err := runDotForTest("--home", filepath.Dir(root), "peer", "sync", "lab", "--push-only", "--pull-only")
 	if err == nil || !strings.Contains(err.Error(), "pass one of them") {
 		t.Errorf("both directions: err = %v", err)
+	}
+}
+
+func TestPeerSyncRefusesBothDirectionFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		extra     []string
+		scheduled string
+	}{
+		{name: "regular"},
+		{name: "preview", extra: []string{"--dry-run"}},
+		{name: "scheduled", scheduled: "1"},
+		{name: "named", extra: []string{"lab"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := goldenPeerPlanFixture(t)
+			t.Setenv(scheduledRunEnv, tc.scheduled)
+			// Bootstrap would populate the fresh store even for a refused run.
+			before := treeOf(t, home)
+			args := []string{"--home", home, "peer", "sync", "--push-only", "--pull-only"}
+			_, _, err := runDotForTest(append(args, tc.extra...)...)
+			const want = "--push-only and --pull-only together copy nothing; pass one of them, or neither to copy both ways"
+			if err == nil || err.Error() != want {
+				t.Errorf("got %v, want %q", err, want)
+			}
+			if !maps.Equal(before, treeOf(t, home)) {
+				t.Error("refused sync changed files in the test home")
+			}
+		})
 	}
 }
 
