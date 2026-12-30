@@ -481,8 +481,24 @@ func TestPeerStatusJSONAnswersTheNamedFolderScan(t *testing.T) {
 	if doc := ask(`["file.txt","gone"]`); string(doc["namedFoldersScanned"]) != "[]" {
 		t.Errorf("no name is a folder here: scanned = %s, want an empty list", doc["namedFoldersScanned"])
 	}
-	if doc := ask(""); doc["namedFoldersScanned"] != nil {
+	if string(doc["namedSpellingWorktrees"]) != "[]" {
+		t.Errorf("exact paths require an explicit empty spelling result: %s", doc["namedSpellingWorktrees"])
+	}
+	if doc := ask(""); doc["namedFoldersScanned"] != nil || doc["namedSpellingWorktrees"] != nil {
 		t.Errorf("without the request: scanned = %s, want no field", doc["namedFoldersScanned"])
+	}
+	doc = ask(`["RUN/.worktrees/topic/file","run/.worktrees/TOPIC"]`)
+	if got, want := list(doc["namedSpellingWorktrees"]), []string{"run/.worktrees/topic"}; !slices.Equal(got, want) {
+		t.Errorf("worktree in another spelling %q, want %q", got, want)
+	}
+	if err := os.Symlink("run", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	doc = ask(`["alias/.worktrees","ALIAS/.worktrees/topic"]`)
+	for _, field := range []string{"namedFoldersScanned", "namedFolderWorktrees", "namedSpellingWorktrees"} {
+		if got := list(doc[field]); len(got) != 0 {
+			t.Errorf("followed a link in %s: %q", field, got)
+		}
 	}
 	for _, bad := range []string{`{"run":1}`, `null`, `["../beside"]`, `["/etc"]`, `[""]`, "[\"a\xff\"]"} {
 		t.Setenv(request, bad)
@@ -506,5 +522,9 @@ func TestPeerStatusJSONAnswersTheNamedFolderScan(t *testing.T) {
 	doc = ask(`["run","run/closed"]`)
 	if got, want := list(doc["namedFolderUnscannedDirs"]), []string{"run/closed"}; !slices.Equal(got, want) {
 		t.Errorf("not read %q, want %q", got, want)
+	}
+	doc = ask(`["run/CLOSED/topic"]`)
+	if got, want := list(doc["namedFolderUnscannedDirs"]), []string{"run/closed"}; !slices.Equal(got, want) {
+		t.Errorf("unreadable alternate parent %q, want %q", got, want)
 	}
 }

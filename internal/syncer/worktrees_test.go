@@ -956,6 +956,32 @@ func TestNamedFolderScanInvalidUTF8Report(t *testing.T) {
 	}
 }
 
+func TestHiddenWorktreeAllMatchingParents(t *testing.T) {
+	root := t.TempDir()
+	peerWorktree(t, root, ".worktrees/Parent/topic")
+	if _, err := os.Lstat(filepath.Join(root, ".worktrees/parent")); err == nil {
+		t.Skip("this disk merges the two parents")
+	}
+	peerWorktree(t, root, ".worktrees/PARENT/topic")
+	writeTree(t, root, map[string]string{".worktrees/parent/topic/plain": "exact"})
+	scan, err := DetectNamedPeerWorktrees(root, `[".worktrees/parent/topic"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct{ NamedSpellingWorktrees []string }
+	if err := json.Unmarshal(body, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reply.NamedSpellingWorktrees, []string{".worktrees/PARENT/topic", ".worktrees/Parent/topic"}) ||
+		!slices.Equal(scan.NamedFoldersScanned, []string{".worktrees/parent/topic"}) {
+		t.Errorf("missing a matching parent: %s", body)
+	}
+}
+
 func TestWorktreeBelowFailedCheckOnlyNamedAncestors(t *testing.T) {
 	root := t.TempDir()
 	peerWorktree(t, root, "dev/proj/sub/trial")
