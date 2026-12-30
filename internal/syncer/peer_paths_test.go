@@ -82,7 +82,11 @@ func TestFakePeerAnswersANamedScan(t *testing.T) {
 	if root == "" {
 		return
 	}
-	scan, err := DetectNamedPeerWorktrees(root, os.Getenv(PeerStatusNamedEnv))
+	var status remotePeerStatus
+	if err := json.Unmarshal([]byte(os.Getenv("FAKE_PEER_STATUS")), &status); err != nil {
+		t.Fatal(err)
+	}
+	scan, err := DetectNamedPeerWorktrees(root, os.Getenv(PeerStatusNamedEnv), status.UnscannedWorktreeDirs...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -973,7 +977,7 @@ func TestPeerSyncPathsWorktreeBelowFailedCheck(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				before := carriedTree(t, to)
+				want := carriedTree(t, to)
 				for _, dry := range []bool{true, false} {
 					copyOne := func(o *PeerSyncOptions) { o.PullOnly, o.PushOnly, o.DryRun = pull, !pull, dry }
 					res, err := syncPaths(t, cfg, copyOne, named)
@@ -985,9 +989,16 @@ func TestPeerSyncPathsWorktreeBelowFailedCheck(t *testing.T) {
 						t.Errorf("dry run %v: pushed %q, pulled %q", dry, res.Pushed, res.Pulled)
 					}
 					if !dry {
-						before[file] = "new"
+						if named == file {
+							from := backupSubFromWorkspace
+							if pull {
+								from = backupSubFromGdrive
+							}
+							want[filepath.Join(conflictsDirName, res.ConflictStamp, from, file)] = "old"
+						}
+						want[file] = "new"
 					}
-					wantTree(t, "receiver", carriedTree(t, to), before)
+					wantTree(t, "receiver", carriedTree(t, to), want)
 				}
 				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PullOnly, o.PushOnly = pull, !pull }, parent+"/plain.txt")
 				if pull {

@@ -446,9 +446,12 @@ func DetectPeerWorktrees(cfg *Config, root string, listUnscanned bool) (found, u
 }
 
 // NamedPeerScan is what `dot peer status --json` adds to its answer when the
-// request names folders (PeerStatusNamedEnv, #855). The named copy opens folders
+// request names paths (PeerStatusNamedEnv, #855). The named copy opens folders
 // that DetectPeerWorktrees never enters, so it asks for a scan of its own.
 type NamedPeerScan struct {
+	// NamedPathWorktrees are readable worktrees at or above a named path
+	// below a failed check. An older peer supplies no such evidence.
+	NamedPathWorktrees []string `json:"namedPathWorktrees,omitempty"`
 	// NamedFoldersScanned are the names that are folders on that Mac. The list
 	// is written even when it is empty: a missing one is a dot that does not
 	// know the request, and its silence says nothing about worktrees.
@@ -461,11 +464,43 @@ type NamedPeerScan struct {
 	NamedFolderUnscannedDirs []string `json:"namedFolderUnscannedDirs,omitempty"`
 }
 
+// The regular scan stops at a folder it could not judge. For a named copy,
+// check just the directories from there to the name, never a sibling. Only
+// a positive check changes the answer: the original failure still stands
+// if another check fails or the path is missing.
+func namedPathWorktrees(root string, names, unscanned []string) []string {
+	var found []string
+	for _, name := range names {
+		for _, stopped := range unscanned {
+			rest, below := strings.CutPrefix(name, stopped+"/")
+			if !below {
+				continue
+			}
+			end := len(stopped)
+			for part := range strings.SplitSeq(rest, "/") {
+				end += 1 + len(part)
+				rel := name[:end]
+				dir := filepath.Join(root, filepath.FromSlash(rel))
+				info, err := os.Lstat(dir)
+				if err != nil || !info.IsDir() {
+					break
+				}
+				if linked, _ := isLinkedWorktreeDir(dir); linked {
+					found = append(found, rel)
+					break
+				}
+			}
+		}
+	}
+	slices.Sort(found)
+	return slices.Compact(found)
+}
+
 // DetectNamedPeerWorktrees answers request, the value of PeerStatusNamedEnv, or
 // returns nil without one. It follows no rule, neither the editable ones nor the
 // fixed ones: only the coordinator knows what its copy leaves out. It stops at
 // each worktree it finds, except at a named folder that is a worktree itself.
-func DetectNamedPeerWorktrees(root, request string) (*NamedPeerScan, error) {
+func DetectNamedPeerWorktrees(root, request string, unscanned ...string) (*NamedPeerScan, error) {
 	if request == "" {
 		return nil, nil
 	}
@@ -500,6 +535,7 @@ func DetectNamedPeerWorktrees(root, request string) (*NamedPeerScan, error) {
 			scan.NamedFolderWorktrees = append(scan.NamedFolderWorktrees, name+"/"+rel)
 		}
 	}
+	scan.NamedPathWorktrees = namedPathWorktrees(root, names, unscanned)
 	// One name can lie inside another.
 	for _, list := range []*[]string{&scan.NamedFolderWorktrees, &scan.NamedFolderUnscannedDirs} {
 		slices.Sort(*list)

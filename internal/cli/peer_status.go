@@ -157,7 +157,7 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 			}
 			return fmt.Errorf("linked-worktree detection failed; refusing to report an incomplete worktree list: %w", err)
 		}
-		named, err := syncer.DetectNamedPeerWorktrees(st.LocalPath, os.Getenv(syncer.PeerStatusNamedEnv))
+		named, err := syncer.DetectNamedPeerWorktrees(st.LocalPath, os.Getenv(syncer.PeerStatusNamedEnv), unscanned...)
 		if err != nil {
 			return err
 		}
