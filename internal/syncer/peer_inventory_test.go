@@ -318,6 +318,10 @@ func TestPeerNFDWorktreeStatus(t *testing.T) {
 			if strings.Count(calls, "status") != want {
 				t.Errorf("want %d status requests, got %q", want, calls)
 			}
+			if mode == "failed" {
+				wantWords(t, mode, err, "after NFD normalization", "reading remote peer status",
+					"Restore the connection", "fix the reported peer problem", "retry dot peer sync with the same options")
+			}
 			if mode == "failed" || mode == "takeover" {
 				if err == nil || strings.Contains(calls, "rsync") || !slices.Equal(cfg.Tombstones, []string{"before-plan"}) {
 					t.Fatalf("expected refusal before deletion evidence or inventory, got %v, calls %q", err, calls)
