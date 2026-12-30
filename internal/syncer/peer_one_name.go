@@ -27,7 +27,9 @@ const (
 // name with something that the rules leave out. A rule matches the exact bytes
 // of the sender's path, so a plain folder run/feature travels past the rule for
 // the worktree run/Feature, and a disk that ignores letter case writes it into
-// the checkout (#858). No disk is asked: the check holds for every pair of Macs.
+// the checkout (#858). No disk is asked, so the answer for a known worktree is the
+// same on every pair of Macs. A worktree that no scan and no stored list shows is
+// not compared (#878).
 type oneNameCheck struct {
 	worktrees map[string][]string // the spellings of a worktree by the key of its path
 	above     map[string]bool     // the keys of the folders around a worktree
