@@ -131,6 +131,19 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := probePeerPaths(ctx, probe, cfg, paths); err != nil {
 		return nil, err
 	}
+	// The folders that no scan could check for a worktree, with the Mac of each.
+	// namedPeerWorktrees adds the ones that only its own scan enters.
+	unchecked := map[string]string{}
+	for _, rel := range remote.UnscannedWorktreeDirs {
+		unchecked[normalizeRel(rel)] = onOtherMac
+	}
+	for rel := range unjudged {
+		unchecked[rel] = onThisMac
+	}
+	delete(unchecked, "") // the root itself, which unjudgedAbove judges
+	if err := refuseOneNameNamed(cfg, paths, unchecked); err != nil {
+		return nil, err
+	}
 	filter.worktrees = cfg.WorktreeExcludes
 	for _, p := range paths {
 		if err := checkPeerPath(p, opts, remote.UnscannedWorktreeDirs); err != nil {
@@ -151,11 +164,12 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 		}
 	}
 	// For this run only: the store lists what the regular sync leaves out.
-	cfg.WorktreeExcludes, err = namedPeerWorktrees(cfg, paths, remote)
+	worktrees, apart, err := namedPeerWorktrees(cfg, paths, remote, unchecked)
 	if err != nil {
 		return nil, err
 	}
-	return copyPeerPaths(ctx, opts, paths)
+	cfg.WorktreeExcludes = worktrees
+	return copyPeerPaths(ctx, opts, paths, apart, unchecked)
 }
 
 // namedPeerWorktrees returns every worktree that the copy leaves out: the known
@@ -177,7 +191,13 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 // The scan there follows no rule (DetectNamedPeerWorktrees), so the same rules
 // judge here what it found. A worktree that no rule can name, or a folder that
 // it could not read, stops the run only where the copy would reach it.
-func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus) ([]string, error) {
+//
+// apart are the other worktrees that are known: the copy does not reach them
+// under their own spelling, so they need no rule, but it can carry a plain
+// folder in another spelling of one (refuseOneNameCopies). The same holds for
+// the folders that the copy does not reach and that a scan could not check:
+// they are added to unchecked, each with the Mac it is on.
+func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus, unchecked map[string]string) (ruled, apart []string, err error) {
 	root := strings.TrimRight(cfg.LocalPath, "/")
 	scan := remote.NamedPeerScan
 	for _, p := range paths {
@@ -185,10 +205,10 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 			continue
 		}
 		if scan == nil || scan.NamedFoldersScanned == nil {
-			return nil, fmt.Errorf("the dot on the other Mac is too old to list the worktrees in the named folder %q, so the copy could carry one as plain files and nothing was copied; run dot update on the other Mac, then retry", p.rel)
+			return nil, nil, fmt.Errorf("the dot on the other Mac is too old to list the worktrees in the named folder %q, so the copy could carry one as plain files and nothing was copied; run dot update on the other Mac, then retry", p.rel)
 		}
 		if p.there == peerPathDir && !slices.Contains(scan.NamedFoldersScanned, p.rel) {
-			return nil, fmt.Errorf("the named folder %q appeared on the other Mac after its scan for worktrees, so nothing was copied; retry", p.rel)
+			return nil, nil, fmt.Errorf("the named folder %q appeared on the other Mac after its scan for worktrees, so nothing was copied; retry", p.rel)
 		}
 	}
 	var known, unruled []string
@@ -231,7 +251,7 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 		lifted.WorktreeExcludes = slices.DeleteFunc(slices.Clone(known), around)
 		filter, err := newSyncFilter(&lifted, "")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		filter.submodules = slices.DeleteFunc(slices.Clone(filter.submodules), around)
 		filter.secretPatterns = secrets
@@ -252,12 +272,19 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 		}
 		check := unruled
 		if p.here == peerPathDir {
+			var skipped []string
 			below, err := detectLinkedWorktrees(filepath.Join(root, filepath.FromSlash(p.rel)), func(rel string) bool {
-				return skip(p.rel + "/" + rel)
+				rel = p.rel + "/" + rel
+				if !skip(rel) {
+					return false
+				}
+				skipped = append(skipped, rel)
+				return true
 			}, cfg.IgnoreFile, nil)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
+			apart = append(apart, worktreesInSkipped(root, skipped, func(rel string) { unchecked[rel] = onThisMac })...)
 			check = nil
 			for _, rel := range below {
 				rel = p.rel + "/" + rel
@@ -268,20 +295,49 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 				found = append(found, rel)
 				filter.worktrees = append(filter.worktrees, rel)
 			}
-			check = append(check, unruled...)
+			unruled = append(unruled, check...)
+			check = unruled
 		}
 		for _, rel := range check {
 			if reaches(rel) {
-				return nil, fmt.Errorf("the worktree %s in the named folder %q %s, or name the folders beside it, then retry", shortQuote(rel), p.rel, worktreeRuleProblem(rel))
+				return nil, nil, fmt.Errorf("the worktree %s in the named folder %q %s, or name the folders beside it, then retry", shortQuote(rel), p.rel, worktreeRuleProblem(rel))
 			}
 		}
 		for _, rel := range unread {
 			if rel = normalizeRel(rel); rel == p.rel && slices.Contains(scan.NamedFolderUnscannedDirs, rel) || reaches(rel) {
-				return nil, fmt.Errorf("the folder %q on the other Mac could not be checked for worktrees, so the copy of %q could carry one as plain files and nothing was copied; fix its permissions there (chmod u+rx for a folder, chmod u+r for its .git file), or name the folders beside it, then retry", rel, p.rel)
+				return nil, nil, fmt.Errorf("the folder %q on the other Mac could not be checked for worktrees, so the copy of %q could carry one as plain files and nothing was copied; fix its permissions there (chmod u+rx for a folder, chmod u+r for its .git file), or name the folders beside it, then retry", rel, p.rel)
 			}
+			unchecked[rel] = onOtherMac
 		}
 	}
-	return slices.Compact(slices.Sorted(slices.Values(found))), nil
+	return slices.Compact(slices.Sorted(slices.Values(found))), append(apart, unruled...), nil
+}
+
+// worktreesInSkipped returns the worktrees of this Mac at or below folders that
+// the copy leaves out, as the scan of the other Mac lists them there. The copy
+// carries nothing of these folders, so one that cannot be read stops no run by
+// itself and is handed to unchecked.
+func worktreesInSkipped(root string, folders []string, unchecked func(rel string)) []string {
+	var found []string
+	for _, folder := range folders {
+		dir := filepath.Join(root, filepath.FromSlash(folder))
+		linked, err := isLinkedWorktreeDir(dir)
+		if linked {
+			found = append(found, folder)
+			continue
+		}
+		var below []string
+		if err == nil {
+			below, err = detectLinkedWorktrees(dir, nil, "", func(rel string, _ error) { unchecked(folder + "/" + rel) })
+		}
+		if err != nil {
+			unchecked(folder)
+		}
+		for _, rel := range below {
+			found = append(found, folder+"/"+rel)
+		}
+	}
+	return found
 }
 
 // worktreeRuleProblem says why no rule can leave the worktree rel out of a copy,
@@ -539,17 +595,20 @@ func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileIn
 }
 
 // refusePeerPath refuses the paths that no operator rule can open. The fixed
-// names ignore letter case: a named path keeps the letter case the user typed,
-// and .GIT is the Git folder on a volume that ignores case.
+// names are compared by oneNameKey: a named path keeps the spelling the user
+// typed, and .GIT is the Git folder on a volume that ignores case.
 func refusePeerPath(f *syncFilter, rel, state string) error {
 	parts := strings.Split(rel, "/")
-	fold := strings.ToLower(rel)
+	keys := make([]string, len(parts))
+	for i, part := range parts {
+		keys[i] = oneNameKey(part)
+	}
 	switch {
-	case slices.Contains(strings.Split(fold, "/"), ".git"):
+	case slices.Contains(keys, ".git"):
 		return fmt.Errorf("%q is Git data, which peer sync never copies; use git push and git pull", rel)
-	case strings.EqualFold(parts[0], ".dotfiles"), strings.EqualFold(parts[0], conflictsDirName):
+	case keys[0] == ".dotfiles", keys[0] == conflictsDirName:
 		return fmt.Errorf("%q belongs to dot on this Mac and is never copied; name a folder outside %s", rel, parts[0])
-	case fold == "inbox/gdrive" || strings.HasPrefix(fold, "inbox/gdrive/"):
+	case len(keys) > 1 && keys[0] == "inbox" && keys[1] == "gdrive":
 		return fmt.Errorf("%q is the Drive intake folder of each Mac and is never copied; name a folder outside inbox/gdrive", rel)
 	case isDriveMetadataPath(rel):
 		return fmt.Errorf("%q is a Drive placeholder, which only opens on Drive; open it there, or export it to a file", rel)
@@ -757,8 +816,12 @@ func peerPathHeldBack(cfg *Config, f *syncFilter, p *peerPath) bool {
 // letter case: on a volume that ignores case, .GIT in a named folder is the Git
 // folder. The rules of the regular sync name them in lower case only.
 func peerPathFixedExcludes() []string {
+	names := []string{".git"}
+	for _, name := range rootFixedNames {
+		names = append(names, "/"+name+"/")
+	}
 	var args []string
-	for _, name := range append([]string{".git", "/.dotfiles/", "/" + conflictsDirName + "/", "/inbox/gdrive/"}, worktreeRoots...) {
+	for _, name := range append(names, worktreeRoots...) {
 		for _, spelling := range foldedSpellings(name) {
 			args = append(args, "--exclude="+rsyncCaseFoldPattern(spelling))
 		}
@@ -958,7 +1021,9 @@ type peerPathCopy struct {
 
 // copyPeerPaths pulls every path, then pushes every path. Each path has its own
 // transfers: a list rule that is lifted for one of them holds in the others.
-func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath) (*PeerPathsResult, error) {
+// apart are the worktrees that no rule of the copy names, and unchecked the
+// folders that may hold one (namedPeerWorktrees).
+func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath, apart []string, unchecked map[string]string) (*PeerPathsResult, error) {
 	cfg, runner, probe := opts.Config, opts.Runner, opts.Probe
 	// true keeps the filter files in a temporary folder: the store stays as is.
 	rf, err := prepareRuntimeFilters(cfg, true)
@@ -971,6 +1036,9 @@ func copyPeerPaths(ctx context.Context, opts PeerSyncOptions, paths []*peerPath)
 		if copies[i], err = preparePeerPathCopy(cfg, rf, p, i); err != nil {
 			return nil, err
 		}
+	}
+	if err := refuseOneNameCopies(ctx, probe, opts, copies, slices.Concat(cfg.WorktreeExcludes, apart), unchecked); err != nil {
+		return nil, err
 	}
 	if opts.DryRun {
 		// The dry-run runner skips the command; rsync itself makes the preview.
