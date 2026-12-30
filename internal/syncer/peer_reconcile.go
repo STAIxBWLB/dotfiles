@@ -341,12 +341,8 @@ func InventoryPeer(cfg *Config) (PeerSnapshot, error) {
 		return nil, fmt.Errorf("peer inventory: local paths unresolved")
 	}
 	root := strings.TrimRight(cfg.LocalPath, "/")
-	info, err := os.Lstat(root)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("peer inventory: workspace root %s is not a directory", root)
+	if err := checkPeerWorkspaceRoot(root); err != nil {
+		return nil, fmt.Errorf("peer inventory: %w", err)
 	}
 	filter, err := newSyncFilter(cfg, strings.TrimRight(cfg.MirrorPath, "/"))
 	if err != nil {

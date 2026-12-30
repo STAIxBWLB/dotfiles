@@ -75,6 +75,9 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := CheckOwner(cfg); err != nil {
 		return nil, err
 	}
+	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
+		return nil, err
+	}
 	release, err := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if err != nil {
 		return nil, peerLockError(err, cfg.LockDir)

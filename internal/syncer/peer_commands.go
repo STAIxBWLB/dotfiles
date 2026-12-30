@@ -422,6 +422,9 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	if err := validateHostMerge(cfg.HostMerge); err != nil {
 		return nil, err
 	}
+	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
+		return nil, err
+	}
 	if err := CheckSSH(ctx, opts.Probe, cfg.Target.Host); err != nil {
 		return &PeerDiffResult{Unreachable: true}, nil
 	}
@@ -441,6 +444,8 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		remoteWorktrees, remoteUnscanned = status.Worktrees, status.UnscannedWorktreeDirs
 		remoteSkipped = status.SkippedHomePaths
 		homeSelectionsNeeded = status.HomeSelectionsNeeded
+	} else if errors.Is(err, errRemoteRootLink) {
+		return nil, err
 	}
 	// Before the first walk: without its rules it enters what they exclude.
 	if err := requireFilterFiles(cfg); err != nil {
@@ -612,6 +617,9 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// before any probe or transfer: a second machine must not perform a
 	// half-run and then leave a different baseline behind.
 	if err := CheckOwner(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
 		return nil, err
 	}
 
