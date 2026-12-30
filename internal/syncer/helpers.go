@@ -195,7 +195,7 @@ func AcquireLock(lockDir string) (func(), error) {
 // lock is taken: the lock directory it adds is removed by release, so the tree
 // still comes back unchanged, and a preview run beside a live sync still
 // reports the busy lock rather than reading a tree being rewritten underneath
-// it. Skipping the lock outright would have traded the leak for a torn preview.
+// it. A stale lock stops the preview: taking it over would discard its contents.
 //
 // Only a parent that does not exist says so. One that cannot be looked at (no
 // permission, a file where a folder is needed) can hold a live lock, so the
@@ -213,16 +213,13 @@ func AcquireLockForRun(lockDir string, dryRun bool) (func(), error) {
 			return nil, fmt.Errorf("%w %s: %w, so this preview cannot tell whether a sync is running; make it a folder you can open, then retry", errLockFolder, parent, err)
 		}
 	}
-	return AcquireLock(lockDir)
+	return fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{PreserveStale: dryRun})
 }
 
 // errLockFolder marks a preview that could not look at the folder of the lock.
 var errLockFolder = errors.New("cannot look at the lock folder")
 
-// lockIsStale returns true when the PID file inside lockDir points at a
-// process that no longer exists. A missing or unparseable PID file is
-// treated as stale (defensive: better to break a held-but-corrupted lock
-// than block forever).
+// lockIsStale uses the same PID and grace period checks as acquisition.
 func lockIsStale(lockDir string) bool {
 	return fileutil.PIDLockIsStale(lockDir)
 }

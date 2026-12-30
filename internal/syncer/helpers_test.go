@@ -21,14 +21,15 @@ func TestAcquireLock_FailsWhenLiveLockHeld(t *testing.T) {
 	}
 	defer release1()
 
-	// Second call must refuse.
-	release2, err := AcquireLock(dir)
-	if err == nil {
-		release2()
-		t.Fatal("AcquireLock did not refuse a held lock")
-	}
-	if !strings.Contains(err.Error(), "another sync") {
-		t.Errorf("unexpected error message: %v", err)
+	for _, preview := range []bool{true, false} {
+		release2, err := AcquireLockForRun(dir, preview)
+		if err == nil {
+			release2()
+			t.Fatalf("preview=%t acquired a held lock", preview)
+		}
+		if !errors.Is(err, fileutil.ErrLockHeld) || !strings.Contains(err.Error(), "another sync") {
+			t.Errorf("preview=%t: unexpected error: %v", preview, err)
+		}
 	}
 }
 
@@ -183,6 +184,42 @@ func TestAcquireLock_RefusalWordingIsUnchanged(t *testing.T) {
 	}
 	if !errors.Is(err, fileutil.ErrLockHeld) {
 		t.Fatalf("the syncer refusal must still classify as contention: %v", err)
+	}
+}
+
+func TestAcquireLockForRun_PreviewPreservesStaleLock(t *testing.T) {
+	for _, name := range []string{"dead owner", "old without PID"} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "peer.lock")
+			files := map[string]string{"peer.lock/extra": "keep me\n"}
+			if name == "dead owner" {
+				files["peer.lock/lock.pid"] = "99999999\n"
+			}
+			writeTree(t, parent, files)
+			if name == "old without PID" {
+				old := time.Now().Add(-2 * time.Hour)
+				if err := os.Chtimes(dir, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// PeerDiff always takes the preview path, even without --dry-run.
+			release, err := AcquireLockForRun(dir, true)
+			if err == nil {
+				release()
+				t.Error("preview took over a stale lock")
+			} else if errors.Is(err, fileutil.ErrLockHeld) || !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "real run") {
+				t.Errorf("want stale lock path and recovery step, got %v", err)
+			}
+			wantTree(t, "after preview", readTree(t, parent), files)
+
+			release, err = AcquireLockForRun(dir, false)
+			if err != nil {
+				t.Fatalf("real run did not reclaim the lock: %v", err)
+			}
+			release()
+		})
 	}
 }
 
