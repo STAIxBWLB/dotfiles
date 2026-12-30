@@ -501,7 +501,7 @@ func TestPeerPathFixedExcludesMatchEverySpellingOfTheKey(t *testing.T) {
 		rules = append(rules, excludePattern{raw: strings.TrimPrefix(arg, "--exclude=")})
 	}
 	for _, isDir := range []bool{false, true} {
-		for _, name := range rootFixedNames {
+		for _, name := range append([]string{"inbox/GDrive"}, rootFixedNames...) {
 			if !matchesAny(rules, name, isDir) || matchesAny(rules, "sub/"+name, isDir) {
 				t.Errorf("want %q excluded only at the workspace root (isDir=%v)", name, isDir)
 			}
@@ -518,8 +518,9 @@ func TestPeerPathFixedExcludesMatchEverySpellingOfTheKey(t *testing.T) {
 	if len(keys["fi"]) == 0 || len(keys["k"]) < 3 {
 		t.Fatalf("the letters are not all there: %q", keys)
 	}
-	// .dotfiles is not among them: it is the first part of a named path or not
-	// in the copy, and refusePeerPath reads that part.
+	// Only inbox/gdrive can appear below a named folder at the root.
+	// refusePeerPath checks every spelling of .dotfiles and .sync-conflicts
+	// in the first part of the named path itself.
 	for _, name := range append([]string{".git", "inbox/gdrive"}, worktreeRoots...) {
 		for key, letters := range keys {
 			for at := strings.Index(name, key); at >= 0 && at < len(name); {
