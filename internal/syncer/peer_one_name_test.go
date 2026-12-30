@@ -157,6 +157,26 @@ func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
 	}
 }
 
+// The rename to NFD leaves out what ignore.txt leaves out. Where a rule names the
+// old spelling of a folder and its parent, the parent alone is renamed, the rule
+// no longer matches, and the run carries the folder in a spelling that is half
+// renamed. The run compares that spelling and not the one of a full rename (#858).
+func TestPeerSyncComparesAHalfRenamedName(t *testing.T) {
+	nfc, nfd := norm.NFC.String("é"), norm.NFD.String("é")
+	worktree := "run/" + nfd + "/" + nfd
+	cfg, here, there := peerPathsSandbox(t, "/run/"+nfc+"/"+nfc+"/\n")
+	reportWorktrees(t, cfg, here, there, worktree)
+	peerWorktree(t, there, worktree)
+	writeTree(t, here, map[string]string{"run/" + nfc + "/" + nfc + "/new.txt": "new"})
+	if err := MarkNFDMigration(here); err != nil {
+		t.Fatal(err)
+	}
+	before := readTree(t, filepath.Join(there, "run"))
+	sync := regularRuns[len(regularRuns)-1]
+	wantWords(t, sync.name, sync.run(cfg), fmt.Sprintf("%q", "run/"+nfd+"/"+nfc), fmt.Sprintf("%q", worktree), "on this Mac", "rename one of the two")
+	wantTree(t, "the peer", readTree(t, filepath.Join(there, "run")), before)
+}
+
 // What the rules leave out on the sender cannot reach the checkout, in whatever
 // spelling, and stops nothing (#858).
 func TestPeerRunGoesOnWhereNoPlainFolderMeetsAWorktree(t *testing.T) {
@@ -383,6 +403,8 @@ func TestListedNamesRefusesADamagedList(t *testing.T) {
 		list + "@@written cd+++++++++ run/feat\nure/\n",
 		list + "\n@@written cd+++++++++ run/Feature/\n",
 		list + "@@written >f+++++++++ run/feat",
+		list + "@@written >f+++++++++ \n",
+		list + "@@written >f run/feature/new.txt\n",
 	} {
 		if got, err := listedNames(damaged); err == nil {
 			t.Errorf("%q: listed %v, want an error", damaged, got)
