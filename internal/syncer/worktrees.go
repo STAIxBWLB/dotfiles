@@ -29,6 +29,38 @@ import (
 // applies becomes a propagated delete (#135: 6,867 deletes, max_delete
 // stall), so entries are never silently dropped when a worktree disappears.
 
+// ErrPeerRootLink identifies a status refusal that a remote diff must honor.
+var ErrPeerRootLink = errors.New("peer workspace root is a symbolic link")
+
+// WalkDir skips a link at the root, but rsync follows it with a trailing
+// slash. Check the last component only. A link above it is fine.
+func checkPeerWorkspaceRoot(root string) error {
+	root = strings.TrimRight(root, "/")
+	info, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return peerRootLinkError(root)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("workspace root %s is not a directory", root)
+	}
+	return nil
+}
+
+func peerRootLinkError(root string) error {
+	target, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		// Even a broken link has a target worth showing.
+		target, err = os.Readlink(root)
+		if err != nil {
+			return fmt.Errorf("%w: cannot read %q (%v). Set modules.gdrive_sync.local_path to the real folder", ErrPeerRootLink, root, err)
+		}
+	}
+	return fmt.Errorf("%w: %q points to %q. Set modules.gdrive_sync.local_path to the real folder and update the peer target on the other Mac", ErrPeerRootLink, root, target)
+}
+
 // DetectLinkedWorktrees walks root and returns the sorted workspace-relative
 // paths of every linked-worktree root. Detected worktrees are not descended
 // into (their content is not scanned), and .git directories are pruned. A
@@ -95,6 +127,9 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if abs == root && d.Type()&os.ModeSymlink != 0 {
+			return peerRootLinkError(root)
 		}
 		if !d.IsDir() || abs == root {
 			return nil
@@ -433,6 +468,9 @@ type NamedPeerScan struct {
 func DetectNamedPeerWorktrees(root, request string) (*NamedPeerScan, error) {
 	if request == "" {
 		return nil, nil
+	}
+	if err := checkPeerWorkspaceRoot(root); err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
 	var names []string
 	if err := json.Unmarshal([]byte(request), &names); err != nil || names == nil || !utf8.ValidString(request) {

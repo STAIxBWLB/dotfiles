@@ -35,6 +35,36 @@ func makeFakeGitdir(t *testing.T, dir, gitdir string, commondir bool) {
 	}
 }
 
+func TestWorkspaceRootLinkScans(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "workspace")
+	peerWorktree(t, root, "dev/wt")
+	link := filepath.Join(parent, "alias")
+	if err := os.Symlink("workspace", link); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{}
+	_, err := DetectLinkedWorktrees(link)
+	wantWords(t, "plain scan", err, link, root, "modules.gdrive_sync.local_path")
+	_, _, err = DetectPeerWorktrees(cfg, link+"/", true)
+	wantWords(t, "peer status", err, link, root, "modules.gdrive_sync.local_path")
+	_, err = DetectNamedPeerWorktrees(link, `["dev"]`)
+	wantWords(t, "named status", err, link, root, "modules.gdrive_sync.local_path")
+
+	// A link above the workspace still works, and a link inside is skipped.
+	above := filepath.Join(t.TempDir(), "above")
+	if err := os.Symlink(parent, above); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dev", filepath.Join(root, "inside")); err != nil {
+		t.Fatal(err)
+	}
+	found, unread, err := DetectPeerWorktrees(cfg, filepath.Join(above, "workspace"), true)
+	if err != nil || len(unread) != 0 || !slices.Equal(found, []string{"dev/wt"}) {
+		t.Errorf("worktrees %q, unread %q, error %v", found, unread, err)
+	}
+}
+
 func TestIsLinkedWorktreeDir(t *testing.T) {
 	root := t.TempDir()
 	linked := func(dir string) bool {

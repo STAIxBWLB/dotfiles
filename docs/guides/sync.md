@@ -78,6 +78,8 @@ name still fails the listing.
 
 ## Peer profile
 
+Use a real folder for the workspace root on each Mac. If the root itself is a symbolic link, the worktree scan skips the checkout while rsync can still copy it. `dot peer status --json`, `dot peer diff` and `dot peer sync` (including previews and named copies) refuse that root. Set `modules.gdrive_sync.local_path` in `~/.config/dotfiles/config.yaml` to the real folder. On the other Mac, update the path in `target` in `<workspace>/.dotfiles/peer/config.yaml` to match. Upgrade dot on both Macs so the other Mac reports the link. A link in a parent folder is fine. Links inside the workspace stay out of the copy.
+
 `dot peer` keeps its settings in `<workspace>/.dotfiles/peer/config.yaml`, one per machine (the store is gitignored). Keys besides those `dot peer init` writes:
 
 Tracked home paths in `home-paths-tracked.txt` include regular files and symlinks,

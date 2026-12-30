@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -151,6 +152,9 @@ func runPeerStatus(cmd *cobra.Command, _ []string) error {
 		// could not read and the fix (#268, #860).
 		worktrees, unscanned, err := syncer.DetectPeerWorktrees(cfg, st.LocalPath, os.Getenv(syncer.PeerStatusUnscannedEnv) != "")
 		if err != nil {
+			if errors.Is(err, syncer.ErrPeerRootLink) {
+				return &ExitCodeError{Code: syncer.PeerStatusRootLinkExit, Err: err}
+			}
 			return fmt.Errorf("linked-worktree detection failed; refusing to report an incomplete worktree list: %w", err)
 		}
 		named, err := syncer.DetectNamedPeerWorktrees(st.LocalPath, os.Getenv(syncer.PeerStatusNamedEnv))

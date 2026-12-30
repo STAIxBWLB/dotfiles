@@ -310,6 +310,12 @@ func remotePeerStatusCommand(dot string, named []string) (string, error) {
 // keeps the fail-closed status, and an older peer ignores the variable.
 const PeerStatusUnscannedEnv = "DOT_PEER_STATUS_UNSCANNED"
 
+// PeerStatusRootLinkExit is EX_CONFIG from the peer's status command.
+// A diff must distinguish an unsafe root from an unavailable status.
+const PeerStatusRootLinkExit = 78
+
+var errRemoteRootLink = errors.New("check the workspace root on the other Mac")
+
 // PeerStatusNamedEnv carries the folders that a named copy opens, as a JSON
 // list, and asks `dot peer status --json` for the worktrees below them
 // (NamedPeerScan). An older peer ignores the variable and answers without the
@@ -499,6 +505,10 @@ func fetchRemotePeerStatus(ctx context.Context, runner *exec.Runner, cfg *Config
 	}
 	res, err := runner.Run(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, command)
 	if err != nil {
+		var cmdErr *exec.CmdError
+		if errors.As(err, &cmdErr) && cmdErr.ExitCode == PeerStatusRootLinkExit {
+			return nil, fmt.Errorf("%w: %w: %s", errRemoteRootLink, cmdErr.Err, cmdErr.Details())
+		}
 		return nil, fmt.Errorf("peer coordinator check: reading remote peer status: %w", err)
 	}
 	return parseRemotePeerStatusDoc(res.Stdout)
