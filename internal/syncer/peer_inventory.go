@@ -316,10 +316,9 @@ const PeerStatusRootLinkExit = 78
 
 var errRemoteRootLink = errors.New("check the workspace root on the other Mac")
 
-// PeerStatusNamedEnv carries the folders that a named copy opens, as a JSON
-// list, and asks `dot peer status --json` for the worktrees below them
-// (NamedPeerScan). An older peer ignores the variable and answers without the
-// fields.
+// PeerStatusNamedEnv carries the requested paths as a JSON list. Status
+// reports worktrees inside named folders and, below a failed check, at or
+// above a named path. An older peer omits fields it does not know.
 const PeerStatusNamedEnv = "DOT_PEER_STATUS_NAMED"
 
 // PeerStatusHomeSelectionsEnv requests only the exclusion aliases visible

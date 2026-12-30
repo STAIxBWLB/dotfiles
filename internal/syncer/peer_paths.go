@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -105,12 +106,15 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := resolvePeerRsync(ctx, probe, cfg); err != nil {
 		return nil, err
 	}
-	// A name that is a file here is copied as one, which needs no scan.
+	// Even a file here can be inside a worktree the other Mac's regular
+	// scan missed below a failed check. A file whose name JSON cannot
+	// carry still gets the original checks, without a new remote hint.
 	var asked []string
 	for _, p := range paths {
-		if p.here != peerPathFile {
-			asked = append(asked, p.rel)
+		if p.here == peerPathFile && !utf8.ValidString(p.rel) {
+			continue
 		}
+		asked = append(asked, p.rel)
 	}
 	remote, err := fetchRemotePeerStatus(ctx, probe, cfg, asked...)
 	if err != nil {
@@ -134,6 +138,20 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 
 	if err := probePeerPaths(ctx, probe, cfg, paths); err != nil {
 		return nil, err
+	}
+	// These roots apply only to this copy. The ordinary scan still stops
+	// at the failed check and its store must not change.
+	below := namedPathWorktrees(cfg.LocalPaths.WorkspaceRoot, asked, slices.Collect(maps.Keys(unjudged)))
+	cfg.WorktreeExcludes = append(cfg.WorktreeExcludes, below...)
+	if remote.NamedPeerScan != nil {
+		for _, wt := range remote.NamedPathWorktrees {
+			if validateTombstoneRel(wt) != nil || !underTrackedEntry(parentRel(wt), remote.UnscannedWorktreeDirs) {
+				continue
+			}
+			if slices.ContainsFunc(asked, func(name string) bool { return name == wt || strings.HasPrefix(name, wt+"/") }) {
+				cfg.WorktreeExcludes = append(cfg.WorktreeExcludes, wt)
+			}
+		}
 	}
 	// The folders that no scan could check for a worktree, with the Mac of each.
 	// namedPeerWorktrees adds the ones that only its own scan enters.

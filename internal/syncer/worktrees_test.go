@@ -933,6 +933,41 @@ func TestStatusScanListsAFolderWhoseCheckFailsForAnyCause(t *testing.T) {
 	}
 }
 
+func TestWorktreeBelowFailedCheckOnlyNamedAncestors(t *testing.T) {
+	root := t.TempDir()
+	peerWorktree(t, root, "dev/proj/sub/trial")
+	peerWorktree(t, root, "dev/proj/beside")
+	peerWorktree(t, root, "dev/other")
+	if err := os.Symlink(".git", filepath.Join(root, "dev/proj/sub/.git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub", filepath.Join(root, "dev/proj/alias")); err != nil {
+		t.Fatal(err)
+	}
+	got := namedPathWorktrees(root, []string{
+		"dev/proj/sub/trial/w.txt", "dev/proj/sub/trial/missing", "dev/proj/alias/trial", "dev/other",
+	}, []string{"dev/proj"})
+	if !slices.Equal(got, []string{"dev/proj/sub/trial"}) {
+		t.Errorf("got %q, want the readable ancestor once", got)
+	}
+}
+
+func TestWorktreeBelowFailedCheckRegularScanStopsOnce(t *testing.T) {
+	root := t.TempDir()
+	cfg := newPeerWorktreeTestConfig(t, root)
+	peerWorktree(t, root, "dev/proj/trial")
+	link := filepath.Join(root, "dev/proj/.git")
+	if err := os.Symlink(".git", link); err != nil {
+		t.Fatal(err)
+	}
+	got, unread, err := DetectPeerWorktrees(cfg, root, true)
+	if err != nil || len(got) != 0 || !slices.Equal(unread, []string{"dev/proj"}) {
+		t.Fatalf("regular status: found %q, unread %q, error %v", got, unread, err)
+	}
+	_, err = MergePeerWorktrees(cfg, nil, true)
+	wantWords(t, "regular sync", err, link, "repair that path")
+}
+
 // A folder without a .git, and one whose .git is a folder, are plain folders:
 // the scan goes on below them.
 func TestScanGoesOnBelowAFolderThatIsNoWorktree(t *testing.T) {
