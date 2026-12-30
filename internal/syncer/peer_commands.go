@@ -1343,6 +1343,9 @@ func previewPeerNames(ctx context.Context, opts PeerSyncOptions) error {
 	if opts.SkipHome {
 		command += " --skip-home"
 	}
+	if cfg.Home != "" {
+		command += " --home " + shellQuote(cfg.Home)
+	}
 	return fmt.Errorf("preview stopped before listing files because of pending NFD renames %s. To preview first, rename these entries to NFD and retry. When ready to sync, run %s on the coordinator. It renames them before syncing and can also transfer or delete files", strings.Join(pending, " and "), command)
 }
 

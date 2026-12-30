@@ -130,11 +130,7 @@ func TestFakePeerNFDCommand(t *testing.T) {
 		os.Exit(1)
 	}
 	if dry {
-		names := []string{}
-		for _, rename := range result.Plan.Renames {
-			names = append(names, rename.OldRel)
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(names); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(result.Plan.PendingNames()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -189,6 +185,7 @@ func TestPeerNFDPreview(t *testing.T) {
 
 func TestPeerNFDPreviewBothSides(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/omit/\n/keep/\n", "/keep/café.txt")
+	cfg.Home = t.TempDir()
 	reportWorktrees(t, cfg, here, there, "project/wt")
 	peerNFDCommand(t, there)
 	writeTree(t, here, map[string]string{"local/été.txt": "local"})
@@ -204,13 +201,28 @@ func TestPeerNFDPreviewBothSides(t *testing.T) {
 			Config: cfg, Probe: peerScheduleRunner(false), Runner: peerScheduleRunner(true),
 			DryRun: true, SkipHome: true, PushOnly: push, PullOnly: !push,
 		})
-		wantWords(t, "one way", err, "pending NFD", onThisMac, "local/été.txt", onOtherMac, "keep/café.txt", "dot peer sync")
+		next := "dot peer sync --" + runDirection(push, !push) + "-only --skip-home --home " + shellQuote(cfg.Home)
+		wantWords(t, "one way", err, "pending NFD", onThisMac, "local/été.txt", onOtherMac, "keep/café.txt", next)
 		if err != nil && (strings.Contains(err.Error(), "omit/") || strings.Contains(err.Error(), "project/wt/")) {
 			t.Errorf("listed an excluded rename: %v", err)
 		}
 		wantTree(t, "this Mac", readTree(t, here), beforeHere)
 		wantTree(t, "other Mac", readTree(t, there), beforeThere)
 	}
+}
+
+func TestPeerNFDPreviewNeedsWorktreeStatus(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "")
+	failPeerStatus(t, 1, "status unavailable")
+	if err := regularRuns[0].run(cfg); err != nil {
+		t.Fatalf("unmarked diff lost its fallback: %v", err)
+	}
+	if err := MarkNFDMigration(here); err != nil {
+		t.Fatal(err)
+	}
+	before := readTree(t, here)
+	wantWords(t, "marked diff", regularRuns[0].run(cfg), "worktree list", "dot peer doctor")
+	wantTree(t, "coordinator", readTree(t, here), before)
 }
 
 func TestPeerNFDPreviewRequiresRemotePlanOnlyWhenMarked(t *testing.T) {
