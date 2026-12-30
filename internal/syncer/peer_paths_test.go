@@ -2398,6 +2398,22 @@ func TestPeerSyncPathsNamedFolderScanRefusesAReportedWorktreeWhoseRuleRsyncDrops
 			`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","worktrees":[%q],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 			PeerStatusSchemaVersion, rel, cfg.Owner, there, here))
 	}
+	// Both disks have plain folders. No scan can supply the rule if the
+	// copy forgets the one list that reports it.
+	for _, source := range []string{"status only", "stored only"} {
+		t.Run(source, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			deep := longWorktree(t, rsyncRuleLimit)
+			writeTree(t, here, map[string]string{deep + "/a.txt": "a"})
+			writeTree(t, there, map[string]string{deep + "/b.txt": "b"})
+			if source == "status only" {
+				report(t, cfg, here, there, deep)
+			} else if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, []string{deep}); err != nil {
+				t.Fatal(err)
+			}
+			wantNamedRefusal(t, cfg, here, there, "run", "1024 bytes", "rsync ignores a rule", "then retry")
+		})
+	}
 	t.Run("in the named folder", func(t *testing.T) {
 		cfg, here, there := peerPathsSandbox(t, "/run/\n")
 		deep := longWorktree(t, rsyncRuleLimit)
@@ -2440,6 +2456,69 @@ func TestPeerSyncPathsNamedFolderScanRefusesAPeerWorktreeWithALineBreak(t *testi
 	writeTree(t, here, map[string]string{"run/a.txt": "a"})
 	peerWorktree(t, there, "run/odd\nname")
 	wantNamedRefusal(t, cfg, here, there, "run", "line break", `"run/odd\nname"`, "rename it")
+}
+
+func TestPeerSyncPathsNamedFolderScanInvalidUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		parent string
+		failed bool
+	}{
+		{"run/.cache/deep", false},
+		{"run/.cache", true},
+		{"run/visible", false},
+		{"run", true},
+	} {
+		t.Run(tc.parent, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n/run/.cache/\n")
+			writeTree(t, there, map[string]string{"run/file.txt": "plain"})
+			bad := tc.parent + "/bad-" + string([]byte{255}) + "/nested"
+			dir := filepath.Join(there, bad)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
+					t.Skipf("filesystem rejects invalid UTF-8 names: %v", err)
+				}
+				t.Fatal(err)
+			}
+			if tc.failed {
+				if err := os.Symlink(".git", filepath.Join(dir, ".git")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				peerWorktree(t, there, bad)
+			}
+			scan, err := DetectNamedPeerWorktrees(there, `["run"]`)
+			if err != nil || len(scan.NamedFolderWorktrees) != 0 || !slices.Equal(scan.NamedFolderUnscannedDirs, []string{tc.parent}) {
+				t.Fatalf("want only %q unscanned, got %+v, %v", tc.parent, scan, err)
+			}
+			if !strings.HasPrefix(tc.parent, "run/.cache") {
+				writeTree(t, here, map[string]string{"run/local.txt": "local"})
+				wantNamedRefusal(t, cfg, here, there, "run", tc.parent, "UTF-8", "rename")
+				return
+			}
+			res, err := syncPaths(t, cfg, nil, "run")
+			if err != nil || !slices.Equal(res.Pulled, []string{"run/file.txt"}) {
+				t.Fatalf("want just the plain file, got %+v, %v", res, err)
+			}
+		})
+	}
+}
+
+func TestPeerSyncPathsNamedFolderScanReportsCause(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, here, map[string]string{"run/local.txt": "local"})
+	writeTree(t, there, map[string]string{"run/loop/peer.txt": "peer"})
+	if err := os.Symlink(".git", filepath.Join(there, "run/loop/.git")); err != nil {
+		t.Fatal(err)
+	}
+	// The regular status can name the same folder first, without the cause.
+	peerCouldNotJudge(t, cfg, here, there, "run/loop")
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, "run")
+		wantWords(t, "self-link", err, "run/loop/.git", "repair that path", "on the other Mac")
+		if err != nil && strings.Contains(err.Error(), "chmod") {
+			t.Errorf("a link loop is not a permission problem: %v", err)
+		}
+	}
 }
 
 // A folder of the other Mac that could hide a worktree stops the run before the
