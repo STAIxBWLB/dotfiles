@@ -500,6 +500,13 @@ func TestPeerPathFixedExcludesMatchEverySpellingOfTheKey(t *testing.T) {
 	for _, arg := range peerPathFixedExcludes() {
 		rules = append(rules, excludePattern{raw: strings.TrimPrefix(arg, "--exclude=")})
 	}
+	for _, isDir := range []bool{false, true} {
+		for _, name := range rootFixedNames {
+			if !matchesAny(rules, name, isDir) || matchesAny(rules, "sub/"+name, isDir) {
+				t.Errorf("want %q excluded only at the workspace root (isDir=%v)", name, isDir)
+			}
+		}
+	}
 	keys := map[string][]string{} // key, the letters that fold to it
 	for r := rune(1); r < 0x20000; r++ {
 		if r != '/' && !unicode.In(r, unicode.Han, unicode.Hangul, unicode.Cs) {
@@ -517,8 +524,11 @@ func TestPeerPathFixedExcludesMatchEverySpellingOfTheKey(t *testing.T) {
 		for key, letters := range keys {
 			for at := strings.Index(name, key); at >= 0 && at < len(name); {
 				for _, letter := range letters {
-					if spelled := name[:at] + letter + name[at+len(key):]; !matchesAny(rules, spelled, true) {
-						t.Errorf("no rule leaves out %q, a spelling of %q", spelled, name)
+					spelled := name[:at] + letter + name[at+len(key):]
+					for _, isDir := range []bool{false, true} {
+						if !matchesAny(rules, spelled, isDir) {
+							t.Errorf("no rule leaves out %q, a spelling of %q (isDir=%v)", spelled, name, isDir)
+						}
 					}
 				}
 				next := strings.Index(name[at+1:], key)
