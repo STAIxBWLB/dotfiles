@@ -10,6 +10,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -1309,6 +1310,7 @@ func TestPeerSyncPathsRefusals(t *testing.T) {
 // under a name that was not typed.
 func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/x/\n")
+	writeTree(t, here, map[string]string{"x/.env": "s", "x/.ENV.EXAMPLE": "s"})
 	writeTree(t, here, map[string]string{"x/Run/a": "a", "x/Run/.git/config": "g", "x/Run/.env": "s", "x/Run/.env.example": "e", "x/real/a": "a"})
 	if _, err := os.Lstat(filepath.Join(here, "X")); err != nil {
 		t.Skip("this volume tells letter case apart")
@@ -1322,7 +1324,9 @@ func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testin
 		want  []string
 	}{
 		{"x/run/.GIT", []string{"Git data"}},
-		{"x/run/.ENV", []string{"held back as a secret"}},
+		{"x/.ENV", []string{`"x/.env" is held back as a secret`, "allow.txt"}},
+		{"x/.env.example", []string{`"x/.ENV.EXAMPLE" is held back as a secret`, "allow.txt"}},
+		{"x/run/.ENV", []string{`"x/Run/.env" is held back as a secret`}},
 		{"x/Run/.ENV", []string{"held back as a secret"}},
 		{"x/Run/.ENV.EXAMPLE", []string{`"x/Run/.ENV.EXAMPLE" is spelled "x/Run/.env.example" on this Mac`, "as its folder lists it", "or rename it"}},
 		{"x/LINK", []string{`"x/LINK" is a symlink`, "on this Mac", "name the real path"}},
@@ -1356,6 +1360,28 @@ func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testin
 	}
 }
 
+// Four times as many parts should cost roughly four times as many bytes.
+// Keeping every parent prefix instead takes about sixteen times as much.
+func TestRefuseOneNamePairsLinearSpace(t *testing.T) {
+	allocated := func(depth int) uint64 {
+		prefix := strings.Repeat("x/", depth-1)
+		rels := []string{prefix + "a", prefix + "b"}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err := refuseOneNamePairs(rels)
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(500), allocated(2000)
+	t.Logf("pair check at 500 and 2000 parts: %d and %d bytes", small, large)
+	if large > 8*small {
+		t.Errorf("pair check allocated %d bytes at 500 parts and %d at 2000", small, large)
+	}
+}
+
 // Two names of one run that a disk can keep as one are refused before either
 // Mac is touched, in either order, whichever of the two exists. The pair may be
 // the last names, or folders around the named paths.
@@ -1370,6 +1396,7 @@ func TestPeerSyncPathsRefusesTwoNamesTheReceiverKeepsAsOne(t *testing.T) {
 	}{
 		{"last name", "x/run/Result.csv", "x/run/result.csv", [2]string{"x/run/Result.csv", "x/run/result.csv"}, false},
 		{"folder above", "x/Run/a.txt", "x/run/b.txt", [2]string{"x/Run", "x/run"}, false},
+		{"multibyte parent", "자료/ß/a", "자료/ss/b", [2]string{"자료/ß", "자료/ss"}, true},
 		{"sharp s", "x/Maß.csv", "x/MASS.csv", [2]string{"x/Maß.csv", "x/MASS.csv"}, false},
 		{"ligature", "x/ﬁle", "x/file", [2]string{"x/ﬁle", "x/file"}, false},
 		{"Unicode forms, neither exists", composed, norm.NFD.String(composed), [2]string{composed, norm.NFD.String(composed)}, true},
@@ -1644,6 +1671,37 @@ func TestListedAsPrefersTheSameNameOverAFoldedHardLink(t *testing.T) {
 	entry, sameName, err := listedAs(dir, typed, info)
 	if err != nil || entry != ligature || !sameName {
 		t.Errorf("listedAs = %q, %v, %v, want %q as the same name", entry, sameName, err, ligature)
+	}
+}
+
+func TestPeerSyncPathsDeepListedSpelling(t *testing.T) {
+	cfg, here, _ := peerPathsSandbox(t, "/x/\n")
+	folder := "A" + strings.Repeat("한", 27)
+	parent := "x/" + strings.Repeat(folder+"/", 5)
+	typedParent := norm.NFD.String(strings.ToLower(parent))
+	stored, typed := parent+"results.csv", typedParent+"results.csv"
+	writeTree(t, here, map[string]string{stored: "r"})
+	first := norm.NFD.String(strings.ToLower(folder))
+	if _, err := os.Lstat(filepath.Join(here, "x", first)); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("this volume distinguishes case or Unicode forms")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	calls := recordSSH(t)
+	_, err := syncPaths(t, cfg, nil, typed)
+	want := fmt.Sprintf("%q is spelled %q on this Mac", typed, stored)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("want the typed and listed spelling, got %v", err)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expected no SSH calls, stat: %v", err)
+	}
+	// The decomposed last part also needs the folder-relative retry.
+	last := strings.Repeat("한", 80)
+	writeTree(t, here, map[string]string{parent + last: "r"})
+	walked, state, listed, err := localPeerPathState(here, typedParent+norm.NFD.String(last))
+	if err != nil || state != peerPathSpelling || listed != parent+last || walked != typedParent+last {
+		t.Errorf("long last part: walked %q, state %q, listed %q, err %v", walked, state, listed, err)
 	}
 }
 
