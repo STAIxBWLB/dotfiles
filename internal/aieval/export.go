@@ -179,7 +179,7 @@ func WriteExportAs(path string, data []byte, artifact string) (err error) {
 		}
 		left := "cannot remove a temporary file from its directory. Delete " + filepath.Base(tmp.Name()) + " there"
 		if errors.Is(removeErr, errTempUnchecked) {
-			left = "cannot check a temporary file in its directory, so it was left there. Check that you can read the directory and whose file " + filepath.Base(tmp.Name()) + " is before you delete anything"
+			left = "cannot check a temporary file in its directory, so it was left there. Check that you have search permission on the directory and verify who owns " + filepath.Base(tmp.Name()) + " before you delete anything"
 		}
 		err = errors.Join(err, errors.New(left))
 	}()
