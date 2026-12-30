@@ -75,9 +75,6 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := CheckOwner(cfg); err != nil {
 		return nil, err
 	}
-	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
-		return nil, err
-	}
 	release, err := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if err != nil {
 		return nil, peerLockError(err, cfg.LockDir)
@@ -121,6 +118,9 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	}
 	if demote {
 		return nil, fmt.Errorf("the other Mac holds the higher owner epoch (%d > %d), so it coordinates now and nothing was copied; run dot peer sync without a path so that this Mac steps down, then copy the path from the other Mac", remote.OwnerEpoch, cfg.OwnerEpoch)
+	}
+	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
+		return nil, err
 	}
 	reportPeerDotVersion(opts)
 	// The run carries the named paths only, so a folder that no scan could
