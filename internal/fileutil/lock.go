@@ -41,9 +41,7 @@ const defaultLockLabel = "another sync is running"
 // quiet no-op cannot swallow a real failure the same way.
 var ErrLockHeld = errors.New("lock held")
 
-// LockOptions tunes one AcquirePIDLock call. Both zero values preserve the
-// behavior every caller had before this struct existed, which is what lets
-// a caller adopt it one field at a time.
+// LockOptions tunes one AcquirePIDLock call. The zero value reclaims stale locks.
 type LockOptions struct {
 	// Label names the holder in the refusal message, in the repo's
 	// labeled-error shape: name first, the observed value in parentheses.
@@ -56,6 +54,9 @@ type LockOptions struct {
 	// matter how short this is. The zero value falls back to the
 	// package-level one-hour horizon.
 	StaleAfter time.Duration
+
+	// PreserveStale stops a preview before it can replace a stale lock.
+	PreserveStale bool
 }
 
 // lockHeldError is the contention refusal. It unwraps to ErrLockHeld so a
@@ -158,8 +159,15 @@ func acquirePIDLock(lockDir string, opts LockOptions) error {
 		if !os.IsExist(err) {
 			return fmt.Errorf("creating lock: %w", err)
 		}
-		if !pidLockIsStale(lockDir, opts.StaleAfter) {
+		stale, err := pidLockIsStale(lockDir, opts.StaleAfter)
+		if err != nil {
+			return fmt.Errorf("cannot check the lock owner: %w (check that lock.pid is a readable file, then retry)", err)
+		}
+		if !stale {
 			return &lockHeldError{label: label, lockDir: lockDir}
+		}
+		if opts.PreserveStale {
+			return fmt.Errorf("a preview cannot replace the stale lock at %s. Check that no sync is running, then start a real run to take over the lock", lockDir)
 		}
 		lockStep("judged")
 		return takeOverPIDLock(lockDir, label, opts.StaleAfter)
@@ -336,26 +344,29 @@ func publishPIDLock(lockDir string) error {
 // PIDLockIsStale reports whether lockDir's lock.pid is malformed or points at
 // a process that no longer exists, against the package-level horizon.
 //
-// A lock whose pid cannot be read — file missing or empty (mid-acquisition or a
-// legacy bare-directory lock) or unreadable (e.g. root-owned after a sudo run) — is
-// honored until the lock directory has outlived pidlessStaleAfter, then
-// treated as abandoned so it self-heals instead of blocking forever.
+// A missing, empty or permission-denied lock.pid is honored until the lock
+// directory has outlived pidlessStaleAfter. Other read errors leave the
+// owner unknown: status reports no stale lock and acquisition returns the error.
 //
 // Callers that need their own window pass LockOptions.StaleAfter to
 // AcquirePIDLock instead; this signature is what syncer.lockIsStale reads
 // for its status report, which has no window of its own.
 func PIDLockIsStale(lockDir string) bool {
-	return pidLockIsStale(lockDir, 0)
+	stale, err := pidLockIsStale(lockDir, 0)
+	return err == nil && stale
 }
 
 // pidLockIsStale is PIDLockIsStale against a caller-supplied pid-less
 // horizon. A zero staleAfter means the package default.
-func pidLockIsStale(lockDir string, staleAfter time.Duration) bool {
-	data, err := os.ReadFile(filepath.Join(lockDir, "lock.pid"))
-	if err != nil || len(data) == 0 {
-		return lockDirOlderThan(lockDir, staleAfter)
+func pidLockIsStale(lockDir string, staleAfter time.Duration) (bool, error) {
+	data, err := readLockPID(lockDir)
+	if err != nil {
+		return false, err
 	}
-	return pidTextIsStale(data)
+	if len(data) == 0 {
+		return lockDirOlderThan(lockDir, staleAfter), nil
+	}
+	return pidTextIsStale(data), nil
 }
 
 // pidTextIsStale reports whether the text of a lock.pid is malformed or names

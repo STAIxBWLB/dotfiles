@@ -36,6 +36,24 @@ func loopPID(lockDir string) error {
 	return os.Symlink("lock.pid", pidFile)
 }
 
+func TestAcquirePIDLock_InitialReadError(t *testing.T) {
+	dir := deadLock(t)
+	if err := loopPID(dir); err != nil {
+		t.Fatal(err)
+	}
+	release, err := AcquirePIDLock(dir, LockOptions{})
+	if err == nil {
+		release()
+		t.Fatal("acquired a lock whose owner could not be checked")
+	}
+	if errors.Is(err, ErrLockHeld) || !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("want the read error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), filepath.Join(dir, "lock.pid")) || !strings.Contains(err.Error(), "retry") {
+		t.Errorf("missing PID path or recovery step: %v", err)
+	}
+}
+
 // TestAcquirePIDLock_TakeoverReadErrorIsNotLockHeld: a lock.pid that cannot be
 // read for a reason of this process or machine tells nothing about the owner.
 // Read as a missing one it would make a young dead lock look held.
