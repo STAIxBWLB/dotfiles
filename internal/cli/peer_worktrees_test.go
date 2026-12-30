@@ -10,6 +10,32 @@ import (
 	"testing"
 )
 
+func TestPeerStatusRefusesWorkspaceRootLink(t *testing.T) {
+	_, root := goldenSyncFixture(t)
+	real := root + "-real"
+	if err := os.Rename(root, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []string{"", "1"} {
+		t.Setenv(syncer.PeerStatusUnscannedEnv, request)
+		out, _, err := runDotForTest("peer", "status", "--json")
+		if err == nil || out != "" {
+			t.Fatalf("status returned %q, error %v", out, err)
+		}
+		for _, want := range []string{root, real, "symbolic link", "modules.gsync.local_path"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("missing %q in %v", want, err)
+			}
+		}
+		if request != "" && ErrorExitCode(err) != 78 {
+			t.Errorf("status exit code %d, want 78 for the remote diff", ErrorExitCode(err))
+		}
+	}
+}
+
 // `dot peer status --json` carries the optional worktrees field the remote
 // side's sticky union is built from (schemaVersion stays 1; the GUARD-04
 // golden pins the field-absent shape for an empty workspace).

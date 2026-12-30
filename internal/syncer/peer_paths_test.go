@@ -177,6 +177,80 @@ func wantTree(t *testing.T, where string, got, want map[string]string) {
 	}
 }
 
+// Keep the real rsync and replace only the failed peer status over SSH.
+func failPeerStatus(t *testing.T, code int, message string) {
+	t.Helper()
+	next, err := osexec.LookPath("ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeStub(t, filepath.Join(bin, "ssh"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *"peer status --json"*) echo %s >&2; exit %d ;;
+esac
+exec %s "$@"
+`, shellQuote(message), code, shellQuote(next)))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The status scan used to return an empty list for a link root. The trailing
+// slash in the rsync source then let a pull copy dev/wt/w.txt as a plain file.
+func TestPeerWorkspaceRootLink(t *testing.T) {
+	for _, side := range []string{"local", "remote"} {
+		t.Run(side, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/run/\n")
+			writeTree(t, there, map[string]string{"run/plain": "data"})
+			peerWorktree(t, there, "dev/wt")
+			root := here
+			if side == "remote" {
+				root = there
+			}
+			real := root + "-real"
+			if err := os.Rename(root, real); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, root); err != nil {
+				t.Fatal(err)
+			}
+			if side == "remote" {
+				found, _, err := DetectPeerWorktrees(cfg, there, true)
+				if err != nil {
+					failPeerStatus(t, 78, err.Error())
+				} else {
+					reportWorktrees(t, cfg, here, there, found...)
+				}
+			} else {
+				_, err := InventoryPeer(cfg)
+				wantWords(t, "inventory", err, root, real, "modules.gsync.local_path")
+			}
+			for _, run := range regularRuns {
+				wantWords(t, run.name, run.run(cfg), root, real, "modules.gsync.local_path")
+			}
+			_, err := PeerSync(context.Background(), PeerSyncOptions{Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), SkipHome: true, PullOnly: true})
+			wantWords(t, "pull", err, root, real, "modules.gsync.local_path")
+			for _, dry := range []bool{true, false} {
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, "run")
+				wantWords(t, "named copy", err, root, real, "modules.gsync.local_path")
+			}
+			for _, rel := range []string{"peer-only.txt", "dev/wt/w.txt", "run/plain"} {
+				if _, err := os.Stat(filepath.Join(here, rel)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("unexpected copy of %q, stat error %v", rel, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPeerDiffWorkspaceRootLinkKeepsLegacyStatusFallback(t *testing.T) {
+	cfg, _, _ := peerPathsSandbox(t, "")
+	failPeerStatus(t, 1, "peer status is unavailable")
+	res, err := PeerDiff(context.Background(), PeerDiffOptions{Config: cfg, Probe: peerScheduleRunner(false)})
+	if err != nil || res.Unreachable || !slices.Contains(res.Plan.Pull, "peer-only.txt") {
+		t.Fatalf("expected a diff with a plain peer file, got %+v, error %v", res, err)
+	}
+}
+
 // The named folder travels, and only what the inner layers let through. The
 // rule may also name the contents, or a folder above the named one.
 func TestPeerSyncPathsCopiesOnlyTheNamedFolder(t *testing.T) {
