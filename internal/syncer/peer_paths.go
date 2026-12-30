@@ -15,7 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -106,14 +105,10 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	if err := resolvePeerRsync(ctx, probe, cfg); err != nil {
 		return nil, err
 	}
-	// Even a file here can be inside a worktree the other Mac's regular
-	// scan missed below a failed check. A file whose name JSON cannot
-	// carry still gets the original checks, without a new remote hint.
+	// A worktree in another spelling can surround even a single file.
+	// The status request must cover every name before the first transfer.
 	var asked []string
 	for _, p := range paths {
-		if p.here == peerPathFile && !utf8.ValidString(p.rel) {
-			continue
-		}
 		asked = append(asked, p.rel)
 	}
 	remote, err := fetchRemotePeerStatus(ctx, probe, cfg, asked...)
@@ -141,8 +136,8 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	}
 	// These roots apply only to this copy. The ordinary scan still stops
 	// at the failed check and its store must not change.
-	below := namedPathWorktrees(cfg.LocalPaths.WorkspaceRoot, asked, slices.Collect(maps.Keys(unjudged)))
-	cfg.WorktreeExcludes = append(cfg.WorktreeExcludes, below...)
+	local := namedPathWorktrees(cfg.LocalPaths.WorkspaceRoot, asked, slices.Collect(maps.Keys(unjudged)))
+	cfg.WorktreeExcludes = append(cfg.WorktreeExcludes, local.NamedPathWorktrees...)
 	if remote.NamedPeerScan != nil {
 		for _, wt := range remote.NamedPathWorktrees {
 			if validateTombstoneRel(wt) != nil || !underTrackedEntry(parentRel(wt), remote.UnscannedWorktreeDirs) {
@@ -163,7 +158,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 		unchecked[rel] = onThisMac
 	}
 	delete(unchecked, "") // the root itself, which unjudgedAbove judges
-	if err := refuseOneNameNamed(cfg, paths, unchecked); err != nil {
+	if err := refuseOneNameNamed(cfg, paths, unchecked, local, remote.NamedPeerScan); err != nil {
 		return nil, err
 	}
 	filter.worktrees = cfg.WorktreeExcludes
@@ -223,10 +218,13 @@ func namedPeerWorktrees(cfg *Config, paths []*peerPath, remote *remotePeerStatus
 	root := strings.TrimRight(cfg.LocalPath, "/")
 	scan := remote.NamedPeerScan
 	for _, p := range paths {
+		if scan == nil || scan.NamedSpellingWorktrees == nil {
+			return nil, nil, fmt.Errorf("the dot on the other Mac did not check other spellings of %q for linked worktrees. Nothing was copied. Run dot update on the other Mac, then retry", p.rel)
+		}
 		if !p.isDir() {
 			continue
 		}
-		if scan == nil || scan.NamedFoldersScanned == nil {
+		if scan.NamedFoldersScanned == nil {
 			return nil, nil, fmt.Errorf("the dot on the other Mac is too old to list the worktrees in the named folder %q, so the copy could carry one as plain files and nothing was copied; run dot update on the other Mac, then retry", p.rel)
 		}
 		if p.there == peerPathDir && !slices.Contains(scan.NamedFoldersScanned, p.rel) {
@@ -436,7 +434,12 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 		case listed == "":
 			return nil, fmt.Errorf("%q is spelled another way (letter case or Unicode form) on this Mac; name the path as its folder lists it, or rename it", rel)
 		default:
-			return nil, fmt.Errorf("%q is spelled %q on this Mac; name the path as its folder lists it, or rename it", rel, listed)
+			// For a checkout, keep the typed spelling and the refusal
+			// state until the probe can name the Mac with each spelling.
+			scan := namedPathWorktrees(root, []string{rel}, nil)
+			if len(scan.NamedSpellingWorktrees) == 0 && len(scan.NamedFolderUnscannedDirs) == 0 {
+				return nil, fmt.Errorf("%q is spelled %q on this Mac; name the path as its folder lists it, or rename it", rel, listed)
+			}
 		}
 		if _, err := literalRsyncPattern(rel); err != nil {
 			return nil, fmt.Errorf("%w; rename it, or name the folder above it", err)

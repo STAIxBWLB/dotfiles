@@ -452,6 +452,10 @@ type NamedPeerScan struct {
 	// NamedPathWorktrees are readable worktrees at or above a named path
 	// below a failed check. An older peer supplies no such evidence.
 	NamedPathWorktrees []string `json:"namedPathWorktrees,omitempty"`
+	// NamedSpellingWorktrees are worktrees at or above a named path in
+	// another spelling. An empty list confirms that every spelling was
+	// checked. A peer that checks only exact names omits the field.
+	NamedSpellingWorktrees []string `json:"namedSpellingWorktrees"`
 	// NamedFoldersScanned are the names that are folders on that Mac. The list
 	// is written even when it is empty: a missing one is a dot that does not
 	// know the request, and its silence says nothing about worktrees.
@@ -476,7 +480,7 @@ func (s *NamedPeerScan) recordNamedFolder(rel string, cause error) {
 		for !utf8.ValidString(rel) {
 			bad, rel = rel, parentRel(rel)
 		}
-		cause = fmt.Errorf("the folder name %q is not valid UTF-8, so rename it on the other Mac", bad)
+		cause = fmt.Errorf("the folder name %q is not valid UTF-8, so rename it", bad)
 	}
 	if cause == nil {
 		s.NamedFolderWorktrees = append(s.NamedFolderWorktrees, rel)
@@ -491,36 +495,62 @@ func (s *NamedPeerScan) recordNamedFolder(rel string, cause error) {
 	}
 }
 
-// The regular scan stops at a folder it could not judge. For a named copy,
-// check just the directories from there to the name, never a sibling. Only
-// a positive check changes the answer: the original failure still stands
-// if another check fails or the path is missing.
-func namedPathWorktrees(root string, names, unscanned []string) []string {
-	var found []string
-	for _, name := range names {
-		for _, stopped := range unscanned {
-			rest, below := strings.CutPrefix(name, stopped+"/")
-			if !below {
-				continue
+// namedPathWorktrees walks the parts of each name as the disk lists them.
+// A case-sensitive disk can have both Parent and parent. Either can hold a
+// matching checkout, even when the regular scan skips both (#878). Only the
+// exact folder is opened for the subsequent scan of the contents to copy.
+func namedPathWorktrees(root string, names, unscanned []string) *NamedPeerScan {
+	scan := &NamedPeerScan{NamedFoldersScanned: []string{}, NamedSpellingWorktrees: []string{}}
+	var walk func(parent, rest string, exact bool)
+	walk = func(parent, rest string, exact bool) {
+		dir := filepath.Join(root, filepath.FromSlash(parent))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !notThere(err) {
+				scan.recordNamedFolder(parent, worktreeCheckError(dir, err, "fix its permissions (chmod u+rx)"))
 			}
-			end := len(stopped)
-			for part := range strings.SplitSeq(rest, "/") {
-				end += 1 + len(part)
-				rel := name[:end]
-				dir := filepath.Join(root, filepath.FromSlash(rel))
-				info, err := os.Lstat(dir)
-				if err != nil || !info.IsDir() {
-					break
+			return
+		}
+		part, tail, more := strings.Cut(rest, "/")
+		key := oneNameKey(part)
+		for _, entry := range entries {
+			if !entry.IsDir() || oneNameKey(entry.Name()) != key {
+				continue // includes links, even in an exact parent
+			}
+			rel := filepath.ToSlash(filepath.Join(parent, entry.Name()))
+			same := exact && entry.Name() == part
+			if !same {
+				linked, err := isLinkedWorktreeDir(filepath.Join(dir, entry.Name()))
+				if err != nil || !utf8.ValidString(rel) {
+					scan.recordNamedFolder(rel, err)
+					continue
 				}
-				if linked, _ := isLinkedWorktreeDir(dir); linked {
-					found = append(found, rel)
-					break
+				if linked {
+					scan.NamedSpellingWorktrees = append(scan.NamedSpellingWorktrees, rel)
+					continue
 				}
+			} else if underTrackedEntry(parent, unscanned) {
+				// Only a positive exact match below a failed check lets
+				// the named copy through that check (#873).
+				if linked, _ := isLinkedWorktreeDir(filepath.Join(dir, entry.Name())); linked {
+					scan.NamedPathWorktrees = append(scan.NamedPathWorktrees, rel)
+				}
+			}
+			if more {
+				walk(rel, tail, same)
+			} else if same {
+				scan.NamedFoldersScanned = append(scan.NamedFoldersScanned, rel)
 			}
 		}
 	}
-	slices.Sort(found)
-	return slices.Compact(found)
+	for _, name := range names {
+		walk("", name, true)
+	}
+	slices.Sort(scan.NamedPathWorktrees)
+	scan.NamedPathWorktrees = slices.Compact(scan.NamedPathWorktrees)
+	slices.Sort(scan.NamedSpellingWorktrees)
+	scan.NamedSpellingWorktrees = slices.Compact(scan.NamedSpellingWorktrees)
+	return scan
 }
 
 // DetectNamedPeerWorktrees answers request, the value of PeerStatusNamedEnv, or
@@ -538,25 +568,17 @@ func DetectNamedPeerWorktrees(root, request string, unscanned ...string) (*Named
 	if err := json.Unmarshal([]byte(request), &names); err != nil || names == nil || !utf8.ValidString(request) {
 		return nil, fmt.Errorf("invalid list of named folders in %s; update dot on both machines and retry", PeerStatusNamedEnv)
 	}
-	scan := &NamedPeerScan{NamedFoldersScanned: []string{}}
 	for _, name := range names {
 		if err := validateTombstoneRel(name); err != nil {
 			return nil, fmt.Errorf("invalid named folder in %s: %w; update dot on both machines and retry", PeerStatusNamedEnv, err)
 		}
+	}
+	scan := namedPathWorktrees(root, names, unscanned)
+	for _, name := range scan.NamedFoldersScanned {
 		dir := filepath.Join(root, filepath.FromSlash(name))
-		info, err := os.Lstat(dir)
-		if notThere(err) || err == nil && !info.IsDir() {
-			continue
-		}
-		scan.NamedFoldersScanned = append(scan.NamedFoldersScanned, name)
-		var found []string
-		if err == nil {
-			found, err = detectLinkedWorktrees(dir, nil, "", func(rel string, cause error) {
-				scan.recordNamedFolder(name+"/"+rel, cause)
-			})
-		} else {
-			err = worktreeCheckError(dir, err, "fix the permissions of the folders above it (chmod u+rx)")
-		}
+		found, err := detectLinkedWorktrees(dir, nil, "", func(rel string, cause error) {
+			scan.recordNamedFolder(name+"/"+rel, cause)
+		})
 		if err != nil {
 			scan.recordNamedFolder(name, err)
 		}
@@ -564,7 +586,6 @@ func DetectNamedPeerWorktrees(root, request string, unscanned ...string) (*Named
 			scan.recordNamedFolder(name+"/"+rel, nil)
 		}
 	}
-	scan.NamedPathWorktrees = namedPathWorktrees(root, names, unscanned)
 	// One name can lie inside another.
 	slices.Sort(scan.NamedFolderWorktrees)
 	scan.NamedFolderWorktrees = slices.Compact(scan.NamedFolderWorktrees)

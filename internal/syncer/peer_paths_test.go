@@ -2458,6 +2458,26 @@ func TestPeerSyncPathsNamedFolderScanRefusesAPeerWorktreeWithALineBreak(t *testi
 	wantNamedRefusal(t, cfg, here, there, "run", "line break", `"run/odd\nname"`, "rename it")
 }
 
+func TestPeerSyncPathsHiddenWorktreeInvalidUTF8(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	bad := "run/bad-" + string([]byte{255})
+	if err := os.MkdirAll(filepath.Join(there, bad), 0o755); err != nil {
+		if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
+			t.Skip("filesystem rejects invalid UTF-8 names")
+		}
+		t.Fatal(err)
+	}
+	peerWorktree(t, there, bad)
+	named := "run/bad-�/new.txt"
+	writeTree(t, here, map[string]string{named: "new", bad + "/file": "other"})
+	before := readTree(t, there)
+	for _, name := range []string{named, bad + "/file"} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, name)
+		wantWords(t, "unrepresentable name", err, "UTF-8", "rename")
+	}
+	wantTree(t, "the peer", readTree(t, there), before)
+}
+
 func TestPeerSyncPathsNamedFolderScanInvalidUTF8(t *testing.T) {
 	for _, tc := range []struct {
 		parent string
@@ -2523,14 +2543,14 @@ func TestPeerSyncPathsNamedFolderScanReportsCause(t *testing.T) {
 	}
 }
 
-func TestPeerSyncPathsNamedFolderScanReportsCauseOldPeer(t *testing.T) {
+func TestPeerSyncPathsNamedFolderScanMissingCause(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/run/\n")
 	writeTree(t, there, map[string]string{"run/unknown/file": "peer"})
 	installFakePeerSSH(t, fmt.Sprintf(
-		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","namedFoldersScanned":["run"],"namedFolderUnscannedDirs":["run/unknown"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","namedSpellingWorktrees":[],"namedFoldersScanned":["run"],"namedFolderUnscannedDirs":["run/unknown"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 		PeerStatusSchemaVersion, cfg.Owner, there, here))
 	_, err := syncPaths(t, cfg, nil, "run")
-	wantWords(t, "older peer", err, "run/unknown", "dot update", "on the other Mac")
+	wantWords(t, "missing cause", err, "run/unknown", "dot update", "on the other Mac")
 	if err != nil && strings.Contains(err.Error(), "chmod") {
 		t.Errorf("no permission failure was reported: %v", err)
 	}
@@ -2597,22 +2617,22 @@ func TestPeerSyncPathsNamedFolderScanStopsAtAPeerFolderItCannotRead(t *testing.T
 	}
 }
 
-// An older dot on the other Mac does not know the scan and says nothing about
-// it. That is no "no worktree": a run that names a folder stops, one that names
-// a file needs no scan (#855).
+// A peer that only checks the exact spelling cannot rule out a worktree
+// above a named file either (#878).
 func TestPeerSyncPathsNamedFolderScanNeedsTheOtherDotToKnowIt(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/run/\n")
-	installFakePeerSSH(t, fmt.Sprintf(
-		`{"schemaVersion":%d,"kind":"peer","dotVersion":"2.0.0 (old)","profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
-		PeerStatusSchemaVersion, cfg.Owner, there, here))
 	writeTree(t, here, map[string]string{"run/a.txt": "a"})
 	writeTree(t, there, map[string]string{"run/b.txt": "b"})
-	wantNamedRefusal(t, cfg, here, there, "run", `"run"`, "on the other Mac", "dot update", "then retry")
-	res, err := syncPaths(t, cfg, nil, "run/b.txt")
-	if err != nil {
-		t.Fatalf("a named file: %v", err)
-	}
-	if !slices.Equal(res.Pulled, []string{"run/b.txt"}) {
-		t.Errorf("pulled %q, want run/b.txt", res.Pulled)
+	for _, reply := range []string{"", `"namedFoldersScanned":["run"],`, `"namedFoldersScanned":["run"],"namedSpellingWorktrees":null,`} {
+		installFakePeerSSH(t, fmt.Sprintf(
+			`{"schemaVersion":%d,"kind":"peer","dotVersion":"2.0.0 (old)",%s"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+			PeerStatusSchemaVersion, reply, cfg.Owner, there, here))
+		for _, name := range []string{"run", "run/b.txt"} {
+			_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PullOnly = true }, name)
+			wantWords(t, "older peer", err, name, "on the other Mac", "dot update", "then retry")
+			if _, err := os.Lstat(filepath.Join(here, "run/b.txt")); !os.IsNotExist(err) {
+				t.Fatal("copied before checking the other dot")
+			}
+		}
 	}
 }

@@ -956,6 +956,24 @@ func TestNamedFolderScanInvalidUTF8Report(t *testing.T) {
 	}
 }
 
+func TestHiddenWorktreeAllMatchingParents(t *testing.T) {
+	root := t.TempDir()
+	peerWorktree(t, root, ".worktrees/Parent/topic")
+	if _, err := os.Lstat(filepath.Join(root, ".worktrees/parent")); err == nil {
+		t.Skip("this disk merges the two parents")
+	}
+	peerWorktree(t, root, ".worktrees/PARENT/topic")
+	writeTree(t, root, map[string]string{".worktrees/parent/topic/plain": "exact"})
+	scan, err := DetectNamedPeerWorktrees(root, `[".worktrees/parent/topic"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(scan.NamedSpellingWorktrees, []string{".worktrees/PARENT/topic", ".worktrees/Parent/topic"}) ||
+		!slices.Equal(scan.NamedFoldersScanned, []string{".worktrees/parent/topic"}) {
+		t.Errorf("missing a matching parent: %+v", scan)
+	}
+}
+
 func TestWorktreeBelowFailedCheckOnlyNamedAncestors(t *testing.T) {
 	root := t.TempDir()
 	peerWorktree(t, root, "dev/proj/sub/trial")
@@ -969,7 +987,7 @@ func TestWorktreeBelowFailedCheckOnlyNamedAncestors(t *testing.T) {
 	}
 	got := namedPathWorktrees(root, []string{
 		"dev/proj/sub/trial/w.txt", "dev/proj/sub/trial/missing", "dev/proj/alias/trial", "dev/other",
-	}, []string{"dev/proj"})
+	}, []string{"dev/proj"}).NamedPathWorktrees
 	if !slices.Equal(got, []string{"dev/proj/sub/trial"}) {
 		t.Errorf("got %q, want the readable ancestor once", got)
 	}

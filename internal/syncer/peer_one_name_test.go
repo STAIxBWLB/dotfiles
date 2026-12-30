@@ -348,6 +348,77 @@ func TestPeerSyncPathsRefusesANamedPathInAnotherSpellingOfAWorktree(t *testing.T
 	}
 }
 
+// The regular scan and the store know nothing about this checkout. A copy
+// would create a second spelling beside it on a case-sensitive disk (#878).
+func TestPeerSyncPathsHiddenWorktree(t *testing.T) {
+	for _, tc := range []struct{ worktree, plain, suffix string }{
+		{".worktrees/Topic", ".worktrees/topic", ""},
+		{".worktrees/Topic", ".worktrees/topic", "/new.txt"},
+		{"run/Parent/topic", "run/parent/topic", "/new.txt"},
+		{"run/Équipe/topic", "run/" + norm.NFD.String("équipe") + "/topic", ""},
+	} {
+		for _, pull := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s%s/pull=%v", tc.plain, tc.suffix, pull), func(t *testing.T) {
+				cfg, here, there := peerPathsSandbox(t, "/run/\n")
+				sender, receiver, plainOn, worktreeOn := here, there, onThisMac, onOtherMac
+				if pull {
+					sender, receiver, plainOn, worktreeOn = there, here, worktreeOn, plainOn
+				}
+				peerWorktree(t, receiver, tc.worktree)
+				writeTree(t, sender, map[string]string{tc.plain + "/new.txt": "new", "run/first.txt": "first"})
+				before := readTree(t, receiver)
+				for _, dry := range []bool{true, false} {
+					_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) {
+						o.DryRun, o.PushOnly, o.PullOnly = dry, !pull, pull
+					}, "run/first.txt", tc.plain+tc.suffix)
+					wantWords(t, fmt.Sprintf("dry run %v", dry), err, fmt.Sprintf("%q %s", tc.plain, plainOn),
+						fmt.Sprintf("linked worktree %q %s", tc.worktree, worktreeOn), "rename")
+				}
+				wantTree(t, "receiver", readTree(t, receiver), before)
+			})
+		}
+	}
+}
+
+func TestPeerSyncPathsHiddenWorktreeExactAndPlain(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	peerWorktree(t, here, ".worktrees/Topic")
+	writeTree(t, here, map[string]string{"run/parent/topic/new.txt": "new"})
+	writeTree(t, there, map[string]string{"run/Parent/topic/other.txt": "other"})
+	want := carriedTree(t, there)
+	want[".worktrees/Topic/w.txt"] = "worktree"
+	if _, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, ".worktrees/Topic"); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, "exact worktree", carriedTree(t, there), want)
+	_, lookupErr := os.Lstat(filepath.Join(there, "run/parent"))
+	_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, "run/parent/topic")
+	if lookupErr == nil {
+		wantWords(t, "plain folder on a disk that folds case", err, "spelled another way")
+	} else if err != nil || carriedTree(t, there)["run/parent/topic/new.txt"] != "new" {
+		t.Errorf("plain folders should stay separate: %v", err)
+	}
+}
+
+func TestPeerSyncPathsHiddenWorktreeUnchecked(t *testing.T) {
+	for _, pull := range []bool{true, false} {
+		cfg, here, there := peerPathsSandbox(t, "/run/\n")
+		sender, receiver, on := here, there, onOtherMac
+		if pull {
+			sender, receiver, on = there, here, onThisMac
+		}
+		writeTree(t, sender, map[string]string{"run/parent/topic/new.txt": "new"})
+		writeTree(t, receiver, map[string]string{"run/Parent/other.txt": "other"})
+		if err := os.Symlink(".git", filepath.Join(receiver, "run/Parent/.git")); err != nil {
+			t.Fatal(err)
+		}
+		before := readTree(t, receiver)
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly, o.PullOnly = !pull, pull }, "run/parent/topic")
+		wantWords(t, "unreadable alternate", err, `"run/Parent" `+on, "run/parent", "repair that path")
+		wantTree(t, "receiver", readTree(t, receiver), before)
+	}
+}
+
 // The stored list keeps the entry of a worktree that is gone. A name in that
 // spelling still meets the worktree that the other Mac has in another one (#858).
 func TestPeerSyncPathsRefusesANamedPathInTheSpellingOfAStoredWorktree(t *testing.T) {
