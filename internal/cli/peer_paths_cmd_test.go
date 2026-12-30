@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +27,11 @@ func TestPeerSyncWithAPathRefusesRegularSyncFlags(t *testing.T) {
 }
 
 func TestPeerSyncRefusesBothDirectionFlags(t *testing.T) {
+	// A regression in the scheduled case must not redirect the test process.
+	prev := redirectStdio
+	redirectStdio = func(*os.File) error { return nil }
+	t.Cleanup(func() { redirectStdio = prev })
+
 	for _, tc := range []struct {
 		name      string
 		extra     []string
