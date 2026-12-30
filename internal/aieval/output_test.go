@@ -517,6 +517,7 @@ func TestExportTellsATemporaryFileItCannotCheckFromOneItCannotRemove(t *testing.
 		want, not string
 	}{
 		{"cannot be checked", 0, "cannot check a temporary file", "Delete "},
+		{"can list but cannot look up names", 0o444, "search permission", "read the directory"},
 		{"cannot be removed", 0o555, "cannot remove a temporary file", "cannot check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
