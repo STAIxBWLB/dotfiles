@@ -113,16 +113,17 @@ func rotateLogFile(path string, maxBytes int64, keep int) {
 // always printed. One renderer for every step, so the wording cannot drift
 // apart between the pull, push and host-path passes.
 func renderPeerEvent(p *Printer) func(syncer.PeerEvent) {
+	const heldAdvice = "Run dot peer diff --list for the reason per path. If it reports an unverified baseline, restore the missing copies before a two-way dot peer sync."
 	return func(e syncer.PeerEvent) {
 		switch e.Kind {
 		case syncer.PeerEventPullStart:
 			p.Section("pull from peer")
 		case syncer.PeerEventRemoteDeletesHeld:
-			p.Warn("remote-only deletes held: peer baseline provenance is not established")
+			p.Warn("remote-only deletes held. The baseline is not verified for this target or propagation.delete is off. %s", heldAdvice)
 		case syncer.PeerEventPropagateDeletesStart:
 			p.Section("propagate deletions")
 		case syncer.PeerEventLocalDeletesHeld:
-			p.Warn("local deletes held: peer baseline provenance is not established")
+			p.Warn("local deletes held. The baseline is not verified for this target, propagation.delete is off, or this Mac lacks deletion evidence. %s", heldAdvice)
 		case syncer.PeerEventPushStart:
 			p.Section("push to peer")
 		case syncer.PeerEventHostPathsStart:

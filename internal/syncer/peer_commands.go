@@ -625,9 +625,6 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	if err := CheckOwner(cfg); err != nil {
 		return nil, err
 	}
-	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
-		return nil, err
-	}
 
 	// One peer run at a time. The scheduled job and a manual run would
 	// otherwise overlap and drive concurrent rsync writes into the same
@@ -665,6 +662,11 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 		hooks, err := demotePeer(ctx, runner, cfg, remoteStatus.Profile.Owner, remoteStatus.OwnerEpoch, dryRun)
 		// The hook outcomes return with a failed demotion too.
 		return &PeerSyncResult{Demoted: true, Hooks: hooks}, err
+	}
+	// A linked root must stop transfers but cannot keep the old
+	// coordinator's scheduler and jobs running after a takeover.
+	if err := checkPeerWorkspaceRoot(cfg.LocalPath); err != nil {
+		return nil, err
 	}
 	// The other Mac never ran its --local-only step after an offline rename:
 	// the alias stays until it does, so every run past the fence (a preview

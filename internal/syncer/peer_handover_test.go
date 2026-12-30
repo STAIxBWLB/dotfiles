@@ -690,6 +690,53 @@ func TestPeerSyncDemotesOnLostFence(t *testing.T) {
 	}
 }
 
+func TestPeerSyncLinkedRootFence(t *testing.T) {
+	sb := newPeerHandoverSandbox(t, peerStatusFields{owner: "mac-b", epoch: 5, dotVersion: "dev"}, 1)
+	sb.installRecordingLaunchctl(t)
+	plist := sb.plantPeerPlist(t)
+	sb.cfg.ExtraExcludes = []string{"/run/"}
+	writeTree(t, sb.local, map[string]string{"run/here": "local"})
+	writeTree(t, sb.peer, map[string]string{"run/there": "remote"})
+	real := sb.local + "-real"
+	if err := os.Rename(sb.local, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, sb.local); err != nil {
+		t.Fatal(err)
+	}
+	localBefore, peerBefore := readTree(t, real), readTree(t, sb.peer)
+	for _, dry := range []bool{true, false} {
+		_, err := syncPaths(t, sb.cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, "run")
+		wantWords(t, "named copy", err, "higher owner epoch", "5 > 1", "dot peer sync without a path")
+	}
+	opts := PeerSyncOptions{Config: sb.cfg, Runner: peerScheduleRunner(true), Probe: peerScheduleRunner(false), DryRun: true, SkipHome: true}
+	if res, err := PeerSync(t.Context(), opts); err != nil || !res.Demoted {
+		t.Errorf("preview = %+v, %v, want a pending demotion", res, err)
+	}
+	// Neither a named copy nor a preview may perform the demotion.
+	wantTree(t, "local before demotion", readTree(t, real), localBefore)
+	wantTree(t, "peer before demotion", readTree(t, sb.peer), peerBefore)
+	if _, err := os.Stat(plist); err != nil || len(sb.recordLines(t)) != 0 {
+		t.Fatalf("scheduler changed before a regular run: %v", err)
+	}
+
+	opts.Runner, opts.DryRun = peerScheduleRunner(false), false
+	res, err := PeerSync(t.Context(), opts)
+	if err != nil || !res.Demoted || res.BaselineSaved {
+		t.Fatalf("regular run = %+v, %v, want demotion without sync", res, err)
+	}
+	if got := loadPeerStoreConfig(t, sb.paths); got.Owner != "mac-b" || got.OwnerEpoch != 5 || got.FencePending {
+		t.Errorf("owner after demotion = %q, epoch %d, pending %v", got.Owner, got.OwnerEpoch, got.FencePending)
+	}
+	if _, err := os.Stat(plist); !os.IsNotExist(err) || len(sb.recordLines(t)) == 0 {
+		t.Errorf("scheduler not removed on demotion: %v", err)
+	}
+	wantTree(t, "peer after demotion", readTree(t, sb.peer), peerBefore)
+	if _, err := os.Stat(filepath.Join(real, "peer-only.txt")); !os.IsNotExist(err) {
+		t.Errorf("unexpected pull after demotion: %v", err)
+	}
+}
+
 func TestPeerSyncEqualEpochDifferentOwnersRefuses(t *testing.T) {
 	sb := newPeerHandoverSandbox(t, peerStatusFields{owner: "mac-b", epoch: 1, dotVersion: "dev"}, 1)
 	_, err := PeerSync(context.Background(), PeerSyncOptions{

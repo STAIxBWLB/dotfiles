@@ -78,7 +78,15 @@ name still fails the listing.
 
 ## Peer profile
 
-Use a real folder for the workspace root on each Mac. If the root itself is a symbolic link, the worktree scan skips the checkout while rsync can still copy it. `dot peer status --json`, `dot peer diff` and `dot peer sync` (including previews and named copies) refuse that root. Set `modules.gdrive_sync.local_path` in `~/.config/dotfiles/config.yaml` to the real folder. On the other Mac, update the path in `target` in `<workspace>/.dotfiles/peer/config.yaml` to match. Upgrade dot on both Macs so the other Mac reports the link. A link in a parent folder is fine. Links inside the workspace stay out of the copy.
+Use a real folder for the workspace root on each Mac. If the root itself is a symbolic link, the worktree scan skips the checkout while rsync can still copy it. `dot peer status --json` and `dot peer diff` refuse that root. A peer sync checks which Mac is in charge before refusing to copy through the link. After a takeover, the old coordinator steps down when a regular `dot peer sync` reaches the new coordinator, even if its own root is a link. A named copy asks you to run `dot peer sync` without a path to finish that handover. A preview makes no changes.
+
+Set `modules.gdrive_sync.local_path` in `~/.config/dotfiles/config.yaml` to the real folder. On the other Mac, update the path in `target` in `<workspace>/.dotfiles/peer/config.yaml` to match. Upgrade dot on both Macs so the other Mac reports the link. A link in a parent folder is fine. Links inside the workspace stay out of the copy.
+
+Changing the path in `target` also changes which destination the baseline must match. The coordinator holds deletions on either Mac until a complete two-way sync with no pending deletions saves a baseline for the new target. Repeating the sync with the same deletions leaves them on hold.
+
+1. Run `dot peer diff --list` on the coordinator. Check that the new target is the intended workspace and review each held deletion.
+2. For each missing file, copy the surviving version back to the same relative path on the Mac missing it. Preserve the modification time. Leave the surviving copy in place.
+3. Run `dot peer sync` on the coordinator without a path or direction flags. Once it completes, you can delete any files you still want removed and review the next sync with `dot peer diff --list`.
 
 `dot peer` keeps its settings in `<workspace>/.dotfiles/peer/config.yaml`, one per machine (the store is gitignored). Keys besides those `dot peer init` writes:
 

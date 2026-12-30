@@ -205,6 +205,88 @@ func TestCommitPeerBaselinePersistsProvenSnapshotNotLiveDrift(t *testing.T) {
 	}
 }
 
+func TestPeerTargetChangeHoldsDeletes(t *testing.T) {
+	for _, deletedOn := range []string{"local", "peer"} {
+		t.Run(deletedOn, func(t *testing.T) {
+			status := peerStatusFields{epoch: 1, dotVersion: "dev"}
+			sb := newPeerHandoverSandbox(t, status, 1)
+			var events []PeerEventKind
+			syncBoth := func() *PeerSyncResult {
+				t.Helper()
+				events = nil
+				res, err := PeerSync(t.Context(), PeerSyncOptions{
+					Config: sb.cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false),
+					Progress: func(e PeerEvent) { events = append(events, e.Kind) },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			if res := syncBoth(); !res.Complete || !res.BaselineSaved {
+				t.Fatalf("initial sync = %+v", res)
+			}
+			before, err := os.ReadFile(sb.paths.BaselineFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Move the same peer workspace, keeping its files and changing
+			// the path in both the target and the peer's status.
+			oldTarget := sb.cfg.Target.RsyncDest()
+			moved := sb.peer + "-moved"
+			if err := os.Rename(sb.peer, moved); err != nil {
+				t.Fatal(err)
+			}
+			sb.cfg.Target.Path = moved
+			installFakePeerSSH(t, status.json(sb.owner, moved, sb.local))
+			missing, kept := sb.local, moved
+			held := PeerEventLocalDeletesHeld
+			if deletedOn == "peer" {
+				missing, kept = kept, missing
+				held = PeerEventRemoteDeletesHeld
+			}
+			const name = "local-only.txt"
+			missing, kept = filepath.Join(missing, name), filepath.Join(kept, name)
+			if err := os.Remove(missing); err != nil {
+				t.Fatal(err)
+			}
+			if res := syncBoth(); res.Complete || res.BaselineSaved || !slices.Contains(events, held) {
+				t.Fatalf("expected a held deletion, got %+v, events %v", res, events)
+			}
+			if got, err := os.ReadFile(kept); err != nil || string(got) != "local\n" {
+				t.Fatalf("surviving file = %q, %v", got, err)
+			}
+			if _, err := os.Stat(missing); !os.IsNotExist(err) {
+				t.Fatalf("missing file restored by sync: %v", err)
+			}
+			if got, err := os.ReadFile(sb.paths.BaselineFile); err != nil || string(got) != string(before) {
+				t.Fatalf("held run changed the baseline: %v", err)
+			}
+			if got, err := os.ReadFile(peerBaselineTargetFile(sb.cfg)); err != nil || string(got) != oldTarget+"\n" {
+				t.Fatalf("held run changed the target marker to %q: %v", got, err)
+			}
+
+			// Follow the guide: inspect the held path, restore the missing
+			// copy with its timestamp and complete a two-way sync.
+			diff, err := PeerDiff(t.Context(), PeerDiffOptions{Config: sb.cfg, Probe: peerScheduleRunner(false), Itemize: true})
+			if err != nil || diff.Items == nil || !slices.ContainsFunc(diff.Items.Items, func(it PeerPlanItem) bool {
+				return it.Path == name && it.Action == "delete" && strings.Contains(it.Reason, "held")
+			}) {
+				t.Fatalf("diff --list did not show the held deletion: %+v, %v", diff, err)
+			}
+			if err := copyFilePreservingMtime(kept, missing); err != nil {
+				t.Fatal(err)
+			}
+			if res := syncBoth(); !res.Complete || !res.BaselineSaved {
+				t.Fatalf("sync after restoring the missing copy = %+v", res)
+			}
+			if ready, err := PeerBaselineReady(sb.cfg); err != nil || !ready {
+				t.Fatalf("new target ready = %v, %v", ready, err)
+			}
+		})
+	}
+}
+
 func TestPlanPeerReconcile_CoordinatorWinsAndQuarantinesRemoteOnce(t *testing.T) {
 	base := map[string]Fingerprint{"shared.txt": peerTestFP(4, "baseline")}
 	local := PeerSnapshot{"shared.txt": peerTestFile(4, "coordinator")}
