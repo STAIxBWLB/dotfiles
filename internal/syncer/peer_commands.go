@@ -1320,6 +1320,9 @@ func peerPlanForRun(ctx context.Context, runner *exec.Runner, cfg *Config, dryRu
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseOneNamePlan(cfg, local, remote); err != nil {
+		return nil, err
+	}
 	return PlanPeerReconcile(baseline, local, remote)
 }
 
