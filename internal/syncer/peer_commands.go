@@ -436,8 +436,9 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	// or the displayed divergence disagrees with the transaction that follows
 	// it. The fetch is best-effort: a diff stays useful when the remote
 	// status cannot be read, and the stored ∪ local union still covers every
-	// worktree any earlier complete run has seen. `peer diff` is always a
-	// preview, so the union is never persisted here.
+	// worktree any earlier complete run has seen. A marked workspace needs
+	// the full union to decide which names would change on either Mac.
+	// A diff never persists this union.
 	var remoteWorktrees, remoteUnscanned, remoteSkipped []string
 	var homeSelectionsNeeded bool
 	if status, err := fetchRemotePeerStatus(ctx, opts.Probe, cfg); err == nil {
@@ -446,6 +447,8 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 		homeSelectionsNeeded = status.HomeSelectionsNeeded
 	} else if errors.Is(err, errRemoteRootLink) {
 		return nil, err
+	} else if cfg.LocalPaths != nil && NFDMigrationMarked(cfg.LocalPaths.WorkspaceRoot) {
+		return nil, fmt.Errorf("cannot check NFD renames without the other Mac's worktree list: %w. Run dot peer doctor and retry", err)
 	}
 	// Before the first walk: without its rules it enters what they exclude.
 	if err := requireFilterFiles(cfg); err != nil {
@@ -475,6 +478,9 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 	}
 
 	// peer diff is always a preview: the filters materialize outside the store.
+	if err := previewPeerNames(ctx, PeerSyncOptions{Config: cfg, Probe: opts.Probe}); err != nil {
+		return nil, err
+	}
 	plan, err := peerPlanForRun(ctx, opts.Probe, cfg, true)
 	if err != nil {
 		return nil, err
@@ -707,7 +713,11 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	}
 	cfg.WorktreeExcludes = worktrees
 
-	if !dryRun {
+	if dryRun {
+		if err := previewPeerNames(ctx, opts); err != nil {
+			return nil, err
+		}
+	} else {
 		// Normalize opted-in NFD names before tombstones, inventory, plans,
 		// and rsync filters materialize. The helper is marker-gated, so an
 		// unmarked workspace remains unchanged until its explicit migration.
@@ -715,7 +725,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 			return nil, fmt.Errorf("normalizing workspace names: %w", err)
 		}
 		if NFDMigrationMarked(cfg.LocalPaths.WorkspaceRoot) {
-			if err := normalizeRemotePeerNames(ctx, runner, cfg); err != nil {
+			if _, err := normalizeRemotePeerNames(ctx, runner, cfg, false); err != nil {
 				return nil, err
 			}
 		}
@@ -1296,6 +1306,47 @@ func PeerDoctor(ctx context.Context, opts PeerDoctorOptions) (*PeerDoctorReport,
 		}
 	}
 	return report, nil
+}
+
+// previewPeerNames runs after the worktree union and before either inventory.
+// A rename can change which paths match a rule, even when only a parent
+// changes. Never predict the transfer from the old names (#880).
+func previewPeerNames(ctx context.Context, opts PeerSyncOptions) error {
+	cfg := opts.Config
+	if cfg.LocalPaths == nil || !NFDMigrationMarked(cfg.LocalPaths.WorkspaceRoot) {
+		return nil
+	}
+	local, err := PlanWorkspaceNameNormalization(cfg)
+	if err != nil {
+		return fmt.Errorf("cannot plan NFD renames on this Mac: %w. Fix the reported paths and retry", err)
+	}
+	remote, err := normalizeRemotePeerNames(ctx, opts.Probe, cfg, true)
+	if err != nil {
+		return err
+	}
+	var pending []string
+	if len(local.Renames) != 0 {
+		pending = append(pending, onThisMac+" "+formatNameList(local.PendingNames()))
+	}
+	if len(remote) != 0 {
+		pending = append(pending, onOtherMac+" "+formatNameList(remote))
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	command := "dot peer sync"
+	if opts.PushOnly {
+		command += " --push-only"
+	} else if opts.PullOnly {
+		command += " --pull-only"
+	}
+	if opts.SkipHome {
+		command += " --skip-home"
+	}
+	if cfg.Home != "" {
+		command += " --home " + shellQuote(cfg.Home)
+	}
+	return fmt.Errorf("preview stopped before listing files because of pending NFD renames %s. To preview first, rename these entries to NFD and retry. When ready to sync, run %s on the coordinator. It renames them before syncing and can also transfer or delete files", strings.Join(pending, " and "), command)
 }
 
 // peerPlanForRun builds the coordinator plan from one local inventory, one

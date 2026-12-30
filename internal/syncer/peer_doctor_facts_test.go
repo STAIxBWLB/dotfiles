@@ -44,7 +44,7 @@ func TestEvaluatePeerSides(t *testing.T) {
 
 	local, peer = doctorFacts()
 	peer.Coordinator, peer.Scheduler = true, true
-	// The reunion: the marked coordinator's inventory stops on the peer's names.
+	// The reunion: the marked coordinator checks both Macs before inventory.
 	local.NFDMarked, local.NonNFD, local.NonNFDSample = true, 1, []string{"a.md"}
 	peer.NonNFD, peer.NonNFDSample = 16, []string{"sites/x/한글.md"}
 	peer.MaxDelete, peer.Filters = 2000, map[string]string{"exclude.txt": "b", "allow.txt": "c"}
@@ -53,7 +53,7 @@ func TestEvaluatePeerSides(t *testing.T) {
 	checks = evaluatePeerSides(local, peer, "m5x26", "m3x23")
 	for _, want := range []struct{ name, level, fix string }{
 		{"roles", DoctorFail, "dot peer adopt --owner <a name only the chosen Mac answers to> --epoch 3"},
-		{"nfd", DoctorFail, "on m3x23: dot sync names normalize --store=peer"},
+		{"nfd", DoctorFail, "dot peer sync on m5x26"},
 		{"nfd", DoctorWarn, "on m3x23: dot sync names normalize --store=peer"},
 		{"rsync", DoctorFail, "on m3x23: brew install rsync"},
 		{"config", DoctorWarn, ""},
@@ -448,7 +448,8 @@ func TestPeerDoctor_ComparesBothMachines(t *testing.T) {
 	}
 }
 
-// #182 AC2: the NFD inventory error names the host and the exact command.
+// #182 AC2: even after an empty plan, a new name can appear before the
+// inventory. The inventory error names the host and the exact command.
 func TestPeerInventoryNFDErrorNamesHostAndCommand(t *testing.T) {
 	requirePeerRsync(t)
 	cfg, _ := peerDryRunSandbox(t)
@@ -509,6 +510,7 @@ func TestDoctorNFDVerdictMatchesTheSync(t *testing.T) {
 					}
 					sb := newPeerHandoverSandbox(t, fields, localEpoch)
 					if marked {
+						peerNFDCommand(t, sb.peer)
 						if err := MarkNFDMigration(sb.local); err != nil {
 							t.Fatal(err)
 						}

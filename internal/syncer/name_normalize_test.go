@@ -208,6 +208,33 @@ func TestPushAutomaticallyNormalizesNewNFCNamesAfterMigration(t *testing.T) {
 	}
 }
 
+func TestPeerNFDPreviewCollision(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		cfg, here, there := peerPathsSandbox(t, "")
+		peerNFDCommand(t, there)
+		if err := MarkNFDMigration(here); err != nil {
+			t.Fatal(err)
+		}
+		root, side := here, onThisMac
+		if remote {
+			root, side = there, onOtherMac
+		}
+		nfc := "café"
+		nfd := norm.NFD.String(nfc)
+		writeTree(t, root, map[string]string{nfc: "one", nfd: "two"})
+		if !hasRawNFDTestEntry(t, root, nfc) || !hasRawNFDTestEntry(t, root, nfd) {
+			t.Skip("this volume cannot store both forms")
+		}
+		beforeHere, beforeThere := readTree(t, here), readTree(t, there)
+		for _, r := range regularRuns[:2] {
+			wantWords(t, r.name, r.run(cfg), "NFD collision", side, "café")
+			wantTree(t, "this Mac", readTree(t, here), beforeHere)
+			wantTree(t, "other Mac", readTree(t, there), beforeThere)
+		}
+		wantWords(t, "real run", regularRuns[2].run(cfg), "NFD collision", "café")
+	}
+}
+
 func TestPlanWorkspaceNameNormalization_PreflightCollisionIsAtomic(t *testing.T) {
 	root := t.TempDir()
 	nfc := "caf\u00e9.txt"

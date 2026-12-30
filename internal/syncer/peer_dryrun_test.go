@@ -44,7 +44,9 @@ func installFakePeerSSH(t *testing.T, statusJSON string) {
 	writeStub(t, filepath.Join(bin, "ssh"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	dot := filepath.Join(bin, "dot")
-	writeStub(t, dot, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'dot version 9.9.9 (fake)'\nexit 0\n")
+	writeStub(t, dot, "#!/bin/sh\n"+
+		"[ \"$1\" = --version ] && echo 'dot version 9.9.9 (fake)'\n"+
+		"[ \"$*\" = 'sync names normalize --store=peer --dry-run' ] && echo '[]'\nexit 0\n")
 	useRemoteDotCandidates(t, dot)
 }
 

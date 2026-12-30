@@ -309,8 +309,7 @@ func answersTo(names []string, name string) bool {
 // nfdVerdict is whether a coordinator's peer syncs, or its diff and dry
 // run, stop over one Mac's names not in NFD, by the sync's rules: the push
 // preflight (nfdPushRefusal) and its plan on the coordinator; under a
-// marked coordinator, the ssh normalize of the other Mac (whose plan must
-// succeed) and the inventory gate its diff and dry run apply; under an
+// marked coordinator, the two rename plans checked before inventory; under an
 // unmarked one, the pull that brings the other Mac's names as they are, for
 // its next preflight to refuse. TestDoctorNFDVerdictMatchesTheSync runs the
 // real syncs for each case.
@@ -330,11 +329,11 @@ func nfdVerdict(s, o *PeerSideFacts, host, other string) (level, detail, fix str
 	case s.Coordinator && nfdPushRefusal(s.NFDMarked, s.NonNFD, PeerProfile) != nil:
 		return DoctorFail, host + " (coordinator, unmarked): " + names + "; its sync refuses before anything moves", fix
 	case s.Coordinator && s.NonNFD > 0:
-		return DoctorWarn, host + " (coordinator, NFD-marked): " + names + "; its next sync renames them", ""
+		return DoctorFail, host + " (coordinator, NFD-marked): " + names + ". Pending renames stop diff and dry run", "when ready to sync, run dot peer sync on " + host
 	case o.Coordinator && o.NFDMarked && s.NonNFDError != "":
 		return DoctorFail, host + ": cannot plan its names, and " + other + "'s sync normalizes them here: " + s.NonNFDError, ""
 	case o.Coordinator && o.NFDMarked && s.NonNFD > 0:
-		return DoctorFail, host + ": " + names + "; " + other + ", the NFD-marked coordinator, stops its diff and dry run on them (its sync renames them first)", fix
+		return DoctorFail, host + ": " + names + ". Pending renames stop diff and dry run on " + other, "when ready to sync, run dot peer sync on " + other
 	case o.Coordinator && s.NonNFD > 0:
 		return DoctorFail, host + ": " + names + "; the next sync pulls them to " + other + ", unmarked, whose following sync refuses them", fix
 	case s.NonNFDError != "":

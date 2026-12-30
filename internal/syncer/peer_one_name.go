@@ -154,9 +154,8 @@ func (c *oneNameCheck) refuseUnchecked(plain, where, folder string) error {
 // refuseOneNamePlan checks the files of both Macs before the regular sync plans
 // with them, each name as its Mac listed it: those are the names that the run
 // carries. In a workspace with the NFD marker a real run renames before it
-// lists; a diff and a preview do not, and can refuse a name that the rename
-// would take away (#880). Nothing here guesses at the rename: it skips what the
-// rules leave out, so a guess can miss the name that meets a worktree.
+// lists. A diff or preview stops before listing if either Mac has pending
+// renames (#880), so this check never has to guess what a rule will skip.
 func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
 	c := newOneNameCheck(cfg.WorktreeExcludes, nil)
 	for _, side := range []struct {

@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -48,6 +51,36 @@ func TestPrintNFDNormalizationPlanIsBounded(t *testing.T) {
 	if strings.Count(got, "->") != 20 {
 		t.Fatalf("printed %d rename rows, want 20", strings.Count(got, "->"))
 	}
+}
+
+func TestPeerNFDPreviewCLI(t *testing.T) {
+	home, root := goldenSyncFixture(t)
+	t.Setenv(syncer.PeerNormalizeExcludesEnv, `{"worktrees":["wt"],"excludes":["/skip/"]}`)
+	writeCLITestFile(t, filepath.Join(root, "wt/café.txt"), "checkout")
+	writeCLITestFile(t, filepath.Join(root, "skip/café.txt"), "skip")
+	check := func(want []string) {
+		t.Helper()
+		before := snapshotTree(t, home)
+		out, stderr, err := runDotForTest("sync", "names", "normalize", "--store=peer", "--filter-mode=exclude", "--dry-run")
+		if err != nil {
+			t.Fatalf("remote preview: %v, %s", err, stderr)
+		}
+		var names []string
+		if err := json.Unmarshal([]byte(out), &names); err != nil || names == nil || !slices.Equal(names, want) {
+			t.Errorf("want complete relative paths %q, got %s", want, out)
+		}
+		if snapshotTree(t, home) != before {
+			t.Fatal("remote preview changed the workspace or the store")
+		}
+	}
+	check(nil)
+	var want []string
+	for i := 0; i < nfdCLIPlanLimit+3; i++ {
+		name := fmt.Sprintf("café %02d.txt", i)
+		writeCLITestFile(t, filepath.Join(root, name), "payload")
+		want = append(want, name)
+	}
+	check(want)
 }
 
 func TestSyncNamesNormalizeCLI_DryRunThenYes(t *testing.T) {
