@@ -106,7 +106,7 @@ func detectLinkedWorktrees(root string, skip func(rel string) bool, ignoreFile s
 				if os.IsNotExist(walkErr) {
 					return nil
 				}
-				return fmt.Errorf("cannot read %s: %w; fix its permissions (chmod u+rx), then retry", abs, walkErr)
+				return worktreeCheckError(abs, walkErr, "fix its permissions (chmod u+rx), then retry")
 			}
 			if errors.Is(walkErr, fs.ErrNotExist) {
 				if d != nil && d.IsDir() {
@@ -462,6 +462,33 @@ type NamedPeerScan struct {
 	// NamedFolderUnscannedDirs are the folders that the scan could not read or
 	// judge. One of them can be a named folder itself.
 	NamedFolderUnscannedDirs []string `json:"namedFolderUnscannedDirs,omitempty"`
+	// NamedFolderErrors gives the cause and next step for each unscanned
+	// folder. Older peers still send and read the list of paths alone.
+	NamedFolderErrors map[string]string `json:"namedFolderErrors,omitempty"`
+}
+
+// recordNamedFolder adds a worktree (nil cause) or a failed check. JSON
+// replaces invalid bytes, so a rule using the decoded name would miss the
+// checkout. Report the nearest parent the copy can judge by its exact name.
+func (s *NamedPeerScan) recordNamedFolder(rel string, cause error) {
+	if !utf8.ValidString(rel) {
+		var bad string
+		for !utf8.ValidString(rel) {
+			bad, rel = rel, parentRel(rel)
+		}
+		cause = fmt.Errorf("the folder name %q is not valid UTF-8, so rename it on the other Mac", bad)
+	}
+	if cause == nil {
+		s.NamedFolderWorktrees = append(s.NamedFolderWorktrees, rel)
+		return
+	}
+	if s.NamedFolderErrors == nil {
+		s.NamedFolderErrors = make(map[string]string)
+	}
+	if _, seen := s.NamedFolderErrors[rel]; !seen {
+		s.NamedFolderUnscannedDirs = append(s.NamedFolderUnscannedDirs, rel)
+		s.NamedFolderErrors[rel] = cause.Error()
+	}
 }
 
 // The regular scan stops at a folder it could not judge. For a named copy,
@@ -524,30 +551,24 @@ func DetectNamedPeerWorktrees(root, request string, unscanned ...string) (*Named
 		scan.NamedFoldersScanned = append(scan.NamedFoldersScanned, name)
 		var found []string
 		if err == nil {
-			found, err = detectLinkedWorktrees(dir, nil, "", func(rel string, _ error) {
-				scan.NamedFolderUnscannedDirs = append(scan.NamedFolderUnscannedDirs, name+"/"+rel)
+			found, err = detectLinkedWorktrees(dir, nil, "", func(rel string, cause error) {
+				scan.recordNamedFolder(name+"/"+rel, cause)
 			})
+		} else {
+			err = worktreeCheckError(dir, err, "fix the permissions of the folders above it (chmod u+rx)")
 		}
 		if err != nil {
-			scan.NamedFolderUnscannedDirs = append(scan.NamedFolderUnscannedDirs, name)
+			scan.recordNamedFolder(name, err)
 		}
 		for _, rel := range found {
-			scan.NamedFolderWorktrees = append(scan.NamedFolderWorktrees, name+"/"+rel)
+			scan.recordNamedFolder(name+"/"+rel, nil)
 		}
 	}
 	scan.NamedPathWorktrees = namedPathWorktrees(root, names, unscanned)
 	// One name can lie inside another.
-	for _, list := range []*[]string{&scan.NamedFolderWorktrees, &scan.NamedFolderUnscannedDirs} {
-		slices.Sort(*list)
-		*list = slices.Compact(*list)
-	}
-	// JSON would replace the bytes, and the rule for that name would match
-	// nothing.
-	for _, rel := range slices.Concat(scan.NamedFolderWorktrees, scan.NamedFolderUnscannedDirs) {
-		if !utf8.ValidString(rel) {
-			return nil, fmt.Errorf("the folder %q in a named folder is not valid UTF-8 and cannot be reported; rename it, then retry", rel)
-		}
-	}
+	slices.Sort(scan.NamedFolderWorktrees)
+	scan.NamedFolderWorktrees = slices.Compact(scan.NamedFolderWorktrees)
+	slices.Sort(scan.NamedFolderUnscannedDirs)
 	return scan, nil
 }
 

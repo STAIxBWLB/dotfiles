@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -930,6 +931,28 @@ func TestStatusScanListsAFolderWhoseCheckFailsForAnyCause(t *testing.T) {
 	}
 	if err := CheckPeerUnscanned(cfg, []string{"dev/hub/deps/pkg"}, nil); err != nil {
 		t.Errorf("a folder the rules of this Mac leave out must pass: %v", err)
+	}
+}
+
+// Inject walk results so this check also runs on disks that reject these names.
+func TestNamedFolderScanInvalidUTF8Report(t *testing.T) {
+	bad := "run/자료/" + string([]byte{255})
+	scan := &NamedPeerScan{NamedFoldersScanned: []string{"run"}}
+	scan.recordNamedFolder(bad+"/worktree", nil)
+	scan.recordNamedFolder(bad+"/unreadable", fs.ErrPermission)
+	scan.recordNamedFolder("run/ordinary-worktree", nil)
+	raw, err := json.Marshal(scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply remotePeerStatus
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reply.NamedFolderUnscannedDirs, []string{"run/자료"}) ||
+		!slices.Equal(reply.NamedFolderWorktrees, []string{"run/ordinary-worktree"}) ||
+		!strings.Contains(reply.NamedFolderErrors["run/자료"], "rename") {
+		t.Errorf("unexpected named scan: %s", raw)
 	}
 }
 

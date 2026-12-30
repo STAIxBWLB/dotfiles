@@ -2475,7 +2475,7 @@ func TestPeerSyncPathsNamedFolderScanInvalidUTF8(t *testing.T) {
 			dir := filepath.Join(there, bad)
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
-					t.Skipf("filesystem rejects invalid UTF-8 names: %v", err)
+					t.Skip("filesystem rejects invalid UTF-8 names")
 				}
 				t.Fatal(err)
 			}
@@ -2483,8 +2483,10 @@ func TestPeerSyncPathsNamedFolderScanInvalidUTF8(t *testing.T) {
 				if err := os.Symlink(".git", filepath.Join(dir, ".git")); err != nil {
 					t.Fatal(err)
 				}
+				reportScan(t, cfg, here, there, "unscannedWorktreeDirs", bad)
 			} else {
 				peerWorktree(t, there, bad)
+				reportWorktrees(t, cfg, here, there, bad)
 			}
 			scan, err := DetectNamedPeerWorktrees(there, `["run"]`)
 			if err != nil || len(scan.NamedFolderWorktrees) != 0 || !slices.Equal(scan.NamedFolderUnscannedDirs, []string{tc.parent}) {
@@ -2510,7 +2512,7 @@ func TestPeerSyncPathsNamedFolderScanReportsCause(t *testing.T) {
 	if err := os.Symlink(".git", filepath.Join(there, "run/loop/.git")); err != nil {
 		t.Fatal(err)
 	}
-	// The regular status can name the same folder first, without the cause.
+	// The regular status can name the same folder without the cause.
 	peerCouldNotJudge(t, cfg, here, there, "run/loop")
 	for _, dry := range []bool{true, false} {
 		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, "run")
@@ -2521,29 +2523,42 @@ func TestPeerSyncPathsNamedFolderScanReportsCause(t *testing.T) {
 	}
 }
 
+func TestPeerSyncPathsNamedFolderScanReportsCauseOldPeer(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	writeTree(t, there, map[string]string{"run/unknown/file": "peer"})
+	installFakePeerSSH(t, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","namedFoldersScanned":["run"],"namedFolderUnscannedDirs":["run/unknown"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, cfg.Owner, there, here))
+	_, err := syncPaths(t, cfg, nil, "run")
+	wantWords(t, "older peer", err, "run/unknown", "dot update", "on the other Mac")
+	if err != nil && strings.Contains(err.Error(), "chmod") {
+		t.Errorf("no permission failure was reported: %v", err)
+	}
+}
+
 // A folder of the other Mac that could hide a worktree stops the run before the
 // first transfer, unless the copy leaves it out anyway (#855).
 func TestPeerSyncPathsNamedFolderScanStopsAtAPeerFolderItCannotRead(t *testing.T) {
 	for _, tc := range []struct {
-		name, dir string
-		arrange   func(t *testing.T, cfg *Config, here, there string)
-		carried   bool
+		name, dir, advice string
+		arrange           func(t *testing.T, cfg *Config, here, there string)
+		carried           bool
 	}{
-		{"a closed folder", "run/private", func(t *testing.T, _ *Config, _, there string) {
+		{"a closed folder", "run/private", "chmod u+rx", func(t *testing.T, _ *Config, _, there string) {
 			unreadableDir(t, filepath.Join(there, "run/private"))
 		}, true},
-		{"a worktree whose .git file is closed", "run/feature", func(t *testing.T, _ *Config, _, there string) {
+		{"a worktree whose .git file is closed", "run/feature", "chmod u+r)", func(t *testing.T, _ *Config, _, there string) {
 			writeTree(t, there, map[string]string{"run/feature/w.txt": "w"})
 			unjudgedWorktree(t, filepath.Join(there, "run/feature"))
 		}, true},
-		{"a folder of its status scan", "run/private", func(t *testing.T, cfg *Config, here, there string) {
+		{"a folder of its status scan", "run/private", "dot peer status --json", func(t *testing.T, cfg *Config, here, there string) {
 			writeTree(t, there, map[string]string{"run/private/p.txt": "p"})
 			peerCouldNotJudge(t, cfg, here, there, "run/private")
 		}, true},
-		{"a closed folder that a rule leaves out", "", func(t *testing.T, _ *Config, _, there string) {
+		{"a closed folder that a rule leaves out", "", "", func(t *testing.T, _ *Config, _, there string) {
 			unreadableDir(t, filepath.Join(there, "run/node_modules/closed"))
 		}, false},
-		{"a closed folder where this Mac has a worktree", "", func(t *testing.T, _ *Config, here, there string) {
+		{"a closed folder where this Mac has a worktree", "", "", func(t *testing.T, _ *Config, here, there string) {
 			peerWorktree(t, here, "run/feature")
 			unreadableDir(t, filepath.Join(there, "run/feature/closed"))
 		}, false},
@@ -2566,7 +2581,7 @@ func TestPeerSyncPathsNamedFolderScanStopsAtAPeerFolderItCannotRead(t *testing.T
 						t.Errorf("dry run %v, pull %v: not refused", dry, pull)
 						continue
 					}
-					for _, word := range []string{tc.dir, "on the other Mac", "chmod u+rx", "chmod u+r ", "then retry"} {
+					for _, word := range []string{tc.dir, "on the other Mac", tc.advice, "then retry"} {
 						if !strings.Contains(err.Error(), word) {
 							t.Errorf("dry run %v, pull %v: %v; want %q in it", dry, pull, err, word)
 						}
