@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
@@ -467,6 +468,20 @@ func localPeerPathState(root, rel string) (walked, state, listed string, err err
 	dir := root
 	for i, name := range parts {
 		info, err := os.Lstat(filepath.Join(dir, name))
+		if errors.Is(err, syscall.ENAMETOOLONG) {
+			// A decomposed name can fit on disk but exceed the path limit
+			// together with its parents. Look up just this part, still without
+			// following a link. Only the retry needs to open the folder.
+			var parent *os.Root
+			parent, err = os.OpenRoot(dir)
+			if err == nil {
+				info, err = parent.Lstat(name)
+				_ = parent.Close()
+				if errors.Is(err, syscall.ENAMETOOLONG) {
+					return "", "", "", fmt.Errorf("%s: %w. Name the path as its folder lists it, or shorten it", shortQuote(rel), syscall.ENAMETOOLONG)
+				}
+			}
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			state = peerPathMissing
 			break

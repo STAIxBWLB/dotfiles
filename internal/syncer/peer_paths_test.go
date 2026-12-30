@@ -1679,6 +1679,54 @@ func TestPeerSyncPathsWalksADeepPathAsTheDiskListsIt(t *testing.T) {
 	}
 }
 
+// Even with every parent spelled as listed, the last part alone can put the
+// lookup over the path limit. The listed path still fits a real transfer.
+func TestPeerSyncPathsLongDecomposedName(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/x/\n")
+	folder := strings.Repeat("한", 27)
+	parent := "x/" + strings.Repeat(folder+"/", 5)
+	name := strings.Repeat("한", 80)
+	stored := parent + name
+	typed := parent + norm.NFD.String(name)
+	writeTree(t, here, map[string]string{stored: "result"})
+	if _, err := os.Lstat(filepath.Join(here, "x", norm.NFD.String(folder))); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("this volume keeps the two Unicode forms apart")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(here, typed)); err == nil {
+		t.Skip("the joined path fits on this volume")
+	} else if !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(name, filepath.Join(here, stored+"L")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ suffix, state string }{
+		{"", peerPathFile}, {"L", peerPathLink}, {"M", peerPathMissing},
+	} {
+		walked, state, _, err := localPeerPathState(here, typed+tc.suffix)
+		if err != nil || state != tc.state {
+			t.Errorf("want %s, got %s: %v", tc.state, state, err)
+		} else if state != peerPathMissing && walked != stored+tc.suffix {
+			t.Errorf("walked %q, want the listed path %q", walked, stored+tc.suffix)
+		}
+	}
+	if _, err := syncPaths(t, cfg, nil, typed); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTree(t, there)[stored]; got != "result" {
+		t.Errorf("peer got %q, want the file under its listed name", got)
+	}
+}
+
+func TestLocalPeerPathStateNameTooLong(t *testing.T) {
+	_, _, _, err := localPeerPathState(t.TempDir(), norm.NFD.String(strings.Repeat("한", 300)))
+	if !errors.Is(err, syscall.ENAMETOOLONG) || !strings.Contains(err.Error(), "shorten") || strings.Contains(err.Error(), "readable") {
+		t.Errorf("want the length error and advice to shorten the name, got %v", err)
+	}
+}
+
 // The Unicode form is the one spelling that is still taken from the disk: a
 // name typed in the composed form reaches the file that the disk lists in the
 // decomposed form, and the other way round.
