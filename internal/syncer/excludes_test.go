@@ -328,22 +328,24 @@ func TestRegularSync_LeavesFilesAtFixedNames(t *testing.T) {
 
 func checkFixedNames(t *testing.T, rsync, profile, direction string, mode FilterMode, change string) {
 	t.Helper()
-	cfg, _ := peerDryRunSandbox(t)
-	if profile == DefaultProfile {
-		cfg.Profile = DefaultProfile
+	var cfg *Config
+	if profile == PeerProfile {
+		cfg, _ = peerDryRunSandbox(t)
+		// Keep the store outside the transfer so .dotfiles can be a file.
+		cfg.LocalPaths = ResolveLocalPathsForProfile(t.TempDir(), profile)
+		cfg.ConfigDir = cfg.LocalPaths.StoreDir
+	} else {
+		cfg = newTestConfig(t)
+		cfg.LocalPath = t.TempDir() + "/"
+		cfg.MirrorPath = t.TempDir() + "/"
 		cfg.Target = Target{Kind: TargetLocal, Path: cfg.MirrorPath}
+		cfg.ExcludesFile = ""
 	}
-	// Keep the store outside the transfer so .dotfiles can be a file.
-	cfg.LocalPaths = ResolveLocalPathsForProfile(t.TempDir(), profile)
 	cfg.LocalPaths.WorkspaceRoot = filepath.Clean(cfg.LocalPath)
-	cfg.ConfigDir = cfg.LocalPaths.StoreDir
-	if err := os.MkdirAll(cfg.ConfigDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfg.Propagation = PropagationPolicy{Create: true, Update: true, Delete: true}
 	cfg.FilterMode = mode
 	// Otherwise the final --exclude=* could hide a missing fixed rule.
-	cfg.IncludePatterns = []string{"/.dotfiles", "/inbox/gdrive", "/inbox/keep.txt"}
+	cfg.IncludePatterns = []string{"/.dotfiles", "/inbox/gdrive", "*.txt"}
 	from, to := cfg.LocalPath, cfg.Target.Path
 	if direction == "pull" {
 		from, to = to, from
