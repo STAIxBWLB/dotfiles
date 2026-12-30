@@ -45,6 +45,16 @@ type NameNormalizationPlan struct {
 	Skipped       int
 }
 
+// PendingNames lists every name the plan will change, deepest first.
+// The peer needs only relative paths and an explicit empty list when ready.
+func (p *NameNormalizationPlan) PendingNames() []string {
+	names := make([]string, len(p.Renames))
+	for i, rename := range p.Renames {
+		names[i] = rename.OldRel
+	}
+	return names
+}
+
 // NameNormalizationCollision describes two or more sibling names that map to
 // the same NFD name.
 type NameNormalizationCollision struct {

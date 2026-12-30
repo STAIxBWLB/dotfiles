@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -139,8 +140,10 @@ func runSyncNamesNormalize(cmd *cobra.Command, _ []string) error {
 	}
 	cfg := bs.Config
 	// A coordinator's peer run passes its excludes and worktree union (#279).
-	if v := os.Getenv(syncer.PeerNormalizeExcludesEnv); v != "" && cfg.Profile == syncer.PeerProfile {
-		if err := syncer.ApplyPeerNormalizeExcludes(cfg, v); err != nil {
+	excludes := os.Getenv(syncer.PeerNormalizeExcludesEnv)
+	fromPeer := excludes != "" && cfg.Profile == syncer.PeerProfile
+	if fromPeer {
+		if err := syncer.ApplyPeerNormalizeExcludes(cfg, excludes); err != nil {
 			return err
 		}
 	}
@@ -150,6 +153,10 @@ func runSyncNamesNormalize(cmd *cobra.Command, _ []string) error {
 	result, err := syncer.NormalizeWorkspaceNames(cfg, true)
 	if err != nil {
 		return err
+	}
+	// A peer preview needs the full list. The interactive report is bounded.
+	if fromPeer && dryRun {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Plan.PendingNames())
 	}
 	printNFDNormalizationPlan(p, result.Plan, dryRun)
 	if len(result.Plan.Renames) == 0 {

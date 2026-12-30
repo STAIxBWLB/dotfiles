@@ -415,7 +415,7 @@ func resolvePeerHomeSelectionSkips(ctx context.Context, runner *exec.Runner, cfg
 func remotePeerNormalizeCommand(dot, excludes string) string {
 	// --store needs a dot from 2.80 or later; the peer runs the same release
 	// as this Mac, and --profile is gone as an alias (#394).
-	return PeerNormalizeExcludesEnv + "=" + shellQuote(excludes) + " exec " + shellQuote(dot) + " sync names normalize --store=peer --yes"
+	return PeerNormalizeExcludesEnv + "=" + shellQuote(excludes) + " exec " + shellQuote(dot) + " sync names normalize --store=peer"
 }
 
 // remotePeerStatus is the narrow view of a remote `dot peer status --json`
@@ -593,19 +593,39 @@ func ownerMatchError(local, remote fenceSide) error {
 	return nil
 }
 
-func normalizeRemotePeerNames(ctx context.Context, runner *exec.Runner, cfg *Config) error {
+// normalizeRemotePeerNames sends the same exclusions for the preview and
+// the real run. Only the latter may rename files or write the marker.
+func normalizeRemotePeerNames(ctx context.Context, runner *exec.Runner, cfg *Config, dryRun bool) ([]string, error) {
 	dot, err := resolveRemoteDot(ctx, runner, cfg)
 	if err != nil {
-		return fmt.Errorf("normalizing peer workspace names: %w", err)
+		return nil, fmt.Errorf("normalizing peer workspace names: %w", err)
 	}
 	excludes, err := encodePeerNormalizeExcludes(cfg)
 	if err != nil {
-		return fmt.Errorf("normalizing peer workspace names: %w", err)
+		return nil, fmt.Errorf("normalizing peer workspace names: %w", err)
 	}
-	if _, err := runner.Run(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, remotePeerNormalizeCommand(dot.Path, excludes)); err != nil {
-		return fmt.Errorf("normalizing peer workspace names: %w", err)
+	mode := " --yes"
+	if dryRun {
+		mode = " --dry-run"
 	}
-	return nil
+	res, err := runner.Run(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cfg.Target.Host, remotePeerNormalizeCommand(dot.Path, excludes)+mode)
+	if err != nil {
+		// The command itself contains the coordinator's allow and ignore lists.
+		var cmdErr *exec.CmdError
+		if errors.As(err, &cmdErr) {
+			err = fmt.Errorf("%w: %s", cmdErr.Err, cmdErr.Details())
+		}
+		return nil, fmt.Errorf("NFD normalization failed on the other Mac: %w. Check the reported paths and run dot update there if the command is unavailable", err)
+	}
+	if !dryRun {
+		return nil, nil
+	}
+	var names []string
+	if !utf8.ValidString(res.Stdout) || json.Unmarshal([]byte(res.Stdout), &names) != nil || names == nil ||
+		slices.ContainsFunc(names, func(name string) bool { return validateTombstoneRel(name) != nil || NFDPathNormalized(name) }) {
+		return nil, fmt.Errorf("the other Mac did not return a complete list of pending NFD renames. Run dot update on the other Mac, check remote_dot in the peer profile and retry")
+	}
+	return names, nil
 }
 
 func parsePeerRemoteInventory(stdout string, remoteLoc *time.Location, baseline map[string]Fingerprint, requireNFD bool) (PeerSnapshot, error) {
