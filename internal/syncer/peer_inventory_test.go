@@ -3,6 +3,11 @@
 package syncer
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +89,148 @@ func TestParsePeerRemoteInventoryRequiresNFDWhenMigrationIsMarked(t *testing.T) 
 	nfd := "@@>f+++++++++\t1\t2026/08/10-12:34:56\t" + norm.NFD.String("자료/카페.txt") + "\n"
 	if _, err := parsePeerRemoteInventory(nfd, time.UTC, nil, true); err != nil {
 		t.Fatalf("NFD inventory rejected: %v", err)
+	}
+}
+
+// Run both forms of the remote normalize command against the other tree.
+// The shell receives the coordinator's real filter payload. Tests of the
+// CLI separately verify the JSON reply and the read-only bootstrap.
+func peerNFDCommand(t *testing.T, root string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dot := filepath.Join(t.TempDir(), "dot")
+	writeStub(t, dot, `#!/bin/sh
+case "$*" in
+  --version) echo 'dot version 9.9.9 (fake)'; exit 0 ;;
+  "sync names normalize --store=peer --dry-run") mode=preview ;;
+  "sync names normalize --store=peer --yes") mode=apply ;;
+  *) exit 1 ;;
+esac
+FAKE_NFD_ROOT=`+shellQuote(root)+` FAKE_NFD_MODE="$mode" GORACE="atexit_sleep_ms=0" exec `+shellQuote(self)+` -test.run='^TestFakePeerNFDCommand$'
+`)
+	useRemoteDotCandidates(t, dot)
+}
+
+func TestFakePeerNFDCommand(t *testing.T) {
+	root := os.Getenv("FAKE_NFD_ROOT")
+	if root == "" {
+		return
+	}
+	cfg := &Config{Profile: PeerProfile, LocalPath: root, LocalPaths: ResolveLocalPathsForProfile(root, PeerProfile), FilterMode: FilterModeExclude}
+	if err := ApplyPeerNormalizeExcludes(cfg, os.Getenv(PeerNormalizeExcludesEnv)); err != nil {
+		t.Fatal(err)
+	}
+	dry := os.Getenv("FAKE_NFD_MODE") == "preview"
+	result, err := NormalizeWorkspaceNames(cfg, dry)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if dry {
+		names := []string{}
+		for _, rename := range result.Plan.Renames {
+			names = append(names, rename.OldRel)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(names); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestPeerNFDPreview(t *testing.T) {
+	nfc := "run/café"
+	nfd := norm.NFD.String(nfc)
+	for _, tc := range []struct {
+		name, ignore             string
+		remote, worktree, copied bool
+	}{
+		{name: "other Mac", remote: true, copied: true},
+		{name: "local rename meets worktree", worktree: true},
+		{name: "only NFC ignored", ignore: "/" + nfc + "/new.txt\n", copied: true},
+		{name: "only NFD ignored", ignore: "/" + nfd + "/new.txt\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, tc.ignore)
+			if tc.worktree {
+				reportWorktrees(t, cfg, here, there, nfd)
+				peerWorktree(t, there, nfd)
+			}
+			peerNFDCommand(t, there)
+			from, to, side := here, there, onThisMac
+			if tc.remote {
+				from, to, side = there, here, onOtherMac
+			}
+			writeTree(t, from, map[string]string{nfc + "/new.txt": "new"})
+			if err := MarkNFDMigration(here); err != nil {
+				t.Fatal(err)
+			}
+			beforeHere, beforeThere := readTree(t, here), readTree(t, there)
+			for _, r := range regularRuns[:2] {
+				wantWords(t, r.name, r.run(cfg), "pending NFD", side, nfc, "dot peer sync")
+				wantTree(t, "this Mac", readTree(t, here), beforeHere)
+				wantTree(t, "other Mac", readTree(t, there), beforeThere)
+			}
+			if err := regularRuns[2].run(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if readTree(t, from)[nfd+"/new.txt"] != "new" {
+				t.Fatal("real run did not rename the source")
+			}
+			if _, copied := readTree(t, to)[nfd+"/new.txt"]; copied != tc.copied {
+				t.Errorf("real run copied = %v, want %v", copied, tc.copied)
+			}
+		})
+	}
+}
+
+func TestPeerNFDPreviewBothSides(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/omit/\n/keep/\n", "/keep/café.txt")
+	reportWorktrees(t, cfg, here, there, "project/wt")
+	peerNFDCommand(t, there)
+	writeTree(t, here, map[string]string{"local/été.txt": "local"})
+	writeTree(t, there, map[string]string{
+		"keep/café.txt": "allowed", "omit/café.txt": "ignored", "project/wt/été.txt": "checkout",
+	})
+	if err := MarkNFDMigration(here); err != nil {
+		t.Fatal(err)
+	}
+	beforeHere, beforeThere := readTree(t, here), readTree(t, there)
+	for _, push := range []bool{false, true} {
+		_, err := PeerSync(context.Background(), PeerSyncOptions{
+			Config: cfg, Probe: peerScheduleRunner(false), Runner: peerScheduleRunner(true),
+			DryRun: true, SkipHome: true, PushOnly: push, PullOnly: !push,
+		})
+		wantWords(t, "one way", err, "pending NFD", onThisMac, "local/été.txt", onOtherMac, "keep/café.txt", "dot peer sync")
+		if err != nil && (strings.Contains(err.Error(), "omit/") || strings.Contains(err.Error(), "project/wt/")) {
+			t.Errorf("listed an excluded rename: %v", err)
+		}
+		wantTree(t, "this Mac", readTree(t, here), beforeHere)
+		wantTree(t, "other Mac", readTree(t, there), beforeThere)
+	}
+}
+
+func TestPeerNFDPreviewRequiresRemotePlanOnlyWhenMarked(t *testing.T) {
+	for _, reply := range []string{"", "Renames 0", "null", `["café"`, `["../outside"]`} {
+		cfg, here, there := peerPathsSandbox(t, "")
+		dot := filepath.Join(t.TempDir(), "dot")
+		writeStub(t, dot, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dot version 9.9.9'; else echo "+shellQuote(reply)+"; fi\n")
+		useRemoteDotCandidates(t, dot)
+		writeTree(t, there, map[string]string{"café.txt": "peer"})
+		for _, r := range regularRuns[:2] {
+			if err := r.run(cfg); err != nil {
+				t.Fatalf("unmarked %s: %v", r.name, err)
+			}
+		}
+		if err := MarkNFDMigration(here); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range regularRuns[:2] {
+			wantWords(t, r.name, r.run(cfg), "other Mac", "dot update")
+		}
 	}
 }
 

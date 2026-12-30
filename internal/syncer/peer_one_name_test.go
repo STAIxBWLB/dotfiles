@@ -121,10 +121,8 @@ func TestPeerRunRefusesAPlainFolderInAnotherSpellingOfAWorktree(t *testing.T) {
 	}
 }
 
-// A real run of a workspace with the NFD marker renames its files to NFD first
-// and compares the names that it then carries. A diff and a preview rename
-// nothing and compare the names as they are, so they can refuse a folder that the
-// real run renames and leaves out (#880).
+// A marked preview reports the pending rename before comparing names. A real
+// run can then leave the renamed folder out or refuse it (#880).
 func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
 	nfc, nfd := norm.NFC.String("é"), norm.NFD.String("é")
 	for _, tc := range []struct {
@@ -145,9 +143,14 @@ func TestPeerRunComparesTheNamesThatTheRunCarries(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := readTree(t, filepath.Join(there, "run"))
-			for i, r := range regularRuns {
+			for _, r := range regularRuns {
 				err := r.run(cfg)
-				if real := i == len(regularRuns)-1; !real || tc.syncRefused {
+				if r.name != "sync" && !NFDPathNormalized(tc.plain) {
+					wantWords(t, r.name, err, "pending NFD", tc.plain, onThisMac, "dot peer sync")
+					if err != nil && strings.Contains(err.Error(), "rename one of the two") {
+						t.Errorf("compared a name before its rename: %v", err)
+					}
+				} else if tc.syncRefused {
 					wantWords(t, r.name, err, fmt.Sprintf("%q", tc.worktree), "on this Mac", "rename one of the two")
 				} else if err != nil {
 					t.Errorf("%s: %v", r.name, err)
@@ -173,6 +176,11 @@ func TestPeerSyncComparesAHalfRenamedName(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := readTree(t, filepath.Join(there, "run"))
+	localBefore := readTree(t, here)
+	for _, r := range regularRuns[:2] {
+		wantWords(t, r.name, r.run(cfg), "pending NFD", fmt.Sprintf("%q", "run/"+nfc), onThisMac, "dot peer sync")
+		wantTree(t, "preview", readTree(t, here), localBefore)
+	}
 	sync := regularRuns[len(regularRuns)-1]
 	wantWords(t, sync.name, sync.run(cfg), fmt.Sprintf("%q", "run/"+nfd+"/"+nfc), fmt.Sprintf("%q", worktree), "on this Mac", "rename one of the two")
 	wantTree(t, "the peer", readTree(t, filepath.Join(there, "run")), before)
