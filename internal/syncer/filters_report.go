@@ -30,7 +30,7 @@ func FilterReport(cfg *Config) ([]FilterLayer, error) {
 		return []string{fmt.Sprintf("%d patterns — %s", len(patterns), path)}
 	}
 
-	alwaysOn := []string{"/.dotfiles/", "/inbox/gdrive/", ".git (any depth, dir or gitlink)"}
+	alwaysOn := []string{"/.dotfiles", "/inbox/gdrive", ".git (any depth, dir or gitlink)"}
 	for _, root := range worktreeRoots {
 		alwaysOn = append(alwaysOn, root+" (any depth, linked worktrees)")
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func loadTestExcludePatterns(t *testing.T) []string {
@@ -144,8 +145,8 @@ func TestCommonArgs_AlwaysOnRules(t *testing.T) {
 		"-a",
 		"--stats",
 		"--no-links",
-		"--exclude=/.dotfiles/",
-		"--exclude=/inbox/gdrive/",
+		"--exclude=/.dotfiles",
+		"--exclude=/inbox/gdrive",
 		"--exclude-from=/tmp/excludes.conf",
 	}
 	for _, w := range wantContains {
@@ -222,9 +223,9 @@ func TestAlwaysExcluded_RsyncParity(t *testing.T) {
 	if _, err := exec.LookPath("rsync"); err != nil {
 		t.Skip("rsync not installed")
 	}
-	root := t.TempDir()
-	source := filepath.Join(root, "source")
 	excluded := []string{
+		".dotfiles",
+		"inbox/gdrive",
 		".claude/worktrees/a/f.txt",
 		".claude/worktrees/a/.git",
 		"dev/x/.claude/worktrees/a/f.txt",
@@ -235,12 +236,25 @@ func TestAlwaysExcluded_RsyncParity(t *testing.T) {
 	}
 	kept := []string{
 		"keep.txt",
+		"sub/.dotfiles",
+		"sub/inbox/gdrive/f",
+		"inbox/gdrive-notes.md",
 		".gitignore",
 		".claude/settings.json",
 		".claude/worktrees-notes.md",
 		"docs/worktrees/x.md",
 		"dev/x/src/main.go",
 	}
+	checkAlwaysExcludedParity(t, excluded, kept)
+	// A file and a folder cannot share a name. Some disks also fold case.
+	checkAlwaysExcludedParity(t, []string{".dotfiles/f", "inbox/gdrive/f"}, []string{"keep.txt"})
+	checkAlwaysExcludedParity(t, nil, []string{"inbox/GDrive"})
+}
+
+func checkAlwaysExcludedParity(t *testing.T, excluded, kept []string) {
+	t.Helper()
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
 	for _, rel := range append(slices.Clone(excluded), kept...) {
 		path := filepath.Join(source, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -294,6 +308,111 @@ func TestAlwaysExcluded_RsyncParity(t *testing.T) {
 	}
 	if !slices.Equal(goKept, kept) {
 		t.Errorf("isAlwaysExcluded kept %v, want %v", goKept, kept)
+	}
+}
+
+func TestRegularSync_LeavesFilesAtFixedNames(t *testing.T) {
+	rsync := requirePeerRsync(t)
+	for _, profile := range []string{PeerProfile, DefaultProfile} {
+		for _, direction := range []string{"push", "pull"} {
+			for _, mode := range []FilterMode{FilterModeInclude, FilterModeExclude} {
+				for _, change := range []string{"create", "update", "delete"} {
+					t.Run(profile+"/"+direction+"/"+string(mode)+"/"+change, func(t *testing.T) {
+						checkFixedNames(t, rsync, profile, direction, mode, change)
+					})
+				}
+			}
+		}
+	}
+}
+
+func checkFixedNames(t *testing.T, rsync, profile, direction string, mode FilterMode, change string) {
+	t.Helper()
+	var cfg *Config
+	if profile == PeerProfile {
+		cfg, _ = peerDryRunSandbox(t)
+		// Keep the store outside the transfer so .dotfiles can be a file.
+		cfg.LocalPaths = ResolveLocalPathsForProfile(t.TempDir(), profile)
+		cfg.ConfigDir = cfg.LocalPaths.StoreDir
+	} else {
+		cfg = newTestConfig(t)
+		cfg.LocalPath = t.TempDir() + "/"
+		cfg.MirrorPath = t.TempDir() + "/"
+		cfg.Target = Target{Kind: TargetLocal, Path: cfg.MirrorPath}
+		cfg.ExcludesFile = ""
+	}
+	cfg.LocalPaths.WorkspaceRoot = filepath.Clean(cfg.LocalPath)
+	cfg.Propagation = PropagationPolicy{Create: true, Update: true, Delete: true}
+	cfg.FilterMode = mode
+	// Otherwise the final --exclude=* could hide a missing fixed rule.
+	cfg.IncludePatterns = []string{"/.dotfiles", "/inbox/gdrive", "*.txt"}
+	from, to := cfg.LocalPath, cfg.Target.Path
+	if direction == "pull" {
+		from, to = to, from
+	}
+	writeTree(t, from, map[string]string{"inbox/keep.txt": "ordinary"})
+	names := []string{".dotfiles", "inbox/gdrive"}
+	old := time.Unix(1700000000, 0)
+	baseline := map[string]Fingerprint{}
+	for _, name := range names {
+		if change != "delete" {
+			writeTree(t, from, map[string]string{name: "new payload"})
+		}
+		if change != "create" {
+			writeTree(t, to, map[string]string{name: "original"})
+			dst := filepath.Join(to, name)
+			if err := os.Chtimes(dst, old, old); err != nil {
+				t.Fatal(err)
+			}
+			fp, err := FingerprintFile(dst, FingerprintFast)
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseline[name] = fp
+		}
+	}
+	if err := SaveBaselineManifest(cfg.LocalPaths.BaselineFile, baseline); err != nil {
+		t.Fatal(err)
+	}
+	if profile == PeerProfile {
+		if err := markPeerBaselineTarget(cfg); err != nil {
+			t.Fatal(err)
+		}
+		_, err := PeerSync(t.Context(), PeerSyncOptions{
+			Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false),
+			SkipHome: true, PushOnly: direction == "push", PullOnly: direction == "pull",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// Exercise both rsync passes. PullTracked alone only tests the Go filter.
+		rf, err := prepareRuntimeFilters(cfg, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rf.Cleanup()
+		buildArgs := pushArgs
+		if direction == "pull" {
+			buildArgs = pullArgs
+		}
+		if out, err := exec.Command(rsync, buildArgs(cfg, NewConflictDir(), rf, false)...).CombinedOutput(); err != nil {
+			t.Fatalf("rsync: %v\n%s", err, out)
+		}
+	}
+	got := readTree(t, to)
+	if got["inbox/keep.txt"] != "ordinary" {
+		t.Error("ordinary sibling did not arrive")
+	}
+	for _, name := range names {
+		info, err := os.Stat(filepath.Join(to, name))
+		if change == "create" {
+			if !os.IsNotExist(err) {
+				t.Errorf("%s should be absent, stat error = %v", name, err)
+			}
+		} else if err != nil || got[name] != "original" || !info.ModTime().Equal(old) {
+			t.Errorf("%s changed: content = %q, stat = %v, err = %v", name, got[name], info, err)
+		}
 	}
 }
 

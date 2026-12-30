@@ -250,7 +250,7 @@ func TestPushArgs_AlwaysExcludesInboxGdriveAndDotfiles(t *testing.T) {
 
 		args := pushArgs(cfg, conflict, runtimeFilters{}, false)
 
-		for _, want := range []string{"--exclude=/.dotfiles/", "--exclude=/inbox/gdrive/"} {
+		for _, want := range []string{"--exclude=/.dotfiles", "--exclude=/inbox/gdrive"} {
 			if !slices.Contains(args, want) {
 				t.Errorf("[%s] pushArgs missing always-on exclude %q; got %v", name, want, args)
 			}

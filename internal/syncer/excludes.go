@@ -391,7 +391,7 @@ func patternMatchesPathOrAncestor(pattern excludePattern, path string) bool {
 // Filter order is first-match-wins, safety first:
 //  0. tombstones (paths deleted locally) — first so the include layer cannot
 //     re-admit them and the pull cannot restore what was just deleted
-//  1. always-on excludes: state paths (/.dotfiles/, /inbox/gdrive/), VCS
+//  1. always-on excludes: state paths (/.dotfiles, /inbox/gdrive), VCS
 //     internals and Drive metadata files
 //  2. submodule excludes (submodules sync through Git)
 //     2b. linked-worktree excludes (peer profile only — branch checkouts whose
@@ -459,16 +459,17 @@ func commonArgs(cfg *Config, rf runtimeFilters) []string {
 var worktreeRoots = []string{".claude/worktrees", ".qwen/worktrees", ".worktrees"}
 
 func alwaysExcludeArgs() []string {
+	// Keep the leading slash on the two workspace names. Omit trailing
+	// slashes here and on worktree roots because isAlwaysExcluded matches
+	// files too. A rule only one side applies can propagate a deletion.
 	args := []string{
-		"--exclude=/.dotfiles/",
-		"--exclude=/inbox/gdrive/",
+		"--exclude=/.dotfiles",
+		"--exclude=/inbox/gdrive",
 		// .git (dir or gitlink file, any depth) is enforced in code, not just
 		// the editable exclude.txt — an operator edit must never leak VCS
 		// internals to the target.
 		"--exclude=.git",
 	}
-	// No trailing slash, like .git: isAlwaysExcluded matches files too, and a
-	// rule only one side applies turns into a propagated delete.
 	for _, root := range worktreeRoots {
 		args = append(args, "--exclude="+root)
 	}
