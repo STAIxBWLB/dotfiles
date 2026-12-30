@@ -322,6 +322,11 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 		if err := CheckPeerUnscanned(cfg, remoteUnscanned, out); err != nil {
 			return nil, err
 		}
+		// Stop before saving a rule that would block every later run.
+		// A named copy checks only the worktrees it can reach.
+		if err := checkWorktreeRules(out); err != nil {
+			return nil, err
+		}
 	}
 	if persist {
 		if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, out); err != nil {
@@ -331,11 +336,25 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 	return out, nil
 }
 
+// rsync can discard a rule with only a warning and list the checkout as
+// plain files. Check the escaped rule even for paths kept only in the store.
+func checkWorktreeRules(rels []string) error {
+	for _, rel := range rels {
+		if problem := worktreeRuleProblem(rel); problem != "" {
+			return fmt.Errorf("the linked worktree %q %s. If the worktree no longer exists, delete its line from .dotfiles/peer/worktrees.txt on both Macs", rel, problem)
+		}
+	}
+	return nil
+}
+
 // MaterializeWorktreesDynFile writes the linked-worktree exclude layer to
 // <dir>/worktrees.dyn.conf, one anchored exclude per worktree root. dir is
 // the store directory for a real run and a temp directory for a preview,
 // matching the other runtime filter layers.
 func MaterializeWorktreesDynFile(dir string, rels []string) (string, error) {
+	if err := checkWorktreeRules(rels); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("creating store dir: %w", err)
 	}
