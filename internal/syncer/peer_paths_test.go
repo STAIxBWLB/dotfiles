@@ -946,6 +946,73 @@ func TestPeerSyncPathsCopiesAHeldBackPathBelowAFolderNoScanCouldJudge(t *testing
 	}
 }
 
+func TestPeerSyncPathsWorktreeBelowFailedCheck(t *testing.T) {
+	const parent, wt = "dev/proj", "dev/proj/trial"
+	const file = wt + "/sub/file.txt"
+	for _, pull := range []bool{false, true} {
+		for _, named := range []string{wt, wt + "/sub", file} {
+			t.Run(fmt.Sprintf("pull=%v/%s", pull, named), func(t *testing.T) {
+				cfg, here, there := peerPathsSandbox(t, "")
+				from, to := here, there
+				if pull {
+					from, to = there, here
+				}
+				unjudgedWorktree(t, filepath.Join(from, parent))
+				makeFakeGitdir(t, filepath.Join(from, wt), t.TempDir(), true)
+				writeTree(t, from, map[string]string{file: "new", parent + "/plain.txt": "beside"})
+				peerWorktree(t, from, wt+"/sub/inner")
+				if pull {
+					peerCouldNotJudge(t, cfg, here, there, parent)
+				}
+				// An existing file on this Mac still needs the other Mac's
+				// answer about its ancestors.
+				if named == file {
+					writeTree(t, to, map[string]string{file: "old"})
+					then := time.Unix(1000000000, 0)
+					if err := os.Chtimes(filepath.Join(to, file), then, then); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := carriedTree(t, to)
+				for _, dry := range []bool{true, false} {
+					copyOne := func(o *PeerSyncOptions) { o.PullOnly, o.PushOnly, o.DryRun = pull, !pull, dry }
+					res, err := syncPaths(t, cfg, copyOne, named)
+					if err != nil {
+						t.Errorf("dry run %v: %v", dry, err)
+						continue
+					}
+					if !slices.Equal(slices.Concat(res.Pushed, res.Pulled), []string{file}) {
+						t.Errorf("dry run %v: pushed %q, pulled %q", dry, res.Pushed, res.Pulled)
+					}
+					if !dry {
+						before[file] = "new"
+					}
+					wantTree(t, "receiver", carriedTree(t, to), before)
+				}
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PullOnly, o.PushOnly = pull, !pull }, parent+"/plain.txt")
+				if pull {
+					wantWords(t, "sibling", err, parent, "dot peer status --json")
+				} else {
+					wantWords(t, "sibling", err, parent+"/.git", "chmod u+r")
+				}
+				if _, err := os.Stat(cfg.LocalPaths.WorktreesFile); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("named copy touched the regular worktree store: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestPeerSyncPathsWorktreeBelowFailedCheckOldPeer(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "")
+	peerWorktree(t, there, "dev/proj/trial")
+	installFakePeerSSH(t, fmt.Sprintf(
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","unscannedWorktreeDirs":["dev/proj"],"namedFoldersScanned":["dev/proj/trial"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		PeerStatusSchemaVersion, cfg.Owner, there, here))
+	_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PullOnly = true }, "dev/proj/trial")
+	wantWords(t, "old peer", err, "could not check dev/proj", "dot peer status --json")
+}
+
 // No rule and no known worktree holds the named path back, so it is part of
 // the regular sync unless a folder at it or above it is a worktree. When no
 // scan could judge that folder, the run ends with the folder, its cause and

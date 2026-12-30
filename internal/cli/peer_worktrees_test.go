@@ -120,6 +120,39 @@ func TestPeerStatusJSONReportsUnreadableDirectories(t *testing.T) {
 	}
 }
 
+func TestPeerStatusJSONWorktreeBelowFailedCheck(t *testing.T) {
+	_, root := goldenSyncFixture(t)
+	const wt = "dev/proj/trial"
+	gitdir := t.TempDir()
+	writeCLITestFile(t, filepath.Join(gitdir, "commondir"), "..\n")
+	writeCLITestFile(t, filepath.Join(root, wt, ".git"), "gitdir: "+gitdir+"\n")
+	writeCLITestFile(t, filepath.Join(root, wt, "a.txt"), "a")
+	if err := os.Symlink(".git", filepath.Join(root, "dev/proj/.git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(syncer.PeerStatusUnscannedEnv, "1")
+	for _, request := range []string{"", `["dev/proj/trial"]`, `["dev/proj/trial/a.txt"]`} {
+		t.Setenv(syncer.PeerStatusNamedEnv, request)
+		out, _, err := runDotForTest("peer", "status", "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Worktrees, UnscannedWorktreeDirs, NamedPathWorktrees []string
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		if request != "" {
+			want = []string{wt}
+		}
+		if len(doc.Worktrees) != 0 || !slices.Equal(doc.UnscannedWorktreeDirs, []string{"dev/proj"}) || !slices.Equal(doc.NamedPathWorktrees, want) {
+			t.Errorf("request %q: got %+v, want only dev/proj unscanned and named roots %q", request, doc, want)
+		}
+	}
+}
+
 // The refusal of the coordinating Mac sends a person to this command on the
 // other Mac, so run on its own it names each file that kept a folder from the
 // scan and the fix (#860). Asked for the list, it reports those folders
