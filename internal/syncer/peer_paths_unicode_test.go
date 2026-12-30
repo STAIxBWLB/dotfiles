@@ -3,6 +3,7 @@ package syncer
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -37,6 +38,23 @@ func TestOneNameKeyHoldsUnicode17(t *testing.T) {
 	for r, parts := range unicode17Decompositions {
 		one(string(r), string(parts))
 	}
+	t.Run("combining classes", func(t *testing.T) {
+		major, _, _ := strings.Cut(norm.Version, ".")
+		version, err := strconv.Atoi(major)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version < 17 {
+			t.Skipf("normalization tables are Unicode %s", norm.Version)
+		}
+		for _, c := range unicode17Classes {
+			for r := c.lo; r <= c.hi; r++ {
+				if want := norm.NFD.PropertiesString(string(r)).CCC(); c.class != want {
+					t.Errorf("%U: combining class %d, want %d", r, c.class, want)
+				}
+			}
+		}
+	})
 	acute, dot := strings.TrimPrefix(norm.NFD.String("á"), "a"), strings.TrimPrefix(norm.NFD.String("ạ"), "a")
 	for _, c := range unicode17Classes {
 		other := acute

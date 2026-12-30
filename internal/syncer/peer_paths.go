@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -391,12 +392,10 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 		if err != nil {
 			return nil, err
 		}
-		if err := refusePeerPath(filter, rel, state); err != nil {
-			// A name that is refused in the typed letter case only, as an allowed
-			// template is, has nothing to allow: it is spelled another way.
-			if listed == "" || refusePeerPath(filter, listed, state) != nil {
-				return nil, err
-			}
+		// Allow rules match the bytes on disk. A refusal must name the entry
+		// to allow, and a permitted entry still gets the spelling check below.
+		if err := refusePeerPath(filter, cmp.Or(listed, rel), state); err != nil {
+			return nil, err
 		}
 		switch {
 		case state == peerPathLink:
@@ -427,27 +426,41 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 // part with one oneNameKey. Each path has transfers of its own, so a receiver
 // that keeps the two parts as one name would end with one file or folder where
 // two were named. It reads no disk and holds for every direction. Each part is
-// folded once: seen holds, by the folder as named and the key of the part, the
-// first spelling of that part and the path it came from.
+// folded once. A parent is the ID of its entry (zero for the root), so the
+// map never needs to store a copy of each successively longer prefix.
 func refuseOneNamePairs(rels []string) error {
-	type spelling struct{ part, rel string }
-	seen := map[string]spelling{}
+	if len(rels) < 2 {
+		return nil
+	}
+	type entry struct {
+		parent int
+		key    string
+	}
+	type spelling struct {
+		part, rel string
+		id        int
+	}
+	seen := map[entry]spelling{}
 	for _, second := range rels {
-		parent := ""
-		for _, part := range strings.Split(second, "/") {
-			at := parent + "/" + oneNameKey(part)
+		parent, start := 0, 0
+		for part := range strings.SplitSeq(second, "/") {
+			at := entry{parent, oneNameKey(part)}
 			was, ok := seen[at]
 			if !ok {
-				seen[at] = spelling{part, second}
+				was = spelling{part, second, len(seen) + 1}
+				seen[at] = was
 			} else if was.part != part {
-				meetA, meetB := strings.TrimPrefix(parent+"/"+was.part, "/"), strings.TrimPrefix(parent+"/"+part, "/")
+				// The first differing part stops the walk, so both parents
+				// have the same spelling up to this byte offset.
+				meetA, meetB := was.rel[:start+len(was.part)], second[:start+len(part)]
 				above := ""
 				if meetA != was.rel || meetB != second {
 					above = fmt.Sprintf(" (above %q and %q)", was.rel, second)
 				}
 				return fmt.Errorf("%q and %q%s are one name on a disk that ignores letter case or Unicode form; rename one of the two, or, where both Macs keep the two names apart, name the paths in separate runs", meetA, meetB, above)
 			}
-			parent += "/" + part
+			parent = was.id
+			start += len(part) + 1
 		}
 	}
 	return nil
@@ -505,7 +518,7 @@ func localPeerPathState(root, rel string) (walked, state, listed string, err err
 		if info.IsDir() && !last {
 			// As listed: the other Unicode form of a deep path can be longer than
 			// the longest path a lookup takes.
-			dir = filepath.Join(dir, parts[i])
+			dir = filepath.Join(dir, asListed[i])
 			continue
 		}
 		switch {
