@@ -968,17 +968,9 @@ func TestHiddenWorktreeAllMatchingParents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(scan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reply struct{ NamedSpellingWorktrees []string }
-	if err := json.Unmarshal(body, &reply); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(reply.NamedSpellingWorktrees, []string{".worktrees/PARENT/topic", ".worktrees/Parent/topic"}) ||
+	if !slices.Equal(scan.NamedSpellingWorktrees, []string{".worktrees/PARENT/topic", ".worktrees/Parent/topic"}) ||
 		!slices.Equal(scan.NamedFoldersScanned, []string{".worktrees/parent/topic"}) {
-		t.Errorf("missing a matching parent: %s", body)
+		t.Errorf("missing a matching parent: %+v", scan)
 	}
 }
 
@@ -995,7 +987,7 @@ func TestWorktreeBelowFailedCheckOnlyNamedAncestors(t *testing.T) {
 	}
 	got := namedPathWorktrees(root, []string{
 		"dev/proj/sub/trial/w.txt", "dev/proj/sub/trial/missing", "dev/proj/alias/trial", "dev/other",
-	}, []string{"dev/proj"})
+	}, []string{"dev/proj"}).NamedPathWorktrees
 	if !slices.Equal(got, []string{"dev/proj/sub/trial"}) {
 		t.Errorf("got %q, want the readable ancestor once", got)
 	}

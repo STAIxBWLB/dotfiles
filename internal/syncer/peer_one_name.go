@@ -25,9 +25,8 @@ const (
 // name with something that the rules leave out. A rule matches the exact bytes
 // of the sender's path, so a plain folder run/feature travels past the rule for
 // the worktree run/Feature, and a disk that ignores letter case writes it into
-// the checkout (#858). No disk is asked, so the answer for a known worktree is the
-// same on every pair of Macs. A worktree that no scan and no stored list shows is
-// not compared (#878).
+// the checkout (#858). For a named copy both Macs also check each part of the
+// path for worktrees hidden from the regular scan (#878).
 type oneNameCheck struct {
 	worktrees map[string][]string // the spellings of a worktree by the key of its path
 	above     map[string]bool     // the keys of the folders around a worktree
@@ -179,9 +178,44 @@ func refuseOneNamePlan(cfg *Config, local, remote PeerSnapshot) error {
 // refuseOneNameNamed checks the names of a named copy on their own. A name in
 // the spelling of a worktree asks for that worktree. The Macs were asked for the
 // paths before (probePeerPaths), so the refusal says which one has the name.
-func refuseOneNameNamed(cfg *Config, paths []*peerPath, unchecked map[string]string) error {
-	c := newOneNameCheck(cfg.WorktreeExcludes, unchecked)
+func refuseOneNameNamed(cfg *Config, paths []*peerPath, unchecked map[string]string, local, remote *NamedPeerScan) error {
+	// Alternate spellings are evidence for refusal only. They must never
+	// open a path for a named copy or add a rule to the regular sync.
+	var matches []string
+	location := map[string]string{}
+	causes := map[string]string{}
+	for _, side := range []struct {
+		where string
+		scan  *NamedPeerScan
+	}{{onThisMac, local}, {onOtherMac, remote}} {
+		if side.scan == nil {
+			continue
+		}
+		for _, rel := range side.scan.NamedSpellingWorktrees {
+			matches = append(matches, rel)
+			location[rel] = side.where
+		}
+		for _, rel := range side.scan.NamedFolderUnscannedDirs {
+			unchecked[rel] = side.where
+			causes[rel] = side.scan.NamedFolderErrors[rel]
+		}
+	}
+	c := newOneNameCheck(append(matches, cfg.WorktreeExcludes...), unchecked)
 	for _, p := range paths {
+		// A failed listing of an exact parent can hide another spelling
+		// of the next part. The probe gives its own permission error when
+		// it also finds the path unreadable (checkPeerPath).
+		if p.there == peerPathUnreadable {
+			continue
+		}
+		for parent := parentRel(p.rel); ; parent = parentRel(parent) {
+			if cause := causes[parent]; cause != "" {
+				return fmt.Errorf("could not check every spelling of %q %s. The scan reported %q. Repair that path and retry", p.rel, unchecked[parent], cause)
+			}
+			if parent == "" {
+				break
+			}
+		}
 		if plain, worktree := c.worktree(p.rel); plain != "" {
 			var on []string
 			for _, side := range []struct{ where, state string }{{onThisMac, p.here}, {onOtherMac, p.there}} {
@@ -193,8 +227,14 @@ func refuseOneNameNamed(cfg *Config, paths []*peerPath, unchecked map[string]str
 			if where == "" {
 				where = "as named"
 			}
-			if err := c.refuseUnchecked(plain, where, worktree); err != nil {
-				return err
+			if side := location[worktree]; side != "" {
+				return fmt.Errorf("%q %s and the linked worktree %q %s are one name on a disk that ignores letter case or Unicode form. To avoid writing into the checkout, rename one of the two or name the worktree exactly", plain, where, worktree, side)
+			}
+			if unchecked[worktree] != "" {
+				if cause := causes[worktree]; cause != "" {
+					return fmt.Errorf("%q %s and the folder %q %s are one name on a disk that ignores letter case or Unicode form. That folder could not be checked for worktrees, so nothing was copied. %q. Fix that path or rename one of the two, then retry", plain, where, worktree, unchecked[worktree], cause)
+				}
+				return c.refuseUnchecked(plain, where, worktree)
 			}
 			return fmt.Errorf("%q %s and the linked worktree %q are one name on a disk that ignores letter case or Unicode form, so a copy could write into the checkout; rename one of the two; if the worktree no longer exists, delete its line from the peer profile's worktrees.txt on both Macs", plain, where, worktree)
 		}

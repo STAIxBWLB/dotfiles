@@ -2458,6 +2458,26 @@ func TestPeerSyncPathsNamedFolderScanRefusesAPeerWorktreeWithALineBreak(t *testi
 	wantNamedRefusal(t, cfg, here, there, "run", "line break", `"run/odd\nname"`, "rename it")
 }
 
+func TestPeerSyncPathsHiddenWorktreeInvalidUTF8(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/run/\n")
+	bad := "run/bad-" + string([]byte{255})
+	if err := os.MkdirAll(filepath.Join(there, bad), 0o755); err != nil {
+		if errors.Is(err, syscall.EILSEQ) || errors.Is(err, syscall.EINVAL) {
+			t.Skip("filesystem rejects invalid UTF-8 names")
+		}
+		t.Fatal(err)
+	}
+	peerWorktree(t, there, bad)
+	named := "run/bad-�/new.txt"
+	writeTree(t, here, map[string]string{named: "new", bad + "/file": "other"})
+	before := readTree(t, there)
+	for _, name := range []string{named, bad + "/file"} {
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, name)
+		wantWords(t, "unrepresentable name", err, "UTF-8", "rename")
+	}
+	wantTree(t, "the peer", readTree(t, there), before)
+}
+
 func TestPeerSyncPathsNamedFolderScanInvalidUTF8(t *testing.T) {
 	for _, tc := range []struct {
 		parent string
@@ -2523,14 +2543,14 @@ func TestPeerSyncPathsNamedFolderScanReportsCause(t *testing.T) {
 	}
 }
 
-func TestPeerSyncPathsNamedFolderScanReportsCauseOldPeer(t *testing.T) {
+func TestPeerSyncPathsNamedFolderScanMissingCause(t *testing.T) {
 	cfg, here, there := peerPathsSandbox(t, "/run/\n")
 	writeTree(t, there, map[string]string{"run/unknown/file": "peer"})
 	installFakePeerSSH(t, fmt.Sprintf(
-		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","namedFoldersScanned":["run"],"namedFolderUnscannedDirs":["run/unknown"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
+		`{"schemaVersion":%d,"kind":"peer","dotVersion":"9.9.9 (fake)","namedSpellingWorktrees":[],"namedFoldersScanned":["run"],"namedFolderUnscannedDirs":["run/unknown"],"profile":{"configured":true,"owner":%q,"workspacePath":%q,"target":{"path":%q}}}`,
 		PeerStatusSchemaVersion, cfg.Owner, there, here))
 	_, err := syncPaths(t, cfg, nil, "run")
-	wantWords(t, "older peer", err, "run/unknown", "dot update", "on the other Mac")
+	wantWords(t, "missing cause", err, "run/unknown", "dot update", "on the other Mac")
 	if err != nil && strings.Contains(err.Error(), "chmod") {
 		t.Errorf("no permission failure was reported: %v", err)
 	}
