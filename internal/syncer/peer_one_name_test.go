@@ -385,18 +385,37 @@ func TestPeerSyncPathsHiddenWorktreeExactAndPlain(t *testing.T) {
 	peerWorktree(t, here, ".worktrees/Topic")
 	writeTree(t, here, map[string]string{"run/parent/topic/new.txt": "new"})
 	writeTree(t, there, map[string]string{"run/Parent/topic/other.txt": "other"})
+	want := carriedTree(t, there)
+	want[".worktrees/Topic/w.txt"] = "worktree"
 	if _, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, ".worktrees/Topic"); err != nil {
 		t.Fatal(err)
 	}
-	wantTree(t, "exact worktree", carriedTree(t, there), map[string]string{
-		".worktrees/Topic/w.txt": "worktree", "run/Parent/topic/other.txt": "other",
-	})
-	_, folded := os.Lstat(filepath.Join(there, "run/parent"))
+	wantTree(t, "exact worktree", carriedTree(t, there), want)
+	_, lookupErr := os.Lstat(filepath.Join(there, "run/parent"))
 	_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly = true }, "run/parent/topic")
-	if folded == nil {
+	if lookupErr == nil {
 		wantWords(t, "plain folder on a disk that folds case", err, "spelled another way")
 	} else if err != nil || carriedTree(t, there)["run/parent/topic/new.txt"] != "new" {
 		t.Errorf("plain folders should stay separate: %v", err)
+	}
+}
+
+func TestPeerSyncPathsHiddenWorktreeUnchecked(t *testing.T) {
+	for _, pull := range []bool{true, false} {
+		cfg, here, there := peerPathsSandbox(t, "/run/\n")
+		sender, receiver, on := here, there, onOtherMac
+		if pull {
+			sender, receiver, on = there, here, onThisMac
+		}
+		writeTree(t, sender, map[string]string{"run/parent/topic/new.txt": "new"})
+		writeTree(t, receiver, map[string]string{"run/Parent/other.txt": "other"})
+		if err := os.Symlink(".git", filepath.Join(receiver, "run/Parent/.git")); err != nil {
+			t.Fatal(err)
+		}
+		before := readTree(t, receiver)
+		_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.PushOnly, o.PullOnly = !pull, pull }, "run/parent/topic")
+		wantWords(t, "unreadable alternate", err, `"run/Parent" `+on, "run/parent", "repair that path")
+		wantTree(t, "receiver", readTree(t, receiver), before)
 	}
 }
 
