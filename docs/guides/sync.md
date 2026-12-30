@@ -126,6 +126,8 @@ If the coordinator has the marker `.dotfiles/nfd-normalized`, `dot peer diff` an
 
 To preview before syncing, rename the listed entries to NFD on the indicated Macs in the order shown and retry. When ready to sync, run `dot peer sync` on the coordinator with the same options except `--dry-run`. It renames the entries first, then syncs and can transfer or delete files. Running `dot sync names normalize` separately on the other Mac can select different names because it uses that Mac's own filters.
 
+After both Macs finish the NFD rename, the coordinator checks both worktree lists again before it plans transfers or deletions. If a parent folder moved, the checkout stays excluded under its new path in that same run. A missing or unreadable checkout alone never removes an exclusion. If the second status check fails, the renames remain in place and the sync stops before copying files. Restore the connection or fix the reported problem and retry `dot peer sync`.
+
 Regular peer and mirror syncs exclude `.dotfiles` and `inbox/gdrive` at the workspace root from transfers and propagated deletions in both directions, whether each is a file or a folder.
 
 To copy work that the regular peer sync leaves out (a folder in `ignore.txt` or `exclude.txt`, a worktree, a build folder), name it: `dot peer sync <path>...`. A path starts at the workspace root, or is absolute. Preview with `--dry-run --list`; use `--push-only` or `--pull-only` for one direction.

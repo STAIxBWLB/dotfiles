@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Linked worktrees are branch checkouts whose content travels through Git,
@@ -369,6 +371,100 @@ func mergePeerWorktrees(cfg *Config, remote, remoteUnscanned []string, persist b
 		}
 	}
 	return out, nil
+}
+
+// refreshPeerWorktrees scans again with the first union still protecting both
+// Macs. Retire an old spelling only with evidence of a parent rename. A
+// missing checkout on its own must never release a sticky exclusion.
+func refreshPeerWorktrees(cfg *Config, before, after *remotePeerStatus, renames []NameRename) ([]string, error) {
+	if len(cfg.WorktreeExcludes) == 0 {
+		return MergePeerWorktreesChecked(cfg, after.Worktrees, after.UnscannedWorktreeDirs, true)
+	}
+	parents := make(map[string]string)
+	for _, move := range renames {
+		parents[move.OldRel] = move.NewRel
+	}
+	wasRemote, nowRemote := map[string]bool{}, map[string]bool{}
+	for _, rel := range before.Worktrees {
+		wasRemote[normalizeRel(rel)] = true
+	}
+	for _, rel := range after.Worktrees {
+		nowRemote[normalizeRel(rel)] = true
+	}
+	unchecked := slices.Concat(before.UnscannedWorktreeDirs, after.UnscannedWorktreeDirs)
+	root := cfg.LocalPaths.WorkspaceRoot
+	var relocated []string
+	retired := map[string]bool{}
+	for _, old := range cfg.WorktreeExcludes {
+		if NFDPathNormalized(parentRel(old)) {
+			continue
+		}
+		// A rule can hide the new parent from the scan. Follow the applied
+		// rename to the excluded directory without entering the checkout.
+		localMoved := false
+		if next := movedWorktree(old, parents); next != old {
+			walked, state, _, err := localPeerPathState(root, next)
+			if err == nil && state == peerPathDir && walked == next {
+				relocated = append(relocated, next)
+				localMoved = true
+			}
+		}
+		if nowRemote[old] || (!localMoved && !wasRemote[old]) {
+			continue
+		}
+		// The old rule may itself be what made an incomplete scan safe.
+		if slices.ContainsFunc(unchecked, func(dir string) bool {
+			dir = normalizeRel(dir)
+			return dir == old || strings.HasPrefix(old, dir+"/") || strings.HasPrefix(dir, old+"/")
+		}) {
+			continue
+		}
+		// The peer reports live roots, not its rename plan. Require the old
+		// and new spellings in successive reports from that same peer.
+		if wasRemote[old] {
+			remoteMoved := false
+			for dir := parentRel(old); dir != ""; dir = parentRel(dir) {
+				next := norm.NFD.String(dir) + old[len(dir):]
+				if nowRemote[next] && !wasRemote[next] {
+					remoteMoved = true
+					break
+				}
+			}
+			if !remoteMoved {
+				continue
+			}
+		}
+		// A disk may resolve both spellings to one folder. Compare the
+		// actual directory entries before dropping either spelling.
+		walked, state, listed, err := localPeerPathState(root, old)
+		moved := state == peerPathDir && walked != old ||
+			state == peerPathSpelling && listed != "" && parentRel(listed) != parentRel(old)
+		if err != nil || (state != peerPathMissing && !moved) {
+			continue
+		}
+		retired[old] = true
+	}
+	known := slices.Concat(after.Worktrees, relocated)
+	roots, err := MergePeerWorktreesChecked(cfg, known, after.UnscannedWorktreeDirs, false)
+	if err != nil {
+		return nil, err
+	}
+	roots = slices.DeleteFunc(roots, func(rel string) bool { return retired[rel] })
+	if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, roots); err != nil {
+		return nil, err
+	}
+	return roots, nil
+}
+
+// A skipped child keeps its spelling even when a parent above it moved.
+// The deepest applied rename includes all changes to its own parents.
+func movedWorktree(rel string, parents map[string]string) string {
+	for dir := parentRel(rel); dir != ""; dir = parentRel(dir) {
+		if next, ok := parents[dir]; ok {
+			return next + rel[len(dir):]
+		}
+	}
+	return rel
 }
 
 // rsync can discard a rule with only a warning and list the checkout as

@@ -200,32 +200,40 @@ func TestPeerNFDWorktrees(t *testing.T) {
 	parent := "run/é/café"
 	renamed := norm.NFD.String(parent)
 	for _, tc := range []struct {
-		name, local, remote string
+		name, local, remote, ignore string
 	}{
-		{"local", "Feature", ""},
-		{"peer", "", "Feature"},
-		{"both", "Feature", "feature"},
-		{"checkout keeps its own spelling", "équipe", ""},
+		{"local", "Feature", "", ""},
+		{"peer", "", "Feature", ""},
+		{"both", "Feature", "feature", ""},
+		{"same checkout in both forms", "Feature", "Feature", ""},
+		{"checkout keeps its own spelling", "équipe", "", ""},
+		{"new parent is ignored", "Feature", "", "/" + renamed + "/\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, here, there := peerPathsSandbox(t, "")
+			cfg, here, there := peerPathsSandbox(t, tc.ignore)
 			peerNFDCommand(t, there)
 			trackWorktreeStatus(t, here, there)
 			if err := MarkNFDMigration(here); err != nil {
 				t.Fatal(err)
 			}
-			// A missing checkout and an unrelated normalized sibling are sticky.
-			sticky := []string{"gone/é/keep", norm.NFD.String("gone/é/keep")}
-			want := slices.Clone(sticky)
+			var sticky, want []string
 			for root, leaf := range map[string]string{here: tc.local, there: tc.remote} {
 				if leaf != "" {
-					peerWorktree(t, root, parent+"/"+leaf)
-					sticky = append(sticky, parent+"/"+leaf)
+					dir := parent
+					if root == there && tc.local == tc.remote {
+						dir = renamed
+					}
+					peerWorktree(t, root, dir+"/"+leaf)
+					writeTree(t, root, map[string]string{dir + "/" + leaf + "/w.txt": root})
+					sticky = append(sticky, dir+"/"+leaf)
 					want = append(want, renamed+"/"+leaf)
 				}
 			}
-			if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, sticky); err != nil {
-				t.Fatal(err)
+			// Exercise both a first discovery and an already stored spelling.
+			if len(sticky) == 2 {
+				if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, sticky); err != nil {
+					t.Fatal(err)
+				}
 			}
 			beforeHere, beforeThere := readTree(t, here), readTree(t, there)
 			for _, r := range regularRuns[:2] {
@@ -238,6 +246,7 @@ func TestPeerNFDWorktrees(t *testing.T) {
 			}
 			stored, err := LoadPeerWorktrees(cfg.LocalPaths.WorktreesFile)
 			slices.Sort(want)
+			want = slices.Compact(want)
 			if err != nil || !slices.Equal(stored, want) || !slices.Equal(cfg.WorktreeExcludes, want) {
 				t.Fatalf("stored %q, used %q, want %q, err %v", stored, cfg.WorktreeExcludes, want, err)
 			}
@@ -247,13 +256,41 @@ func TestPeerNFDWorktrees(t *testing.T) {
 					t.Errorf("ordinary files did not travel both ways: %v", tree)
 				}
 				for _, name := range []string{tc.local, tc.remote} {
-					if name != "" && (tree[renamed+"/"+name+"/w.txt"] == "worktree") != (name == leaf) {
+					if name == "" {
+						continue
+					}
+					body, exists := tree[renamed+"/"+name+"/w.txt"]
+					if exists != (name == leaf) || (exists && body != root) {
 						t.Errorf("unexpected checkout payload on %s: %v", root, tree)
 					}
 				}
 			}
 		})
 	}
+
+	t.Run("keep unproven spellings", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := newPeerWorktreeTestConfig(t, root)
+		old := parent + "/Feature"
+		next := renamed + "/Feature"
+		gone := "gone/é/keep"
+		peerWorktree(t, root, old)
+		cfg.WorktreeExcludes = []string{old, gone, norm.NFD.String(gone), "closed/é/wt"}
+		if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, cfg.WorktreeExcludes); err != nil {
+			t.Fatal(err)
+		}
+		before := &remotePeerStatus{Worktrees: []string{old, "closed/é/wt"}}
+		after := &remotePeerStatus{
+			Worktrees:             []string{next, norm.NFD.String("closed/é/wt")},
+			UnscannedWorktreeDirs: []string{"closed/é/wt"},
+		}
+		got, err := refreshPeerWorktrees(cfg, before, after, nil)
+		want := slices.Concat(cfg.WorktreeExcludes, after.Worktrees)
+		slices.Sort(want)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("union = %q, %v, want %q", got, err, want)
+		}
+	})
 }
 
 func TestPeerNFDWorktreeStatus(t *testing.T) {

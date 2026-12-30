@@ -719,18 +719,33 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 		if err := previewPeerNames(ctx, opts); err != nil {
 			return nil, err
 		}
-	} else {
-		// Normalize opted-in NFD names before tombstones, inventory, plans,
-		// and rsync filters materialize. The helper is marker-gated, so an
-		// unmarked workspace remains unchanged until its explicit migration.
-		if err := NormalizeWorkspaceNamesBeforePush(cfg); err != nil {
+	} else if NFDMigrationMarked(cfg.LocalPaths.WorkspaceRoot) {
+		// Normalization skips each checkout but can move a parent on either
+		// Mac. Refresh the same rules for both inventories before deletions
+		// are inferred from a missing file.
+		local, err := NormalizeWorkspaceNames(cfg, false)
+		if err != nil {
 			return nil, fmt.Errorf("normalizing workspace names: %w", err)
 		}
-		if NFDMigrationMarked(cfg.LocalPaths.WorkspaceRoot) {
-			if _, err := normalizeRemotePeerNames(ctx, runner, cfg, false); err != nil {
-				return nil, err
-			}
+		if _, err := normalizeRemotePeerNames(ctx, runner, cfg, false); err != nil {
+			return nil, err
 		}
+		after, err := fetchRemotePeerStatus(ctx, probe, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("checking peer worktrees after NFD normalization: %w", err)
+		}
+		if lost, err := peerFence(cfg, after); err != nil {
+			return nil, err
+		} else if lost {
+			return nil, fmt.Errorf("the other Mac took over during NFD normalization. Run dot peer sync again to step down")
+		}
+		refreshed, err := refreshPeerWorktrees(cfg, remoteStatus, after, local.Plan.Renames)
+		if err != nil {
+			return nil, err
+		}
+		cfg.WorktreeExcludes = refreshed
+	} else if err := NormalizeWorkspaceNamesBeforePush(cfg); err != nil {
+		return nil, fmt.Errorf("normalizing workspace names: %w", err)
 	}
 
 	// Compute deletion evidence before any pull mutates the coordinator
