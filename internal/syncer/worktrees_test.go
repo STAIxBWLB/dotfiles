@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1055,5 +1056,86 @@ func TestMaterializeWorktreesDynFileForTheNamedCopyKeepsBelowTheRuleLimit(t *tes
 		if slices.Contains(lines, rule) != want {
 			t.Errorf("rule of %d bytes written: %v, want %v", len(rule), !want, want)
 		}
+	}
+}
+
+func TestPeerWorktreeRuleLimit(t *testing.T) {
+	for _, run := range regularRuns {
+		for _, size := range []int{1023, 1024} {
+			t.Run(fmt.Sprintf("%s/%d", run.name, size), func(t *testing.T) {
+				cfg, here, there := peerPathsSandbox(t, "")
+				rel := longWorktree(t, size)
+				peerWorktree(t, there, rel)
+				reportWorktrees(t, cfg, here, there, rel)
+
+				// Keep the real client's output, including its inventory. A
+				// version probe alone must leave no trace of a run.
+				real := shellQuote(requirePeerRsync(t))
+				dir := t.TempDir()
+				client, log := filepath.Join(dir, "rsync"), filepath.Join(dir, "output")
+				writeStub(t, client, "#!/bin/bash\nset -o pipefail\n"+
+					"if [ \"$1\" = --version ]; then exec "+real+" \"$@\"; fi\n"+
+					real+" \"$@\" | tee -a "+shellQuote(log)+"\n")
+				withLocalRsyncCandidates(t, client)
+
+				err := run.run(cfg)
+				data, readErr := os.ReadFile(log)
+				if size == 1024 {
+					wantWords(t, run.name, err, rel, "1024 bytes", "shorter path", ".dotfiles/peer/worktrees.txt", "both Macs")
+					if !errors.Is(readErr, fs.ErrNotExist) {
+						t.Errorf("rsync ran past the version probe (read error %v)", readErr)
+					}
+					if got, err := LoadPeerWorktrees(cfg.LocalPaths.WorktreesFile); err != nil || len(got) != 0 {
+						t.Errorf("refused run saved worktrees %q, error %v", got, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if readErr != nil || !strings.Contains(string(data), "peer-only.txt") || strings.Contains(string(data), "w.txt") {
+					t.Errorf("want only the plain peer file in the listing, got %q, error %v", data, readErr)
+				}
+				if run.name == "sync" {
+					if _, err := os.Stat(filepath.Join(here, "peer-only.txt")); err != nil {
+						t.Error(err)
+					}
+					if _, err := os.Stat(filepath.Join(here, rel)); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("worktree should be absent, got %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPeerWorktreeRuleLimitObsoleteEntry(t *testing.T) {
+	cfg, _, _ := peerPathsSandbox(t, "")
+	file := cfg.LocalPaths.WorktreesFile
+	rel := longWorktree(t, 1024)
+	if err := SavePeerWorktrees(file, []string{rel}); err != nil {
+		t.Fatal(err)
+	}
+	diff := regularRuns[0]
+	wantWords(t, diff.name, diff.run(cfg), rel, "worktrees.txt", "both Macs")
+	if err := SavePeerWorktrees(file, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := diff.run(cfg); err != nil {
+		t.Fatalf("after removing the obsolete line: %v", err)
+	}
+}
+
+func TestMaterializeWorktreesDynFileRefusesLongFirstRule(t *testing.T) {
+	dir := t.TempDir()
+	out, err := MaterializeWorktreesDynFile(dir, []string{"keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := longWorktree(t, 1024)
+	_, err = MaterializeWorktreesDynFile(dir, []string{"other", rel})
+	wantWords(t, "writing the rules", err, rel, "1024 bytes", "shorter path")
+	if data, err := os.ReadFile(out); err != nil || !strings.Contains(string(data), "/keep\n") {
+		t.Errorf("previous rules lost: %q, error %v", data, err)
 	}
 }

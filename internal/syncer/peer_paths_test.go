@@ -2187,6 +2187,20 @@ func longWorktree(t *testing.T, size int) string {
 	return rel
 }
 
+func TestPeerSyncPathsUnrelatedLongRule(t *testing.T) {
+	cfg, here, there := peerPathsSandbox(t, "/other/\n")
+	if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, []string{longWorktree(t, 1024)}); err != nil {
+		t.Fatal(err)
+	}
+	writeTree(t, there, map[string]string{"other/a.txt": "plain"})
+	if _, err := syncPaths(t, cfg, nil, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(here, "other/a.txt")); err != nil || string(got) != "plain" {
+		t.Errorf("named copy got %q, error %v", got, err)
+	}
+}
+
 // rsync keeps a rule of 1023 bytes and drops one of 1024. The rule without the
 // closing slash does the work, so a worktree with a rule of 1023 bytes stays out
 // and the run goes on, whichever Mac has it (#855).
