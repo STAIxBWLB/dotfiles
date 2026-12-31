@@ -2,6 +2,61 @@
 
 Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 
+## v2.108.1
+
+`dot peer sync` now stops before it can copy a linked worktree as plain files or write into one, and failed syncs and AI exports say what to repair.
+
+### Improved
+
+- The preview of `dot peer sync <path>` no longer lists a file as pushed when the pull of the same run replaces it, and it names new empty folders with a trailing slash. (#850)
+- When names wait for their NFD rename and the coordinator has the NFD marker, `dot peer diff` and `dot peer sync --dry-run` stop and list those names for each Mac. They used to show a plan that the rename would change. (#899)
+- When a folder cannot be checked for a linked worktree, `dot peer sync` and `dot peer status` name the folder, the cause and the repair. (#868, #895)
+- `dot peer sync <path>` can copy a readable linked worktree below a folder whose own `.git` cannot be read. (#893)
+- When `dot peer sync <path>` refuses a path, it gives the name as the folder lists it. A link with a secret name in another letter case is now reported as a link, not as a secret. (#888, #910)
+- `dot peer diff` and `dot peer sync` explain why deletions are held after the path in `target` changes. The [sync guide](https://github.com/STAIxBWLB/dotfiles/blob/v2.108.1/docs/guides/sync.md) has the recovery steps. (#903)
+- When another sync holds the lock, `dot peer sync` says so and asks you to retry after it. (#850)
+- `dot ai eval decisions import` says that a file is no decision export, where it could name the size limit instead. (#851)
+- When the report of `dot ai gateway promote`, `dot ai gateway rollback` or `dot ai models profiles import`, `set` or `convert` cannot be written, the error still says what was done. (#852)
+- When an AI command with `--output` cannot check, link or clean up its file, the message names the cause and what to check before you delete anything. (#865, #881, #913)
+
+### Fixed
+
+- `dot peer sync <folder>` could copy a linked worktree inside the folder as plain files, on either Mac, when the regular sync does not read that place. (#856, #874)
+- `dot peer sync` copied the files of a linked worktree whose `.git` file or Git folder could not be read. (#868)
+- `dot peer sync` could write into a linked worktree when the other Mac had a plain folder of the same name in another letter case or Unicode form. It now stops and names both. (#877)
+- `dot peer sync <path> --push-only` could create a second folder beside a linked worktree on the other Mac when you typed its path in another letter case. It now stops before it copies. (#896)
+- `dot peer sync` could copy a linked worktree with a path of about 1,000 bytes or more, because rsync ignores such a long rule. It now stops and names the worktree. (#856, #889)
+- The first `dot peer sync` that renamed a parent folder to NFD could stop at the linked worktree below it, because its saved list still had the old path. (#904)
+- `dot peer sync <folder>` could miss a name in a damaged rsync listing. It now stops before it copies. (#906)
+- `dot peer sync` could copy linked worktrees when the workspace root was a symbolic link. It now refuses such a root. (#891)
+- After a takeover, an old coordinator with a linked workspace root could keep its scheduled sync. It now steps down first. (#903)
+- `dot peer sync` with two names that differ only in letter case could leave one file where you named two. It now refuses the pair. (#870)
+- `dot peer sync <path> --pull-only` could fetch another file than the one you named when you typed another letter case. (#870)
+- `dot peer sync inbox` could copy a file named `inbox/gdrive` and replace the one on the other Mac. (#897)
+- A regular `dot peer sync` could copy a file named `inbox/gdrive` or `.dotfiles`, and `dot sync push` with deletions could remove one from the mirror. Both names now stay out, as the folders do. (#901)
+- `dot peer sync <folder>` tried to copy sockets, named pipes and devices inside the folder. It now leaves them out. (#850)
+- `dot peer sync --push-only --pull-only` was accepted and copied nothing. It is now refused. (#902)
+- `dot peer sync <path>` could fail with "file name too long" for a long name typed in decomposed Unicode. (#886)
+- `dot sync push`, `pull`, `fetch`, `intake` and `dot sync conflicts prune` took a lock folder that they could not create or read for a running sync and exited with status 0. They now fail and name the folder. (#864)
+- `dot sync names normalize --yes` and `dot sync names trim --yes` also exited with status 0 on such a lock error. (#908)
+- A sync preview removed a stale lock. It now leaves the lock in place and gives the command that takes it over. (#882, #908)
+- A `lock.pid` that could not be read, such as a link loop, looked like a running sync. The error now names the file. (#882, #908)
+- An AI command with `--output` could publish a file that another program had put in place of its temporary file, and report success. (#861)
+- `dot ai eval plan --output` could leave an incomplete file, or one that others can read. The file now appears complete with mode 0600 or not at all. (#852)
+- An AI command with `--output` reported success when it could not remove its temporary file. (#852)
+- `dot ai models profiles convert --output` reported `refused` with zero counts when it could not check the file it may have written. The outcome is now `uncertain`. (#857)
+- A usage error of `dot` could end by a signal when nothing read standard error. It now exits with its own status. (#857)
+
+### Action needed
+
+- Upgrade both Macs with `dot update` or `brew upgrade dotfiles`, including a binary that `remote_dot` names. `dot peer sync <path>` stops until the other Mac has this release, and an older `dot` there cannot report every linked worktree to the regular sync. (#868, #874, #891, #896, #899)
+- If the workspace root is a symbolic link, set `modules.gdrive_sync.local_path` in `~/.config/dotfiles/config.yaml` to the real folder. On the other Mac, change the path in `target` in `<workspace>/.dotfiles/peer/config.yaml` to match. A link in a parent folder is fine. (#891)
+- Check scripts that name a path for `dot peer sync` in another letter case than its folder lists. Such a path is now refused with the spelling to use; it used to be copied. (#870)
+- Check scripts that rely on exit status 0 from `dot sync` when its lock folder cannot be used, or that pass `--push-only` and `--pull-only` together. Both now fail. (#864, #902, #908)
+- `dot ai eval plan --output` now needs a file system with hard links, as the AI exports do. Choose an output path on such a file system. (#852)
+
+**Full changelog**: https://github.com/STAIxBWLB/dotfiles/compare/v2.108.0...v2.108.1
+
 ## v2.108.0
 
 `dot peer sync <path>` copies a folder that the regular sync leaves out, and the AI decision import now takes export files of any size.
