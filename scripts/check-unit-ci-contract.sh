@@ -53,9 +53,8 @@ require_unique_in_range() {
 }
 
 # --- Unit job slice -------------------------------------------------------
-# Job keys sit at two-space indent; the unit slice ends where the next job
-# (integration) begins, so anchors elsewhere in the workflow (for example the
-# integration job's own fail-fast) cannot satisfy or pollute these checks.
+# Job keys sit at two-space indent. Stop at the next job so matches elsewhere
+# (for example the integration job's own fail-fast) cannot satisfy these checks.
 unit_start=$(awk '/^  unit:$/ { print NR; exit }' "$workflow")
 [[ -n "$unit_start" ]] || fail "no '  unit:' job anchor found in $workflow"
 unit_end=$(awk -v s="$unit_start" \
@@ -87,6 +86,82 @@ case "$race_text" in
   *-coverprofile=coverage.out*) ;;
   *) fail "full race command at line $race_line no longer writes coverage.out" ;;
 esac
+
+# --- The two macOS race runs must cover exactly the full package list -------
+# Keep this a read-only check even when given an alternate workflow file.
+job_body() {
+  awk -v job="  $1:" '
+    /^  [A-Za-z0-9_-]+:$/ { inside = ($0 == job); next }
+    inside && !/^[[:space:]]*(#|$)/ { print }
+  ' "$workflow"
+}
+for job in unit unit-macos-syncer; do
+  body=$(job_body "$job")
+  [[ -n "$body" ]] || fail "missing $job. Restore it in the Test workflow"
+  grep -Fxq "    if: needs.decision.outputs.run_full == 'true'" <<< "$body" ||
+    fail "$job may skip full builds. Restore the run_full condition"
+  if grep -Eq '^    continue-on-error:' <<< "$body"; then
+    fail "$job can hide a test failure. Remove its continue-on-error setting"
+  fi
+  grep -Fxq '        run: brew install rsync' <<< "$body" ||
+    fail "$job lacks rsync 3.x on macOS. Restore the Homebrew install step"
+done
+matrix=$(job_body unit | awk '/^      matrix:$/ { in_matrix=1; next }
+  /^    [^ ]/ { in_matrix=0 } in_matrix { print }')
+[[ "$matrix" == '        os: [ubuntu-latest, macos-latest]' ]] ||
+  fail "unit matrix changed. Restore both Ubuntu and macOS without exclusions"
+grep -Fxq "    runs-on: \${{ matrix.os }}" <<< "$(job_body unit)" ||
+  fail "unit runner changed. Run each unit leg on its own matrix platform"
+
+# Pin the selector as a whole. A second filter between go list and go test
+# would silently lose a package even if both commands were still present.
+mac_name='      - name: macOS unit tests except internal/syncer'
+require_unique_in_unit "$mac_name" "restore the macOS package selection"
+mac_line=$(line_in_unit "$mac_name")
+mac_step=$(awk -v s="$mac_line" -v e="$unit_end" '
+  NR > s && NR < e {
+    if (/^      - /) exit
+    if (/^[[:space:]]*(#|$)/) next
+    sub(/^[[:space:]]+/, "")
+    print
+  }' "$workflow")
+expected=$(cat <<'STEP'
+if: matrix.os == 'macos-latest'
+shell: bash
+run: |
+packages=$(go list ./...)
+syncer=$(go list ./internal/syncer)
+others=()
+found=false
+while IFS= read -r pkg; do
+if [[ "$pkg" == "$syncer" ]]; then
+found=true
+elif [[ -n "$pkg" ]]; then
+others+=("$pkg")
+fi
+done <<< "$packages"
+if [[ -z "$syncer" || "$found" != true || ${#others[@]} -eq 0 ]]; then
+echo "::error::Expected internal/syncer and other packages. Check go list ./... on macOS"
+exit 1
+fi
+go test "${others[@]}" -race -count=1 -timeout=15m -v -coverprofile=coverage.out
+STEP
+)
+[[ "$mac_step" == "$expected" ]] ||
+  fail "macOS package selection changed. Run every package from go list ./... except internal/syncer with -race and check the selector against this contract"
+
+syncer=$(job_body unit-macos-syncer)
+grep -Fxq '    runs-on: macos-latest' <<< "$syncer" ||
+  fail "wrong syncer runner. Set unit-macos-syncer to run on macos-latest"
+if ! grep -Fxq '        run: go test ./internal/syncer -race -count=1 -timeout=15m -v' <<< "$syncer" ||
+  grep -Eq '^        (if|continue-on-error):' <<< "$syncer"; then
+  fail "missing or conditional syncer tests. Run the full internal/syncer race suite on macOS"
+fi
+gate=$(job_body ci-ok | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ')
+for job in unit unit-macos-syncer; do
+  [[ ",$gate," == *",$job,"* ]] ||
+    fail "ci-ok does not require $job. Add it to ci-ok.needs"
+done
 
 # --- Shared ripgrep provisioning step --------------------------------------
 require_unique_in_unit "name: Ensure ripgrep for glyph evidence" "ripgrep provisioning step"
@@ -147,5 +222,6 @@ if [[ "$glyph_line" -ge "$shellcheck_line" ]]; then
 fi
 
 echo "check-unit-ci-contract: unit job lines $unit_start-$unit_end of $workflow"
+echo "check-unit-ci-contract: macOS package selection @$mac_line, syncer race tests and both ci-ok dependencies present"
 echo "check-unit-ci-contract: fail-fast:false @$ff_line; verbose race @$race_line; ripgrep step lines $ensure_line-$ensure_end (brew @$brew_line, apt @$apt_line, command -v rg @$final_rg_line, rg --version @$rgver_line); glyph @$glyph_line; shellcheck @$shellcheck_line"
 echo "check-unit-ci-contract: all anchors unique; provisioning precedes glyph; glyph precedes shellcheck; both platform install branches and final tool assertions present"
