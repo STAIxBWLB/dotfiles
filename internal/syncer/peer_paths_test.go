@@ -1570,6 +1570,62 @@ func TestPeerSyncPathsRefusesAnotherLetterCaseWithTheSpellingOfTheDisk(t *testin
 	}
 }
 
+// A directory-only allow rule cannot open a file, even when the volume
+// resolves two spellings of the name to the same entry.
+func TestPeerSyncPathsListedSecretRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, typed string
+		want              []string
+	}{
+		{"link", peerPathLink, "x/.ENV", []string{`"x/.env" is held back as a secret`, "symlink", "name the real path"}},
+		{"allowed folder", peerPathDir, "x/.ENV.d", []string{`"x/.ENV.d" is spelled "x/.env.d" on this Mac`, "as its folder lists it"}},
+		{"file", peerPathFile, "x/.env.d", []string{`"x/.env.d" is held back as a secret`, "allow.txt"}},
+		{"file in another case", peerPathFile, "x/.ENV.d", []string{`"x/.env.d" is held back as a secret`, "allow.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "/x/\n", "/x/.env.d/")
+			switch tc.kind {
+			case peerPathLink:
+				writeTree(t, here, map[string]string{"x/real": "keep"})
+				if err := os.Symlink("real", filepath.Join(here, "x/.env")); err != nil {
+					t.Fatal(err)
+				}
+			case peerPathDir:
+				writeTree(t, here, map[string]string{"x/.env.d/note": "keep"})
+			case peerPathFile:
+				writeTree(t, here, map[string]string{"x/.env.d": "keep"})
+			}
+			if _, err := os.Lstat(filepath.Join(here, tc.typed)); err != nil {
+				if errors.Is(err, fs.ErrNotExist) && strings.Contains(tc.typed, ".ENV") {
+					t.Skip("this volume tells letter case apart")
+				}
+				t.Fatal(err)
+			}
+			calls := recordSSH(t)
+			hereBefore, thereBefore := readTree(t, here), readTree(t, there)
+			for _, dry := range []bool{true, false} {
+				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, tc.typed)
+				if err == nil {
+					t.Fatalf("dry=%v: %s was not refused", dry, tc.typed)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("dry=%v: want %q in %v", dry, want, err)
+					}
+				}
+				if tc.kind != peerPathFile && strings.Contains(err.Error(), "allow.txt") {
+					t.Errorf("dry=%v: allow.txt cannot help: %v", dry, err)
+				}
+			}
+			if _, err := os.Stat(calls); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("expected no SSH calls, stat: %v", err)
+			}
+			wantTree(t, "this Mac", readTree(t, here), hereBefore)
+			wantTree(t, "the peer", readTree(t, there), thereBefore)
+		})
+	}
+}
+
 // Four times as many parts should cost roughly four times as many bytes.
 // Keeping every parent prefix instead takes about sixteen times as much.
 func TestRefuseOneNamePairsLinearSpace(t *testing.T) {
