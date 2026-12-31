@@ -162,7 +162,7 @@ func ConflictsPrune(ctx context.Context, opts ConflictsPruneOptions) (*Conflicts
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
 		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
-			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync conflicts prune")
+			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync conflicts prune"+withoutDryRun)
 		}
 		return &ConflictsPruneResult{Outcome: PruneLockBusy, LockErr: lockErr}, nil
 	}

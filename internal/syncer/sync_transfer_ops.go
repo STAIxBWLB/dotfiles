@@ -59,7 +59,7 @@ func PushCommand(ctx context.Context, opts PushOptions) (res *PushCommandResult,
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
 		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
-			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync push")
+			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync push"+withoutDryRun)
 		}
 		return &PushCommandResult{Outcome: PushLockBusy, LockErr: lockErr}, nil
 	}
@@ -277,7 +277,7 @@ func RecordPushRefusal(cfg *Config, why error) error {
 		return nil
 	}
 	if err != nil {
-		return peerLockError(err, cfg.LockDir, "dot sync push")
+		return peerLockError(err, cfg.LockDir, "")
 	}
 	defer release()
 	return recordPushAttempt(cfg, why, false, -1) // refused before planning: conflicts unknown
@@ -393,7 +393,7 @@ func PullCommand(ctx context.Context, opts PullCommandOptions) (*PullCommandResu
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
 		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
-			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync pull")
+			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync pull"+withoutDryRun)
 		}
 		return &PullCommandResult{Outcome: PullLockBusy, LockErr: lockErr}, nil
 	}
@@ -481,7 +481,7 @@ func IntakeCommand(ctx context.Context, opts IntakeCommandOptions) (*IntakeComma
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
 		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
-			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync intake")
+			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync intake"+withoutDryRun)
 		}
 		return &IntakeCommandResult{Outcome: IntakeLockBusy, LockErr: lockErr}, nil
 	}
@@ -534,7 +534,7 @@ func FetchCommand(ctx context.Context, opts FetchOptions) (*FetchCommandResult, 
 	release, lockErr := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if lockErr != nil {
 		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
-			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync fetch")
+			return nil, peerLockError(lockErr, cfg.LockDir, "dot sync fetch"+withoutDryRun)
 		}
 		return &FetchCommandResult{Outcome: FetchLockBusy, LockErr: lockErr}, nil
 	}

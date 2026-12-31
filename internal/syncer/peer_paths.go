@@ -77,7 +77,7 @@ func PeerSyncPaths(ctx context.Context, opts PeerSyncOptions, names []string) (*
 	}
 	release, err := AcquireLockForRun(cfg.LockDir, opts.DryRun)
 	if err != nil {
-		return nil, peerLockError(err, cfg.LockDir, "dot peer sync")
+		return nil, peerLockError(err, cfg.LockDir, "dot peer sync"+withoutDryRun)
 	}
 	defer release()
 	if opts.WhileLocked != nil {
@@ -897,17 +897,15 @@ func allowReachesInto(rule, rel string) bool {
 	return true
 }
 
+const withoutDryRun = " with the same arguments except --dry-run"
+
 // peerLockError explains why a sync command did not get the shared lock.
+// For previews, command names the real run that can take over a stale lock.
 func peerLockError(err error, lockDir, command string) error {
 	if errors.Is(err, errLockFolder) || errors.Is(err, fileutil.ErrLockOwner) {
 		return err // already names the path and the next step
 	}
 	if errors.Is(err, fileutil.ErrStaleLock) {
-		if command == "dot peer diff" {
-			command = "dot peer sync"
-		} else {
-			command += " with the same arguments except --dry-run"
-		}
 		return fmt.Errorf("%w. Check that no sync is running, then run %s", err, command)
 	}
 	if errors.Is(err, fileutil.ErrLockHeld) {
