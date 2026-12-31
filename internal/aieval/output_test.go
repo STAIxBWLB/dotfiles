@@ -302,6 +302,7 @@ func TestLinkResultIsCheckedAgainstTheFile(t *testing.T) {
 	}
 	absent, below := filepath.Join(dir, "absent"), filepath.Join(tmp, "x")
 	const uncertain = "may have been written"
+	const uncheckedPath = uncertain + ", but the --output path cannot be checked"
 	for _, tc := range []struct {
 		name string
 		own  *os.File
@@ -314,13 +315,13 @@ func TestLinkResultIsCheckedAgainstTheFile(t *testing.T) {
 		{"made, request repeated", own, linked, syscall.EEXIST, ""},
 		{"made of another file", own, other, nil, "a file this command did not write"},
 		{"made and removed", own, absent, nil, "was removed right after"},
-		{"made, cannot be checked", own, below, nil, uncertain + ": its directory cannot be read"},
+		{"made, cannot be checked", own, below, nil, uncheckedPath},
 		{"taken by another file", own, other, syscall.EEXIST, "already exists"},
 		{"another file, reply lost", own, other, syscall.EIO, "a file this command did not write"},
 		{"not made", own, absent, syscall.EPERM, "its directory cannot be written"},
 		{"temporary file gone before the link", own, absent, syscall.ENOENT, "removed while the output was written, so nothing was published"},
-		{"cannot be checked", own, below, syscall.EIO, uncertain + ": its directory cannot be read"},
-		{"request repeated, cannot be checked", own, below, syscall.EEXIST, uncertain + ": its directory cannot be read"},
+		{"cannot be checked", own, below, syscall.EIO, uncheckedPath},
+		{"request repeated, cannot be checked", own, below, syscall.EEXIST, uncheckedPath},
 		{"own file cannot be checked", closed, linked, syscall.EIO, uncertain + ": the file this command wrote cannot be checked"},
 		{"made, own file cannot be checked", closed, linked, nil, uncertain + ": the file this command wrote cannot be checked"},
 	} {

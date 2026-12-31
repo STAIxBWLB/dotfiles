@@ -138,7 +138,7 @@ func (e PublishedError) Error() string { return "wrote " + string(e) }
 type UncertainError string
 
 func (e UncertainError) Error() string {
-	return string(e) + " may have been written: its directory cannot be read any more. Check the --output path before you retry"
+	return string(e) + " may have been written, but the --output path cannot be checked. Verify that you have search permission on the output directory and check whether the file exists before you retry"
 }
 
 // uncertainFile is an UncertainError whose output path can be read: the check
