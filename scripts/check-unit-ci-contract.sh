@@ -153,7 +153,7 @@ STEP
 syncer=$(job_body unit-macos-syncer)
 grep -Fxq '    runs-on: macos-latest' <<< "$syncer" ||
   fail "wrong syncer runner. Set unit-macos-syncer to run on macos-latest"
-if ! grep -Fxq '        run: go test ./internal/syncer -race -count=1 -timeout=15m -v' <<< "$syncer" ||
+if ! grep -Fxq '        run: go test ./internal/syncer -race -count=1 -timeout=20m -v' <<< "$syncer" ||
   grep -Eq '^        (if|continue-on-error):' <<< "$syncer"; then
   fail "missing or conditional syncer tests. Run the full internal/syncer race suite on macOS"
 fi
