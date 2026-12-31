@@ -305,9 +305,7 @@ func listedNames(stdout string) ([]string, error) {
 	for _, line := range strings.Split(records, "\n") {
 		rest, tagged := strings.CutPrefix(line, "@@written ")
 		item, name, ok := strings.Cut(rest, " ")
-		// An item has eleven letters. The second one is the type: file, directory,
-		// link, device, special. A directory, and only a directory, ends in "/".
-		if !tagged || !ok || len(item) != 11 || name == "" || !strings.ContainsRune("fdLDS", rune(item[1])) || (item[1] == 'd') != strings.HasSuffix(name, "/") {
+		if !tagged || !ok || len(item) != 11 || name == "" || !validPeerRsyncItem(item, name) {
 			return nil, fmt.Errorf("unexpected rsync output %q", line)
 		}
 		if item[1] == 'f' || item[1] == 'd' {
