@@ -665,6 +665,13 @@ func isDriveMetadataPath(rel string) bool {
 // peerInventoryNextStep ends every refusal of a damaged listing.
 const peerInventoryNextStep = "run dot peer doctor to compare both machines' rsync, then retry dot peer diff"
 
+// The first two bytes of %i give the update type and the entry type.
+// Only directory names end in a slash.
+func validPeerRsyncItem(item, name string) bool {
+	return len(item) >= 2 && strings.ContainsRune("<>ch.", rune(item[0])) &&
+		strings.ContainsRune("fdLDS", rune(item[1])) && (item[1] == 'd') == strings.HasSuffix(name, "/")
+}
+
 // splitPeerInventoryRecord splits one itemized --out-format record into its
 // tab-separated fields, the %i item first. The listing itemizes every entry
 // type (-l -D), so rsync prints no "skipping non-regular file" warning that
@@ -676,10 +683,7 @@ func splitPeerInventoryRecord(raw string, fields int) ([]string, error) {
 		return nil, fmt.Errorf("peer inventory: unexpected rsync output %q; %s", raw, peerInventoryNextStep)
 	}
 	parts := strings.SplitN(strings.TrimPrefix(raw, "@@"), "\t", fields)
-	// %i is the update type (<>ch.) then the entry type: file, directory,
-	// link, device, special. A directory, and only a directory, ends in "/".
-	if len(parts) != fields || len(parts[0]) < 2 || !strings.ContainsRune("<>ch.", rune(parts[0][0])) ||
-		!strings.ContainsRune("fdLDS", rune(parts[0][1])) || (parts[0][1] == 'd') != strings.HasSuffix(parts[3], "/") {
+	if len(parts) != fields || !validPeerRsyncItem(parts[0], parts[3]) {
 		return nil, fmt.Errorf("peer inventory: malformed rsync record %q; %s", raw, peerInventoryNextStep)
 	}
 	return parts, nil
