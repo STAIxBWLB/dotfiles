@@ -2,11 +2,13 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 	"github.com/STAIxBWLB/dotfiles/internal/syncer"
 	"github.com/STAIxBWLB/dotfiles/internal/ui"
 )
@@ -81,6 +83,9 @@ func runSyncNamesTrim(cmd *cobra.Command, _ []string) error {
 
 	release, lockErr := syncer.AcquireLock(cfg.LockDir)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return lockErr
+		}
 		p.Warn("%s", lockErr)
 		return nil
 	}
@@ -181,6 +186,9 @@ func runSyncNamesNormalize(cmd *cobra.Command, _ []string) error {
 
 	release, lockErr := syncer.AcquireLock(cfg.LockDir)
 	if lockErr != nil {
+		if !errors.Is(lockErr, fileutil.ErrLockHeld) {
+			return lockErr
+		}
 		p.Warn("%s", lockErr)
 		return nil
 	}

@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 )
@@ -26,6 +28,38 @@ func TestGetStatus_IgnoresStaleLock(t *testing.T) {
 	if st.LockHeld {
 		t.Fatal("stale lock reported as held")
 	}
+}
+
+func TestGetStatus_LockOwner(t *testing.T) {
+	f := newIntakeFixture(t)
+	release, err := AcquireLock(f.cfg.LockDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	check := func(held bool) {
+		t.Helper()
+		st, err := GetStatus(t.Context(), f.runner, f.cfg, &config.UserState{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		st.Interval, st.SchedulerState, st.Paused = 60, SchedulerRunning, false
+		st.LastPush = now.Add(-time.Hour)
+		why := st.PushStalled(now)
+		if st.LockHeld != held || (held && why != "") || (!held && !strings.Contains(why, "no push completed")) {
+			t.Errorf("want held %v, got held %v, warning %q", held, st.LockHeld, why)
+		}
+	}
+	check(true)
+	pid := filepath.Join(f.cfg.LockDir, "lock.pid")
+	if err := os.Remove(pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("lock.pid", pid); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }
 
 func TestGetStatus_DoesNotReportUnavailableRsync(t *testing.T) {

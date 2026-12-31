@@ -9,6 +9,7 @@ import (
 
 	"github.com/STAIxBWLB/dotfiles/internal/config"
 	"github.com/STAIxBWLB/dotfiles/internal/exec"
+	"github.com/STAIxBWLB/dotfiles/internal/fileutil"
 )
 
 // Status is the snapshot returned by GetStatus for the `status` command.
@@ -119,7 +120,7 @@ func GetStatus(ctx context.Context, runner *exec.Runner, cfg *Config, state *con
 		LastPushAttempt:    localState.LastPushAttempt,
 		LastPushError:      localState.LastPushError,
 		LastPushErrorSince: localState.LastPushErrorSince,
-		LockHeld:           pathExists(cfg.LockDir) && !lockIsStale(cfg.LockDir),
+		LockHeld:           pathExists(cfg.LockDir) && fileutil.PIDLockIsHeld(cfg.LockDir),
 		MaxDelete:          cfg.MaxDelete,
 		Interval:           cfg.Interval,
 		PullInterval:       cfg.PullInterval,

@@ -462,7 +462,11 @@ func PeerDiff(ctx context.Context, opts PeerDiffOptions) (*PeerDiffResult, error
 
 	release, err := AcquireLockForRun(cfg.LockDir, true)
 	if err != nil {
-		return nil, peerLockError(err, cfg.LockDir)
+		command := "dot peer sync"
+		if cfg.Home != "" {
+			command += " --home " + shellQuote(cfg.Home)
+		}
+		return nil, peerLockError(err, cfg.LockDir, command)
 	}
 	defer release()
 
@@ -631,7 +635,7 @@ func PeerSync(ctx context.Context, opts PeerSyncOptions) (*PeerSyncResult, error
 	// tree and the same conflict directory.
 	release, err := AcquireLockForRun(cfg.LockDir, dryRun)
 	if err != nil {
-		return nil, peerLockError(err, cfg.LockDir)
+		return nil, peerLockError(err, cfg.LockDir, "dot peer sync"+withoutDryRun)
 	}
 	defer release()
 	if opts.WhileLocked != nil {

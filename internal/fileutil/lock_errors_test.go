@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -36,10 +37,56 @@ func loopPID(lockDir string) error {
 	return os.Symlink("lock.pid", pidFile)
 }
 
+func TestPreviewLock(t *testing.T) {
+	t.Run("released before first check", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "sync.lock")
+		release, err := AcquirePIDLock(dir, LockOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		atStep(t, "exists", func() error {
+			release()
+			return nil
+		})
+		done, err := AcquirePIDLock(dir, LockOptions{PreserveStale: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		pid, err := os.ReadFile(filepath.Join(dir, "lock.pid"))
+		if err != nil || string(pid) != strconv.Itoa(os.Getpid()) {
+			t.Fatalf("preview did not acquire the released lock: pid %q, err %v", pid, err)
+		}
+	})
+	t.Run("new owner before second check", func(t *testing.T) {
+		dir := deadLock(t)
+		pid := filepath.Join(dir, "lock.pid")
+		live := strconv.Itoa(os.Getpid())
+		atStep(t, "judged", func() error { return os.WriteFile(pid, []byte(live), 0o644) })
+		if _, err := AcquirePIDLock(dir, LockOptions{PreserveStale: true}); !errors.Is(err, ErrLockHeld) {
+			t.Fatalf("want a live lock, got %v", err)
+		}
+		if got, err := os.ReadFile(pid); err != nil || string(got) != live {
+			t.Fatalf("replacement owner changed: %q, %v", got, err)
+		}
+	})
+	t.Run("read error during second check", func(t *testing.T) {
+		dir := deadLock(t)
+		atStep(t, "probed", func() error { return loopPID(dir) })
+		_, err := AcquirePIDLock(dir, LockOptions{PreserveStale: true})
+		if !errors.Is(err, syscall.ELOOP) || !errors.Is(err, ErrLockOwner) || errors.Is(err, ErrLockHeld) {
+			t.Fatalf("want the read error, got %v", err)
+		}
+	})
+}
+
 func TestAcquirePIDLock_InitialReadError(t *testing.T) {
 	dir := deadLock(t)
 	if err := loopPID(dir); err != nil {
 		t.Fatal(err)
+	}
+	if PIDLockIsHeld(dir) || PIDLockIsStale(dir) {
+		t.Error("a failed PID read must leave the owner unknown")
 	}
 	release, err := AcquirePIDLock(dir, LockOptions{})
 	if err == nil {
@@ -87,7 +134,8 @@ func TestAcquirePIDLock_TakeoverReadErrorIsNotLockHeld(t *testing.T) {
 			if errors.Is(err, ErrLockHeld) || !errors.Is(err, syscall.ELOOP) {
 				t.Errorf("err = %v, want the read error and not ErrLockHeld", err)
 			}
-			if !strings.Contains(err.Error(), "stale lock "+lockDir+":") || !strings.Contains(err.Error(), "run the command again") {
+			if !errors.Is(err, ErrLockOwner) || !strings.Contains(err.Error(), "stale lock "+lockDir+":") ||
+				!strings.Contains(err.Error(), "check that lock.pid is a readable file, then retry") {
 				t.Errorf("err = %v, want the lock and the next step", err)
 			}
 			after, err := os.Stat(lockDir)

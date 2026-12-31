@@ -167,6 +167,64 @@ func TestSyncConflictsPruneCLI_DryRunThenYes(t *testing.T) {
 	}
 }
 
+func TestSyncPreviewLockAdvice(t *testing.T) {
+	f := newSyncCLIFixture(t)
+	t.Setenv("DOTFILES_HOME", "")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	// Diff probes SSH and both rsync versions before taking the lock.
+	for _, tool := range []string{"ssh", "rsync"} {
+		writeSchedulerDomainStub(t, filepath.Join(bin, tool), "#!/bin/sh\necho 'rsync  version 3.2.7  protocol version 31'\n")
+	}
+	// Both homes have a stale lock. The recovery command must select the
+	// same workspace and lock that stopped the preview.
+	other := filepath.Join(f.home, "other home")
+	seed := func(root, profile, target string) {
+		t.Helper()
+		paths := syncer.ResolveLocalPathsForProfile(root, profile)
+		if err := syncer.EnsureLocalLayout(paths); err != nil {
+			t.Fatal(err)
+		}
+		writeCLITestFile(t, paths.ConfigFile, "target: "+target+"\nfilter_mode: exclude\npropagation:\n  create: true\n")
+	}
+	seed(f.local, "sync", "local:"+f.mirror)
+	seed(f.local, PeerProfile, "ssh:fake-peer:/work")
+	seed(filepath.Join(other, "workspace", "work"), PeerProfile, "ssh:fake-peer:/other")
+	bs, err := syncer.Bootstrap(syncer.BootstrapOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	override, err := syncer.Bootstrap(syncer.BootstrapOptions{Home: other, Profile: PeerProfile, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, otherDir := bs.Config.LockDir, override.Config.LockDir
+	for _, lock := range []string{dir, otherDir} {
+		writeCLITestFile(t, filepath.Join(lock, "lock.pid"), "99999999\n")
+		writeCLITestFile(t, filepath.Join(lock, "extra"), "keep")
+	}
+	before := snapshotTree(t, f.home)
+	check := func(lock, next string, args ...string) {
+		t.Helper()
+		_, _, err := runDotForTest(args...)
+		want := "only a real run can take over the stale lock at " + lock + ". Check that no sync is running, then run " + next
+		if err == nil || err.Error() != want {
+			t.Errorf("%v: got %v, want %q", args, err, want)
+		}
+		if snapshotTree(t, f.home) != before {
+			t.Fatalf("%v changed the lock or the store", args)
+		}
+	}
+	check(dir, "dot sync push with the same arguments except --dry-run", "sync", "push", "--dry-run")
+	check(dir, "dot peer sync", "peer", "diff")
+	check(dir, "dot peer sync with the same arguments except --dry-run", "peer", "sync", "--dry-run")
+	check(dir, "dot peer sync with the same arguments except --dry-run", "peer", "sync", "lab", "--dry-run")
+	next := "dot peer sync --home " + shellQuote(other)
+	check(otherDir, next, "peer", "diff", "--home", other, "--list")
+	t.Setenv("DOTFILES_HOME", other)
+	check(otherDir, next, "peer", "diff")
+}
+
 func TestSyncConflictsPruneCLI_LockHeldDeletesNothing(t *testing.T) {
 	f := newSyncCLIFixture(t)
 	conflict := f.seedOldConflict(t, f.local, "2026-01-01T00-00-00Z")

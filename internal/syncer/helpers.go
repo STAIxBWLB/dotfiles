@@ -177,12 +177,14 @@ func pathExists(path string) bool {
 //
 // On EEXIST, reads <lockDir>/lock.pid and probes the process with signal 0.
 // If the PID is dead (ESRCH), removes the stale lock and retries once.
-// Otherwise reports the lock is held by another running sync.
-// The zero-value LockOptions is deliberate: it keeps the refusal wording and
-// the one-hour pid-less horizon a sync lock has always had, so nothing an
-// operator has already seen changes shape.
+// Keep the original warning for a held lock. Other failures need the same
+// recovery advice as transfers. Only previews need a takeover command.
 func AcquireLock(lockDir string) (func(), error) {
-	return fileutil.AcquirePIDLock(lockDir, fileutil.LockOptions{})
+	release, err := AcquireLockForRun(lockDir, false)
+	if err != nil && !errors.Is(err, fileutil.ErrLockHeld) {
+		return nil, peerLockError(err, lockDir, "")
+	}
+	return release, err
 }
 
 // AcquireLockForRun is AcquireLock for a run that may be a preview. A preview
@@ -218,11 +220,6 @@ func AcquireLockForRun(lockDir string, dryRun bool) (func(), error) {
 
 // errLockFolder marks a preview that could not look at the folder of the lock.
 var errLockFolder = errors.New("cannot look at the lock folder")
-
-// lockIsStale uses the same PID and grace period checks as acquisition.
-func lockIsStale(lockDir string) bool {
-	return fileutil.PIDLockIsStale(lockDir)
-}
 
 // ensureLogDir creates the parent directory of logFile if needed.
 func ensureLogDir(logFile string) error {
