@@ -438,10 +438,8 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 			// For a checkout, keep the typed spelling and the refusal
 			// state until the probe can name the Mac with each spelling.
 			scan := namedPathWorktrees(root, []string{rel}, nil)
-			// The other Mac can have a different kind at the typed name.
-			// A folder-only exception must not send it a secret file name.
 			if len(scan.NamedSpellingWorktrees) == 0 && len(scan.NamedFolderUnscannedDirs) == 0 ||
-				peerPathSecret(filter, listed, true) || peerPathSecret(filter, listed, false) {
+				peerProbeIncludesSecret(filter, listed) {
 				return nil, fmt.Errorf("%q is spelled %q on this Mac; name the path as its folder lists it, or rename it", rel, listed)
 			}
 		}
@@ -711,6 +709,20 @@ func peerPathSecret(f *syncFilter, rel string, asDir bool) bool {
 	return slices.ContainsFunc(secretExcludePatterns, func(p string) bool {
 		return excludePattern{raw: rsyncCaseFoldPattern(p)}.matches(rel, asDir)
 	}) && !matchesAny(f.allowPatterns, rel, asDir) && !matchesAny(f.allowParents, rel, asDir)
+}
+
+// refusePeerPath already checked every parent as a folder. On the other Mac
+// any one of them could be a file, which a folder-only rule cannot allow.
+func peerProbeIncludesSecret(f *syncFilter, listed string) bool {
+	if peerPathSecret(f, listed, true) {
+		return true
+	}
+	for rel := listed; rel != ""; rel = parentRel(rel) {
+		if peerPathSecret(f, rel, false) {
+			return true
+		}
+	}
+	return false
 }
 
 // peerPathProbeScript prints the state of each path on the peer and writes

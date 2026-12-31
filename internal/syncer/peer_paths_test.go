@@ -1605,9 +1605,17 @@ func TestPeerSyncPathsListedSecretRefusals(t *testing.T) {
 			wantNamedRefusal(t, cfg, here, there, tc.typed, tc.want...)
 			if tc.kind == peerPathDir {
 				// An alternate worktree spelling would normally prompt a peer
-				// probe. A secret name must still stop here.
+				// probe. A secret name must still stop here, even as a parent
+				// of the requested path when the peer has a file there.
 				peerWorktree(t, here, "x/.env.d")
+				writeTree(t, here, map[string]string{"x/.env.d/sub/note": "keep"})
+				writeTree(t, there, map[string]string{"x/.env.d": "peer file"})
 				wantNamedRefusal(t, cfg, here, there, tc.typed, tc.want...)
+				for _, suffix := range []string{"/note", "/sub/note"} {
+					named := tc.typed + suffix
+					wantNamedRefusal(t, cfg, here, there, named,
+						fmt.Sprintf("%q is spelled %q on this Mac", named, "x/.env.d"+suffix), "as its folder lists it")
+				}
 			}
 			if _, err := os.Stat(calls); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("expected no SSH calls, stat: %v", err)
