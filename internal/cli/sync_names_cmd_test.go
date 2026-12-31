@@ -93,7 +93,7 @@ func TestSyncNamesLock(t *testing.T) {
 			if err := syncer.EnsureLocalLayout(paths); err != nil {
 				t.Fatal(err)
 			}
-			writeCLITestFile(t, paths.ConfigFile, "filter_mode: exclude\n")
+			writeCLITestFile(t, paths.ConfigFile, "filter_mode: exclude\npropagation:\n  create: true\n")
 			writeCLITestFile(t, filepath.Join(f.local, "café "), "keep")
 			bs, err := syncer.Bootstrap(syncer.BootstrapOptions{ReadOnly: true})
 			if err != nil {
@@ -104,7 +104,6 @@ func TestSyncNamesLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer release()
 			before := snapshotTree(t, f.local)
 			args := []string{"sync", "names", action, "--yes"}
 			out, stderr, err := runDotForTest(args...)
@@ -119,9 +118,26 @@ func TestSyncNamesLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, err = runDotForTest(args...)
-			if !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), pid) {
-				t.Errorf("want the PID read error, got %v", err)
+			if !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), pid) ||
+				!strings.HasSuffix(err.Error(), "(check that lock.pid is a readable file, then retry)") {
+				t.Errorf("want only the PID read error and its remedy, got %v", err)
 			}
+			release()
+			t.Run("unwritable lock folder", func(t *testing.T) {
+				if os.Geteuid() == 0 {
+					t.Skip("root can write to a read-only directory")
+				}
+				parent := filepath.Dir(dir)
+				if err := os.Chmod(parent, 0o555); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(parent, 0o755)
+				_, _, err := runDotForTest(args...)
+				want := "check that " + parent + " is a folder you can write to, then retry"
+				if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), want) {
+					t.Errorf("want a permission error and the lock folder remedy, got %v", err)
+				}
+			})
 			if snapshotTree(t, f.local) != before {
 				t.Error("lock refusal changed the workspace")
 			}
