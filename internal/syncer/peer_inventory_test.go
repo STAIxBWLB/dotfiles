@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,201 @@ func TestFakePeerNFDCommand(t *testing.T) {
 		}
 	}
 	os.Exit(0)
+}
+
+// The normal fake SSH replies with a fixed list. Scan the peer's actual
+// tree on every status request so a parent rename changes the next reply.
+func trackWorktreeStatus(t *testing.T, here, there string) string {
+	t.Helper()
+	next, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	t.Setenv("FAKE_WORKTREE_STATUS", (peerStatusFields{dotVersion: "dev"}).json(MachineNames()[0], there, here))
+	writeStub(t, filepath.Join(bin, "ssh"), `#!/bin/sh
+case "$*" in
+  *"peer status --json"*)
+    echo status >> `+shellQuote(log)+`
+    GORACE="atexit_sleep_ms=0" exec `+shellQuote(self)+` -test.run='^TestFakePeerWorktreeStatus$' ;;
+  *--server*) echo rsync >> `+shellQuote(log)+` ;;
+esac
+exec `+shellQuote(next)+` "$@"
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestFakePeerWorktreeStatus(t *testing.T) {
+	raw := os.Getenv("FAKE_WORKTREE_STATUS")
+	if raw == "" {
+		return
+	}
+	status, err := parseRemotePeerStatusDoc(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := status.Profile.WorkspacePath
+	if NFDMigrationMarked(root) {
+		switch os.Getenv("FAKE_AFTER_RENAME") {
+		case "failed":
+			os.Exit(1)
+		case "takeover":
+			status.OwnerEpoch++
+			status.Profile.Owner = "new-owner"
+		}
+	}
+	status.Worktrees, status.UnscannedWorktreeDirs, err = DetectPeerWorktrees(&Config{Profile: PeerProfile}, root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(status); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(0)
+}
+
+func TestPeerNFDWorktrees(t *testing.T) {
+	parent := "run/é/café"
+	renamed := norm.NFD.String(parent)
+	for _, tc := range []struct {
+		name, local, remote, ignore string
+	}{
+		{"local", "Feature", "", ""},
+		{"peer", "", "Feature", ""},
+		{"both", "Feature", "feature", ""},
+		{"same checkout in both forms", "Feature", "Feature", ""},
+		{"checkout keeps its own spelling", "équipe", "", ""},
+		{"new parent is ignored", "Feature", "", "/" + renamed + "/\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, tc.ignore)
+			peerNFDCommand(t, there)
+			trackWorktreeStatus(t, here, there)
+			if err := MarkNFDMigration(here); err != nil {
+				t.Fatal(err)
+			}
+			var sticky, want []string
+			for root, leaf := range map[string]string{here: tc.local, there: tc.remote} {
+				if leaf != "" {
+					dir := parent
+					if root == there && tc.local == tc.remote {
+						dir = renamed
+					}
+					peerWorktree(t, root, dir+"/"+leaf)
+					writeTree(t, root, map[string]string{dir + "/" + leaf + "/w.txt": root})
+					sticky = append(sticky, dir+"/"+leaf)
+					want = append(want, renamed+"/"+leaf)
+				}
+			}
+			// Exercise both a first discovery and an already stored spelling.
+			if len(sticky) == 2 {
+				if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, sticky); err != nil {
+					t.Fatal(err)
+				}
+			}
+			beforeHere, beforeThere := readTree(t, here), readTree(t, there)
+			for _, r := range regularRuns[:2] {
+				wantWords(t, r.name, r.run(cfg), "pending NFD")
+				wantTree(t, "local preview", readTree(t, here), beforeHere)
+				wantTree(t, "peer preview", readTree(t, there), beforeThere)
+			}
+			if err := regularRuns[2].run(cfg); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := LoadPeerWorktrees(cfg.LocalPaths.WorktreesFile)
+			slices.Sort(want)
+			want = slices.Compact(want)
+			if err != nil || !slices.Equal(stored, want) || !slices.Equal(cfg.WorktreeExcludes, want) {
+				t.Fatalf("stored %q, used %q, want %q, err %v", stored, cfg.WorktreeExcludes, want, err)
+			}
+			for root, leaf := range map[string]string{here: tc.local, there: tc.remote} {
+				tree := carriedTree(t, root)
+				if tree["local-only.txt"] != "local\n" || tree["peer-only.txt"] != "peer\n" {
+					t.Errorf("ordinary files did not travel both ways: %v", tree)
+				}
+				for _, name := range []string{tc.local, tc.remote} {
+					if name == "" {
+						continue
+					}
+					body, exists := tree[renamed+"/"+name+"/w.txt"]
+					if exists != (name == leaf) || (exists && body != root) {
+						t.Errorf("unexpected checkout payload on %s: %v", root, tree)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("keep unproven spellings", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := newPeerWorktreeTestConfig(t, root)
+		old := parent + "/Feature"
+		next := renamed + "/Feature"
+		gone := "gone/é/keep"
+		peerWorktree(t, root, old)
+		cfg.WorktreeExcludes = []string{old, gone, norm.NFD.String(gone), "closed/é/wt"}
+		if err := SavePeerWorktrees(cfg.LocalPaths.WorktreesFile, cfg.WorktreeExcludes); err != nil {
+			t.Fatal(err)
+		}
+		before := &remotePeerStatus{Worktrees: []string{old, "closed/é/wt"}}
+		after := &remotePeerStatus{
+			Worktrees:             []string{next, norm.NFD.String("closed/é/wt")},
+			UnscannedWorktreeDirs: []string{"closed/é/wt"},
+		}
+		got, err := refreshPeerWorktrees(cfg, before, after, nil)
+		want := slices.Concat(cfg.WorktreeExcludes, after.Worktrees)
+		slices.Sort(want)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("union = %q, %v, want %q", got, err, want)
+		}
+	})
+}
+
+func TestPeerNFDWorktreeStatus(t *testing.T) {
+	for _, mode := range []string{"unmarked", "marked", "failed", "takeover"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, here, there := peerPathsSandbox(t, "")
+			peerNFDCommand(t, there)
+			log := trackWorktreeStatus(t, here, there)
+			if mode != "unmarked" {
+				if err := MarkNFDMigration(here); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("FAKE_AFTER_RENAME", mode)
+			// A pull has no later pre-push status check.
+			cfg.Tombstones = []string{"before-plan"}
+			_, err := PeerSync(t.Context(), PeerSyncOptions{
+				Config: cfg, Runner: peerScheduleRunner(false), Probe: peerScheduleRunner(false), SkipHome: true, PullOnly: true,
+			})
+			calls := readRecord(t, log)
+			want := 2
+			if mode == "unmarked" {
+				want = 1
+			}
+			if strings.Count(calls, "status") != want {
+				t.Errorf("want %d status requests, got %q", want, calls)
+			}
+			if mode == "failed" {
+				wantWords(t, mode, err, "after NFD normalization", "reading remote peer status",
+					"renames are already in place", "No files were copied",
+					"Restore the connection", "fix the reported peer problem", "retry dot peer sync with the same options")
+			}
+			if mode == "failed" || mode == "takeover" {
+				if err == nil || strings.Contains(calls, "rsync") || !slices.Equal(cfg.Tombstones, []string{"before-plan"}) {
+					t.Fatalf("expected refusal before deletion evidence or inventory, got %v, calls %q", err, calls)
+				}
+			} else if err != nil || readTree(t, here)["peer-only.txt"] != "peer\n" {
+				t.Fatalf("pull did not finish: %v", err)
+			}
+		})
+	}
 }
 
 func TestPeerNFDPreview(t *testing.T) {
