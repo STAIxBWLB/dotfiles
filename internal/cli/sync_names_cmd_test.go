@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 
@@ -81,6 +83,50 @@ func TestPeerNFDPreviewCLI(t *testing.T) {
 		want = append(want, name)
 	}
 	check(want)
+}
+
+func TestSyncNamesLock(t *testing.T) {
+	for _, action := range []string{"normalize", "trim"} {
+		t.Run(action, func(t *testing.T) {
+			f := newSyncCLIFixture(t)
+			paths := syncer.ResolveLocalPaths(f.local)
+			if err := syncer.EnsureLocalLayout(paths); err != nil {
+				t.Fatal(err)
+			}
+			writeCLITestFile(t, paths.ConfigFile, "filter_mode: exclude\n")
+			writeCLITestFile(t, filepath.Join(f.local, "café "), "keep")
+			bs, err := syncer.Bootstrap(syncer.BootstrapOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := bs.Config.LockDir
+			release, err := syncer.AcquireLock(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			before := snapshotTree(t, f.local)
+			args := []string{"sync", "names", action, "--yes"}
+			out, stderr, err := runDotForTest(args...)
+			if err != nil || !strings.Contains(out+stderr, "another sync is running") {
+				t.Fatalf("held lock: want a warning and success, got %v, %s%s", err, out, stderr)
+			}
+			pid := filepath.Join(dir, "lock.pid")
+			if err := os.Remove(pid); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("lock.pid", pid); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = runDotForTest(args...)
+			if !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), pid) {
+				t.Errorf("want the PID read error, got %v", err)
+			}
+			if snapshotTree(t, f.local) != before {
+				t.Error("lock refusal changed the workspace")
+			}
+		})
+	}
 }
 
 func TestSyncNamesNormalizeCLI_DryRunThenYes(t *testing.T) {

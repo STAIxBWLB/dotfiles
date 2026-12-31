@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -33,6 +34,36 @@ var mirrorLockRuns = map[string]func(cfg *Config, dryRun bool) (bool, error){
 		res, err := ConflictsPrune(context.Background(), ConflictsPruneOptions{Config: cfg, Cutoff: time.Now(), DryRun: dryRun})
 		return res != nil && res.Outcome == PruneLockBusy && res.LockErr != nil, err
 	},
+}
+
+func TestMirrorCommands_LockAdvice(t *testing.T) {
+	for name, run := range mirrorLockRuns {
+		t.Run(name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			dir := f.cfg.LockDir
+			writeTree(t, dir, map[string]string{"lock.pid": "99999999", "extra": "keep"})
+			before := readTree(t, dir)
+			busy, err := run(f.cfg, true)
+			if busy || err == nil || !strings.Contains(err.Error(), "dot sync "+name) || strings.Contains(err.Error(), "folder you can write") {
+				t.Errorf("wrong advice for %s: %v", name, err)
+			}
+			wantTree(t, "stale lock", readTree(t, dir), before)
+			pid := filepath.Join(dir, "lock.pid")
+			if err := os.Remove(pid); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("lock.pid", pid); err != nil {
+				t.Fatal(err)
+			}
+			for _, dry := range []bool{true, false} {
+				busy, err := run(f.cfg, dry)
+				if busy || !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), pid) ||
+					!strings.Contains(err.Error(), "readable file") || strings.Contains(err.Error(), "folder you can write") {
+					t.Errorf("dry=%v, expected only the PID read error and its remedy, got %v", dry, err)
+				}
+			}
+		})
+	}
 }
 
 // A lock that cannot be looked at or created is not a running sync: waiting

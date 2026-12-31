@@ -167,6 +167,49 @@ func TestSyncConflictsPruneCLI_DryRunThenYes(t *testing.T) {
 	}
 }
 
+func TestSyncPreviewLockAdvice(t *testing.T) {
+	f := newSyncCLIFixture(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	// Diff probes SSH and both rsync versions before taking the lock.
+	for _, tool := range []string{"ssh", "rsync"} {
+		writeSchedulerDomainStub(t, filepath.Join(bin, tool), "#!/bin/sh\necho 'rsync  version 3.2.7  protocol version 31'\n")
+	}
+	for profile, target := range map[string]string{"sync": "local:" + f.mirror, "peer": "ssh:fake-peer:/work"} {
+		paths := syncer.ResolveLocalPathsForProfile(f.local, profile)
+		if err := syncer.EnsureLocalLayout(paths); err != nil {
+			t.Fatal(err)
+		}
+		writeCLITestFile(t, paths.ConfigFile, "target: "+target+"\nfilter_mode: exclude\n")
+	}
+	bs, err := syncer.Bootstrap(syncer.BootstrapOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := bs.Config.LockDir
+	writeCLITestFile(t, filepath.Join(dir, "lock.pid"), "99999999\n")
+	writeCLITestFile(t, filepath.Join(dir, "extra"), "keep")
+	before := snapshotTree(t, f.home)
+	for _, tc := range []struct {
+		args []string
+		next string
+	}{
+		{[]string{"sync", "push", "--dry-run"}, "dot sync push with the same arguments except --dry-run"},
+		{[]string{"peer", "diff"}, "dot peer sync"},
+		{[]string{"peer", "sync", "--dry-run"}, "dot peer sync with the same arguments except --dry-run"},
+		{[]string{"peer", "sync", "lab", "--dry-run"}, "dot peer sync with the same arguments except --dry-run"},
+	} {
+		_, _, err := runDotForTest(tc.args...)
+		want := "only a real run can take over the stale lock at " + dir + ". Check that no sync is running, then run " + tc.next
+		if err == nil || err.Error() != want {
+			t.Errorf("%v: got %v, want %q", tc.args, err, want)
+		}
+		if snapshotTree(t, f.home) != before {
+			t.Fatalf("%v changed the lock or the store", tc.args)
+		}
+	}
+}
+
 func TestSyncConflictsPruneCLI_LockHeldDeletesNothing(t *testing.T) {
 	f := newSyncCLIFixture(t)
 	conflict := f.seedOldConflict(t, f.local, "2026-01-01T00-00-00Z")

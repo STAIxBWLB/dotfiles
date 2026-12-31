@@ -981,6 +981,36 @@ func TestRunInterruptStoresMissingAndStatus(t *testing.T) {
 	}
 }
 
+func TestJournalLockStatus(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if err := store.makePrivateDir(filepath.Join(store.dir, journalDir)); err != nil {
+		t.Fatal(err)
+	}
+	const id = "trial-1"
+	if err := store.writeJournal(journalState{PlanID: id}); err != nil {
+		t.Fatal(err)
+	}
+	dir := store.runLockDir(id)
+	release, err := privateLock(dir, "trial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if got, err := store.Status(id); err != nil || len(got) != 1 || got[0].State != "running" {
+		t.Fatalf("live owner: %v, %v", got, err)
+	}
+	pid := filepath.Join(dir, "lock.pid")
+	if err := os.Remove(pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("lock.pid", pid); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Status(id); err == nil || !strings.Contains(err.Error(), "not a regular file") || len(got) != 0 {
+		t.Fatalf("journal should refuse a non-regular PID file before reading it: %v, %v", got, err)
+	}
+}
+
 func TestCloseRunFromJournal(t *testing.T) {
 	home := t.TempDir()
 	// Simulate a dead process: write a journal with one finished case
