@@ -179,13 +179,13 @@ jobs:
             echo "::error title=Profiled systemd parser evidence::TestSystemdAnalyze_ProfiledUnits did not pass"
             exit 1
           fi
-      # Peer runs refuse openrsync (#175), the only rsync on hosted macOS
-      # images, so without Homebrew's 3.x the real-rsync peer tests skip there.
+      # The CLI tests also need rsync 3.x on macOS (#175).
       - name: rsync 3.x for peer tests
         if: matrix.os == 'macos-latest'
         run: brew install rsync
       - name: Peer real-rsync evidence - did it run or skip?
-        run: |
+        if: matrix.os == 'ubuntu-latest'
+        run: &peer-rsync-evidence |
           set -o pipefail
           go test ./internal/syncer -run '^TestPeerDiff_NonASCIINameThroughResolvedLocalRsync$' -count=1 -v 2>&1 | tee peer-rsync.log
           if ! grep -q '^--- PASS: TestPeerDiff_NonASCIINameThroughResolvedLocalRsync' peer-rsync.log; then
@@ -193,14 +193,30 @@ jobs:
             exit 1
           fi
       - name: Unit tests with coverage
-        # Verbose so named Linux scheduler, lock, and service-domain
-        # PASS/no-SKIP evidence is auditable (BUG-18); packages, race mode,
-        # count, and coverage file are unchanged.
-        # internal/syncer takes 510-720s on the macOS runner against Go's 10m
-        # default package timeout (#605), so the budget is explicit with
-        # headroom while timeout-minutes: 25 still bounds a real hang. The whole
-        # job took 1236s there with internal/syncer at 716s.
+        # Keep one complete profile for the Linux coverage floors and
+        # verbose output for the named Linux tests (BUG-18).
+        if: matrix.os == 'ubuntu-latest'
         run: go test ./... -race -count=1 -timeout=15m -v -coverprofile=coverage.out
+      - name: macOS unit tests except internal/syncer
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          packages=$(go list ./...)
+          syncer=$(go list ./internal/syncer)
+          others=()
+          found=false
+          while IFS= read -r pkg; do
+            if [[ "$pkg" == "$syncer" ]]; then
+              found=true
+            elif [[ -n "$pkg" ]]; then
+              others+=("$pkg")
+            fi
+          done <<< "$packages"
+          if [[ -z "$syncer" || "$found" != true || ${#others[@]} -eq 0 ]]; then
+            echo "::error::Expected internal/syncer and other packages. Check go list ./... on macOS"
+            exit 1
+          fi
+          go test "${others[@]}" -race -count=1 -timeout=15m -v -coverprofile=coverage.out
       # `go test ./...` prints `ok` for a package whose test skipped, so a guard
       # that never runs is indistinguishable from one that passed. GUARD-03's Go
       # half skips on any host carrying a Homebrew prefix, which is every hosted
@@ -379,6 +395,26 @@ jobs:
         run: |
           go install github.com/vladopajic/go-test-coverage/v2@v2.19.0
           go-test-coverage --config=./.testcoverage.yml
+
+  # The combined macOS job hit 25 minutes twice (#905). Run syncer in
+  # parallel with the other packages. Its 842s run still needs the 15m
+  # package timeout (#605). Both jobs retain the 25m limit.
+  unit-macos-syncer:
+    needs: decision
+    if: needs.decision.outputs.run_full == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+      - name: rsync 3.x for peer tests
+        run: brew install rsync
+      - name: Peer real-rsync evidence - did it run or skip?
+        run: *peer-rsync-evidence
+      - name: Syncer unit tests
+        run: go test ./internal/syncer -race -count=1 -timeout=15m -v
 
   integration:
     needs: decision
@@ -585,7 +621,7 @@ jobs:
   # decision job chose not to run them.
   ci-ok:
     if: always()
-    needs: [decision, release-notes, lint, unit, integration, linux, apps-install-macos]
+    needs: [decision, release-notes, lint, unit, unit-macos-syncer, integration, linux, apps-install-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

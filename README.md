@@ -123,7 +123,8 @@ The Test workflow runs on pull requests and main pushes:
 | decision | ubuntu | skips the heavy jobs when only non-test files changed, or when a main push carries a tree its PR already validated |
 | release-notes | ubuntu | the format of every `docs/releases/v*.md`, and that `CHANGELOG.md` matches them |
 | lint | ubuntu | golangci-lint |
-| unit | ubuntu, macOS | Go unit tests with coverage |
+| unit | ubuntu, macOS | Go race tests with coverage for every package on Ubuntu and all except `internal/syncer` on macOS |
+| unit-macos-syncer | macOS | Go race tests for `internal/syncer` in parallel with the other macOS packages |
 | integration | ubuntu-24.04 × minimal, full, server, plus the server image | Docker-based profile tests |
 | linux | three shards on the ubuntu-22.04 image | module and end-to-end scenarios |
 | apps-install-macos | macOS | cask install and the macapps scenario |
