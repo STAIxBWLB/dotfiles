@@ -54,7 +54,7 @@ require_unique_in_range() {
 
 # --- Unit job slice -------------------------------------------------------
 # Job keys sit at two-space indent; the unit slice ends where the next job
-# (integration) begins, so anchors elsewhere in the workflow (for example the
+# begins, so anchors elsewhere in the workflow (for example the
 # integration job's own fail-fast) cannot satisfy or pollute these checks.
 unit_start=$(awk '/^  unit:$/ { print NR; exit }' "$workflow")
 [[ -n "$unit_start" ]] || fail "no '  unit:' job anchor found in $workflow"
@@ -87,6 +87,61 @@ case "$race_text" in
   *-coverprofile=coverage.out*) ;;
   *) fail "full race command at line $race_line no longer writes coverage.out" ;;
 esac
+
+# --- The two macOS race runs must cover exactly the full package list -------
+# Check the complete selector, not just the presence of go list. A second
+# exclusion anywhere in the step could otherwise silently drop a package.
+# Keep this a read-only check even when given an alternate workflow file.
+syncer_start=$unit_end
+[[ $(sed -n "${syncer_start}p" "$workflow") == '  unit-macos-syncer:' ]] ||
+  fail "missing macOS syncer job after unit. Restore unit-macos-syncer before integration"
+syncer_end=$(awk -v s="$syncer_start" 'NR > s && /^  [A-Za-z0-9_-]+:$/ { print NR; exit }' "$workflow")
+[[ -n "$syncer_end" ]] || fail "cannot bound unit-macos-syncer. Restore the following integration job"
+
+require_unique_in_unit 'os: [ubuntu-latest, macos-latest]' "restore both unit platforms"
+require_unique_in_unit 'runs-on: ${{ matrix.os }}' "run each unit leg on its own platform"
+require_unique_in_unit 'name: macOS unit tests except internal/syncer' "restore the macOS package selection"
+mac_line=$(line_in_unit 'name: macOS unit tests except internal/syncer')
+mac_step=$(awk -v s="$mac_line" -v e="$unit_end" '
+  NR > s && NR < e {
+    if (/^      - /) exit
+    if (/^[[:space:]]*(#|$)/) next
+    sub(/^[[:space:]]+/, "")
+    print
+  }' "$workflow")
+expected=$(cat <<'STEP'
+if: matrix.os == 'macos-latest'
+shell: bash
+run: |
+packages=$(go list ./...)
+syncer=$(go list ./internal/syncer)
+others=()
+found=false
+while IFS= read -r pkg; do
+if [[ "$pkg" == "$syncer" ]]; then
+found=true
+elif [[ -n "$pkg" ]]; then
+others+=("$pkg")
+fi
+done <<< "$packages"
+if [[ -z "$syncer" || "$found" != true || ${#others[@]} -eq 0 ]]; then
+echo "::error::Expected internal/syncer and other packages. Check go list ./... on macOS"
+exit 1
+fi
+go test "${others[@]}" -race -count=1 -timeout=15m -v -coverprofile=coverage.out
+STEP
+)
+[[ "$mac_step" == "$expected" ]] ||
+  fail "macOS package selection changed. Run every package from go list ./... except internal/syncer with -race and check the selector against this contract"
+
+require_unique_in_range "$syncer_start" "$syncer_end" 'runs-on: macos-latest' "restore the macOS syncer runner"
+require_unique_in_range "$syncer_start" "$syncer_end" "if: needs.decision.outputs.run_full == 'true'" "run syncer on every full build"
+require_unique_in_range "$syncer_start" "$syncer_end" 'run: go test ./internal/syncer -race -count=1 -timeout=15m -v' "restore the syncer race test"
+gate=$(awk '/^  ci-ok:$/ { inside=1; next } /^  [A-Za-z0-9_-]+:$/ { inside=0 } inside && /^    needs:/ {print}' "$workflow")
+for job in unit unit-macos-syncer; do
+  grep -Eq "(^|[[,[:space:]])$job([] ,]|$)" <<< "$gate" ||
+    fail "ci-ok does not require $job. Add it to ci-ok.needs"
+done
 
 # --- Shared ripgrep provisioning step --------------------------------------
 require_unique_in_unit "name: Ensure ripgrep for glyph evidence" "ripgrep provisioning step"
