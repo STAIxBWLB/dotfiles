@@ -536,6 +536,13 @@ func TestExportTellsATemporaryFileItCannotCheckFromOneItCannotRemove(t *testing.
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) || !strings.Contains(err.Error(), tmp) {
 				t.Errorf("want %q with the name %s and without %q: %v", tc.want, tmp, tc.not, err)
 			}
+			if tc.mode == 0o444 && err != nil {
+				output, cleanup, _ := strings.Cut(err.Error(), "\n")
+				if !strings.Contains(output, "--output path cannot be checked") || !strings.Contains(output, "search permission") ||
+					!strings.Contains(cleanup, "search permission") || strings.Contains(err.Error(), "directory cannot be read") {
+					t.Errorf("both checks need search permission and the directory can still be listed: %v", err)
+				}
+			}
 		})
 	}
 }
