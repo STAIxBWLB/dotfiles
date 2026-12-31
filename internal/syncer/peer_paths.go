@@ -414,16 +414,17 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 		return nil, err
 	}
 	var paths []*peerPath
-	for _, rel := range rels {
-		rel, state, listed, err := localPeerPathState(root, rel)
+	for _, name := range rels {
+		entry, err := walkLocalPeerPath(root, name)
 		if err != nil {
 			return nil, err
 		}
 		// Allow rules match the bytes on disk. A refusal must name the entry
 		// to allow, and a permitted entry still gets the spelling check below.
-		if err := refusePeerPath(filter, cmp.Or(listed, rel), state); err != nil {
+		if err := refusePeerPath(filter, entry); err != nil {
 			return nil, err
 		}
+		rel, state, listed := entry.walked, entry.state(), entry.listed
 		switch {
 		case state == peerPathLink:
 			// Here and not after the other Mac has answered: a link may have been
@@ -437,7 +438,8 @@ func localPeerPaths(cfg *Config, filter *syncFilter, names []string) ([]*peerPat
 			// For a checkout, keep the typed spelling and the refusal
 			// state until the probe can name the Mac with each spelling.
 			scan := namedPathWorktrees(root, []string{rel}, nil)
-			if len(scan.NamedSpellingWorktrees) == 0 && len(scan.NamedFolderUnscannedDirs) == 0 {
+			if len(scan.NamedSpellingWorktrees) == 0 && len(scan.NamedFolderUnscannedDirs) == 0 ||
+				peerProbeIncludesSecret(filter, listed) {
 				return nil, fmt.Errorf("%q is spelled %q on this Mac; name the path as its folder lists it, or rename it", rel, listed)
 			}
 		}
@@ -498,18 +500,34 @@ func refuseOneNamePairs(rels []string) error {
 	return nil
 }
 
-// localPeerPathState walks rel part by part and returns it with its state. A
-// part that its folder lists in the other Unicode form takes the listed
-// spelling: the two forms are one name on every covered disk, and the filter
-// rules compare bytes. A part that the disk opens under any other spelling
-// keeps the typed one and makes the state peerPathSpelling, because the other
-// Mac may hold both spellings and would be asked for a file that nobody named.
-// listed is then the path as the folders list it, or empty where a folder does
-// not show the entry. A symlink keeps its own state.
+type localPeerEntry struct {
+	walked, listed, kind string
+	otherSpelling        bool // also true when a folder does not show the entry
+}
+
+// A spelling mismatch stops the copy but does not change the kind used by
+// the secret check. A link always stops the walk before the peer is asked.
+func (e localPeerEntry) state() string {
+	if e.otherSpelling && e.kind != peerPathLink {
+		return peerPathSpelling
+	}
+	return e.kind
+}
+
+// localPeerPathState gives the worktree checks the same state as a named copy.
 func localPeerPathState(root, rel string) (walked, state, listed string, err error) {
+	entry, err := walkLocalPeerPath(root, rel)
+	return entry.walked, entry.state(), entry.listed, err
+}
+
+// walkLocalPeerPath takes the Unicode form from disk because filters match
+// bytes. For any other spelling, keep the typed path and record the listed
+// path separately. The other Mac might have both names.
+func walkLocalPeerPath(root, rel string) (localPeerEntry, error) {
+	var result localPeerEntry
 	parts := strings.Split(rel, "/")
 	asListed := slices.Clone(parts)
-	otherSpelling, shown := false, true
+	shown := true
 	dir := root
 	for i, name := range parts {
 		info, err := os.Lstat(filepath.Join(dir, name))
@@ -523,28 +541,28 @@ func localPeerPathState(root, rel string) (walked, state, listed string, err err
 				info, err = parent.Lstat(name)
 				_ = parent.Close()
 				if errors.Is(err, syscall.ENAMETOOLONG) {
-					return "", "", "", fmt.Errorf("%s: %w. Name the path as its folder lists it, or shorten it", shortQuote(rel), syscall.ENAMETOOLONG)
+					return localPeerEntry{}, fmt.Errorf("%s: %w. Name the path as its folder lists it, or shorten it", shortQuote(rel), syscall.ENAMETOOLONG)
 				}
 			}
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			state = peerPathMissing
+			result.kind = peerPathMissing
 			break
 		}
 		if err != nil {
-			return "", "", "", fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", rel, err)
+			return localPeerEntry{}, fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", rel, err)
 		}
 		entry, sameName, err := listedAs(dir, name, info)
 		if err != nil {
-			return "", "", "", fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", rel, err)
+			return localPeerEntry{}, fmt.Errorf("%q cannot be read here: %w; make the folders above it readable, then retry", rel, err)
 		}
 		switch {
 		case sameName:
 			parts[i], asListed[i] = entry, entry
 		case entry != "":
-			asListed[i], otherSpelling = entry, true
+			asListed[i], result.otherSpelling = entry, true
 		default:
-			otherSpelling, shown = true, false
+			result.otherSpelling, shown = true, false
 		}
 		last := i == len(parts)-1
 		if info.IsDir() && !last {
@@ -555,25 +573,23 @@ func localPeerPathState(root, rel string) (walked, state, listed string, err err
 		}
 		switch {
 		case info.Mode()&fs.ModeSymlink != 0:
-			state = peerPathLink
+			result.kind = peerPathLink
 		case info.IsDir():
-			state = peerPathDir
+			result.kind = peerPathDir
 		case !last:
-			state = peerPathBlocked
+			result.kind = peerPathBlocked
 		case info.Mode().IsRegular():
-			state = peerPathFile
+			result.kind = peerPathFile
 		default:
-			state = peerPathOther
+			result.kind = peerPathOther
 		}
 		break
 	}
-	if otherSpelling && state != peerPathLink {
-		state = peerPathSpelling
-		if shown {
-			listed = strings.Join(asListed, "/")
-		}
+	result.walked = strings.Join(parts, "/")
+	if result.otherSpelling && shown {
+		result.listed = strings.Join(asListed, "/")
 	}
-	return strings.Join(parts, "/"), state, listed, nil
+	return result, nil
 }
 
 // listedAs returns the entry of dir that name opened. sameName tells that the
@@ -642,7 +658,12 @@ func spelledAmong(dir string, entries []fs.DirEntry, name string, info fs.FileIn
 // refusePeerPath refuses the paths that no operator rule can open. The fixed
 // names are compared by oneNameKey: a named path keeps the spelling the user
 // typed, and .GIT is the Git folder on a volume that ignores case.
-func refusePeerPath(f *syncFilter, rel, state string) error {
+func refusePeerPath(f *syncFilter, entry localPeerEntry) error {
+	listedLink := entry.kind == peerPathLink && entry.listed != ""
+	rel := cmp.Or(entry.listed, entry.walked)
+	if listedLink {
+		rel = entry.walked
+	}
 	parts := strings.Split(rel, "/")
 	keys := make([]string, len(parts))
 	for i, part := range parts {
@@ -663,22 +684,45 @@ func refusePeerPath(f *syncFilter, rel, state string) error {
 			return fmt.Errorf("%q is in the shared folder %q, which its own service copies; name a folder outside it", rel, s)
 		}
 	}
-	// The run's own rules open the named path ahead of the secret layer, so
-	// this check is what keeps a named secret here.
+	// Keep the typed name for fixed and shared link refusals above. Secret
+	// rules and their exceptions use the listed name even for a link.
+	if listedLink {
+		rel = entry.listed
+		parts = strings.Split(rel, "/")
+	}
 	for i := range parts {
-		prefix, isDir := strings.Join(parts[:i+1], "/"), i < len(parts)-1
-		for _, asDir := range []bool{true, false} {
-			if (isDir || state == peerPathDir) && !asDir || state == peerPathFile && !isDir && asDir {
-				continue
+		prefix, last := strings.Join(parts[:i+1], "/"), i == len(parts)-1
+		// Parents are folders. An unknown final kind must pass both checks.
+		checkDir := !last || entry.kind != peerPathFile
+		checkFile := last && entry.kind != peerPathDir
+		if checkDir && peerPathSecret(f, prefix, true) || checkFile && peerPathSecret(f, prefix, false) {
+			if listedLink {
+				return fmt.Errorf("%q is held back as a secret (%q). It is a symlink or lies behind one on this Mac, so name the real path", rel, prefix)
 			}
-			if slices.ContainsFunc(secretExcludePatterns, func(p string) bool {
-				return excludePattern{raw: rsyncCaseFoldPattern(p)}.matches(prefix, asDir)
-			}) && !matchesAny(f.allowPatterns, prefix, asDir) && !matchesAny(f.allowParents, prefix, asDir) {
-				return fmt.Errorf("%q is held back as a secret (%q); to sync it, add it to the peer profile's allow.txt, then run dot peer sync without a path", rel, prefix)
-			}
+			return fmt.Errorf("%q is held back as a secret (%q); to sync it, add it to the peer profile's allow.txt, then run dot peer sync without a path", rel, prefix)
 		}
 	}
 	return nil
+}
+
+func peerPathSecret(f *syncFilter, rel string, asDir bool) bool {
+	return slices.ContainsFunc(secretExcludePatterns, func(p string) bool {
+		return excludePattern{raw: rsyncCaseFoldPattern(p)}.matches(rel, asDir)
+	}) && !matchesAny(f.allowPatterns, rel, asDir) && !matchesAny(f.allowParents, rel, asDir)
+}
+
+// refusePeerPath already checked every parent as a folder. On the other Mac
+// any one of them could be a file, which a folder-only rule cannot allow.
+func peerProbeIncludesSecret(f *syncFilter, listed string) bool {
+	if peerPathSecret(f, listed, true) {
+		return true
+	}
+	for rel := listed; rel != ""; rel = parentRel(rel) {
+		if peerPathSecret(f, rel, false) {
+			return true
+		}
+	}
+	return false
 }
 
 // peerPathProbeScript prints the state of each path on the peer and writes
