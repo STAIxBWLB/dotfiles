@@ -9,6 +9,9 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 ### Improved
 
 - The preview of `dot peer sync <path>` no longer lists a file as pushed when the pull of the same run replaces it, and it names new empty folders with a trailing slash. (#850)
+- `dot peer sync <path> --list` keeps each name on one line, also a long name or one with a line break. (#850)
+- When `dot peer sync <folder>` refuses a folder whose rule covers only its contents (`/folder/*`), it says to keep that rule and add `/folder/` to `ignore.txt`. It gives this advice only where the extra rule helps. (#850)
+- When `dot peer sync <folder>` cannot read a folder inside the named one, it names that folder and the permission to set. (#856)
 - When names wait for their NFD rename and the coordinator has the NFD marker, `dot peer diff` and `dot peer sync --dry-run` stop and list those names for each Mac. They used to show a plan that the rename would change. (#899)
 - When a folder cannot be checked for a linked worktree, `dot peer sync` and `dot peer status` name the folder, the cause and the repair. (#868, #895)
 - `dot peer sync <path>` can copy a readable linked worktree below a folder whose own `.git` cannot be read. (#893)
@@ -16,7 +19,7 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 - `dot peer diff` and `dot peer sync` explain why deletions are held after the path in `target` changes. The [sync guide](https://github.com/STAIxBWLB/dotfiles/blob/v2.108.1/docs/guides/sync.md) has the recovery steps. (#903)
 - When another sync holds the lock, `dot peer sync` says so and asks you to retry after it. (#850)
 - `dot ai eval decisions import` says that a file is no decision export, where it could name the size limit instead. (#851)
-- When the report of `dot ai gateway promote`, `dot ai gateway rollback` or `dot ai models profiles import`, `set` or `convert` cannot be written, the error still says what was done. (#852)
+- When the report of `dot ai gateway promote`, `dot ai gateway rollback` or `dot ai models profiles import`, `set` or `convert` cannot be written, also because the program that reads it has ended, the error still says what was done. (#852)
 - When an AI command with `--output` cannot check, link or clean up its file, the message names the cause and what to check before you delete anything. (#865, #881, #913)
 
 ### Fixed
@@ -36,11 +39,13 @@ Generated from `docs/releases/` by `make changelog`; do not edit by hand.
 - A regular `dot peer sync` could copy a file named `inbox/gdrive` or `.dotfiles`, and `dot sync push` with deletions could remove one from the mirror. Both names now stay out, as the folders do. (#901)
 - `dot peer sync` with several paths could copy files in one named folder that an ignore rule leaves out, when naming another folder lifted that rule. Each path now copies what a run for it alone would copy. (#850)
 - `dot peer sync <folder>` tried to copy sockets, named pipes and devices inside the folder. It now leaves them out. (#850)
+- `dot peer sync <path>` could build a wrong filter rule for a name that is not valid UTF-8. The rule now keeps the name as it is. (#850)
 - `dot peer sync --push-only --pull-only` was accepted and copied nothing. It is now refused. (#902)
 - `dot peer sync <path>` could fail with "file name too long" for a long name typed in decomposed Unicode. (#886)
 - `dot sync push`, `pull`, `fetch`, `intake` and `dot sync conflicts prune` took a lock folder that they could not create or read for a running sync and exited with status 0. They now fail and name the folder. (#864)
 - `dot sync names normalize --yes` and `dot sync names trim --yes` also exited with status 0 on such a lock error. (#908)
 - A sync preview removed a stale lock. It now leaves the lock in place and gives the command that takes it over. (#882, #908)
+- A sync preview went on when it could not check the lock folder, so it could run beside a real sync. It now stops and names the folder. (#856)
 - A `lock.pid` that could not be read, such as a link loop, looked like a running sync, and `dot sync status` then hid its warning about an overdue push. The error now names the file, and the warning stays. (#882, #908)
 - An AI command with `--output` could publish a file that another program had put in place of its temporary file, and report success. (#861)
 - `dot ai eval select --dry-run` could accept a decision that the real call then refused as too large. Both now check the same size. (#851)
