@@ -487,12 +487,12 @@ func (s Store) Status(id string) ([]StatusEntry, error) {
 		if json.Unmarshal(data, &state) != nil {
 			return nil, errors.New("cannot read an evaluation journal. Check its contents")
 		}
-		if err := checkLock(s.runLockDir(runID)); err != nil {
+		dir := s.runLockDir(runID)
+		if err := checkLock(dir); err != nil {
 			return nil, err
 		}
-		running := lockHeld(s.runLockDir(runID)) && !fileutil.PIDLockIsStale(s.runLockDir(runID))
 		st := "interrupted"
-		if running {
+		if hasLockPID(dir) && fileutil.PIDLockIsHeld(dir) {
 			st = "running"
 		}
 		out = append(out, StatusEntry{
@@ -520,7 +520,7 @@ func checkLock(dir string) error {
 	return nil
 }
 
-func lockHeld(dir string) bool {
+func hasLockPID(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "lock.pid"))
 	return err == nil
 }

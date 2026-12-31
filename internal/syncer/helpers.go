@@ -219,11 +219,6 @@ func AcquireLockForRun(lockDir string, dryRun bool) (func(), error) {
 // errLockFolder marks a preview that could not look at the folder of the lock.
 var errLockFolder = errors.New("cannot look at the lock folder")
 
-// lockIsStale uses the same PID and grace period checks as acquisition.
-func lockIsStale(lockDir string) bool {
-	return fileutil.PIDLockIsStale(lockDir)
-}
-
 // ensureLogDir creates the parent directory of logFile if needed.
 func ensureLogDir(logFile string) error {
 	return os.MkdirAll(filepath.Dir(logFile), 0755)

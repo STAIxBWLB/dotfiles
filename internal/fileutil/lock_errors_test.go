@@ -74,7 +74,7 @@ func TestPreviewLock(t *testing.T) {
 		dir := deadLock(t)
 		atStep(t, "probed", func() error { return loopPID(dir) })
 		_, err := AcquirePIDLock(dir, LockOptions{PreserveStale: true})
-		if !errors.Is(err, syscall.ELOOP) || errors.Is(err, ErrLockHeld) {
+		if !errors.Is(err, syscall.ELOOP) || !errors.Is(err, ErrLockOwner) || errors.Is(err, ErrLockHeld) {
 			t.Fatalf("want the read error, got %v", err)
 		}
 	})
@@ -84,6 +84,9 @@ func TestAcquirePIDLock_InitialReadError(t *testing.T) {
 	dir := deadLock(t)
 	if err := loopPID(dir); err != nil {
 		t.Fatal(err)
+	}
+	if PIDLockIsHeld(dir) || PIDLockIsStale(dir) {
+		t.Error("a failed PID read must leave the owner unknown")
 	}
 	release, err := AcquirePIDLock(dir, LockOptions{})
 	if err == nil {
@@ -131,7 +134,8 @@ func TestAcquirePIDLock_TakeoverReadErrorIsNotLockHeld(t *testing.T) {
 			if errors.Is(err, ErrLockHeld) || !errors.Is(err, syscall.ELOOP) {
 				t.Errorf("err = %v, want the read error and not ErrLockHeld", err)
 			}
-			if !strings.Contains(err.Error(), "stale lock "+lockDir+":") || !strings.Contains(err.Error(), "run the command again") {
+			if !errors.Is(err, ErrLockOwner) || !strings.Contains(err.Error(), "stale lock "+lockDir+":") ||
+				!strings.Contains(err.Error(), "check that lock.pid is a readable file, then retry") {
 				t.Errorf("err = %v, want the lock and the next step", err)
 			}
 			after, err := os.Stat(lockDir)

@@ -41,6 +41,12 @@ const defaultLockLabel = "another sync is running"
 // quiet no-op cannot swallow a real failure the same way.
 var ErrLockHeld = errors.New("lock held")
 
+// ErrStaleLock stops a preview from discarding an abandoned lock.
+var ErrStaleLock = errors.New("only a real run can take over the stale lock")
+
+// ErrLockOwner means a read failed before the owner could be determined.
+var ErrLockOwner = errors.New("cannot check the lock owner")
+
 // LockOptions tunes one AcquirePIDLock call. The zero value reclaims stale locks.
 type LockOptions struct {
 	// Label names the holder in the refusal message, in the repo's
@@ -70,8 +76,8 @@ type lockHeldError struct {
 func (e *lockHeldError) Error() string { return fmt.Sprintf("%s (lock: %s)", e.label, e.lockDir) }
 func (e *lockHeldError) Unwrap() error { return ErrLockHeld }
 
-// lockStep lets a test act between two steps of an acquirer: after it judged a
-// lock stale ("judged"), before it confirms the second judgement ("probed"),
+// lockStep lets a test act after Mkdir finds a lock ("exists"), after it
+// judges a lock stale ("judged"), before it confirms that judgement ("probed"),
 // after that judgement ("rejudged"), and before its own process ID is in place
 // ("publish").
 var lockStep = func(string) {}
@@ -159,18 +165,28 @@ func acquirePIDLock(lockDir string, opts LockOptions) error {
 		if !os.IsExist(err) {
 			return fmt.Errorf("creating lock: %w", err)
 		}
+		lockStep("exists")
 		stale, err := pidLockIsStale(lockDir, opts.StaleAfter)
 		if err != nil {
-			return fmt.Errorf("cannot check the lock owner: %w (check that lock.pid is a readable file, then retry)", err)
+			return err
 		}
 		if !stale {
 			return &lockHeldError{label: label, lockDir: lockDir}
 		}
-		if opts.PreserveStale {
-			return fmt.Errorf("a preview cannot replace the stale lock at %s. Check that no sync is running, then start a real run to take over the lock", lockDir)
-		}
 		lockStep("judged")
-		return takeOverPIDLock(lockDir, label, opts.StaleAfter)
+		if !opts.PreserveStale {
+			return takeOverPIDLock(lockDir, label, opts.StaleAfter)
+		}
+		// A release after Mkdir can look like a stale lock. A preview
+		// never moves a lock aside, so only try an atomic create.
+		stale, err = judgeLockInPlace(lockDir, opts.StaleAfter)
+		if err != nil {
+			return err
+		}
+		if stale {
+			return fmt.Errorf("%w at %s", ErrStaleLock, lockDir)
+		}
+		return createPIDLock(lockDir, label)
 	}
 	return publishPIDLock(lockDir)
 }
@@ -193,7 +209,7 @@ func takeOverPIDLock(lockDir, label string, staleAfter time.Duration) error {
 	defer unlock()
 	stale, err := judgeLockInPlace(lockDir, staleAfter)
 	if err != nil {
-		return fmt.Errorf("reclaiming stale lock %s: %w (run the command again; if it still fails and no other dot process is running, remove that lock directory)", lockDir, err)
+		return fmt.Errorf("reclaiming stale lock %s: %w", lockDir, err)
 	}
 	lockStep("rejudged")
 	if !stale {
@@ -290,7 +306,10 @@ func readLockPID(lockDir string) ([]byte, error) {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTDIR) {
 		return nil, nil
 	}
-	return data, err
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w (check that lock.pid is a readable file, then retry)", ErrLockOwner, err)
+	}
+	return data, nil
 }
 
 // lockLook is what is at the path of a lock at one moment. The two differ only
@@ -347,13 +366,16 @@ func publishPIDLock(lockDir string) error {
 // A missing, empty or permission-denied lock.pid is honored until the lock
 // directory has outlived pidlessStaleAfter. Other read errors leave the
 // owner unknown: status reports no stale lock and acquisition returns the error.
-//
-// Callers that need their own window pass LockOptions.StaleAfter to
-// AcquirePIDLock instead; this signature is what syncer.lockIsStale reads
-// for its status report, which has no window of its own.
 func PIDLockIsStale(lockDir string) bool {
 	stale, err := pidLockIsStale(lockDir, 0)
 	return err == nil && stale
+}
+
+// PIDLockIsHeld is for status reports. When a read error leaves the owner
+// unknown, both PIDLockIsHeld and PIDLockIsStale return false.
+func PIDLockIsHeld(lockDir string) bool {
+	stale, err := pidLockIsStale(lockDir, 0)
+	return err == nil && !stale
 }
 
 // pidLockIsStale is PIDLockIsStale against a caller-supplied pid-less
