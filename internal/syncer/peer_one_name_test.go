@@ -485,6 +485,7 @@ func TestListedNamesRefusesADamagedList(t *testing.T) {
 		list + "@@written >f+++++++++ run/feat",
 		list + "@@written >f+++++++++ \n",
 		list + "@@written >f run/feature/new.txt\n",
+		list + "@@written xL+++++++++ run/other-link\n",
 	} {
 		if got, err := listedNames(damaged); err == nil {
 			t.Errorf("%q: listed %v, want an error", damaged, got)
