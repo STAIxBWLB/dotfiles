@@ -1602,26 +1602,16 @@ func TestPeerSyncPathsListedSecretRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := recordSSH(t)
-			hereBefore, thereBefore := readTree(t, here), readTree(t, there)
-			for _, dry := range []bool{true, false} {
-				_, err := syncPaths(t, cfg, func(o *PeerSyncOptions) { o.DryRun = dry }, tc.typed)
-				if err == nil {
-					t.Fatalf("dry=%v: %s was not refused", dry, tc.typed)
-				}
-				for _, want := range tc.want {
-					if !strings.Contains(err.Error(), want) {
-						t.Errorf("dry=%v: want %q in %v", dry, want, err)
-					}
-				}
-				if tc.kind != peerPathFile && strings.Contains(err.Error(), "allow.txt") {
-					t.Errorf("dry=%v: allow.txt cannot help: %v", dry, err)
-				}
+			wantNamedRefusal(t, cfg, here, there, tc.typed, tc.want...)
+			if tc.kind == peerPathDir {
+				// An alternate worktree spelling would normally prompt a peer
+				// probe. A secret name must still stop here.
+				peerWorktree(t, here, "x/.env.d")
+				wantNamedRefusal(t, cfg, here, there, tc.typed, tc.want...)
 			}
 			if _, err := os.Stat(calls); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("expected no SSH calls, stat: %v", err)
 			}
-			wantTree(t, "this Mac", readTree(t, here), hereBefore)
-			wantTree(t, "the peer", readTree(t, there), thereBefore)
 		})
 	}
 }
