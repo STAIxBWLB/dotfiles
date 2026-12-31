@@ -396,9 +396,9 @@ jobs:
           go install github.com/vladopajic/go-test-coverage/v2@v2.19.0
           go-test-coverage --config=./.testcoverage.yml
 
-  # The combined macOS job hit 25 minutes twice (#905). Run syncer in
-  # parallel with the other packages. Its 842s run still needs the 15m
-  # package timeout (#605). Both jobs retain the 25m limit.
+  # After the split (#905), five macOS syncer runs took 666 to 785 seconds
+  # (#909). The 20m package limit leaves time for slower runs and for Go
+  # to print goroutine stacks before the 25m job limit.
   unit-macos-syncer:
     needs: decision
     if: needs.decision.outputs.run_full == 'true'
@@ -414,7 +414,7 @@ jobs:
       - name: Peer real-rsync evidence - did it run or skip?
         run: *peer-rsync-evidence
       - name: Syncer unit tests
-        run: go test ./internal/syncer -race -count=1 -timeout=15m -v
+        run: go test ./internal/syncer -race -count=1 -timeout=20m -v
 
   integration:
     needs: decision
